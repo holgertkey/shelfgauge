@@ -28,7 +28,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 /// Version 1: annotations and reading positions.
 ///
@@ -518,6 +518,13 @@ DELETE FROM hub_library;
 DELETE FROM hub_catalog;
 DELETE FROM hub_catalog_chunks;
 DELETE FROM hub_catalog_covers;
+"#;
+
+/// Version 13: `hub_accounts.name_sent`, the library's name last sent into the account
+/// with its `library_key` records (`NULL`: none yet), so every device learns the
+/// library's name, however it came, and a rename reaches them.
+const V13: &str = r#"
+ALTER TABLE hub_accounts ADD COLUMN name_sent TEXT;
 "#;
 
 /// The schema version this build creates and understands.

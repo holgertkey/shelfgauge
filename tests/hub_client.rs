@@ -320,6 +320,45 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(name, "Babushka");
 }
 
+/// The library's name reaches every device with the library key records, also one
+/// paired without an invite (the owner's phone), and a rename sends them again, newer,
+/// so the devices' merge takes the new name.
+#[tokio::test]
+async fn the_librarys_name_rides_with_its_keys_and_a_rename_sends_it_again() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let phone = lib.phone(&hub).await;
+    lib.sync().await;
+    let key_record = |records: Vec<(String, String, Option<serde_json::Value>)>| {
+        records
+            .into_iter()
+            .find(|(kind, id, _)| kind == "library_key" && id == "k1")
+            .and_then(|(_, _, value)| value)
+            .expect("the first key generation")
+    };
+    let first = key_record(phone.pull(&hub).await);
+    let name: String = lib.value("SELECT name_sent FROM hub_accounts WHERE role = 'owner'");
+    assert_eq!(first["library_name"], name.as_str());
+    assert!(!name.is_empty());
+    assert!(first["updated_at"].is_i64());
+
+    // As if the name sent last were another (the library was renamed since).
+    lib.userdata
+        .lock()
+        .execute("UPDATE hub_accounts SET name_sent = 'Old name'", [])
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    lib.sync().await;
+    let again = key_record(phone.pull(&hub).await);
+    assert_eq!(again["library_name"], name.as_str());
+    assert!(
+        again["updated_at"].as_i64() > first["updated_at"].as_i64(),
+        "sent again, newer: {first} then {again}"
+    );
+    let sent: String = lib.value("SELECT name_sent FROM hub_accounts WHERE role = 'owner'");
+    assert_eq!(sent, name);
+}
+
 /// An invite needs no name: the profile is called after the day until the person's
 /// own display name (their address name, sent without a colour) renames it, keeping the
 /// colour the library gave it.

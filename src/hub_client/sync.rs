@@ -392,19 +392,22 @@ pub fn pull(
 }
 
 /// Hands the library key generations the account has not got yet to it as
-/// `library_key` records (the library is the only writer of these), newest last;
-/// answers how many. Every key this library hands to its members goes through here.
-/// Runs blocking HTTP.
+/// `library_key` records (the library is the only writer of these), newest last, each
+/// with the library's name `library_name`; all of them again when the name sent last
+/// differs (a rename), so every device shows the current name. Answers how many. Every
+/// key this library hands to its members goes through here. Runs blocking HTTP.
 pub fn send_library_keys(
     userdata: &UserData,
     target: Target<'_>,
     account: &HubAccount,
     client: &HubClient,
+    library_name: &str,
 ) -> Result<usize, SyncError> {
     let generations = store::library_keys(&userdata.lock())?;
+    let renamed = account.name_sent.as_deref() != Some(library_name);
     let missing: Vec<_> = generations
         .iter()
-        .filter(|(key_id, _)| *key_id > account.keys_sent)
+        .filter(|(key_id, _)| renamed || *key_id > account.keys_sent)
         .collect();
     let Some(newest) = missing.last().map(|(key_id, _)| *key_id) else {
         return Ok(0);
@@ -414,7 +417,7 @@ pub fn send_library_keys(
         .iter()
         .map(|(key_id, key)| {
             let id = keys::library_key_id(*key_id);
-            let plain = keys::library_key_plain(*key_id, key, now);
+            let plain = keys::library_key_plain(*key_id, key, now, library_name);
             Ok(OutRecord {
                 kind: keys::LIBRARY_KEY_KIND,
                 data: Some(keys::seal_record(
@@ -429,7 +432,7 @@ pub fn send_library_keys(
         .collect::<Result<Vec<_>, getrandom::Error>>()
         .map_err(ClientError::from)?;
     client.push(target.token, Some(target.id), &out)?;
-    store::set_keys_sent(&userdata.lock(), account.profile, newest)?;
+    store::set_keys_sent(&userdata.lock(), account.profile, newest, library_name)?;
     Ok(out.len())
 }
 
@@ -448,7 +451,7 @@ pub fn sync_once(
 ) -> Result<Report, SyncError> {
     let mut report = Report::default();
     let result = (|| {
-        report.pushed += send_library_keys(userdata, target, account, client)?;
+        report.pushed += send_library_keys(userdata, target, account, client, instance)?;
         report.pushed += push(userdata, target, account, client)?;
         let removing = |userdata: &UserData| -> Result<Vec<ShelfEntry>, SyncError> {
             Ok(store::shelf(&userdata.lock(), account.profile)?

@@ -73,9 +73,10 @@ function takeFlash() {
   }
 }
 
-/** The library's name of account `p` for the person ("your library" if unknown). */
+/** The library's name of account `p` for the person (its short address if unknown). */
 function libraryName(p) {
-  return p.library_name || p.handle;
+  // Without a name yet: the library's short address.
+  return p.library_name || `@${p.handle}`;
 }
 
 /**
@@ -1068,7 +1069,7 @@ async function invitePage() {
     show(el("h1", {}, "This invite does not open"), el("p", { class: "error" }, unreachable(e) ? "The hub cannot be reached; open the link again with a connection." : e.message));
     return;
   }
-  const library = preview.payload.library_name || preview.handle;
+  const library = preview.payload.library_name || `@${preview.handle}`;
   const min = (await account.rules()).min_chars;
   const pw = passwordField(`Password (at least ${min} characters)`, "new-password");
   const repeat = passwordField("Repeat it", "new-password");

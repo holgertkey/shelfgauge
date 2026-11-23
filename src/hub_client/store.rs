@@ -239,6 +239,8 @@ pub struct HubAccount {
     pub invite: Option<PendingInvite>,
     /// The newest library key generation pushed into the account.
     pub keys_sent: u32,
+    /// The library's name last sent into the account with its keys.
+    pub name_sent: Option<String>,
     /// Its devices, as the hub's account list said last.
     pub devices: u32,
     /// When one of its devices last called the hub, as the list said last.
@@ -304,6 +306,7 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<HubAccount> {
         name: row.get("name")?,
         invite,
         keys_sent: row.get("keys_sent")?,
+        name_sent: row.get("name_sent")?,
         devices: row.get("devices")?,
         last_seen_at: row.get("last_seen_at")?,
         gone_at: row.get("gone_at")?,
@@ -467,15 +470,18 @@ pub fn apply_account_list(
     Ok(changed)
 }
 
-/// Stores the newest library key generation pushed into the account of `profile`.
+/// Stores the newest library key generation pushed into the account of `profile`, and
+/// the library's name sent with it.
 pub fn set_keys_sent(
     conn: &Connection,
     profile: ProfileId,
     key_id: u32,
+    name: &str,
 ) -> Result<(), StorageError> {
     conn.execute(
-        "UPDATE hub_accounts SET keys_sent = max(keys_sent, ?2) WHERE profile_id = ?1",
-        params![profile.0, key_id],
+        "UPDATE hub_accounts SET keys_sent = max(keys_sent, ?2), name_sent = ?3
+         WHERE profile_id = ?1",
+        params![profile.0, key_id, name],
     )?;
     Ok(())
 }

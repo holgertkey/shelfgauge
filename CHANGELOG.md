@@ -31,6 +31,11 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- The library's name now reaches every device of its members, also a phone paired
+  with Read on phone or signed in on a new device (before, only an invite brought it,
+  and the reader showed the handle); a new name in Settings → Server and hub reaches
+  them too. Without a name yet, the reader shows the library's short address
+  (`@smiths`).
 - A book asked for again while the library was already sending it (two of its tasks
   taking the same request) was answered with a refusal, so the phone stopped waiting
   half a second before the book came; such a request now waits for that upload.

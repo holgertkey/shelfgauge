@@ -241,13 +241,23 @@ pub fn library_key_id(key_id: u32) -> String {
     format!("k{key_id}")
 }
 
-/// The plaintext of a `library_key` record: JSON `{key_id, key, created_at}` (the key
-/// as base64url).
-pub fn library_key_plain(key_id: u32, key: &AccountKey, created_at: i64) -> Vec<u8> {
+/// The plaintext of a `library_key` record: JSON
+/// `{key_id, key, created_at, library_name, updated_at}` (the key as base64url; the
+/// library's name on the devices, which a device paired or signed in without an invite
+/// learns only here, readers before 0.26 ignore it; `updated_at` = `created_at`, the time
+/// it was sent, so a record sent again after a rename wins the merge on the devices).
+pub fn library_key_plain(
+    key_id: u32,
+    key: &AccountKey,
+    created_at: i64,
+    library_name: &str,
+) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "key_id": key_id,
         "key": key.to_text(),
         "created_at": created_at,
+        "library_name": library_name,
+        "updated_at": created_at,
     }))
     .expect("JSON values always serialize")
 }
@@ -379,9 +389,10 @@ mod tests {
         let bundle = seal_bundle(&wrapping, &account).unwrap();
         assert_eq!(open_bundle(&wrapping, &bundle), Some(account));
         assert_eq!(open_bundle(&one_time, &bundle), None);
-        let plain = library_key_plain(2, &AccountKey::new([3; 32]), 100);
+        let plain = library_key_plain(2, &AccountKey::new([3; 32]), 100, "Home library");
         let json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(json["key_id"], 2);
+        assert_eq!(json["library_name"], "Home library");
         assert_eq!(library_key_id(2), "k2");
     }
 

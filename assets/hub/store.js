@@ -343,9 +343,19 @@ export function libraryKey(p, keyId) {
  */
 export async function takeLibraryKeys(p) {
   const found = {};
+  // The library's name rides with its keys (newest generation wins): a device paired
+  // or signed in without an invite learns it here, and a rename reaches it.
+  let named = null;
   for (const { id, value } of await records(p, "library_key")) {
     try {
-      if (id !== `k${value.key_id}` || libraryKey(p, value.key_id)) {
+      if (id !== `k${value.key_id}`) {
+        continue;
+      }
+      if (typeof value.library_name === "string" && value.library_name
+        && (!named || value.key_id > named.key_id)) {
+        named = { key_id: value.key_id, name: value.library_name };
+      }
+      if (libraryKey(p, value.key_id)) {
         continue;
       }
       const raw = c.unbase64url(value.key);
@@ -357,10 +367,17 @@ export async function takeLibraryKeys(p) {
       // A broken record: ignored.
     }
   }
-  if (!Object.keys(found).length) {
+  const changes = {};
+  if (Object.keys(found).length) {
+    changes.keys = Object.assign({}, p.keys, found);
+  }
+  if (named && named.name !== p.library_name) {
+    changes.library_name = named.name;
+  }
+  if (!Object.keys(changes).length) {
     return p;
   }
-  return updateAccount(p, { keys: Object.assign({}, p.keys, found) });
+  return updateAccount(p, changes);
 }
 
 /** Whether `(time, bytes)` of `a` is greater than that of `b`. */
