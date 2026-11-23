@@ -5,11 +5,17 @@
 //! (a DNS name, optionally with a port); left of it what lives on that hub. A person
 //! and their library are separated by a dot, smaller to larger as in DNS:
 //!
-//! | What | Full | On one's own hub | In one's own library |
-//! |---|---|---|---|
-//! | Library | `smiths@hub.shelfgauge.org` | `smiths` | — |
-//! | Person | `olga.smiths@hub.shelfgauge.org` | `olga.smiths` | `olga` |
-//! | Pattern | `*.smiths@hub.shelfgauge.org` | `*.smiths` | — |
+//! | What | Full | Short, on one's own hub |
+//! |---|---|---|
+//! | Library | `smiths@hub.shelfgauge.org` | `@smiths` |
+//! | Person | `olga.smiths@hub.shelfgauge.org` | `@olga.smiths` |
+//! | Pattern | `*.smiths@hub.shelfgauge.org` | `*.smiths` |
+//!
+//! One's own address and anything passed on (links, QR codes) are shown in full; the
+//! short form, with a leading `@` as a handle, only where the hub is plain from the
+//! place (decided with the user 2026-11-23). Typing is forgiving: the leading `@` may be
+//! left out or kept before a full address (`@olga.smiths@hub.shelfgauge.org`), and in
+//! one's own library a name alone (`olga`) is read as that library's person.
 //!
 //! Names and handles follow one format, chosen for easy typing: ASCII `a–z`, `0–9`, `_`
 //! and `-` (no dot, which separates them), 3 to 32 characters, the first and last a
@@ -99,9 +105,10 @@ pub fn normalize_hub(text: &str) -> Option<String> {
     valid.then_some(hub)
 }
 
-/// A person's address in the form signed in with on their own hub, `name.handle`,
-/// split into its normalized parts, or `None` if it is not one. The hub's own sign-in
-/// takes only this form (the hub is the page's own).
+/// A person's address in the form signed in with on their own hub, `name.handle` (a
+/// leading `@` allowed), split into its normalized parts, or `None` if it is not one.
+/// The hub's own sign-in takes only this form (the hub is the page's own; the reader
+/// cuts a full address of its own hub down to it).
 ///
 /// # Examples
 ///
@@ -110,16 +117,22 @@ pub fn normalize_hub(text: &str) -> Option<String> {
 ///
 /// let (name, handle) = parse_sign_in(" Olga.Smiths ").unwrap();
 /// assert_eq!((name.as_str(), handle.as_str()), ("olga", "smiths"));
+/// assert!(parse_sign_in("@olga.smiths").is_some());
 /// assert_eq!(parse_sign_in("olga"), None);
 /// assert_eq!(parse_sign_in("olga@smiths"), None);
 /// ```
 pub fn parse_sign_in(text: &str) -> Option<(String, String)> {
-    let text = text.trim();
+    let text = strip_handle_mark(text.trim());
     if text.contains('@') {
         return None;
     }
     let (name, handle) = text.split_once('.')?;
     Some((normalize_label(name)?, normalize_label(handle)?))
+}
+
+/// `text` without one leading `@` (the mark of a short address, as a handle).
+fn strip_handle_mark(text: &str) -> &str {
+    text.strip_prefix('@').unwrap_or(text)
 }
 
 /// The key of an account in the hub's own bookkeeping (rate limits, fake salts):
@@ -228,7 +241,7 @@ impl std::error::Error for AddressError {}
 ///     Address::Person { name: "olga".into(), handle: "smiths".into(), hub: "hub.shelfgauge.org".into() },
 /// );
 /// assert_eq!(
-///     parse("brothers", here, Bare::Library).unwrap().to_string(),
+///     parse("@brothers", here, Bare::Library).unwrap().to_string(),
 ///     "brothers@hub.shelfgauge.org",
 /// );
 /// assert_eq!(
@@ -237,7 +250,7 @@ impl std::error::Error for AddressError {}
 /// );
 /// ```
 pub fn parse(text: &str, here: Here<'_>, bare: Bare) -> Result<Address, AddressError> {
-    let text = text.trim();
+    let text = strip_handle_mark(text.trim());
     if text.is_empty() {
         return Err(AddressError::Empty);
     }
@@ -297,8 +310,10 @@ impl Address {
         }
     }
 
-    /// The shortest form that is unambiguous from where `here` is: without the hub on
-    /// the viewer's own hub, and a person of the viewer's own library by name alone.
+    /// The short form on the viewer's own hub, a handle with a leading `@`
+    /// (`@olga.smiths`, `@smiths`; a pattern `*.smiths`), and the full form for an
+    /// address of another hub. For one's own address and anything passed on, use the
+    /// full form ([`Address`]'s `Display`).
     ///
     /// # Examples
     ///
@@ -307,25 +322,18 @@ impl Address {
     ///
     /// let mine = Here { hub: "hub.shelfgauge.org", library: Some("smiths") };
     /// let olga = parse("olga.smiths@hub.shelfgauge.org", mine, Bare::Person).unwrap();
-    /// assert_eq!(olga.display_from(mine), "olga");
-    /// let elsewhere = Here { hub: "hub.shelfgauge.org", library: Some("brothers") };
-    /// assert_eq!(olga.display_from(elsewhere), "olga.smiths");
+    /// assert_eq!(olga.display_from(mine), "@olga.smiths");
     /// let other_hub = Here { hub: "other.example", library: None };
     /// assert_eq!(olga.display_from(other_hub), "olga.smiths@hub.shelfgauge.org");
     /// ```
     pub fn display_from(&self, here: Here<'_>) -> String {
-        let same_hub = self.hub() == here.hub;
+        if self.hub() != here.hub {
+            return self.to_string();
+        }
         match self {
-            Self::Library { handle, .. } if same_hub => handle.clone(),
-            Self::Person { name, handle, .. } if same_hub => {
-                if here.library == Some(handle.as_str()) {
-                    name.clone()
-                } else {
-                    format!("{name}.{handle}")
-                }
-            }
-            Self::Pattern { handle, .. } if same_hub => format!("*.{handle}"),
-            _ => self.to_string(),
+            Self::Library { handle, .. } => format!("@{handle}"),
+            Self::Person { name, handle, .. } => format!("@{name}.{handle}"),
+            Self::Pattern { handle, .. } => format!("*.{handle}"),
         }
     }
 }
@@ -477,6 +485,13 @@ mod tests {
             ),
             ("olga.smiths", Bare::Library, person("olga", "smiths", HUB)),
             ("olga", Bare::Person, person("olga", "smiths", HUB)),
+            ("@olga.smiths", Bare::Library, person("olga", "smiths", HUB)),
+            ("@smiths", Bare::Library, library("smiths", HUB)),
+            (
+                "@olga.smiths@hub.shelfgauge.org",
+                Bare::Library,
+                person("olga", "smiths", HUB),
+            ),
             (
                 "*.smiths@hub.shelfgauge.org",
                 Bare::Person,
@@ -507,6 +522,8 @@ mod tests {
         for (text, error) in [
             ("", AddressError::Empty),
             ("   ", AddressError::Empty),
+            ("@", AddressError::Empty),
+            ("@@olga.smiths", AddressError::Handle),
             ("a@b@c", AddressError::Form),
             ("olga.smiths.x", AddressError::Form),
             ("olga.smiths.x@hub.shelfgauge.org", AddressError::Form),
@@ -556,9 +573,9 @@ mod tests {
         let cases = [
             (
                 person("olga", "smiths", HUB),
-                ["olga", "olga.smiths", "olga.smiths"],
+                ["@olga.smiths", "@olga.smiths", "@olga.smiths"],
             ),
-            (library("smiths", HUB), ["smiths", "smiths", "smiths"]),
+            (library("smiths", HUB), ["@smiths", "@smiths", "@smiths"]),
             (pattern("smiths", HUB), ["*.smiths", "*.smiths", "*.smiths"]),
         ];
         for (address, [in_library, on_hub, as_operator]) in cases {
@@ -584,6 +601,10 @@ mod tests {
     fn the_sign_in_form_is_name_dot_library() {
         assert_eq!(
             parse_sign_in("Olga.Smiths"),
+            Some(("olga".to_owned(), "smiths".to_owned()))
+        );
+        assert_eq!(
+            parse_sign_in(" @olga.smiths"),
             Some(("olga".to_owned(), "smiths".to_owned()))
         );
         for bad in [

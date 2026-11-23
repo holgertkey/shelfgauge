@@ -16,7 +16,9 @@ use super::hub::{call, hub_account, hub_library, instance_name};
 use super::{date, date_time, render};
 use crate::annotations::now;
 use crate::hub_client::keys::{self, AccountKey, InviteLibraryKey, InvitePayload};
-use crate::hub_client::store::{self, HubAccount, InviteKind, PendingInvite, Removal, Role};
+use crate::hub_client::store::{
+    self, HubAccount, HubLibrary, InviteKind, PendingInvite, Removal, Role,
+};
 use crate::profiles::ProfileId;
 use crate::web::layout::Layout;
 use crate::web::profile::CurrentProfile;
@@ -37,7 +39,7 @@ pub(crate) struct HubStatus {
 
 /// The status of `account` (`None`: the profile has no account and no invite) of a
 /// library with `handle`.
-pub(crate) fn status(account: Option<&HubAccount>, handle: &str) -> HubStatus {
+pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubStatus {
     let Some(account) = account else {
         return HubStatus {
             text: "Not on the hub".to_owned(),
@@ -49,7 +51,7 @@ pub(crate) fn status(account: Option<&HubAccount>, handle: &str) -> HubStatus {
     let address = account
         .name
         .as_ref()
-        .map(|name| shelfgauge_core::address::account_key(name, handle));
+        .map(|name| library.hub_url.address_of(name, &library.handle));
     let last_sync = account
         .last_seen_at
         .map_or_else(|| "never".to_owned(), date_time);

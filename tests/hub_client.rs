@@ -267,7 +267,11 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(account.account.unwrap().to_string(), member.account);
     assert_eq!(account.keys_sent, 1);
     let settings = lib.get("/settings").await;
-    assert!(settings.body.contains("grandma.home"), "{}", settings.body);
+    assert!(
+        settings.body.contains("grandma.home@127.0.0.1:"),
+        "the full address: {}",
+        settings.body
+    );
     let records = hub.records(&member.token).await;
     let key_record = records
         .iter()
@@ -1722,7 +1726,11 @@ async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
     let olga = hub.redeem(&secret, &one_time, "olga").await;
     let page = lib.get("/settings/server").await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("<code>.home</code>"), "{}", page.body);
+    assert!(
+        page.body.contains("<code>.home@127.0.0.1:"),
+        "{}",
+        page.body
+    );
     assert!(
         page.body.contains("delete the library on this hub"),
         "the hub address is locked"

@@ -127,6 +127,33 @@ impl HubUrl {
         Ok(Self(format!("{scheme}://{authority}{path}")))
     }
 
+    /// The hub's name in addresses: the URL's host and port (`hub.shelfgauge.org`,
+    /// `127.0.0.1:8743`), as the right part of `name.library@hub`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub_client::HubUrl;
+    ///
+    /// let url = HubUrl::parse("https://Hub.Shelfgauge.org/hub").unwrap();
+    /// assert_eq!(url.address_host(), "hub.shelfgauge.org");
+    /// ```
+    pub fn address_host(&self) -> &str {
+        let after_scheme = self.0.find("://").map_or(0, |i| i + 3);
+        let rest = &self.0[after_scheme..];
+        rest.find('/').map_or(rest, |i| &rest[..i])
+    }
+
+    /// The full address of the person `name` of the library `handle` on this hub,
+    /// `name.handle@hub` (what they sign in with and pass on).
+    pub fn address_of(&self, name: &str, handle: &str) -> String {
+        format!(
+            "{}@{}",
+            shelfgauge_core::address::account_key(name, handle),
+            self.address_host()
+        )
+    }
+
     /// The path part of the URL: `""` or `/a/b` (the hub's `base_path`).
     pub fn base_path(&self) -> &str {
         let after_scheme = self.0.find("://").map_or(0, |i| i + 3);

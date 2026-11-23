@@ -1289,10 +1289,7 @@ impl ProfilesSection {
                     let mut view = ProfileView::new(p);
                     view.last_admin_password = last == Some(p.id);
                     view.hub = library.as_ref().map(|l| {
-                        super::members::status(
-                            accounts.iter().find(|a| a.profile == p.id),
-                            &l.handle,
-                        )
+                        super::members::status(accounts.iter().find(|a| a.profile == p.id), l)
                     });
                     view
                 })

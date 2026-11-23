@@ -1002,8 +1002,11 @@ otherwise.
   0.18–0.20 browser state are gone.
 - **Addresses** (since 0.26, `shelfgauge_core::address`, V3 concept 3.1): `@`
   separates the hub, a dot the person from the library: `smiths@hub`, `olga.smiths@hub`,
-  `*.smiths@hub`; names and handles have no dot. Partial forms are read and shown
-  from where the viewer is (`Here`, `Bare`, `Address::display_from`); a hub's name is
+  `*.smiths@hub`; names and handles have no dot. One's own address and anything passed
+  on are shown in full; the short form on one's own hub is a handle with a leading `@`
+  (`@olga.smiths`, `Address::display_from`); typing is forgiving (`olga.smiths`,
+  `@olga.smiths`, the full form, `olga` in one's own library: `Here`, `Bare`); a hub's
+  name is
   checked in the core (DNS labels, an optional port, no trailing dot, no IDN). The
   hub's sign-in takes only `name.handle` (`parse_sign_in`); the reader also accepts
   `name.handle@<its own hub>` (WASM `normalizeSignIn`).

@@ -10,10 +10,12 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
-- Addresses on the hub take the form of the network of libraries: a person is
-  `name.library` (e.g. `grandma.smiths`), a library `smiths`, and on another hub
-  `grandma.smiths@hub.example.org`. Names and handles no longer take a dot. Sign in
-  with `name.library`; the old form `grandma@smiths` is refused.
+- Addresses on the hub take the form of the network of libraries, like an e-mail
+  address: `grandma.smiths@hub.example.org` (the person, their library, the hub), shown
+  in full wherever it is your own or meant to be passed on; on its own hub, short, as a
+  handle: `@grandma.smiths`, a library `@smiths`. Names and handles no longer take a
+  dot. Sign in with the full address or `grandma.smiths`; the old form
+  `grandma@smiths` is refused.
 - A hub starts with an empty data directory: it refuses the database of a hub of 0.25
   or older (move it aside first). Libraries forget their old hub at the update
   (books, profiles, marks and the Showcase's folders stay), register again and

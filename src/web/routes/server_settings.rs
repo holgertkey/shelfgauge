@@ -56,6 +56,8 @@ struct ServerPage {
     /// `[hub] images`: `reduced`, `original` or `none`.
     images: &'static str,
     handle: Option<String>,
+    /// How every member's address ends: `.handle@hub`.
+    address_end: Option<String>,
     action: String,
     restart_action: String,
     hub_action: String,
@@ -178,6 +180,9 @@ async fn page_response(
         sync_interval: config.hub.sync_interval_minutes,
         show_online: config.hub.show_online,
         images: config.hub.images.as_str(),
+        address_end: library
+            .as_ref()
+            .map(|l| format!(".{}@{}", l.handle, l.hub_url.address_host())),
         handle: library.map(|l| l.handle),
         action: urls.settings_action("server"),
         restart_action: urls.settings_action("restart"),

@@ -38,12 +38,14 @@ const TITLE: &str = "Phone and reading through the hub";
 struct LibraryView {
     hub_url: String,
     handle: String,
+    /// The hub's name in addresses (`hub.shelfgauge.org`).
+    host: String,
     created: String,
 }
 
 /// This profile's account as the page shows it.
 struct AccountView {
-    /// `name.handle`, once the name is known.
+    /// `name.handle@hub`, once the name is known.
     address: Option<String>,
     owner: bool,
     has_password: bool,
@@ -65,6 +67,8 @@ struct DeviceView {
 /// What the form that creates the library needs.
 struct CreateView {
     hub_url: String,
+    /// The hub's name in addresses.
+    host: String,
     handle: String,
     owner_name: String,
     /// Whether the hub asks for a hub invite code.
@@ -317,6 +321,7 @@ async fn page_response(
                 .unwrap_or_default();
                 create = Some(CreateView {
                     hub_url: url.to_string(),
+                    host: url.address_host().to_owned(),
                     handle: suggest_label(&instance_name(state), "library"),
                     owner_name: suggest_label(&owner_name, "admin"),
                     invite: info.registration != "open",
@@ -370,7 +375,7 @@ async fn page_response(
         account: account.map(|a| AccountView {
             address: (a.name.as_ref())
                 .zip(library.as_ref())
-                .map(|(name, l)| shelfgauge_core::address::account_key(name, &l.handle)),
+                .map(|(name, l)| l.hub_url.address_of(name, &l.handle)),
             owner: a.role == Role::Owner,
             has_password,
             pending: pending_text(&a),
@@ -380,6 +385,7 @@ async fn page_response(
         }),
         library: library.map(|l| LibraryView {
             hub_url: l.hub_url.to_string(),
+            host: l.hub_url.address_host().to_owned(),
             handle: l.handle,
             created: date(l.created_at),
         }),

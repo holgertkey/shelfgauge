@@ -40,10 +40,6 @@ export async function normalizeAddress(text) {
   return (await wasm()).normalizeSignIn(text, hubName()) || null;
 }
 
-/** An account's address as shown, `name.library`. */
-export function addressOf(name, handle) {
-  return `${name}.${handle}`;
-}
 
 /** A name in its stored form, or null if it breaks the rules. */
 export async function normalizeName(text) {

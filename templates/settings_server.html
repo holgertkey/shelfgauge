@@ -90,7 +90,7 @@
 {%- if let Some(handle) = handle %}
 <section class="settings-section" id="handle">
   <h2>The library's handle</h2>
-  <p>Every member's address ends in <code>.{{ handle }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
+  <p>Every member's address ends in <code>{{ address_end.as_deref().unwrap_or_default() }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="handle">
     <div class="field">
