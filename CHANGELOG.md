@@ -22,6 +22,12 @@ Build numbers (`+NNN`) do not get their own sections.
   protocol (an older hub, or one that left this library's behind) with a plain
   message, and the hub reader asks to be reloaded.
 
+### Fixed
+
+- A book asked for again while the library was already sending it (two of its tasks
+  taking the same request) was answered with a refusal, so the phone stopped waiting
+  half a second before the book came; such a request now waits for that upload.
+
 ### Removed
 
 - `shelfgauge hub migrate` and everything for hubs, libraries and readers of

@@ -509,6 +509,28 @@ impl AppState {
         })
     }
 
+    /// Whether `profile`'s book `content_key` is being published right now (by any
+    /// task of this library).
+    pub(crate) fn is_publishing(
+        &self,
+        profile: crate::profiles::ProfileId,
+        content_key: &[u8],
+    ) -> bool {
+        let set = self.0.publishing.lock().unwrap_or_else(|e| e.into_inner());
+        set.contains_key(&(profile.0, content_key.to_vec()))
+    }
+
+    /// Holds `profile`'s book `content_key` as being published until the guard is
+    /// dropped, as an upload in another task does. For tests.
+    #[doc(hidden)]
+    pub fn hold_publishing(
+        &self,
+        profile: crate::profiles::ProfileId,
+        content_key: &[u8],
+    ) -> Option<impl Drop + use<>> {
+        self.begin_publishing(profile, content_key)
+    }
+
     /// The restart handle: [`Restart::wait`] ends the server for a restart.
     pub fn restart(&self) -> Arc<Restart> {
         Arc::clone(&self.0.restart)

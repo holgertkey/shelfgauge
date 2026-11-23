@@ -2112,6 +2112,66 @@ async fn an_expired_shelf_book_from_a_closed_folder_is_sent_again_on_request() {
     assert_eq!(item["title"], "Gamma");
 }
 
+/// Regression (found by `hub_smoke.mjs`, 2026-11-23): a request for a book that is
+/// being sent again right now (another task of the library took the same request) is
+/// left for later, not refused: a refusal ended the member's wait half a second before
+/// the book came.
+#[tokio::test]
+async fn a_request_for_a_book_being_uploaded_waits_instead_of_being_refused() {
+    use shelfgauge::profiles::ProfileId;
+
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let gamma = lib.book("closed/gamma.fb2");
+    assert_eq!(lib.publish(gamma).await, "published");
+    let old = lib.shelf()[0].clone();
+    let old_id = old.publication.unwrap().to_string();
+    expire_on_hub(&hub, &lib, &old_id).await;
+    let book = catalog_id(&lib, "closed/gamma.fb2");
+    ask(
+        &hub,
+        &phone.token,
+        &phone.key,
+        &book,
+        shelfgauge::annotations::now(),
+    )
+    .await;
+
+    // Another task is uploading the book: its shelf entry says so meanwhile.
+    let upload = lib
+        .state
+        .hold_publishing(ProfileId::OWNER, &old.content_key)
+        .unwrap();
+    shelfgauge::hub_client::store::set_state(
+        &lib.userdata.lock(),
+        ProfileId::OWNER,
+        &old.content_key,
+        shelfgauge::hub_client::store::ShelfState::Uploading,
+        None,
+    )
+    .unwrap();
+    lib.sync().await;
+    let answer = request_answer(&hub, &phone.token, &phone.key, &book)
+        .await
+        .expect("still asked");
+    assert_eq!(answer["state"], "pending", "not refused: {answer}");
+
+    // Once that upload is over, the request is served.
+    drop(upload);
+    lib.sync().await;
+    assert_eq!(
+        request_answer(&hub, &phone.token, &phone.key, &book).await,
+        None,
+        "served"
+    );
+    assert_ne!(
+        lib.shelf()[0].publication.unwrap().to_string(),
+        old_id,
+        "a new publication"
+    );
+}
+
 /// Regression (Phase 31.6): a request pulled at a tick, before the full round noticed
 /// that the copy expired, must send the book again, not be answered with nothing (the
 /// shelf entry still said `published`).

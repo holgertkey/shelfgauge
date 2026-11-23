@@ -364,10 +364,27 @@ async fn serve_book(
         return Ok(Answer::Refused("closed"));
     };
     let profile = account.profile;
+    let shelf = user(state, move |conn| Ok(store::shelf(conn, profile)?)).await?;
+    let asked_entry = shelf.iter().find(|e| {
+        e.kind == ShelfKind::Upload
+            && shelfgauge_core::catalog::BookId::from_content_key(&e.content_key) == id
+    });
+    // Being sent right now (another task of this library took the same request, or an
+    // admin's Read on phone): answered once that upload ends, never refused meanwhile
+    // (a refusal would end the member's wait just before the book comes). An entry
+    // left `uploading` by an interrupted upload counts as expired.
+    if let Some(entry) = asked_entry
+        && state.is_publishing(profile, &entry.content_key)
+    {
+        return Ok(Answer::Later);
+    }
     let entry = user(state, move |conn| {
         let Some(entry) = store::shelf(conn, profile)?.into_iter().find(|e| {
             e.kind == ShelfKind::Upload
-                && matches!(e.state, ShelfState::Published | ShelfState::Expired)
+                && matches!(
+                    e.state,
+                    ShelfState::Published | ShelfState::Expired | ShelfState::Uploading
+                )
                 && shelfgauge_core::catalog::BookId::from_content_key(&e.content_key) == id
         }) else {
             return Ok(None);
