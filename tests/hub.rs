@@ -672,12 +672,12 @@ async fn unknown_addresses_get_the_same_fake_salt_every_time() {
         hub.post("/api/prelogin", None, json!({ "address": address }))
             .await
     };
-    let real = prelogin("olga@smiths").await.json();
+    let real = prelogin("olga.smiths").await.json();
     assert_eq!(real["salt"], b64(&[1; 16]));
     assert_eq!(real["kdf"]["memory_kib"], 19456);
-    let unknown_name = prelogin("nobody@smiths").await.json();
-    let unknown_handle = prelogin("olga@nowhere").await.json();
-    let no_password = prelogin("admin@smiths").await.json();
+    let unknown_name = prelogin("nobody.smiths").await.json();
+    let unknown_handle = prelogin("olga.nowhere").await.json();
+    let no_password = prelogin("admin.smiths").await.json();
     for fake in [&unknown_name, &unknown_handle, &no_password] {
         let salt = URL_SAFE_NO_PAD
             .decode(fake["salt"].as_str().unwrap())
@@ -687,13 +687,15 @@ async fn unknown_addresses_get_the_same_fake_salt_every_time() {
         assert_ne!(fake["salt"], real["salt"]);
     }
     assert_ne!(unknown_name["salt"], unknown_handle["salt"]);
-    assert_eq!(prelogin("nobody@smiths").await.json(), unknown_name);
-    assert_eq!(prelogin(" NoBody@Smiths ").await.json(), unknown_name);
-    assert_eq!(
-        prelogin("nobody").await.status,
-        StatusCode::BAD_REQUEST,
-        "the format is checked"
-    );
+    assert_eq!(prelogin("nobody.smiths").await.json(), unknown_name);
+    assert_eq!(prelogin(" NoBody.Smiths ").await.json(), unknown_name);
+    for bad in ["nobody", "nobody@smiths", "nobody.smiths@hub.example.org"] {
+        assert_eq!(
+            prelogin(bad).await.status,
+            StatusCode::BAD_REQUEST,
+            "the sign-in form is name.library only: {bad}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -701,16 +703,16 @@ async fn signing_in_adds_a_device_and_tells_nothing_about_addresses() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    let phone = hub.login("Olga@Smiths", 1).await;
+    let phone = hub.login("Olga.Smiths", 1).await;
     assert_eq!(phone.status, StatusCode::CREATED);
     let phone = issued(&phone);
     assert_eq!(phone.account, olga.account);
     assert_ne!(phone.token, olga.token);
     for (address, password) in [
-        ("olga@smiths", 2),
-        ("nobody@smiths", 1),
-        ("olga@nowhere", 1),
-        ("admin@smiths", 0),
+        ("olga.smiths", 2),
+        ("nobody.smiths", 1),
+        ("olga.nowhere", 1),
+        ("admin.smiths", 0),
     ] {
         let answer = hub.login(address, password).await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{address}");
@@ -720,7 +722,7 @@ async fn signing_in_adds_a_device_and_tells_nothing_about_addresses() {
         .post(
             "/api/login",
             None,
-            json!({ "address": "olga@smiths", "login_key": b64(&[1; 31]) }),
+            json!({ "address": "olga.smiths", "login_key": b64(&[1; 31]) }),
         )
         .await;
     assert_eq!(short_key.status, StatusCode::BAD_REQUEST);
@@ -738,14 +740,14 @@ async fn failed_sign_ins_slow_down_and_never_lock() {
     let olga = hub.member(&lib, "olga", 1).await;
     hub.member(&lib, "ivan", 2).await;
     for _ in 0..4 {
-        assert_eq!(hub.login("olga@smiths", 9).await.error(), "invalid_login");
+        assert_eq!(hub.login("olga.smiths", 9).await.error(), "invalid_login");
     }
-    let slowed = hub.login("olga@smiths", 1).await;
+    let slowed = hub.login("olga.smiths", 1).await;
     assert_eq!(slowed.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(slowed.headers[header::RETRY_AFTER], "1");
     // Another address from the same client, and the signed-in device, go on.
     assert_eq!(
-        hub.login("ivan@smiths", 2).await.status,
+        hub.login("ivan.smiths", 2).await.status,
         StatusCode::CREATED
     );
     assert_eq!(
@@ -753,16 +755,16 @@ async fn failed_sign_ins_slow_down_and_never_lock() {
         StatusCode::OK
     );
     hub.advance(1);
-    assert_eq!(hub.login("olga@smiths", 9).await.error(), "invalid_login");
-    let longer = hub.login("olga@smiths", 1).await;
+    assert_eq!(hub.login("olga.smiths", 9).await.error(), "invalid_login");
+    let longer = hub.login("olga.smiths", 1).await;
     assert_eq!(longer.headers[header::RETRY_AFTER], "2");
     hub.advance(2);
     assert_eq!(
-        hub.login("olga@smiths", 1).await.status,
+        hub.login("olga.smiths", 1).await.status,
         StatusCode::CREATED
     );
     // The success cleared the address.
-    assert_eq!(hub.login("olga@smiths", 9).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 9).await.error(), "invalid_login");
 }
 
 #[tokio::test]
@@ -772,17 +774,17 @@ async fn the_sixth_device_lists_the_devices_and_removes_one_first() {
     let olga = hub.member(&lib, "olga", 1).await;
     for _ in 0..4 {
         assert_eq!(
-            hub.login("olga@smiths", 1).await.status,
+            hub.login("olga.smiths", 1).await.status,
             StatusCode::CREATED
         );
     }
-    let sixth = hub.login("olga@smiths", 1).await;
+    let sixth = hub.login("olga.smiths", 1).await;
     assert_eq!(sixth.status, StatusCode::CONFLICT);
     assert_eq!(sixth.error(), "device_limit");
     let listed = sixth.json()["devices"].as_array().unwrap().len();
     assert_eq!(listed, 5);
     // Only after the password: a wrong one lists nothing.
-    let wrong = hub.login("olga@smiths", 2).await;
+    let wrong = hub.login("olga.smiths", 2).await;
     assert_eq!(wrong.error(), "invalid_login");
     assert!(wrong.json().get("devices").is_none());
     let replaced = hub
@@ -790,7 +792,7 @@ async fn the_sixth_device_lists_the_devices_and_removes_one_first() {
             "/api/login",
             None,
             json!({
-                "address": "olga@smiths",
+                "address": "olga.smiths",
                 "login_key": b64(&[1; 32]),
                 "remove_device": olga.id,
             }),
@@ -808,8 +810,8 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    let phone = issued(&hub.login("olga@smiths", 1).await);
-    let tablet = issued(&hub.login("olga@smiths", 1).await);
+    let phone = issued(&hub.login("olga.smiths", 1).await);
+    let tablet = issued(&hub.login("olga.smiths", 1).await);
 
     let bundle = hub.get("/api/bundle", Some(&phone.token)).await.json();
     assert_eq!(bundle["salt"], b64(&[1; 16]));
@@ -826,9 +828,9 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
     };
     assert_eq!(change(9).await.error(), "invalid_login");
     assert_eq!(change(1).await.status, StatusCode::NO_CONTENT);
-    assert_eq!(hub.login("olga@smiths", 1).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
     assert_eq!(
-        hub.login("olga@smiths", 3).await.status,
+        hub.login("olga.smiths", 3).await.status,
         StatusCode::CREATED
     );
     // The other devices stay signed in and are told.
@@ -878,18 +880,18 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
             json!({ "login_key": b64(&[key; 32]), "name": name }),
         )
     };
-    assert_eq!(rename(1, "olga.s").await.error(), "invalid_login");
+    assert_eq!(rename(1, "olga_s").await.error(), "invalid_login");
     assert_eq!(rename(3, "admin").await.error(), "name_taken");
-    assert_eq!(rename(3, "olga.s").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(rename(3, "olga_s").await.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        hub.login("olga.s@smiths", 3).await.status,
+        hub.login("olga_s.smiths", 3).await.status,
         StatusCode::CREATED
     );
-    assert_eq!(hub.login("olga@smiths", 3).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 3).await.error(), "invalid_login");
     // The old name is free at once; the old address then belongs to someone else.
     let other = hub.member(&lib, "olga", 4).await;
     assert_ne!(other.account, olga.account);
-    assert_eq!(hub.login("olga@smiths", 3).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 3).await.error(), "invalid_login");
 
     // Leaving asks the password; the own device signs out without one.
     let leave = |key: u8| {
@@ -933,7 +935,7 @@ async fn wrong_current_passwords_slow_the_account_down() {
         hub.post(
             "/api/name",
             Some(&olga.token),
-            json!({ "login_key": b64(&[key; 32]), "name": "olga.s" }),
+            json!({ "login_key": b64(&[key; 32]), "name": "olga_s" }),
         )
     };
     for _ in 0..4 {
@@ -967,9 +969,9 @@ async fn a_reset_link_sets_a_new_password_and_keeps_everything_else() {
     let reset = hub.redeem(&secret, Some("other"), 5).await;
     assert_eq!(reset.status, StatusCode::CREATED);
     assert_eq!(issued(&reset).account, olga.account);
-    assert_eq!(hub.login("olga@smiths", 1).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
     assert_eq!(
-        hub.login("olga@smiths", 5).await.status,
+        hub.login("olga.smiths", 5).await.status,
         StatusCode::CREATED
     );
     let pulled = hub.get("/api/sync", Some(&olga.token)).await.json();
@@ -985,7 +987,7 @@ async fn the_library_manages_its_members() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    let phone = issued(&hub.login("olga@smiths", 1).await);
+    let phone = issued(&hub.login("olga.smiths", 1).await);
     let ivan = hub.member(&lib, "ivan", 2).await;
     let other = hub.library("joneses").await;
     let account = |id: &str| format!("/api/library/accounts/{id}");
@@ -1015,7 +1017,7 @@ async fn the_library_manages_its_members() {
         );
     }
     assert_eq!(
-        hub.login("olga@smiths", 1).await.status,
+        hub.login("olga.smiths", 1).await.status,
         StatusCode::CREATED
     );
     // Removing a member deletes the account; the owner is removed only with the library.
@@ -1027,7 +1029,7 @@ async fn the_library_manages_its_members() {
         hub.get("/api/sync", Some(&ivan.token)).await.status,
         StatusCode::UNAUTHORIZED
     );
-    assert_eq!(hub.login("ivan@smiths", 2).await.error(), "invalid_login");
+    assert_eq!(hub.login("ivan.smiths", 2).await.error(), "invalid_login");
     assert_eq!(
         hub.delete(&account(&lib.owner), &lib.token).await.status,
         StatusCode::FORBIDDEN
@@ -1062,10 +1064,10 @@ async fn a_changed_handle_changes_every_address_and_frees_the_old_one() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        hub.login("olga@smith-family", 1).await.status,
+        hub.login("olga.smith-family", 1).await.status,
         StatusCode::CREATED
     );
-    assert_eq!(hub.login("olga@smiths", 1).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
     // Devices stay signed in; the old handle is free for anyone.
     assert_eq!(
         hub.get("/api/sync", Some(&olga.token)).await.status,
@@ -1076,7 +1078,7 @@ async fn a_changed_handle_changes_every_address_and_frees_the_old_one() {
         StatusCode::NO_CONTENT
     );
     hub.member(&other, "olga", 7).await;
-    assert_eq!(hub.login("olga@smiths", 1).await.error(), "invalid_login");
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
     assert_eq!(
         change(olga.token.clone(), "mine").await.status,
         StatusCode::FORBIDDEN
@@ -1155,7 +1157,7 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
     );
 
     // The owner's password and name, set by the library.
-    assert_eq!(hub.login("admin@smiths", 6).await.error(), "invalid_login");
+    assert_eq!(hub.login("admin.smiths", 6).await.error(), "invalid_login");
     let set = hub
         .send(
             Method::PUT,
@@ -1166,7 +1168,7 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
         .await;
     assert_eq!(set.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        hub.login("admin@smiths", 6).await.status,
+        hub.login("admin.smiths", 6).await.status,
         StatusCode::CREATED
     );
     let renamed = hub
@@ -1186,7 +1188,7 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
             .len(),
         2
     );
-    assert_eq!(hub.login("anna@smiths", 6).await.error(), "device_limit");
+    assert_eq!(hub.login("anna.smiths", 6).await.error(), "device_limit");
     // The owner cannot leave; a device asks the library for nothing of this.
     let leave = hub
         .send(
@@ -1446,14 +1448,14 @@ async fn quotas_limit_publications_and_bytes_per_library_and_devices_per_account
     assert_eq!(records.error(), "quota_exceeded", "records count too");
 
     assert_eq!(
-        hub.login("olga@smiths", 1).await.status,
+        hub.login("olga.smiths", 1).await.status,
         StatusCode::CREATED
     );
-    assert_eq!(hub.login("olga@smiths", 1).await.error(), "device_limit");
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "device_limit");
     // Each account has its own device limit.
     hub.member(&lib, "ivan", 2).await;
     assert_eq!(
-        hub.login("ivan@smiths", 2).await.status,
+        hub.login("ivan.smiths", 2).await.status,
         StatusCode::CREATED
     );
 }
@@ -1760,7 +1762,7 @@ async fn bodies_are_limited_per_route() {
         .post(
             "/api/login",
             None,
-            json!({ "address": "olga@smiths", "login_key": b64(&[0; 32]), "device_name": long_name }),
+            json!({ "address": "olga.smiths", "login_key": b64(&[0; 32]), "device_name": long_name }),
         )
         .await;
     assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
@@ -1933,7 +1935,7 @@ async fn members_joining_from_one_address_are_not_counted_as_new_libraries() {
     let lib = hub.library("smiths").await;
     for name in ["olga", "ivan", "anna"] {
         hub.member(&lib, name, 1).await;
-        let address = format!("{name}@smiths");
+        let address = format!("{name}.smiths");
         assert_eq!(hub.login(&address, 1).await.status, StatusCode::CREATED);
     }
     assert_eq!(
@@ -2769,7 +2771,7 @@ async fn a_signed_in_device_names_itself_only() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    let phone = issued(&hub.login("olga@smiths", 1).await);
+    let phone = issued(&hub.login("olga.smiths", 1).await);
     let name = |id: i64, token: String| {
         let hub = &hub;
         async move {

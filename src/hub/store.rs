@@ -1178,7 +1178,7 @@ fn hub_key(conn: &Connection) -> Result<Vec<u8>, HubError> {
     Ok(conn.query_row("SELECT key FROM hub_secret WHERE id = 1", [], |r| r.get(0))?)
 }
 
-/// The salt and parameters of the account `name@handle` (normalized). An unknown
+/// The salt and parameters of the account `name.handle` (normalized). An unknown
 /// address and an account without a password get a fake salt, the same on every
 /// call, with the current `defaults`.
 pub fn prelogin(
@@ -1209,7 +1209,7 @@ pub fn prelogin(
     let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&hub_key(conn)?)
         .map_err(|_| HubError::BadRequest("invalid hub secret"))?;
     mac.update(b"shelfgauge fake salt\0");
-    mac.update(format!("{name}@{handle}").as_bytes());
+    mac.update(shelfgauge_core::address::account_key(name, handle).as_bytes());
     let salt = mac.finalize().into_bytes()[..SALT_LEN].to_vec();
     Ok(Prelogin {
         salt,
@@ -1217,7 +1217,7 @@ pub fn prelogin(
     })
 }
 
-/// Signs in to `name@handle` (normalized) with the login key and adds the device (see
+/// Signs in to `name.handle` (normalized) with the login key and adds the device (see
 /// [`add_device`]). A wrong key, an unknown address and an account without a password
 /// are all `InvalidLogin`.
 #[allow(clippy::too_many_arguments)]
@@ -2496,9 +2496,9 @@ mod tests {
             set_name(&conn, olga.account, "ivan"),
             Err(HubError::NameTaken)
         ));
-        set_name(&conn, olga.account, "olga.s").unwrap();
-        set_name(&conn, olga.account, "olga.s").unwrap();
-        login(&mut conn, "olga.s", "smiths", &[1; 32], None, None, 5, 0).unwrap();
+        set_name(&conn, olga.account, "olga_s").unwrap();
+        set_name(&conn, olga.account, "olga_s").unwrap();
+        login(&mut conn, "olga_s", "smiths", &[1; 32], None, None, 5, 0).unwrap();
         member(&mut conn, one.library, "olga", 0);
         assert!(matches!(
             delete_account(&conn, one.owner),

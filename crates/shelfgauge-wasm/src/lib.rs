@@ -294,11 +294,78 @@ pub fn normalize_label(text: &str) -> Option<String> {
     address::normalize_label(text)
 }
 
-/// An account address `name@handle` in its stored form, or `undefined` if it is not
-/// one.
-#[wasm_bindgen(js_name = normalizeAddress)]
-pub fn normalize_address(text: &str) -> Option<String> {
-    address::parse_address(text).map(|(name, handle)| format!("{name}@{handle}"))
+/// The address to sign in with on the hub `hub` (the page's own, `location.host`):
+/// `name.handle` for `name.handle` or `name.handle@<hub>`, or `undefined` if the text
+/// is not a person's address on this hub.
+#[wasm_bindgen(js_name = normalizeSignIn)]
+pub fn normalize_sign_in(text: &str, hub: &str) -> Option<String> {
+    let hub = address::normalize_hub(hub)?;
+    let here = address::Here {
+        hub: &hub,
+        library: None,
+    };
+    match address::parse(text, here, address::Bare::Person).ok()? {
+        address::Address::Person {
+            name,
+            handle,
+            hub: at,
+        } if at == hub => Some(address::account_key(&name, &handle)),
+        _ => None,
+    }
+}
+
+/// Reads an address from the hub `hub` and the viewer's library `library` (empty for
+/// none); a single label is a library when `bare_library` is true, else a person of
+/// `library`. Answers JSON `{ "kind": "library" | "person" | "pattern", "name"?,
+/// "handle", "hub", "full" }`, or throws the reason in English.
+#[wasm_bindgen(js_name = parseAddress)]
+pub fn parse_address(
+    text: &str,
+    hub: &str,
+    library: &str,
+    bare_library: bool,
+) -> Result<String, JsError> {
+    let hub = address::normalize_hub(hub).ok_or_else(|| JsError::new("invalid hub"))?;
+    let here = address::Here {
+        hub: &hub,
+        library: (!library.is_empty()).then_some(library),
+    };
+    let bare = if bare_library {
+        address::Bare::Library
+    } else {
+        address::Bare::Person
+    };
+    let parsed = address::parse(text, here, bare).map_err(|e| JsError::new(&e.to_string()))?;
+    let full = parsed.to_string();
+    let value = match &parsed {
+        address::Address::Library { handle, hub } => {
+            serde_json::json!({ "kind": "library", "handle": handle, "hub": hub, "full": full })
+        }
+        address::Address::Person { name, handle, hub } => serde_json::json!({
+            "kind": "person", "name": name, "handle": handle, "hub": hub, "full": full,
+        }),
+        address::Address::Pattern { handle, hub } => {
+            serde_json::json!({ "kind": "pattern", "handle": handle, "hub": hub, "full": full })
+        }
+    };
+    Ok(value.to_string())
+}
+
+/// The shortest unambiguous form of the full address `full` from the hub `hub` and the
+/// viewer's library `library` (empty for none), or `undefined` if `full` is not a full
+/// address.
+#[wasm_bindgen(js_name = displayAddress)]
+pub fn display_address(full: &str, hub: &str, library: &str) -> Option<String> {
+    let hub = address::normalize_hub(hub)?;
+    if !full.contains('@') {
+        return None;
+    }
+    let here = address::Here {
+        hub: &hub,
+        library: (!library.is_empty()).then_some(library),
+    };
+    let parsed = address::parse(full, here, address::Bare::Library).ok()?;
+    Some(parsed.display_from(here))
 }
 
 fn catalog_error(e: catalog::CatalogError) -> JsError {

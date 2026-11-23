@@ -1,5 +1,5 @@
 //! The hub: `shelfgauge hub --data <dir>` stores libraries with their accounts
-//! (`name@handle`, [`address`]), devices, publications and encrypted sync records, and
+//! (`name.handle`, [`address`]), devices, publications and encrypted sync records, and
 //! never sees plaintext, passwords or keys (`docs/ARCHITECTURE.md`, "V2: hub").
 //!
 //! A hub's data directory holds `hub.toml` ([`config`]), `hub.sqlite` (the database)

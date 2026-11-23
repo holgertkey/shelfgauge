@@ -43,7 +43,7 @@ struct LibraryView {
 
 /// This profile's account as the page shows it.
 struct AccountView {
-    /// `name@handle`, once the name is known.
+    /// `name.handle`, once the name is known.
     address: Option<String>,
     owner: bool,
     has_password: bool,
@@ -344,7 +344,7 @@ async fn page_response(
         account: account.map(|a| AccountView {
             address: (a.name.as_ref())
                 .zip(library.as_ref())
-                .map(|(name, l)| format!("{name}@{}", l.handle)),
+                .map(|(name, l)| shelfgauge_core::address::account_key(name, &l.handle)),
             owner: a.role == Role::Owner,
             has_password,
             pending: pending_text(&a),
@@ -644,8 +644,8 @@ pub(crate) enum Outcome {
 }
 
 /// The rules of a name or handle, for refusals.
-pub(crate) const NAME_RULES: &str = "Use 3 to 32 characters: Latin letters, digits, dots, \
-     dashes and underscores, starting and ending with a letter or digit.";
+pub(crate) const NAME_RULES: &str = "Use 3 to 32 characters: Latin letters, digits, dashes \
+     and underscores, starting and ending with a letter or digit.";
 
 fn random_error(e: getrandom::Error) -> AppError {
     AppError::Internal(format!("no random numbers: {e}"))

@@ -1,4 +1,4 @@
-// A person's accounts (Phase 30): signing in with an address `name@library` and a
+// A person's accounts (Phase 30): signing in with an address `name.library` and a
 // password, redeeming an invite (a new account, or a new password through a reset
 // link), and what My account changes with the current password.
 //
@@ -27,9 +27,22 @@ export async function rules() {
   return JSON.parse((await wasm()).passwordRules());
 }
 
-/** `name@library` in its stored form, or null if it is not an address. */
+/** The hub's own name, as addresses carry it (`location.host`). */
+export function hubName() {
+  return location.host;
+}
+
+/**
+ * The address to sign in with on this hub, `name.library` (from `name.library` or
+ * `name.library@<this hub>`), or null if the text is not one.
+ */
 export async function normalizeAddress(text) {
-  return (await wasm()).normalizeAddress(text) || null;
+  return (await wasm()).normalizeSignIn(text, hubName()) || null;
+}
+
+/** An account's address as shown, `name.library`. */
+export function addressOf(name, handle) {
+  return `${name}.${handle}`;
 }
 
 /** A name in its stored form, or null if it breaks the rules. */
@@ -114,7 +127,7 @@ async function refusal(response) {
 export async function signIn(address, password) {
   const normalized = await normalizeAddress(address);
   if (!normalized) {
-    throw new Refused("An address looks like grandma@smiths: your name, @, your library.", "bad_request");
+    throw new Refused("An address looks like grandma.smiths: your name, a dot, your library.", "bad_request");
   }
   const pre = await store.api("prelogin", store.json("POST", { address: normalized }));
   if (!pre.ok) {
@@ -270,7 +283,7 @@ export async function changePassword(p, current, fresh) {
 export async function changeName(p, password, name) {
   const normalized = await normalizeName(name);
   if (!normalized) {
-    throw new Refused("A name has 3 to 32 Latin letters, digits, dots, dashes or underscores.", "bad_request");
+    throw new Refused("A name has 3 to 32 Latin letters, digits, dashes or underscores.", "bad_request");
   }
   await confirmed(p, "name", "POST", password, { name: normalized });
   return store.updateAccount(p, { name: normalized });

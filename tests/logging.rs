@@ -685,7 +685,7 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             Method::POST,
             "/api/prelogin".into(),
             None,
-            json(serde_json::json!({ "address": "okapi-member@wombat-hall" })),
+            json(serde_json::json!({ "address": "okapi-member.wombat-hall" })),
         )
         .await;
         let (status, signed_in) = send(
@@ -693,7 +693,7 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             "/api/login".into(),
             None,
             json(serde_json::json!({
-                "address": "okapi-member@wombat-hall",
+                "address": "okapi-member.wombat-hall",
                 "login_key": login_key,
             })),
         )
@@ -706,7 +706,7 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             "/api/login".into(),
             None,
             json(serde_json::json!({
-                "address": "okapi-member@wombat-hall",
+                "address": "okapi-member.wombat-hall",
                 "login_key": wrong_key,
             })),
         )
@@ -1192,8 +1192,7 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
             hex(book_key.as_bytes()),
             password.to_owned(),
             "grandma-okapi".to_owned(),
-            "home".to_owned() + "@",
-            "@home".to_owned(),
+            "grandma-okapi.home".to_owned(),
             b64(&catalog_key),
             hex(&catalog_key),
             title.clone(),

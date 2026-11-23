@@ -270,7 +270,7 @@ impl WindowLimiter {
 /// What failed password checks are counted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LoginKey {
-    /// The SHA-256 of an address `name@handle` (normalized) tried at sign-in.
+    /// The SHA-256 of an address `name.handle` (normalized) tried at sign-in.
     Address([u8; 32]),
     /// The internal id of an account whose current password a device confirms.
     Account(i64),

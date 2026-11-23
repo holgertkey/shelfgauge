@@ -12,7 +12,7 @@
 {%- if let Some(library) = library %}
 <section class="settings-section" id="hub-library">
   <h2>The library on the hub</h2>
-  <p>On <code>{{ library.hub_url }}</code> as <code>{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>@{{ library.handle }}</code>.</p>
+  <p>On <code>{{ library.hub_url }}</code> as <code>{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>.{{ library.handle }}</code>.</p>
   {%- if admin %}
   <p class="hint">Invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
   {%- endif %}
@@ -86,7 +86,7 @@
     <div class="field">
       <label for="hub-name-input">Name</label>
       <input type="text" id="hub-name-input" name="name" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-name-hint">
-      <p class="hint" id="hub-name-hint">The part before <code>@{{ library.handle }}</code>: 3 to 32 Latin letters, digits, dots, dashes or underscores.</p>
+      <p class="hint" id="hub-name-hint">The part before <code>.{{ library.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores.</p>
     </div>
     <div class="form-actions">
       <button type="submit">Change name</button>
@@ -156,12 +156,12 @@
     <div class="field">
       <label for="hub-handle">The library’s handle</label>
       <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-handle-hint">
-      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma@{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dots, dashes or underscores. It can be changed later.</p>
+      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores. It can be changed later.</p>
     </div>
     <div class="field">
       <label for="hub-owner">Your name</label>
       <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-owner-hint">
-      <p class="hint" id="hub-owner-hint">Your own address: <code>{{ create.owner_name }}@{{ create.handle }}</code>.</p>
+      <p class="hint" id="hub-owner-hint">Your own address: <code>{{ create.owner_name }}.{{ create.handle }}</code>.</p>
     </div>
     {%- if create.invite %}
     <div class="field">

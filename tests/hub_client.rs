@@ -106,7 +106,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     assert_eq!(owner.role, shelfgauge::hub_client::store::Role::Owner);
     assert_eq!(owner.name.as_deref(), Some("admin"));
     let page = lib.get("/profile/hub?done=created").await;
-    assert!(page.body.contains("admin@home"), "{}", page.body);
+    assert!(page.body.contains("admin.home"), "{}", page.body);
     assert!(page.body.contains("Pair a phone"));
     let again = lib
         .post(
@@ -157,7 +157,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             Method::POST,
             "prelogin",
             None,
-            Some(serde_json::json!({ "address": "anna@home" })),
+            Some(serde_json::json!({ "address": "anna.home" })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -171,7 +171,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             "login",
             None,
             Some(serde_json::json!({
-                "address": "anna@home",
+                "address": "anna.home",
                 "login_key": URL_SAFE_NO_PAD.encode(derived.login_key),
             })),
         )
@@ -267,7 +267,7 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(account.account.unwrap().to_string(), member.account);
     assert_eq!(account.keys_sent, 1);
     let settings = lib.get("/settings").await;
-    assert!(settings.body.contains("grandma@home"), "{}", settings.body);
+    assert!(settings.body.contains("grandma.home"), "{}", settings.body);
     let records = hub.records(&member.token).await;
     let key_record = records
         .iter()
@@ -1762,7 +1762,7 @@ async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
     let olga = hub.redeem(&secret, &one_time, "olga").await;
     let page = lib.get("/settings/server").await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("@home"), "{}", page.body);
+    assert!(page.body.contains("<code>.home</code>"), "{}", page.body);
     assert!(
         page.body.contains("delete the library on this hub"),
         "the hub address is locked"
@@ -1788,7 +1788,7 @@ async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
             "login",
             None,
             Some(serde_json::json!({
-                "address": "olga@smith-family",
+                "address": "olga.smith-family",
                 "login_key": URL_SAFE_NO_PAD.encode([1u8; 32]),
             })),
         )

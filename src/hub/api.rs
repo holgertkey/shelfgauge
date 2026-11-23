@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::address::{normalize_label, parse_address};
+use super::address::{account_key, normalize_label, parse_sign_in};
 use super::config::{MIN_PASSWORD_ITERATIONS, MIN_PASSWORD_MEMORY_KIB, Registration};
 use super::held::{Topic, WAIT_MAX};
 use super::limits::{LoginKey, client_key};
@@ -490,8 +490,8 @@ async fn prelogin(
     body: Result<Json<PreloginBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HubError> {
     let body = json_body(body)?;
-    let (name, handle) = parse_address(&body.address)
-        .ok_or(HubError::BadRequest("invalid address (name@library)"))?;
+    let (name, handle) = parse_sign_in(&body.address)
+        .ok_or(HubError::BadRequest("invalid address (name.library)"))?;
     let defaults = state.config().passwords.clone();
     let prelogin = state
         .db(move |conn| store::prelogin(conn, &name, &handle, &defaults))
@@ -514,7 +514,7 @@ struct LoginBody {
 
 /// The [`LoginKey`] of an address.
 fn address_key(name: &str, handle: &str) -> LoginKey {
-    LoginKey::Address(Sha256::digest(format!("{name}@{handle}").as_bytes()).into())
+    LoginKey::Address(Sha256::digest(account_key(name, handle).as_bytes()).into())
 }
 
 /// `POST /api/login`: signs in with the login key and adds this browser as a device;
@@ -526,8 +526,8 @@ async fn login(
     body: Result<Json<LoginBody>, JsonRejection>,
 ) -> Result<Response, HubError> {
     let body = json_body(body)?;
-    let (name, handle) = parse_address(&body.address)
-        .ok_or(HubError::BadRequest("invalid address (name@library)"))?;
+    let (name, handle) = parse_sign_in(&body.address)
+        .ok_or(HubError::BadRequest("invalid address (name.library)"))?;
     let key = login_key(&body.login_key)?;
     let device_name = device_name(body.device_name.as_deref())?;
     let mut keys = vec![address_key(&name, &handle)];

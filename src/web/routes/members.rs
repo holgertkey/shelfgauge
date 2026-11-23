@@ -46,7 +46,10 @@ pub(crate) fn status(account: Option<&HubAccount>, handle: &str) -> HubStatus {
             gone: false,
         };
     };
-    let address = account.name.as_ref().map(|name| format!("{name}@{handle}"));
+    let address = account
+        .name
+        .as_ref()
+        .map(|name| shelfgauge_core::address::account_key(name, handle));
     let last_sync = account
         .last_seen_at
         .map_or_else(|| "never".to_owned(), date_time);

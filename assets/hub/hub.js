@@ -1,4 +1,4 @@
-// The hub's reader app: signing in (`/signin`, an address `name@library` and a
+// The hub's reader app: signing in (`/signin`, an address `name.library` and a
 // password), redeeming an invite (`/invite#<secret>.<one-time key>`), pairing the
 // owner's phone (`/pair#<secret>.<account key>`, or a book link with
 // `#pair=<secret>.<key>`), the shelf of each library this browser is signed in to
@@ -46,7 +46,7 @@ function signedOutHelp() {
     el("h1", {}, "This device is not signed in"),
     el("p", {}, "Books on this hub open only on the devices of their library's members."),
     el("p", {}, el("a", { class: "button primary", href: `${base}/signin` }, "Sign in"),
-      " with the address your library's admin gave you (like grandma@smiths) and your password."),
+      " with the address your library's admin gave you (like grandma.smiths) and your password."),
     el("p", { class: "muted" }, "Invited? Open the invite link you got. The library's owner pairs their phone with the QR code on the library's computer."),
     el("p", { class: "muted" }, "Signed in before? The browser may have cleared this site's data (Safari does after a week without a visit, unless the app is on the home screen). Sign in again; your marks are kept in your library."),
   ];
@@ -75,7 +75,7 @@ function takeFlash() {
 
 /** The library's name of account `p` for the person ("your library" if unknown). */
 function libraryName(p) {
-  return p.library_name || `@${p.handle}`;
+  return p.library_name || p.handle;
 }
 
 /**
@@ -811,7 +811,7 @@ function smallForm(title, fields, button, action, { danger = false, username = n
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
     el("h2", {}, libraryName(p)),
-    facts([["Your address", `${p.name}@${p.handle}`], ["This device", store.deviceName()]]));
+    facts([["Your address", `${p.name}.${p.handle}`], ["This device", store.deviceName()]]));
   const list = el("ul", { class: "device-list hub-devices" }, el("li", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), list);
   const owner = p.role === "owner";
@@ -829,7 +829,7 @@ async function accountSection(p) {
             await account.removeDevice(p, pw.input.value, d.id);
             await fill();
             return "Removed.";
-          }, { username: `${p.name}@${p.handle}` }));
+          }, { username: `${p.name}.${p.handle}` }));
         }
         return li;
       }));
@@ -853,8 +853,8 @@ async function accountSection(p) {
     section.append(
       smallForm("Change your name", [nameField, namePw], "Change name", async () => {
         p = await account.changeName(p, namePw.input.value, nameField.input.value);
-        return `Your address is now ${p.name}@${p.handle}.`;
-      }, { username: `${p.name}@${p.handle}` }),
+        return `Your address is now ${p.name}.${p.handle}.`;
+      }, { username: `${p.name}.${p.handle}` }),
       smallForm("Change your password", [oldPw, newPw], "Change password", async () => {
         const min = (await account.rules()).min_chars;
         if ([...newPw.input.value].length < min) {
@@ -862,7 +862,7 @@ async function accountSection(p) {
         }
         p = await account.changePassword(p, oldPw.input.value, newPw.input.value);
         return "Your password is changed; your other devices stay signed in and are told.";
-      }, { username: `${p.name}@${p.handle}` }),
+      }, { username: `${p.name}.${p.handle}` }),
       smallForm("Leave the library", [leavePw], "Leave library", async () => {
         if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books.`)) {
           return "Not left.";
@@ -870,7 +870,7 @@ async function accountSection(p) {
         await account.leave(p, leavePw.input.value);
         location.assign(`${base}/device`);
         return "Left.";
-      }, { danger: true, username: `${p.name}@${p.handle}` }),
+      }, { danger: true, username: `${p.name}.${p.handle}` }),
     );
   }
   const signOut = el("button", { type: "button" }, "Sign out of this library");
@@ -981,7 +981,7 @@ function inAppNotice() {
 
 /** `/signin`: an address and a password; at the device limit, a device to remove. */
 function signinPage(after = null) {
-  const address = textField("Your address", "", { autocomplete: "username", placeholder: "grandma@smiths", inputmode: "email" });
+  const address = textField("Your address", "", { autocomplete: "username", placeholder: "grandma.smiths", inputmode: "email" });
   const pw = passwordField("Password");
   const choice = el("div", { class: "hub-device-choice" });
   let retry = null;
@@ -1016,7 +1016,7 @@ function signinPage(after = null) {
   show(
     el("h1", {}, "Sign in"),
     ...[inAppNotice()].filter(Boolean),
-    el("p", {}, "With the address your library's admin gave you, like grandma@smiths, and your password."),
+    el("p", {}, "With the address your library's admin gave you, like grandma.smiths, and your password."),
     form,
     el("p", { class: "muted" }, "Forgot your password? Ask your library's admin for a new link (Reset password)."),
   );
@@ -1039,7 +1039,7 @@ async function invitePage() {
     show(el("h1", {}, "This invite does not open"), el("p", { class: "error" }, unreachable(e) ? "The hub cannot be reached; open the link again with a connection." : e.message));
     return;
   }
-  const library = preview.payload.library_name || `@${preview.handle}`;
+  const library = preview.payload.library_name || preview.handle;
   const min = (await account.rules()).min_chars;
   const pw = passwordField(`Password (at least ${min} characters)`, "new-password");
   const repeat = passwordField("Repeat it", "new-password");
@@ -1053,7 +1053,7 @@ async function invitePage() {
   };
   if (preview.kind === "reset") {
     show(
-      el("h1", {}, `A new password for ${preview.name}@${preview.handle}`),
+      el("h1", {}, `A new password for ${preview.name}.${preview.handle}`),
       ...[inAppNotice()].filter(Boolean),
       el("p", {}, `${library} sent you this link to set a new password. Your address, books and marks stay.`),
       smallForm(null, [pw, repeat], "Set password", async () => {
@@ -1062,7 +1062,7 @@ async function invitePage() {
         await syncAccount(p).catch(() => p);
         location.assign(`${base}/`);
         return "Done.";
-      }, { username: `${preview.name}@${preview.handle}` }),
+      }, { username: `${preview.name}.${preview.handle}` }),
     );
     return;
   }
@@ -1071,9 +1071,9 @@ async function invitePage() {
   const color = el("select", {});
   ["Teal", "Orange", "Purple", "Green", "Red", "Blue", "Brown", "Pink"].forEach((label, n) => color.append(el("option", { value: String(n) }, label)));
   const colorField = { input: color, node: el("label", { class: "field" }, el("span", {}, "Colour"), color) };
-  const address = el("p", { class: "muted" }, `Your address: …@${preview.handle}`);
+  const address = el("p", { class: "muted" }, `Your address: ….${preview.handle}`);
   name.input.addEventListener("input", () => {
-    address.textContent = `Your address: ${name.input.value.trim().toLowerCase() || "…"}@${preview.handle}`;
+    address.textContent = `Your address: ${name.input.value.trim().toLowerCase() || "…"}.${preview.handle}`;
   });
   show(
     el("h1", {}, `Join ${library}`),
@@ -1086,7 +1086,7 @@ async function invitePage() {
     smallForm(null, [name, display, colorField, pw, repeat], "Create account", async () => {
       const normalized = await account.normalizeName(name.input.value);
       if (!normalized) {
-        throw new account.Refused("Your name has 3 to 32 Latin letters, digits, dots, dashes or underscores, like grandma or olga.s.", "bad_request");
+        throw new account.Refused("Your name has 3 to 32 Latin letters, digits, dashes or underscores, like grandma or olga_s.", "bad_request");
       }
       check();
       const p = await account.redeemInvite(preview, {
@@ -2003,7 +2003,7 @@ async function showAccountAvatar() {
   if (!p) {
     return;
   }
-  const label = `My account: ${p.name}@${p.handle}`;
+  const label = `My account: ${p.name}.${p.handle}`;
   link.title = label;
   link.setAttribute("aria-label", label);
   link.replaceChildren(el("span", { class: `avatar pc-${avatarColor(p.account)}`, "aria-hidden": "true" }, initials(p.name)));
