@@ -1087,11 +1087,17 @@ async function invitePage() {
     );
     return;
   }
-  const name = textField("Your address", "", { maxlength: "32", placeholder: "grandma", autocomplete: "username" });
-  const address = el("p", { class: "muted" }, `Your address: ….${preview.handle}`);
-  name.input.addEventListener("input", () => {
-    address.textContent = `Your address: ${name.input.value.trim().toLowerCase() || "…"}.${preview.handle}`;
+  const field = textField("Your address", "", { maxlength: "32", placeholder: "grandma", autocomplete: "username" });
+  const address = el("p", { class: "hint" }, `Your address: ….${preview.handle}`);
+  field.input.addEventListener("input", () => {
+    address.textContent = `Your address: ${field.input.value.trim().toLowerCase() || "…"}.${preview.handle}`;
   });
+  // The address as it will read, and its rules, right under its field.
+  const name = {
+    input: field.input,
+    node: el("div", {}, field.node, address,
+      el("p", { class: "hint" }, "You sign in with it: Latin letters, digits, dashes or underscores.")),
+  };
   show(
     el("h1", {}, `Join ${library}`),
     ...[inAppNotice()].filter(Boolean),
@@ -1103,7 +1109,7 @@ async function invitePage() {
     smallForm(null, [name, pw, repeat], "Create account", async () => {
       const normalized = await account.normalizeName(name.input.value);
       if (!normalized) {
-        throw new account.Refused("Your name has 3 to 32 Latin letters, digits, dashes or underscores, like grandma or olga_s.", "bad_request");
+        throw new account.Refused("Your address has 3 to 32 Latin letters, digits, dashes or underscores, like grandma or olga_s.", "bad_request");
       }
       check();
       // How they appear in the library: the admin's name for them, else their address
@@ -1117,8 +1123,7 @@ async function invitePage() {
       location.assign(`${base}/`);
       return "Done.";
     }),
-    address,
-    el("p", { class: "muted" }, "Your address is what you sign in with: Latin letters, digits, dashes or underscores. How you appear to the library (any name, a colour) can be set later in My account."),
+    el("p", { class: "muted" }, "How you appear to the library (any name, a colour) can be set later in My account."),
   );
 }
 
