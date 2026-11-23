@@ -17,145 +17,22 @@ use crate::publication::format::{BlobPath, PublicationId};
 use crate::storage::migrations;
 
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
-/// Append only once a hub has been released.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+/// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
+/// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
+pub(crate) const MIGRATIONS: &[&str] = &[V1];
 
-/// The schema version of 0.20, the last with per-profile accounts.
-const ACCOUNTS_SCHEMA: u32 = 3;
+/// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
+/// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
+pub(crate) const APPLICATION_ID: i32 = 0x5347_4833;
 
-/// Version 1.
-///
-/// - `accounts.public_id` is the id in the API and the recovery code (16 random
-///   bytes); `id` is the internal id used in logs. `seq` is the last sync sequence
-///   number given out for the account.
-/// - Hashes are SHA-256 of the secret's text; devices are revoked by setting
-///   `revoked_at` (the token stops working, the row stays out of the device list).
-/// - `records.data` NULL is a tombstone: a deleted record keeps its row and gets a new
-///   `seq`, so other clients learn about the deletion.
-/// - `takedowns` remembers taken-down publication ids, which cannot be uploaded again.
-const V1: &str = r#"
-CREATE TABLE accounts (
-    id            INTEGER PRIMARY KEY,
-    public_id     BLOB    NOT NULL UNIQUE,
-    recovery_hash BLOB    NOT NULL,
-    seq           INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL
-);
-
-CREATE TABLE devices (
-    id           INTEGER PRIMARY KEY,
-    account_id   INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    token_hash   BLOB    NOT NULL UNIQUE,
-    name         BLOB,
-    created_at   INTEGER NOT NULL,
-    last_seen_at INTEGER NOT NULL,
-    revoked_at   INTEGER
-);
-
-CREATE INDEX devices_account ON devices (account_id);
-
-CREATE TABLE pairings (
-    secret_hash BLOB    PRIMARY KEY,
-    account_id  INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    expires_at  INTEGER NOT NULL
-);
-
-CREATE TABLE invites (
-    code_hash  BLOB    PRIMARY KEY,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
-);
-
-CREATE TABLE publications (
-    id             INTEGER PRIMARY KEY,
-    public_id      BLOB    NOT NULL UNIQUE,
-    account_id     INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    created_at     INTEGER NOT NULL,
-    last_opened_at INTEGER NOT NULL
-);
-
-CREATE INDEX publications_account ON publications (account_id);
-
-CREATE TABLE blobs (
-    publication_id INTEGER NOT NULL REFERENCES publications (id) ON DELETE CASCADE,
-    path           TEXT    NOT NULL,
-    size           INTEGER NOT NULL,
-    PRIMARY KEY (publication_id, path)
-) WITHOUT ROWID;
-
-CREATE TABLE takedowns (
-    public_id BLOB    PRIMARY KEY,
-    taken_at  INTEGER NOT NULL
-);
-
-CREATE TABLE records (
-    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    kind       TEXT    NOT NULL,
-    record_id  TEXT    NOT NULL,
-    seq        INTEGER NOT NULL,
-    data       BLOB,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (account_id, kind, record_id)
-) WITHOUT ROWID;
-
-CREATE UNIQUE INDEX records_seq ON records (account_id, seq);
-"#;
-
-/// Version 2: an account's own quotas (`shelfgauge hub quota`); NULL = the hub's value
-/// from `[quotas]`, 0 = no limit.
-const V2: &str = r#"
-ALTER TABLE accounts ADD COLUMN max_bytes INTEGER;
-ALTER TABLE accounts ADD COLUMN max_publications INTEGER;
-ALTER TABLE accounts ADD COLUMN max_devices INTEGER;
-"#;
-
-/// Version 3: the bytes of all blobs and records in one row, `hub_bytes`, kept by
-/// triggers (foreign key cascades fire them too), so `max_total_bytes` is checked
-/// without summing every row (440 ms for 2 million records, `.debug/perf-hub.md`).
-const V3: &str = r#"
-CREATE TABLE hub_bytes (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    bytes INTEGER NOT NULL
-);
-
-INSERT INTO hub_bytes (id, bytes) VALUES (1,
-    coalesce((SELECT sum(size) FROM blobs), 0)
-  + coalesce((SELECT sum(length(data)) FROM records), 0));
-
-CREATE TRIGGER blobs_added AFTER INSERT ON blobs BEGIN
-    UPDATE hub_bytes SET bytes = bytes + NEW.size WHERE id = 1;
-END;
-
-CREATE TRIGGER blobs_resized AFTER UPDATE OF size ON blobs BEGIN
-    UPDATE hub_bytes SET bytes = bytes - OLD.size + NEW.size WHERE id = 1;
-END;
-
-CREATE TRIGGER blobs_removed AFTER DELETE ON blobs BEGIN
-    UPDATE hub_bytes SET bytes = bytes - OLD.size WHERE id = 1;
-END;
-
-CREATE TRIGGER records_added AFTER INSERT ON records BEGIN
-    UPDATE hub_bytes SET bytes = bytes + coalesce(length(NEW.data), 0) WHERE id = 1;
-END;
-
-CREATE TRIGGER records_changed AFTER UPDATE OF data ON records BEGIN
-    UPDATE hub_bytes
-    SET bytes = bytes - coalesce(length(OLD.data), 0) + coalesce(length(NEW.data), 0)
-    WHERE id = 1;
-END;
-
-CREATE TRIGGER records_removed AFTER DELETE ON records BEGIN
-    UPDATE hub_bytes SET bytes = bytes - coalesce(length(OLD.data), 0) WHERE id = 1;
-END;
-"#;
-
-/// Version 4 (0.21): libraries with accounts `name@handle` replace the per-profile
-/// accounts, which are not converted (a database that holds any is moved only by
-/// `shelfgauge hub migrate`, [`old_accounts`]).
+/// Version 1 of V3 (0.26): the schema of 0.25 started afresh, with room for the
+/// phases to come.
 ///
 /// - A library has a token (`token_hash`) of its own; its `owner` account (one per
 ///   library) is the library's, `reader` accounts are its members. `last_seen_at` of a
-///   library is its token's, of an account its devices'.
+///   library is its token's, of an account its devices'. `first_used_at` is set by the
+///   library's first real use (V3 Phase 44); `state` of a library and an account is
+///   for suspension and delayed deletion (V3 Phases 41, 43).
 /// - An account's password is the SHA-256 of the login key derived in the browser, the
 ///   salt and Argon2id parameters and the key bundle sealed under the wrapping key; all
 ///   NULL for an owner without a password. `password_changed_*` tell the account's
@@ -163,19 +40,27 @@ END;
 /// - `member_invites` with an `account_id` reset that account's password, without one
 ///   create an account; `payload` is sealed by the library under the invite's one-time
 ///   key. `public_id` is kept by the account it created (`invite_id`).
-/// - `hub_invites` are the operator's codes for creating a library (`invites` before).
+/// - `hub_invites` are the operator's codes for creating a library.
 /// - `hub_secret.key` makes the stable fake salts of unknown addresses.
-/// - Records, blobs and the byte counter keep the rules of versions 1 and 3;
-///   `takedowns` stays.
-const V4: &str = r#"
-DROP TABLE records;
-DROP TABLE blobs;
-DROP TABLE publications;
-DROP TABLE pairings;
-DROP TABLE devices;
-DROP TABLE invites;
-DROP TABLE accounts;
-UPDATE hub_bytes SET bytes = 0 WHERE id = 1;
+/// - `records.data` NULL is a tombstone: a deleted record keeps its row and gets a new
+///   `seq`, so other clients learn about the deletion.
+/// - `takedowns` remembers taken-down publication ids, which cannot be uploaded again.
+/// - `catalog_blobs` holds the libraries' catalogs (`index`, `c/<n>`, `t/<cover id>`):
+///   small, they go with their library by the cascade; `size` is `length(data)`.
+/// - `hub_bytes` keeps the bytes of all blobs, records and catalog blobs in one row
+///   (triggers), so `max_total_bytes` is checked without summing every row.
+const V1: &str = r#"
+CREATE TABLE takedowns (
+    public_id BLOB    PRIMARY KEY,
+    taken_at  INTEGER NOT NULL
+);
+
+CREATE TABLE hub_bytes (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    bytes INTEGER NOT NULL
+);
+
+INSERT INTO hub_bytes (id, bytes) VALUES (1, 0);
 
 CREATE TABLE hub_secret (
     id  INTEGER PRIMARY KEY CHECK (id = 1),
@@ -198,7 +83,9 @@ CREATE TABLE libraries (
     created_at       INTEGER NOT NULL,
     last_seen_at     INTEGER NOT NULL,
     max_bytes        INTEGER,
-    max_publications INTEGER
+    max_publications INTEGER,
+    first_used_at    INTEGER,
+    state            TEXT    NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'suspended'))
 );
 
 CREATE TABLE accounts (
@@ -219,6 +106,8 @@ CREATE TABLE accounts (
     seq                     INTEGER NOT NULL DEFAULT 0,
     created_at              INTEGER NOT NULL,
     last_seen_at            INTEGER NOT NULL,
+    state                   TEXT    NOT NULL DEFAULT 'active'
+                            CHECK (state IN ('active', 'suspended', 'deleting')),
     UNIQUE (library_id, name)
 );
 
@@ -308,16 +197,7 @@ END;
 CREATE TRIGGER records_removed AFTER DELETE ON records BEGIN
     UPDATE hub_bytes SET bytes = bytes - coalesce(length(OLD.data), 0) WHERE id = 1;
 END;
-"#;
 
-/// Version 5 (0.22): the libraries' catalogs (their Showcase, sealed under the library
-/// key: `shelfgauge_core::catalog`).
-///
-/// - `catalog_blobs` holds the blobs themselves (`index`, `c/<n>`, `t/<cover id>`):
-///   they are small (a chunk is a few hundred KB, a thumbnail a few KB) and go with
-///   their library by the cascade. `size` is `length(data)`, kept for the counter and
-///   the quota. They never expire: the library replaces and deletes them.
-const V5: &str = r#"
 CREATE TABLE catalog_blobs (
     id         INTEGER PRIMARY KEY,
     library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
@@ -358,62 +238,32 @@ pub const SALT_LEN: usize = shelfgauge_core::password::SALT_LEN;
 const DAY: i64 = 86_400;
 
 /// Opens (creating and migrating if needed) the hub database at `path`; refuses a
-/// database of 0.18–0.20 that still holds accounts ([`HubError::OldAccounts`]).
+/// database with data that is not a V3 hub's ([`HubError::OtherDatabase`]: a V2 hub
+/// or another program's), so a V3 hub starts only with an empty data folder.
 pub(crate) fn open(path: &std::path::Path) -> Result<Connection, HubError> {
     let mut conn = crate::storage::open_wal(path)?;
-    if let Some((accounts, publications)) = old_accounts(&conn)? {
-        return Err(HubError::OldAccounts {
-            accounts,
-            publications,
-        });
-    }
-    migrations::apply(&mut conn, MIGRATIONS)?;
+    migrate(&mut conn)?;
     Ok(conn)
 }
 
-/// Opens the database at `path` and moves it to the current schema even if it holds
-/// accounts of 0.18–0.20, which are deleted with their devices, publications and
-/// records (`takedowns` stay); returns how many accounts and publications it held.
-/// The caller removes the blob files.
-pub(crate) fn migrate_old(path: &std::path::Path) -> Result<(u64, u64), HubError> {
-    let mut conn = crate::storage::open_wal(path)?;
-    let old = old_accounts(&conn)?.unwrap_or_default();
-    migrations::apply(&mut conn, MIGRATIONS)?;
-    Ok(old)
-}
-
-/// The numbers of accounts and publications of a database still on the schema of
-/// 0.18–0.20, `None` if it is on another schema or holds no account (an empty one
-/// migrates without asking).
-fn old_accounts(conn: &Connection) -> Result<Option<(u64, u64)>, HubError> {
+/// Checks that `conn` is empty or a V3 hub database, brings it to the current schema
+/// and marks it with [`APPLICATION_ID`].
+fn migrate(conn: &mut Connection) -> Result<(), HubError> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version == 0 || version > ACCOUNTS_SCHEMA {
-        return Ok(None);
-    }
-    let (accounts, publications): (i64, i64) = conn.query_row(
-        "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM publications)",
+    let id: i32 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    let tables: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table'",
         [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| r.get(0),
     )?;
-    Ok((accounts > 0).then_some((accounts as u64, publications as u64)))
-}
-
-/// Writes a database on the schema of 0.20 with one account, one publication with a
-/// blob row and one takedown at `path` (for tests).
-#[cfg(test)]
-pub(crate) fn write_old_database(path: &std::path::Path) {
-    let mut conn = crate::storage::open_wal(path).unwrap();
-    migrations::apply(&mut conn, &MIGRATIONS[..3]).unwrap();
-    conn.execute_batch(
-        "INSERT INTO accounts (public_id, recovery_hash, created_at)
-           VALUES (x'00112233445566778899aabbccddeeff', x'00', 0);
-         INSERT INTO publications (public_id, account_id, created_at, last_opened_at)
-           VALUES (x'ffeeddccbbaa99887766554433221100', 1, 0, 0);
-         INSERT INTO blobs (publication_id, path, size) VALUES (1, 'manifest', 9);
-         INSERT INTO takedowns (public_id, taken_at)
-           VALUES (x'0123456789abcdef0123456789abcdef', 0);",
-    )
-    .unwrap();
+    if id != APPLICATION_ID && (version != 0 || tables != 0) {
+        return Err(HubError::OtherDatabase);
+    }
+    migrations::apply(conn, MIGRATIONS)?;
+    if id != APPLICATION_ID {
+        conn.pragma_update(None, "application_id", APPLICATION_ID)?;
+    }
+    Ok(())
 }
 
 /// A migrated in-memory database (for tests).
@@ -421,7 +271,7 @@ pub(crate) fn write_old_database(path: &std::path::Path) {
 pub(crate) fn open_in_memory() -> Connection {
     let mut conn = Connection::open_in_memory().unwrap();
     crate::storage::configure(&conn).unwrap();
-    migrations::apply(&mut conn, MIGRATIONS).unwrap();
+    migrate(&mut conn).unwrap();
     conn
 }
 
@@ -2834,47 +2684,46 @@ mod tests {
     }
 
     #[test]
-    fn a_database_with_old_accounts_is_moved_only_on_request() {
+    fn a_new_database_is_marked_as_a_v3_hubs() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hub.sqlite");
-        write_old_database(&path);
-        let err = open(&path).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                HubError::OldAccounts {
-                    accounts: 1,
-                    publications: 1
-                }
-            ),
-            "{err}"
-        );
-        assert_eq!(migrate_old(&path).unwrap(), (1, 1));
+        let mut conn = open(&path).unwrap();
+        let id: i32 = conn
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .unwrap();
+        assert_eq!(id, APPLICATION_ID);
+        library(&mut conn, "smiths");
+        drop(conn);
         let conn = open(&path).unwrap();
-        assert!(libraries(&conn).unwrap().is_empty());
-        assert_eq!(total_bytes(&conn).unwrap(), 0);
-        assert!(
-            is_taken_down(
-                &conn,
-                &PublicationId::new([
-                    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89,
-                    0xab, 0xcd, 0xef
-                ])
-            )
-            .unwrap()
+        assert_eq!(
+            libraries(&conn).unwrap().len(),
+            1,
+            "opened again, data kept"
         );
     }
 
     #[test]
-    fn an_empty_old_database_migrates_silently() {
+    fn a_database_that_is_not_a_v3_hubs_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hub.sqlite");
-        {
-            let mut conn = crate::storage::open_wal(&path).unwrap();
-            migrations::apply(&mut conn, &MIGRATIONS[..3]).unwrap();
+        // A V2 hub (schema version 5, no application id) and another program's
+        // database (a table, version 0) alike.
+        for (name, sql) in [
+            (
+                "v2.sqlite",
+                "CREATE TABLE libraries (id INTEGER); PRAGMA user_version = 5;",
+            ),
+            ("other.sqlite", "CREATE TABLE notes (id INTEGER);"),
+        ] {
+            let path = dir.path().join(name);
+            crate::storage::open_wal(&path)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
+            assert!(
+                matches!(open(&path), Err(HubError::OtherDatabase)),
+                "{name}"
+            );
         }
-        let mut conn = open(&path).unwrap();
-        library(&mut conn, "smiths");
     }
 
     #[test]

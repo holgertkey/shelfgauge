@@ -936,7 +936,8 @@ otherwise.
 
 - **Model**: a *library* on the hub (handle, public id, one *library token*,
   publications, quotas over its blobs and all its accounts' records); an *account* is
-  one person in one library, addressed `name@handle`, role `owner` (the owner profile)
+  one person in one library, addressed `name.handle` (since 0.26, V3; `name@handle`
+  before), role `owner` (the owner profile)
   or `reader` (every other profile, other admins too); a *device* is one browser
   signed in to one account (at most `[quotas] max_devices`, default 5; the library
   token is no device). A person in several libraries has one account in each, not
@@ -991,12 +992,26 @@ otherwise.
   none of whose own devices was seen (the library token does not count; the `owner`
   account lives while the token is seen) and a library none of whose token and devices
   was seen.
-- **Hubs of 0.18–0.20**: the hub refuses a schema v3 database with accounts and offers
-  `shelfgauge hub migrate` (deletes accounts, devices, publications, records and blobs,
-  keeps takedowns); `[accounts]` in `hub.toml` is refused with a pointer to
-  `[libraries]`. A library 0.21 pulls each old account once more
-  (`hub_legacy_accounts`) and forgets it; the hub reader deletes the old browser state
-  once and says so. Upgrade order: the library first, then the hub.
+- **Older hubs** (since 0.26, V3; V3 concept, decision 12): no hub data of 0.25 or
+  older is kept. The hub's schema starts a new series marked by
+  `PRAGMA application_id` `SGH3`; a database with data and another id is refused
+  (`HubError::OtherDatabase`: start with an empty data directory). `userdata.sqlite`
+  v12 empties the library's hub tables (books, profiles, marks and the Showcase's
+  folders stay), so a library registers again and invites its members again. 0.21's
+  `hub migrate`, the last pull of 0.18–0.20 accounts and the reader's deletion of the
+  0.18–0.20 browser state are gone.
+- **Addresses** (since 0.26, `shelfgauge_core::address`, V3 concept 3.1): `@`
+  separates the hub, a dot the person from the library: `smiths@hub`, `olga.smiths@hub`,
+  `*.smiths@hub`; names and handles have no dot. Partial forms are read and shown
+  from where the viewer is (`Here`, `Bare`, `Address::display_from`); a hub's name is
+  checked in the core (DNS labels, an optional port, no trailing dot, no IDN). The
+  hub's sign-in takes only `name.handle` (`parse_sign_in`); the reader also accepts
+  `name.handle@<its own hub>` (WASM `normalizeSignIn`).
+- **Protocol** (since 0.26): `GET /api/info` names `protocol { min, max }` (V3 = 3,
+  `hub::PROTOCOL`); a library refuses a hub whose range lacks its protocol or that
+  names none (a V2 hub) before registering, and its watcher waits instead of holding
+  calls; the hub reader says "reload" when the hub left its protocol behind. A new hub
+  keeps `min` for at least one release after a change.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -1216,8 +1231,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   copies); a library switcher and **All shelves** when there are two or more. A link
   or book file finds its account by the library id in the manifest header and opens
   the book key with that library key generation (an unknown generation pulls once,
-  then says a newer library key is needed). A `401` drops that account only. The
-  database `shelfgauge-hub` of 0.18–0.20 is deleted once (`store.dropOldState`).
+  then says a newer library key is needed). A `401` drops that account only.
 - **Pairing** (`/pair#<secret>.<account key>`; since 0.21.0 only the owner's phone,
   also through `/r/<id>#pair=…`): the fragment is removed from the
   address and the history (`history.replaceState`) before anything else; only the

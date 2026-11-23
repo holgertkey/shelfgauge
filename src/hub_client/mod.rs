@@ -307,6 +307,9 @@ pub struct HubInfo {
     pub service: String,
     /// The hub's program version.
     pub version: String,
+    /// The hub protocols the hub accepts (absent before V3, 0.26).
+    #[serde(default)]
+    pub protocol: Option<VersionRange>,
     /// The publication format versions the hub accepts.
     pub formats: VersionRange,
     /// `invite` or `open`: whether a library needs a hub invite code.

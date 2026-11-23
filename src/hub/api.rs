@@ -382,6 +382,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
     Ok(Json(json!({
         "service": "shelfgauge-hub",
         "version": crate::VERSION,
+        "protocol": super::PROTOCOLS,
         "formats": SUPPORTED_VERSIONS,
         "catalog_formats": catalog::CATALOG_SUPPORTED_VERSIONS,
         "registration": config.libraries.registration.as_str(),

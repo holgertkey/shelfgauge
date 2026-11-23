@@ -3,8 +3,7 @@
 //! Every [`TICK`] it pushes the profiles' queued changes (so a change reaches the hub
 //! within about half a minute; a reading position changed on every page turn goes out
 //! once per tick), and every `[hub] sync_interval_minutes` it runs a full round: the
-//! last pull of any account of 0.18–0.20 ([`sync::pull_legacy`]), the hub's account
-//! list (redeemed invites, devices, accounts gone) and the queued removals
+//! hub's account list (redeemed invites, devices, accounts gone) and the queued removals
 //! (`refresh_library`), then a full sync of every account ([`sync::sync_once`]):
 //! library keys, push, finish removals, pull and merge, expiry. The library's catalog
 //! (its Showcase) is rebuilt and its changes uploaded at a tick after the Showcase, a
@@ -27,6 +26,9 @@ use crate::hub_client::sync::{self, Report, SyncError, Target};
 use crate::hub_client::{HubClient, catalog_sync};
 use crate::profiles::ProfileId;
 use crate::storage::books::live_books_by_key;
+
+/// How long the watcher waits before asking again a hub of another protocol.
+const PROTOCOL_RETRY: Duration = Duration::from_secs(600);
 
 /// How often queued changes are pushed.
 pub const TICK: Duration = Duration::from_secs(30);
@@ -57,29 +59,6 @@ fn book_finder(state: &AppState) -> impl Fn(&[u8]) -> Option<i64> + use<> {
         let conn = pool.get().ok()?;
         live_books_by_key(&conn, key).ok()?.first().copied()
     }
-}
-
-/// The last pull of every account of 0.18–0.20 still waiting for it (before anything
-/// else talks to the hub: a 0.21 check would refuse the old hub). Runs blocking HTTP.
-pub(crate) fn pull_legacy_accounts(state: &AppState) -> Result<(), SyncError> {
-    let legacy = store::legacy_accounts(&state.userdata().lock())?;
-    if legacy.is_empty() {
-        return Ok(());
-    }
-    let book_id = book_finder(state);
-    let instance = super::routes::hub::instance_name(state);
-    let mut report = Report::default();
-    let mut failed = None;
-    for account in &legacy {
-        if let Err(e) =
-            sync::pull_legacy(state.userdata(), account, &book_id, &instance, &mut report)
-        {
-            tracing::info!(profile = account.profile.0, error = %e, "the last pull of an old hub account failed");
-            failed = Some(e);
-        }
-    }
-    export_annotated(state, &report);
-    failed.map_or(Ok(()), Err)
 }
 
 /// Brings the accounts up to date with the hub's account list and carries out the
@@ -971,6 +950,13 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                 };
                 match info {
                     Ok(Ok(info)) => {
+                        if let Some(refusal) = super::routes::hub::version_refusal(&info) {
+                            // Nothing to hold or serve with a hub of another protocol;
+                            // looked at again now and then (it may be upgraded).
+                            tracing::warn!(%refusal, "the hub does not speak this library's protocol");
+                            tokio::time::sleep(PROTOCOL_RETRY).await;
+                            continue;
+                        }
                         failures = 0;
                         let wait = info.wait_max.unwrap_or(0).min(crate::hub::WAIT_MAX);
                         hub = Some((library.hub_url.clone(), wait));
@@ -1187,12 +1173,9 @@ async fn round(
         let result = {
             let state = state.clone();
             let library = library.clone();
-            blocking(move || {
-                pull_legacy_accounts(&state)?;
-                match &library {
-                    Some(library) => refresh_library(&state, library),
-                    None => Ok(()),
-                }
+            blocking(move || match &library {
+                Some(library) => refresh_library(&state, library),
+                None => Ok(()),
             })
             .await?
         };

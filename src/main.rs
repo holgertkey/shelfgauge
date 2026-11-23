@@ -87,14 +87,6 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
     if let HubAction::Check { url } = &action {
         return check_hub(url);
     }
-    if action == HubAction::Migrate {
-        let (accounts, publications) = Hub::migrate(data)?;
-        println!(
-            "The hub database is up to date; deleted {accounts} accounts and {publications} \
-             publications of shelfgauge 0.18–0.20."
-        );
-        return Ok(());
-    }
 
     let create = explicit && action == HubAction::Serve;
     let opened = Hub::open(data, create)?;
@@ -168,7 +160,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 n => println!("{n} libraries."),
             }
         }
-        HubAction::Check { .. } | HubAction::Migrate => {
+        HubAction::Check { .. } => {
             unreachable!("handled before the hub is opened")
         }
         HubAction::DeleteLibrary { library } => {

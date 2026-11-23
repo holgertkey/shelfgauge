@@ -28,7 +28,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 /// Version 1: annotations and reading positions.
 ///
@@ -499,6 +499,25 @@ ALTER TABLE hub_catalog_covers ADD COLUMN size INTEGER;
 const V11: &str = r#"
 ALTER TABLE annotations ADD COLUMN place_note INTEGER NOT NULL DEFAULT 0
     CHECK (place_note IN (0, 1));
+"#;
+
+/// Version 12 (V3, 0.26): the library forgets its V2 hub (V3 concept, decision 12: a
+/// V3 hub starts empty, libraries register and invite their members again). Every hub
+/// table is emptied and the last pull of 0.18–0.20 accounts goes; the books, profiles,
+/// annotations, positions and the Showcase's folders stay. Profiles made by invites
+/// (`hub_only`) stay too, with their marks, for the admin to invite again or delete.
+const V12: &str = r#"
+DROP TABLE hub_legacy_accounts;
+DELETE FROM hub_requests;
+DELETE FROM hub_outbox;
+DELETE FROM hub_shelf;
+DELETE FROM hub_removals;
+DELETE FROM hub_accounts;
+DELETE FROM hub_library_keys;
+DELETE FROM hub_library;
+DELETE FROM hub_catalog;
+DELETE FROM hub_catalog_chunks;
+DELETE FROM hub_catalog_covers;
 "#;
 
 /// The schema version this build creates and understands.
@@ -1540,6 +1559,42 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!quote.place_note && !quote.is_bookmark());
+    }
+
+    #[test]
+    fn version_11_forgets_the_v2_hub_and_keeps_the_marks() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..11]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO hub_library (id, hub_url, library_id, handle, token, created_at)
+             VALUES (1, 'https://hub.example.org', x'00', 'smiths', 't', 1);
+             INSERT INTO showcase_folders (kind, path, marked_at) VALUES ('dir', 'fiction', 1);
+             INSERT INTO annotations (id, profile_id, book_key, book_id, start_block,
+                 start_offset, end_block, end_offset, text, prefix, suffix, book_title,
+                 book_authors, note, created_at, updated_at)
+             VALUES ('a', 1, x'01', 1, 3, 0, 3, 0, 'q', '', 's', 'T', 'A', 'kept', 1, 1);",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count("hub_library"), 0, "the V2 hub is forgotten");
+        assert_eq!(count("showcase_folders"), 1, "the Showcase's folders stay");
+        assert_eq!(
+            get(&conn, P, "a").unwrap().unwrap().note.as_deref(),
+            Some("kept")
+        );
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'hub_legacy_accounts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
     }
 
     #[test]

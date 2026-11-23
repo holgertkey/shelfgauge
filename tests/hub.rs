@@ -2092,46 +2092,23 @@ async fn deleted_and_idle_libraries_and_members_lose_everything() {
 }
 
 #[test]
-fn a_hub_with_accounts_of_0_20_starts_only_after_hub_migrate() {
+fn a_hub_of_v2_does_not_start_on_its_old_database() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("hub.toml"), "").unwrap();
-    // The schema of 0.20 with one account, one publication and its blob file.
+    // A V2 hub's database (0.21–0.25: schema version 5, no application id).
     {
         let conn = rusqlite::Connection::open(dir.path().join("hub.sqlite")).unwrap();
         conn.execute_batch(
-            "CREATE TABLE accounts (id INTEGER PRIMARY KEY);
-             CREATE TABLE publications (id INTEGER PRIMARY KEY);
-             INSERT INTO accounts (id) VALUES (1);
-             INSERT INTO publications (id) VALUES (1);
-             PRAGMA user_version = 3;",
+            "CREATE TABLE libraries (id INTEGER PRIMARY KEY);
+             INSERT INTO libraries (id) VALUES (1);
+             PRAGMA user_version = 5;",
         )
         .unwrap();
     }
-    std::fs::create_dir_all(dir.path().join("blobs/ab")).unwrap();
-    std::fs::write(dir.path().join("blobs/ab/manifest"), b"x").unwrap();
     let err = Hub::open(dir.path(), false).unwrap_err();
-    assert!(matches!(
-        err,
-        HubError::OldAccounts {
-            accounts: 1,
-            publications: 1
-        }
-    ));
+    assert!(matches!(err, HubError::OtherDatabase), "{err}");
     let message = err.to_string();
-    assert!(message.contains("shelfgauge hub migrate"), "{message}");
-}
-
-#[test]
-fn an_old_accounts_section_stops_the_hub() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("hub.toml"),
-        "[accounts]\nregistration = \"open\"\n",
-    )
-    .unwrap();
-    let err = Hub::open(dir.path(), false).unwrap_err();
-    let message = err.to_string();
-    assert!(message.contains("[libraries]"), "{message}");
+    assert!(message.contains("empty data directory"), "{message}");
 }
 
 #[tokio::test]

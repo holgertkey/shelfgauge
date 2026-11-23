@@ -8,6 +8,25 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Changed
+
+- Addresses on the hub take the form of the network of libraries: a person is
+  `name.library` (e.g. `grandma.smiths`), a library `smiths`, and on another hub
+  `grandma.smiths@hub.example.org`. Names and handles no longer take a dot. Sign in
+  with `name.library`; the old form `grandma@smiths` is refused.
+- A hub starts with an empty data directory: it refuses the database of a hub of 0.25
+  or older (move it aside first). Libraries forget their old hub at the update
+  (books, profiles, marks and the Showcase's folders stay), register again and
+  invite their members again.
+- `GET /api/info` names the hub's `protocol`; a library refuses a hub of another
+  protocol (an older hub, or one that left this library's behind) with a plain
+  message, and the hub reader asks to be reloaded.
+
+### Removed
+
+- `shelfgauge hub migrate` and everything for hubs, libraries and readers of
+  0.18–0.20 (the last pull of their accounts, the old browser state).
+
 ## [0.25.0] - 2026-11-18
 
 ### Added

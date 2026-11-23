@@ -9,9 +9,7 @@ use rusqlite::{Connection, params};
 
 use super::keys::{self, AccountKey};
 use super::records;
-use super::store::{
-    self, HubAccount, HubLibrary, LegacyAccount, ShelfEntry, ShelfKind, ShelfState,
-};
+use super::store::{self, HubAccount, HubLibrary, ShelfEntry, ShelfKind, ShelfState};
 use super::{ClientError, HubClient, OutRecord};
 use crate::annotations::store::UserData;
 use crate::hub::AccountId;
@@ -495,57 +493,4 @@ pub fn sync_once(
     };
     store::record_sync(&userdata.lock(), account.profile, outcome)?;
     result.map(|()| report)
-}
-
-/// The last pull of an account of 0.18–0.20 (decision 26 of Phase 30): pulls its
-/// annotations and positions once more with the old device token and merges them
-/// (shelf items are skipped: their publications do not open any more), then forgets
-/// the account. Kept for the next sync when the hub cannot be reached; forgotten
-/// without a pull when the hub no longer knows the token. Answers whether the account
-/// is done. Runs blocking HTTP.
-pub fn pull_legacy(
-    userdata: &UserData,
-    legacy: &LegacyAccount,
-    book_id: &dyn Fn(&[u8]) -> Option<i64>,
-    instance: &str,
-    report: &mut Report,
-) -> Result<bool, SyncError> {
-    let client = HubClient::new(legacy.hub_url.clone());
-    let mut since = legacy.last_seq;
-    loop {
-        let page = match client.pull(&legacy.token, None, since) {
-            Ok(page) => page,
-            Err(e) if e.is_unauthorized() || e.code() == Some("not_found") => {
-                store::forget_legacy(&userdata.lock(), legacy.profile)?;
-                return Ok(true);
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let conn = userdata.lock();
-        let tx = conn.unchecked_transaction()?;
-        for record in page.records.iter().filter(|r| r.kind != "shelf_item") {
-            report.pulled += 1;
-            match super::merge::apply(&tx, legacy.profile, &legacy.key, record, book_id, instance)?
-            {
-                super::merge::Applied::Kept => {}
-                super::merge::Applied::Annotation(content) => {
-                    report.merged += 1;
-                    report.annotated.insert(content);
-                }
-                _ => report.merged += 1,
-            }
-        }
-        store::set_legacy_seq(&tx, legacy.profile, page.seq)?;
-        tx.commit()?;
-        if !page.more || page.seq <= since {
-            break;
-        }
-        since = page.seq;
-    }
-    store::forget_legacy(&userdata.lock(), legacy.profile)?;
-    tracing::info!(
-        profile = legacy.profile.0,
-        "last pull of an old hub account done"
-    );
-    Ok(true)
 }

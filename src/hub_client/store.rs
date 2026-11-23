@@ -545,67 +545,6 @@ pub fn removal_done(conn: &Connection, removal: Removal) -> Result<(), StorageEr
     Ok(())
 }
 
-/// An account of shelfgauge 0.18–0.20 kept for a last pull (decision 26 of Phase 30).
-/// `Debug` hides the secrets.
-#[derive(Clone)]
-pub struct LegacyAccount {
-    /// The profile.
-    pub profile: ProfileId,
-    /// Its hub.
-    pub hub_url: HubUrl,
-    /// The account key.
-    pub key: AccountKey,
-    /// This instance's device token.
-    pub token: Secret,
-    /// The last record `seq` pulled.
-    pub last_seq: i64,
-}
-
-impl fmt::Debug for LegacyAccount {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LegacyAccount")
-            .field("profile", &self.profile)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The accounts of 0.18–0.20 still waiting for their last pull.
-pub fn legacy_accounts(conn: &Connection) -> Result<Vec<LegacyAccount>, StorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT profile_id, hub_url, account_key, device_token, last_seq
-         FROM hub_legacy_accounts ORDER BY profile_id",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let url: String = row.get(1)?;
-        Ok(LegacyAccount {
-            profile: ProfileId(row.get(0)?),
-            hub_url: HubUrl::parse(&url).map_err(|_| corrupt("hub_url"))?,
-            key: key(row.get(2)?, "account_key")?,
-            token: Secret::from_text(&row.get::<_, String>(3)?),
-            last_seq: row.get(4)?,
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Stores the pull cursor of an old account.
-pub fn set_legacy_seq(conn: &Connection, profile: ProfileId, seq: i64) -> Result<(), StorageError> {
-    conn.execute(
-        "UPDATE hub_legacy_accounts SET last_seq = max(last_seq, ?2) WHERE profile_id = ?1",
-        params![profile.0, seq],
-    )?;
-    Ok(())
-}
-
-/// Forgets an old account (pulled, or the hub no longer has it).
-pub fn forget_legacy(conn: &Connection, profile: ProfileId) -> Result<(), StorageError> {
-    conn.execute(
-        "DELETE FROM hub_legacy_accounts WHERE profile_id = ?1",
-        [profile.0],
-    )?;
-    Ok(())
-}
-
 /// Where a book on the shelf stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShelfState {

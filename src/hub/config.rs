@@ -388,21 +388,6 @@ impl HubConfig {
         })
         .map_err(syntax_error)?;
         unknown_keys.sort();
-        if unknown_keys
-            .iter()
-            .any(|key| key == "accounts" || key.starts_with("accounts."))
-        {
-            // Ignoring it would silently drop a public hub's limits.
-            return Err(Error::InvalidConfig {
-                path: path.to_owned(),
-                error: ConfigError::new(
-                    "accounts",
-                    "was replaced in shelfgauge 0.21 by [libraries] (registration, \
-                     max_libraries, invite_days, new_libraries_per_address_per_day, \
-                     expiry_days, member_invite_max_days); rename the section and its keys",
-                ),
-            });
-        }
         config.validate().map_err(|error| Error::InvalidConfig {
             path: path.to_owned(),
             error,
@@ -509,6 +494,12 @@ mod tests {
     }
 
     #[test]
+    fn password_parameters_are_read() {
+        let (config, _) = parse("[passwords]\nmemory_kib = 65536\niterations = 3").unwrap();
+        assert_eq!(config.passwords.memory_kib, 65536);
+    }
+
+    #[test]
     fn default_template_parses_to_the_default_config() {
         let (config, unknown) = parse(DEFAULT_HUB_TOML).unwrap();
         assert_eq!(config, HubConfig::default());
@@ -567,25 +558,6 @@ mod tests {
             parse("[libraries]\nregistration = \"closed\"").unwrap_err(),
             Error::ConfigSyntax { .. }
         ));
-    }
-
-    #[test]
-    fn the_old_accounts_section_is_refused() {
-        for text in [
-            "[accounts]\nregistration = \"open\"",
-            "[accounts]\n",
-            "[accounts]\nmax_accounts = 3",
-        ] {
-            match parse(text).unwrap_err() {
-                Error::InvalidConfig { error, .. } => {
-                    assert_eq!(error.key, "accounts");
-                    assert!(error.message.contains("[libraries]"), "{}", error.message);
-                }
-                other => panic!("expected InvalidConfig, got {other:?}"),
-            }
-        }
-        let (config, _) = parse("[passwords]\nmemory_kib = 65536\niterations = 3").unwrap();
-        assert_eq!(config.passwords.memory_kib, 65536);
     }
 
     #[test]

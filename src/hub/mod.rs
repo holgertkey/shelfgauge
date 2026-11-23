@@ -68,6 +68,19 @@ pub use store::{
     DeviceInfo, Expired, LibraryQuotas, LibrarySummary, MAX_LIBRARY_ACCOUNTS, PAIRING_TTL, Usage,
 };
 
+/// The hub protocol this build speaks (V3 is 3; V2's hubs named none). A library and
+/// the hub reader check it in `GET /api/info` before anything else.
+pub const PROTOCOL: u16 = 3;
+
+/// The protocols this hub accepts from libraries and readers (`protocol` in
+/// `GET /api/info`): a new hub keeps `min` for at least one release after a change, so
+/// the libraries of the previous release keep working (the hub is updated first).
+pub const PROTOCOLS: crate::publication::format::VersionRange =
+    crate::publication::format::VersionRange {
+        min: PROTOCOL,
+        max: PROTOCOL,
+    };
+
 /// The file name of a hub's config file in its data directory.
 pub const CONFIG_FILE: &str = "hub.toml";
 
@@ -102,20 +115,14 @@ pub enum HubError {
     /// Reading or writing a blob file failed.
     #[error("blob storage error: {0}")]
     Io(#[from] std::io::Error),
-    /// The database holds accounts of shelfgauge 0.18–0.20, which this version does
-    /// not read (`shelfgauge hub migrate` deletes them).
+    /// The data folder's database is not a V3 hub's (a V2 hub's, another program's):
+    /// a V3 hub starts with an empty data folder (V3 concept, decision 12).
     #[error(
-        "the hub database holds {accounts} accounts and {publications} publications of \
-         shelfgauge 0.18–0.20, which 0.21 replaces by libraries and does not convert; run \
-         `shelfgauge hub migrate` to delete them (their libraries publish again and invite \
-         their members anew), or start the hub with another data directory"
+        "the hub database is not one of this shelfgauge (a hub of an older version, or \
+         another program's); a hub of this version starts with an empty data directory: \
+         move the old one aside, or give another `--data`"
     )]
-    OldAccounts {
-        /// The number of old accounts.
-        accounts: u64,
-        /// The number of old publications.
-        publications: u64,
-    },
+    OtherDatabase,
     /// The request has no valid token.
     #[error("a valid token is required")]
     Unauthorized,
@@ -190,7 +197,7 @@ impl HubError {
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::NotAHub(_)
-            | Self::OldAccounts { .. }
+            | Self::OtherDatabase
             | Self::Config(_)
             | Self::Storage(_)
             | Self::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
@@ -389,9 +396,8 @@ pub struct OpenedHub {
 
 impl Hub {
     /// Opens the hub in `dir`; with `create`, a missing directory and `hub.toml` are
-    /// created first. Without it, `dir` must already be a hub. A database with
-    /// accounts of 0.18–0.20 is refused ([`HubError::OldAccounts`]; see
-    /// [`Hub::migrate`]).
+    /// created first. Without it, `dir` must already be a hub. A database that is not a
+    /// V3 hub's is refused ([`HubError::OtherDatabase`]).
     pub fn open(dir: &Path, create: bool) -> Result<OpenedHub, HubError> {
         let config_path = dir.join(CONFIG_FILE);
         let created = if create {
@@ -434,23 +440,6 @@ impl Hub {
     /// The terms of use, if the hub has them.
     pub fn terms(&self) -> Option<&str> {
         self.terms.as_deref()
-    }
-
-    /// Moves the database in the hub data directory `dir` to the current schema even
-    /// if it holds accounts of 0.18–0.20: deletes them with their devices,
-    /// publications, records and blob files (taken-down ids stay refused). Returns how
-    /// many accounts and publications were deleted.
-    pub fn migrate(dir: &Path) -> Result<(u64, u64), HubError> {
-        if !dir.join(CONFIG_FILE).is_file() {
-            return Err(HubError::NotAHub(dir.to_owned()));
-        }
-        let deleted = store::migrate_old(&dir.join(DATABASE_FILE))?;
-        // After the database: blob files left by a failure later are only unused.
-        let blobs = dir.join("blobs");
-        if deleted.1 > 0 && blobs.is_dir() {
-            std::fs::remove_dir_all(&blobs).map_err(|e| crate::Error::io(&blobs, e))?;
-        }
-        Ok(deleted)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -940,34 +929,4 @@ pub async fn serve(
     .await;
     expiry.abort();
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn migrate_deletes_the_old_accounts_and_their_blob_files() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            Hub::migrate(dir.path()),
-            Err(HubError::NotAHub(_))
-        ));
-        HubConfig::create_default(&dir.path().join(CONFIG_FILE)).unwrap();
-        store::write_old_database(&dir.path().join(DATABASE_FILE));
-        let blob = dir.path().join("blobs/ff/manifest");
-        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
-        std::fs::write(&blob, b"sealed").unwrap();
-        assert!(matches!(
-            Hub::open(dir.path(), false),
-            Err(HubError::OldAccounts { .. })
-        ));
-        assert_eq!(Hub::migrate(dir.path()).unwrap(), (1, 1));
-        assert!(!blob.exists());
-        let hub = Hub::open(dir.path(), false).unwrap().hub;
-        assert!(hub.libraries().unwrap().is_empty());
-        // Once moved, there is nothing more to delete.
-        drop(hub);
-        assert_eq!(Hub::migrate(dir.path()).unwrap(), (0, 0));
-    }
 }

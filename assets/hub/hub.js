@@ -524,17 +524,11 @@ async function accountNotices(p) {
 async function shelfPage() {
   acceptDrops();
   const flash = takeFlash();
-  const old = await store.oldStateNotice();
   const all = await store.accounts();
   const showingAll = new URLSearchParams(location.search).has("all") && all.length > 1;
   const head = [];
   if (flash) {
     head.push(notice(flash, { error: true }));
-  }
-  if (old) {
-    head.push(notice("shelfgauge 0.21 uses new accounts: this device forgot the old pairing and its books. Ask your library's admin for an invite.", {
-      dismiss: () => store.dismissOldState(),
-    }));
   }
   if (!all.length) {
     show(...head, ...signedOutHelp());
@@ -2272,11 +2266,26 @@ async function takeShared() {
   openBookFile(new File([await response.blob()], name));
 }
 
-// The state of 0.18–0.20 goes before anything else reads the accounts.
-await Promise.race([
-  store.dropOldState().catch((e) => console.error(e)),
-  new Promise((resolve) => setTimeout(resolve, 2000)),
-]);
+/**
+ * Checks the hub's protocol (`GET /api/info`) once the page is up: a reader kept by
+ * the service worker from an older version, on a hub that no longer takes it, says
+ * so instead of failing call by call. Offline, nothing is said.
+ */
+async function checkProtocol() {
+  const info = await store.api("info").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const range = info && info.protocol;
+  if (!range || (range.min <= store.PROTOCOL && store.PROTOCOL <= range.max)) {
+    return;
+  }
+  const reload = el("button", { type: "button" }, "Reload");
+  reload.addEventListener("click", () => location.reload());
+  const text = store.PROTOCOL < range.min
+    ? "This hub runs a newer shelfgauge than this page: reload it to update the reader."
+    : "This hub runs an older shelfgauge than this page; reload it, or ask the hub's operator.";
+  // Before the app, not in it: a page drawn later replaces what the app holds.
+  document.getElementById("hub-app").before(notice(text, { error: true, action: reload }));
+}
+
 showAccountAvatar().catch((e) => console.error(e));
 if (route === "/pair") {
   pairPage();
@@ -2295,3 +2304,4 @@ if (route === "/pair") {
 } else {
   shelfPage();
 }
+checkProtocol().catch((e) => console.error(e));

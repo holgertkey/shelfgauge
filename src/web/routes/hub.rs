@@ -208,6 +208,32 @@ fn major_minor(version: &str) -> Option<(u32, u32)> {
 
 /// The refusal of a hub older than this library (its API is another), if it is.
 pub(crate) fn version_refusal(info: &HubInfo) -> Option<String> {
+    let base = crate::VERSION.split('+').next().unwrap_or(crate::VERSION);
+    match info.protocol {
+        None => {
+            return Some(format!(
+                "This hub runs shelfgauge {}, an older version without the network of \
+                 libraries; the library needs a hub of {base} or newer. Ask the hub’s operator \
+                 to upgrade it.",
+                info.version
+            ));
+        }
+        Some(range) if range.max < crate::hub::PROTOCOL => {
+            return Some(format!(
+                "This hub runs shelfgauge {}; the library needs {base} or newer. Ask the \
+                 hub’s operator to upgrade it.",
+                info.version
+            ));
+        }
+        Some(range) if range.min > crate::hub::PROTOCOL => {
+            return Some(format!(
+                "This hub runs shelfgauge {}, which no longer works with this library \
+                 ({base}): update shelfgauge on this computer.",
+                info.version
+            ));
+        }
+        Some(_) => {}
+    }
     let ours = major_minor(crate::VERSION)?;
     let theirs = major_minor(&info.version)?;
     (theirs < ours).then(|| {
@@ -835,6 +861,7 @@ mod tests {
             catalog_formats: None,
             quotas: None,
             wait_max: None,
+            protocol: Some(crate::hub::PROTOCOLS),
         };
         // One minor version below this build.
         let (major, minor) = major_minor(crate::VERSION).unwrap();
@@ -850,5 +877,27 @@ mod tests {
         );
         assert_eq!(version_refusal(&info(crate::VERSION)), None);
         assert_eq!(version_refusal(&info("9.0.0")), None);
+        // The protocol decides first: a V2 hub names none.
+        let v2 = HubInfo {
+            protocol: None,
+            ..info(crate::VERSION)
+        };
+        assert!(version_refusal(&v2).unwrap().contains("older version"));
+        let range = |min, max| HubInfo {
+            protocol: Some(crate::publication::format::VersionRange { min, max }),
+            ..info("9.0.0")
+        };
+        let p = crate::hub::PROTOCOL;
+        assert!(
+            version_refusal(&range(p - 1, p - 1))
+                .unwrap()
+                .contains("upgrade it")
+        );
+        assert!(
+            version_refusal(&range(p + 1, p + 2))
+                .unwrap()
+                .contains("update shelfgauge")
+        );
+        assert_eq!(version_refusal(&range(p - 1, p + 1)), None);
     }
 }

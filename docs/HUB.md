@@ -203,7 +203,9 @@ computer is on again. The reader shows the number of days (from `/api/info`). Th
 default, 0, keeps books until their library deletes them.
 
 **Updates**: replace the binary and `systemctl restart shelfgauge-hub`; the database
-migrates itself (from 0.18–0.20 see the README, "Upgrading from 0.18–0.20"). The
+migrates itself (a hub of 0.25 or older: a hub of this version starts with an empty
+data directory and refuses the old database; see the README, "Upgrading from 0.25 or
+older"). The
 migrations go forward only: copy the database first
 (`sqlite3 hub.sqlite ".backup hub-before.sqlite"`), so an older version can be put
 back. `update.sh` (below) does all of it.

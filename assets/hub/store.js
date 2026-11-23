@@ -6,8 +6,7 @@
 //   aes, mac, keys: { <key_id>: AES CryptoKey }, devices_seen, password_seen,
 //   added_at } — aes and mac are non-extractable CryptoKeys of the account key, keys
 //   the library key generations (from `library_key` records or an invite);
-// - "app": "current" → the account shown, "old_state" → the state of 0.18–0.20 was
-//   deleted (a notice).
+// - "app": "current" → the account shown.
 // Each account has its own database "shelfgauge-account-<account>":
 // - "state": "seq" → the cursor of the last pull, "synced_at" → when a pull last
 //   reached the hub's newest record (ms), "password_changed" → the last password change
@@ -33,8 +32,8 @@ import * as c from "./crypto.js";
 const REGISTRY = "shelfgauge-reader";
 const REGISTRY_VERSION = 1;
 const ACCOUNT_VERSION = 2;
-// The database of 0.18–0.20 (one paired account), deleted on the first start.
-const OLD_DB = "shelfgauge-hub";
+// The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
+export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.
 const PUSH_BATCH = 500;
 const MAX_RECORD_BYTES = 1024 * 1024;
@@ -195,54 +194,6 @@ export async function forget(p) {
     (await opened).close();
   }
   await done(indexedDB.deleteDatabase(name));
-}
-
-/** Resolves with `request`'s result, or with `fallback` after `ms` (a blocked request). */
-function within(request, ms, fallback) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms);
-    request.onsuccess = () => {
-      clearTimeout(timer);
-      resolve(request.result);
-    };
-    request.onerror = () => {
-      clearTimeout(timer);
-      resolve(fallback);
-    };
-  });
-}
-
-/**
- * Deletes the state of shelfgauge 0.18–0.20 (its accounts no longer exist): the old
- * database and every downloaded publication. True when there was some, once.
- *
- * The old database is never opened here (opening creates one), only looked up by
- * name; its deletion waits for other pages of this site to let go of it, so it is
- * not waited for long: a later start finishes it.
- */
-export async function dropOldState() {
-  if (!indexedDB.databases) {
-    // Firefox before 126: the old state stays until the browser clears it.
-    return false;
-  }
-  const names = (await indexedDB.databases()).map((d) => d.name);
-  if (!names.includes(OLD_DB)) {
-    return false;
-  }
-  await dropBlobs(() => true);
-  await reg(["app"], "readwrite", (t) => t.objectStore("app").put(Date.now(), "old_state"));
-  await within(indexedDB.deleteDatabase(OLD_DB), 1000, null);
-  return true;
-}
-
-/** Whether the old state was deleted and its notice not dismissed. */
-export async function oldStateNotice() {
-  return Boolean(await reg(["app"], "readonly", (t) => done(t.objectStore("app").get("old_state"))));
-}
-
-/** Dismisses the notice of the deleted old state. */
-export function dismissOldState() {
-  return reg(["app"], "readwrite", (t) => t.objectStore("app").delete("old_state"));
 }
 
 /** Thrown when the hub no longer accepts an account's token (signed out, removed). */

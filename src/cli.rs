@@ -120,7 +120,7 @@ pub enum Command {
     Profiles(ProfilesCommand),
     /// Run a hub: encrypted books and reading data for the phones and other devices of
     /// shelfgauge libraries (`hub takedown`, `libraries`, `invite`, `delete-library`,
-    /// `quota`, `migrate` manage it; `hub check <url>` compares a hub's reader app with
+    /// `quota` manage it; `hub check <url>` compares a hub's reader app with
     /// this build).
     Hub(HubArgs),
 }
@@ -178,9 +178,6 @@ pub enum HubCommand {
         #[arg(long, value_name = "N", value_parser = parse_quota_count)]
         max_publications: Option<QuotaValue>,
     },
-    /// Move a hub database of shelfgauge 0.18–0.20 to this version: deletes its
-    /// accounts, devices, publications and reading data (taken-down ids stay refused).
-    Migrate,
 }
 
 /// A value of `shelfgauge hub quota`.
@@ -357,8 +354,6 @@ pub enum HubAction {
         /// The internal id.
         library: i64,
     },
-    /// Move an old database to this version.
-    Migrate,
     /// Show or change a library's own quotas (`None`: unchanged).
     Quota {
         /// The internal id.
@@ -480,7 +475,6 @@ impl Cli {
                     Some(HubCommand::DeleteLibrary { library }) => {
                         HubAction::DeleteLibrary { library }
                     }
-                    Some(HubCommand::Migrate) => HubAction::Migrate,
                     Some(HubCommand::Quota {
                         library,
                         max_bytes,
@@ -732,10 +726,7 @@ mod tests {
             parse(&["hub", "delete-library", "7"]).unwrap().mode,
             Mode::Hub(HubAction::DeleteLibrary { library: 7 })
         );
-        assert_eq!(
-            parse(&["hub", "migrate", "--data", "d"]).unwrap().mode,
-            Mode::Hub(HubAction::Migrate)
-        );
+
         assert!(parse(&["hub", "accounts"]).is_err());
         assert_eq!(
             parse(&[

@@ -20,7 +20,7 @@ is in the library, the state of the index and duplicates. See [docs/ARCHITECTURE
 **Reading on phones, for the whole family**: put the library on a [hub](#running-a-hub)
 (self-hosted, end-to-end encrypted) and press **Read on phone** on a book card: one QR
 code opens the book on your phone and signs the phone in. **Invite someone** (Settings → Profiles) gives
-a link that works from anywhere; the person picks an address like `grandma@smiths` and a
+a link that works from anywhere; the person picks an address like `grandma.smiths` and a
 password, reads every book the library sends, offline too, and their bookmarks and
 notes sync with the library. In **Explore** they also browse and search the books of
 the folders you show there, on the phone, and get any of them with one tap.
@@ -531,22 +531,16 @@ so at start. Settings in `hub.toml`:
   reports) and `terms_file` (`terms.txt` in the data directory, plain text), shown at
   `/terms` and on the reader's My account page.
 
-**Upgrading from 0.18–0.20**: the accounts of those versions are not carried over
-(books are published again by the library, and every member gets an invite). Upgrade
-**the library first**, start it once with the old hub still running (it pulls the
-marks made on phones one last time), **then the hub**: on a database with old accounts
-it refuses to start, says what is there and offers
-`shelfgauge hub migrate --data <dir>`, which deletes the old accounts, devices, publications and marks (takedowns
-stay). An `[accounts]` section in `hub.toml` must be renamed to `[libraries]`
-(`max_accounts` → `max_libraries`, `new_accounts_per_address_per_day` →
-`new_libraries_per_address_per_day`, `account_expiry_days` → `expiry_days`). Phones
-that read through the old hub forget their old pairing and say so.
+**Upgrading from 0.25 or older**: a hub of this version starts with an empty data
+directory and refuses an older hub's database (move it aside first). Libraries forget
+their old hub at the update (books, profiles and marks stay), register again and
+invite their members again.
 
 **Putting the library on the hub**: on **Settings → Server and hub** (on the library's
 computer) enter the hub's address and restart; then **My profile → Phone and other
 devices → Put the library on the hub** asks for the library's **handle** and your
-name. Together they make your address on the hub, e.g. `olga@smiths`: names and handles
-are 3 to 32 Latin letters, digits, dots, dashes or underscores. The handle can be
+name. Together they make your address on the hub, e.g. `olga.smiths`: names and handles
+are 3 to 32 Latin letters, digits, dashes or underscores. The handle can be
 changed on Settings → Server and hub (every member's address changes; their devices
 stay signed in). **Delete the library on this hub** removes it with all its accounts
 and books there (nothing on the computer).
@@ -564,7 +558,7 @@ the hub's `publication_expiry_days` shows as expired with **Publish again**.
 **Invite someone**: **Settings → Profiles → Invite someone** asks only a name (e.g.
 "Grandma"), adds a profile for that person and shows a link and a QR code that work
 from any network. The person opens it, chooses the name part of their address
-(`grandma@smiths`), a password (at least 10 characters; a passphrase is easiest) and
+(`grandma.smiths`), a password (at least 10 characters; a passphrase is easiest) and
 how they appear, and reads at once. They sign in on up to 5 devices (each browser is
 one) with the address and the password, and manage those devices themselves in **My
 account**. The invite page tells them what you can do: this computer holds the keys of
@@ -690,7 +684,7 @@ server (DNS, firewall, own user, systemd unit, Caddy, backups, watching, updates
 - **Privacy of the logs**: keep proxy access logs short or off (the `Caddyfile` of
   `deploy/hub/` writes none).
 - **Updates**: replace the binary and restart; the database migrates itself (from
-  0.18–0.20, see "Upgrading" above: `hub migrate` and the order library, then hub). Visitors
+  0.25 or older, see "Upgrading" above). Visitors
   can compare the hub with a release using `shelfgauge hub check`.
 
 ## Changelog
