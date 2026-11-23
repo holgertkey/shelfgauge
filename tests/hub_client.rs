@@ -316,6 +316,71 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(name, "Babushka");
 }
 
+/// An invite needs no name: the profile is called after the day until the person's
+/// own display name (their address name, sent without a colour) renames it, keeping the
+/// colour the library gave it.
+#[tokio::test]
+async fn an_invite_without_a_name_is_named_by_the_person() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let (first, first_name, secret, one_time) = lib.invite_unnamed(&hub).await;
+    assert!(
+        first_name.starts_with("Invited 20") && !first_name.contains('('),
+        "{first_name}"
+    );
+    let (_, second_name, _, _) = lib.invite_unnamed(&hub).await;
+    assert_eq!(
+        second_name,
+        format!("{first_name} (2)"),
+        "a second one that day"
+    );
+    let colour: i64 = lib.value(&format!("SELECT color FROM profiles WHERE id = {first}"));
+    assert_ne!(
+        colour, 0,
+        "not the owner's colour: the one fewest profiles have"
+    );
+
+    let member = hub.redeem(&secret, &one_time, "grandma").await;
+    assert_eq!(
+        member.payload.profile_name, "",
+        "no name offered to the person"
+    );
+    let member_key = AccountKey::new(
+        URL_SAFE_NO_PAD
+            .decode(&member.payload.account_key)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    // What the reader writes at the invite: the address name, no colour.
+    let profile = serde_json::json!({ "display_name": "grandma", "updated_at": 1 });
+    let sealed = keys::seal_record(
+        &member_key,
+        "profile",
+        "profile",
+        &serde_json::to_vec(&profile).unwrap(),
+    )
+    .unwrap();
+    let (status, _) = hub
+        .api(
+            Method::POST,
+            "sync",
+            Some(&member.token),
+            Some(serde_json::json!({ "records": [
+                { "kind": "profile", "id": "profile", "data": URL_SAFE_NO_PAD.encode(sealed) }
+            ] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    lib.sync().await;
+    let (name, kept): (String, i64) = (
+        lib.value(&format!("SELECT name FROM profiles WHERE id = {first}")),
+        lib.value(&format!("SELECT color FROM profiles WHERE id = {first}")),
+    );
+    assert_eq!(name, "grandma");
+    assert_eq!(kept, colour, "the colour stays");
+}
+
 #[tokio::test]
 async fn a_new_library_key_reaches_the_members_and_old_books_still_open() {
     let hub = TestHub::start().await;

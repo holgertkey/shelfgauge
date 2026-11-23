@@ -801,6 +801,32 @@ function smallForm(title, fields, button, action, { danger = false, username = n
   return form;
 }
 
+/** The profile colours, in the library's order. */
+const PROFILE_COLORS = ["Teal", "Orange", "Purple", "Green", "Red", "Blue", "Brown", "Pink"];
+
+/**
+ * How account `p`'s person appears in their library: the display name (any script)
+ * and the colour, sent as the `profile` record (the library renames the profile).
+ */
+async function appearanceForm(p) {
+  const current = await store.get(p, "profile", "profile").catch(() => null);
+  const display = textField("Name", (current && current.display_name) || p.name, { maxlength: "32", autocomplete: "nickname" });
+  const color = el("select", {});
+  PROFILE_COLORS.forEach((label, n) => color.append(el("option", { value: String(n) }, label)));
+  if (current && Number.isInteger(current.color)) {
+    color.value = String(current.color);
+  }
+  const colorField = { input: color, node: el("label", { class: "field" }, el("span", {}, "Colour"), color) };
+  return smallForm("How you appear", [display, colorField], "Save", async () => {
+    const name = display.input.value.trim();
+    if (!name) {
+      throw new account.Refused("Give a name: any letters, as you like to be called.", "bad_request");
+    }
+    await account.setAppearance(p, name, Number(color.value));
+    return "Saved: your library shows it once its computer is on.";
+  });
+}
+
 /** My account for account `p`: the address, devices, name, password, leaving. */
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
@@ -839,13 +865,14 @@ async function accountSection(p) {
   if (owner) {
     section.append(el("p", { class: "muted" }, "This is the library's own account: its devices, name and password are managed on the library's computer (My profile → Phone and reading through the hub)."));
   } else {
-    const nameField = textField("New name", p.name, { maxlength: "32" });
+    const nameField = textField("New address", p.name, { maxlength: "32", autocomplete: "username" });
     const namePw = passwordField("Your password");
     const oldPw = passwordField("Current password");
     const newPw = passwordField("New password", "new-password");
     const leavePw = passwordField("Your password");
     section.append(
-      smallForm("Change your name", [nameField, namePw], "Change name", async () => {
+      await appearanceForm(p),
+      smallForm("Change your address", [nameField, namePw], "Change address", async () => {
         p = await account.changeName(p, namePw.input.value, nameField.input.value);
         return `Your address is now ${p.name}.${p.handle}.`;
       }, { username: `${p.name}.${p.handle}` }),
@@ -1060,11 +1087,7 @@ async function invitePage() {
     );
     return;
   }
-  const name = textField("Your name in the address", "", { maxlength: "32", placeholder: "grandma" });
-  const display = textField("Your name in the library", preview.payload.profile_name, { maxlength: "32" });
-  const color = el("select", {});
-  ["Teal", "Orange", "Purple", "Green", "Red", "Blue", "Brown", "Pink"].forEach((label, n) => color.append(el("option", { value: String(n) }, label)));
-  const colorField = { input: color, node: el("label", { class: "field" }, el("span", {}, "Colour"), color) };
+  const name = textField("Your address", "", { maxlength: "32", placeholder: "grandma", autocomplete: "username" });
   const address = el("p", { class: "muted" }, `Your address: ….${preview.handle}`);
   name.input.addEventListener("input", () => {
     address.textContent = `Your address: ${name.input.value.trim().toLowerCase() || "…"}.${preview.handle}`;
@@ -1077,23 +1100,25 @@ async function invitePage() {
       el("li", {}, "Every member of the library can open every book the library sends to the hub."),
       el("li", {}, "Your notes and reading places sync between your devices. The library's admin could technically read your notes in this library and can reset your password; nobody else can."),
       el("li", {}, "The hub stores everything encrypted and never sees your password.")),
-    smallForm(null, [name, display, colorField, pw, repeat], "Create account", async () => {
+    smallForm(null, [name, pw, repeat], "Create account", async () => {
       const normalized = await account.normalizeName(name.input.value);
       if (!normalized) {
         throw new account.Refused("Your name has 3 to 32 Latin letters, digits, dashes or underscores, like grandma or olga_s.", "bad_request");
       }
       check();
+      // How they appear in the library: the admin's name for them, else their address
+      // name; changed any time in My account.
       const p = await account.redeemInvite(preview, {
         name: normalized,
         password: pw.input.value,
-        displayName: display.input.value.trim() || preview.payload.profile_name,
-        color: Number(color.value),
+        displayName: preview.payload.profile_name || normalized,
       });
       await syncAccount(p).catch(() => p);
       location.assign(`${base}/`);
       return "Done.";
     }),
     address,
+    el("p", { class: "muted" }, "Your address is what you sign in with: Latin letters, digits, dashes or underscores. How you appear to the library (any name, a colour) can be set later in My account."),
   );
 }
 

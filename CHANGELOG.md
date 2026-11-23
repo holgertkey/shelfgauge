@@ -18,6 +18,11 @@ Build numbers (`+NNN`) do not get their own sections.
   or older (move it aside first). Libraries forget their old hub at the update
   (books, profiles, marks and the Showcase's folders stay), register again and
   invite their members again.
+- Invites ask less: **Invite someone** takes a name only if you want one (without it
+  the profile is called after the day until the person joins), and the person's invite
+  page asks only their address and a password. How they appear in the library, a name
+  in any script and a colour, is set in **My account → How you appear** on any of
+  their devices; **Change your name** there is now **Change your address**.
 - `GET /api/info` names the hub's `protocol`; a library refuses a hub of another
   protocol (an older hub, or one that left this library's behind) with a plain
   message, and the hub reader asks to be reloaded.

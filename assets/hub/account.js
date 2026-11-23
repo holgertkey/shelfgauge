@@ -200,9 +200,9 @@ export async function previewInvite(fragment) {
 /**
  * Spends an invite: a new account `name` with `password` (a reset keeps the
  * address), then this browser as its device, the library key of the invite, and for
- * a new account the person's display name and colour as the `profile` record.
+ * a new account the person's display name as the `profile` record.
  */
-export async function redeemInvite(preview, { name, password, displayName, color, removeDevice }) {
+export async function redeemInvite(preview, { name, password, displayName, removeDevice }) {
   const accountRaw = c.unbase64url(preview.payload.account_key);
   const fresh = await newPassword(password, accountRaw);
   const body = { secret: preview.secret, password: fresh.body };
@@ -221,8 +221,8 @@ export async function redeemInvite(preview, { name, password, displayName, color
   let p = await store.register(issued, accountRaw, keys);
   p = await store.updateAccount(p, { library_name: preview.payload.library_name });
   if (preview.kind === "new") {
+    // No colour: the library keeps the one it gave the profile.
     await store.write(p, "profile", "profile", {
-      color,
       display_name: displayName,
       updated_at: Math.floor(Date.now() / 1000),
     });
@@ -233,6 +233,23 @@ export async function redeemInvite(preview, { name, password, displayName, color
     }
   }
   return p;
+}
+
+/**
+ * How account `p`'s person appears in their library: the `profile` record with
+ * `displayName` and `color` (0–7), pushed at once if the hub is reachable.
+ */
+export async function setAppearance(p, displayName, color) {
+  await store.write(p, "profile", "profile", {
+    color,
+    display_name: displayName,
+    updated_at: Math.floor(Date.now() / 1000),
+  });
+  try {
+    await store.push(p);
+  } catch (e) {
+    // Pushed with the next sync.
+  }
 }
 
 /** The login key of account `p`'s current password (checked by the hub on use). */

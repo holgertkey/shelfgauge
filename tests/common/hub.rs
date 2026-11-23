@@ -462,6 +462,31 @@ impl Lib {
         (secret.to_owned(), key)
     }
 
+    /// **Invite someone** without a name: the new profile's id and name, and the invite
+    /// link's secret and one-time key.
+    pub async fn invite_unnamed(&self, hub: &TestHub) -> (i64, String, String, AccountKey) {
+        let reply = self
+            .post("/settings/profiles", &[("name", ""), ("hub_invite", "1")])
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let prefix = format!("{}/invite#", hub.url);
+        let start = reply.body.find(&prefix).expect("the page shows the link") + prefix.len();
+        let fragment: String = reply.body[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        let (secret, key) = fragment.split_once('.').unwrap();
+        let id: i64 = self.value("SELECT max(id) FROM profiles");
+        let name: String = self.value(&format!("SELECT name FROM profiles WHERE id = {id}"));
+        let key = AccountKey::new(
+            base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, key)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        (id, name, secret.to_owned(), key)
+    }
+
     /// Adds a profile `name` made for the hub (**Invite someone**): its id and the
     /// invite link's secret and one-time key.
     pub async fn invite_someone(&self, hub: &TestHub, name: &str) -> (i64, String, AccountKey) {

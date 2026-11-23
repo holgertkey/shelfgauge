@@ -175,7 +175,9 @@ pub fn apply(
 #[derive(Deserialize)]
 struct ProfileIn {
     display_name: String,
-    color: u8,
+    /// Absent: the profile keeps its colour (an invite redeemed without choosing one).
+    #[serde(default)]
+    color: Option<u8>,
 }
 
 /// A member's display name and colour rename their profile (a name taken by another
@@ -186,7 +188,9 @@ fn profile_record(
     record: ProfileIn,
 ) -> Result<Applied, StorageError> {
     let renamed = crate::profiles::store::rename(conn, profile, &record.display_name).is_ok();
-    let coloured = crate::profiles::store::set_color(conn, profile, record.color).is_ok();
+    let coloured = record
+        .color
+        .is_some_and(|color| crate::profiles::store::set_color(conn, profile, color).is_ok());
     Ok(if renamed || coloured {
         Applied::Profile
     } else {

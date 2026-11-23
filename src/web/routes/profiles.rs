@@ -1339,6 +1339,48 @@ pub(crate) struct AddForm {
     hub_invite: String,
 }
 
+/// The name an invite offers the person: none for a profile still called after the
+/// day of its invite ([`invited_profile`]), so they appear by their address.
+fn given_name(profile_name: &str) -> String {
+    let placeholder = profile_name.strip_prefix("Invited ").is_some_and(|rest| {
+        let day = rest.split(" (").next().unwrap_or(rest);
+        day.len() == 10 && day.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    });
+    if placeholder {
+        String::new()
+    } else {
+        profile_name.to_owned()
+    }
+}
+
+/// A profile for an invite given without a name: `Invited <date>` (with a number when
+/// that is taken), in the colour fewest profiles have.
+fn invited_profile(
+    conn: &rusqlite::Connection,
+    role: Role,
+    now: i64,
+) -> Result<crate::profiles::Profile, store::ProfileError> {
+    let profiles = store::list(conn).map_err(store::ProfileError::from)?;
+    let color = (0..crate::profiles::COLORS)
+        .min_by_key(|c| profiles.iter().filter(|p| p.color == *c).count())
+        .unwrap_or(0);
+    let day = super::date(now);
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            format!("Invited {day}")
+        } else {
+            format!("Invited {day} ({n})")
+        };
+        match store::create(conn, &name, color, role, now) {
+            Err(store::ProfileError::DuplicateName) if n < crate::profiles::MAX_PROFILES => {
+                n += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// `POST /settings/profiles` (admin): adds a profile (with an optional PIN); with
 /// `hub_invite` a reader made for the hub, then its invite page. Adding the second
 /// profile also starts an owner session in this browser, so the admin is not sent to
@@ -1370,11 +1412,20 @@ pub(crate) async fn add(
         return Ok(back_to_profiles(&urls, "hub-missing").into_response());
     }
     let invited_name = form.name.trim().to_owned();
+    // An invite without a name: the profile is called after the day of the invite
+    // until the person's display name (their address name unless they choose one)
+    // renames it.
+    let unnamed = hub_invite && invited_name.is_empty();
     // From another device the admin already has a password session.
     let first_other = !current.several() && !current.remote && !hub_invite;
     let admin = current.id();
     let outcome = user(&state, move |_, conn| {
-        let profile = match store::create(conn, &form.name, color, role, now()) {
+        let created = if unnamed {
+            invited_profile(conn, role, now())
+        } else {
+            store::create(conn, &form.name, color, role, now())
+        };
+        let profile = match created {
             Ok(profile) => profile,
             Err(e) => return Ok(Err(refused(e)?)),
         };
@@ -1476,7 +1527,7 @@ pub(crate) async fn manage(
                 InviteKind::Reset
             };
             return Ok(
-                match super::members::invite(&state, &current, id, profile.name.clone(), kind)
+                match super::members::invite(&state, &current, id, given_name(&profile.name), kind)
                     .await?
                 {
                     Ok(page) => page,
@@ -1704,6 +1755,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_placeholder_name_is_not_offered_to_the_invited() {
+        assert_eq!(given_name("Invited 2026-11-23"), "");
+        assert_eq!(given_name("Invited 2026-11-23 (2)"), "");
+        assert_eq!(given_name("Grandma"), "Grandma");
+        assert_eq!(given_name("Invited guest"), "Invited guest");
+    }
 
     #[test]
     fn the_summary_names_fonts_as_the_panel_does() {
