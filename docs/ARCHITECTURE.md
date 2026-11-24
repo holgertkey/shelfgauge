@@ -1015,6 +1015,36 @@ otherwise.
   names none (a V2 hub) before registering, and its watcher waits instead of holding
   calls; the hub reader says "reload" when the hub left its protocol behind. A new hub
   keeps `min` for at least one release after a change.
+- **Limits as settings and the operator's tools** (since 0.26, V3 Phase 41, concept
+  3.6 and S27): every policy or capacity number is a `hub.toml` key
+  (`[libraries] max_members` ≤ 16, `[limits] max_held_calls`,
+  `max_held_calls_per_token`, `[operator] terms_version`, `[watch]`); what a format or
+  the protocol depends on stays a constant (`hub::fixed_limits`). Unknown keys and
+  contradicting caps are refused (`HubConfig::validate`), risky values warned about
+  (`warnings`). `Hub.config` is an `RwLock<Arc<HubConfig>>`: SIGHUP
+  (`shelfgauge hub reload`, `systemctl reload`) rereads the file and the terms,
+  keeps `config::RESTART_ONLY` (`[server]`, `max_blob_bytes`), and resizes the rate
+  limiters and the held-call caps in place. A serving hub holds a lock on `hub.lock` and writes its pid to `hub.pid` (a lock on Windows would keep others from reading the pid). The CLI
+  works on the database directly and the hub reads states per request: hub database
+  V2 adds `operator_log` (append-only by triggers), `hub_status` (one row the hub
+  writes every minute: start, version, the hash of the `hub.toml` it read, in-memory
+  counters of held calls and of refusals by code, `hub::operator::Refusals`),
+  `library_notices` (the operator's actions on a library or its accounts with the
+  reason, newest 50, `GET /api/library/state` for the library's token only) and
+  `hub_notice` (`hub notice`, in `/api/info` as `notice`, cached a minute). A
+  suspended library or account (`libraries.state`, `accounts.state`) authenticates
+  with `read_only` (`store::Authenticated`): `require_token` refuses everything but
+  `GET` and the device and password routes of `READ_ONLY_CHANGES` with
+  `403 suspended`, the library token's push to a suspended account too, and a pending
+  invite of someone new; `GET /api/account` names `suspended` (`library`,
+  `account`). `delete-library` and `hub account … delete` need a suspension first or
+  `--now`. With `[watch] status_file` the hub also writes its warnings to a file for
+  `shelfgauge-hub-watch`.
+- **What the hub sees, Phase 41 additions:** the operator's own log (actions by
+  internal number, with the reasons the operator wrote), the notices kept for each
+  library (what was done to it, with the reason; an account by its public id), the
+  counts of refused requests per kind (in memory and in the status row, aggregated per
+  hub, never per person). Reasons and notices never go to the journal.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,

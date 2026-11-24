@@ -198,6 +198,29 @@ pub fn notices(conn: &Connection, library: i64) -> Result<Vec<Notice>, HubError>
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The operator's message to everyone (`hub notice`) and when it was set.
+pub fn hub_notice(conn: &Connection) -> Result<Option<(String, i64)>, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT text, set_at FROM hub_notice WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Sets the operator's message to everyone, or clears it (`None`).
+pub fn set_hub_notice(conn: &Connection, text: Option<&str>, now: i64) -> Result<(), HubError> {
+    match text {
+        Some(text) => conn.execute(
+            "INSERT OR REPLACE INTO hub_notice (id, text, set_at) VALUES (1, ?1, ?2)",
+            params![text, now],
+        )?,
+        None => conn.execute("DELETE FROM hub_notice", [])?,
+    };
+    Ok(())
+}
+
 /// The in-memory counters of a serving hub, as its status row holds them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -327,7 +350,8 @@ pub fn counts(conn: &Connection, now: i64) -> Result<HubCounts, HubError> {
     )?)
 }
 
-/// The error codes counted as refusals by a limit.
+/// The error codes counted as refusals by a limit (a suspension is not a limit: its
+/// refusals would make the watch script page the operator about their own action).
 pub const REFUSAL_CODES: &[&str] = &[
     "rate_limited",
     "library_limit",
@@ -335,7 +359,6 @@ pub const REFUSAL_CODES: &[&str] = &[
     "hub_full",
     "too_large",
     "device_limit",
-    "suspended",
 ];
 
 /// A request refused by a limit, with its error code: set on the response by

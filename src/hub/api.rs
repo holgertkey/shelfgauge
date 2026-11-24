@@ -15,9 +15,9 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, MatchedPath, Path, Query, Request, State};
 use axum::handler::Handler;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -154,6 +154,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             get(get_blob).put(put_blob.layer(DefaultBodyLimit::max(blob_limit))),
         )
         .route(&state.path("/api/library/pending"), get(pending))
+        .route(&state.path("/api/library/state"), get(library_state))
         .route(&state.path("/api/catalog"), get(catalog_list))
         .route(
             &state.path("/api/catalog/{*path}"),
@@ -181,8 +182,8 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
     let found = state
         .db(move |conn| store::authenticate(conn, &token, now))
         .await;
-    let auth = match found {
-        Ok(Some(auth)) => auth,
+    let (auth, read_only) = match found {
+        Ok(Some(found)) => (found.auth, found.read_only),
         Ok(None) => return HubError::Unauthorized.into_response(),
         Err(e) => return e.into_response(),
     };
@@ -195,8 +196,37 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
         tracing::debug!("rate limited a token");
         return HubError::RateLimited(wait).into_response();
     }
+    if read_only && !allowed_read_only(&state, &req) {
+        tracing::debug!("refused a change of a suspended library or account");
+        return HubError::Suspended.into_response();
+    }
     req.extensions_mut().insert(auth);
     next.run(req).await
+}
+
+/// The changes a suspended library or account may still make (V3 concept 3.6: read,
+/// sign in, export): look after its devices and passwords, and sign a member's devices
+/// out. Every other request that is not a `GET` is refused.
+const READ_ONLY_CHANGES: &[(Method, &str)] = &[
+    (Method::POST, "/api/password"),
+    (Method::DELETE, "/api/devices/{id}"),
+    (Method::PUT, "/api/devices/{id}/name"),
+    (Method::POST, "/api/pairings"),
+    (Method::PUT, "/api/library/owner/password"),
+    (Method::DELETE, "/api/library/owner/devices/{id}"),
+    (Method::DELETE, "/api/library/accounts/{id}/devices"),
+];
+
+/// Whether `req` may be made by a suspended library or account.
+fn allowed_read_only(state: &HubState, req: &Request) -> bool {
+    let method = req.method();
+    if method == Method::GET || method == Method::HEAD {
+        return true;
+    }
+    let Some(path) = req.extensions().get::<MatchedPath>() else {
+        return false;
+    };
+    (READ_ONLY_CHANGES.iter()).any(|(m, p)| m == method && path.as_str() == state.path(p))
 }
 
 /// The rate-limit bucket of a token, also the key of its held calls: device ids are
@@ -378,6 +408,7 @@ fn issued(device: NewDevice) -> Response {
 /// data (`accepting`: below `max_total_bytes`).
 async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, HubError> {
     let accepting = state.accepting().await?;
+    let notice = (state.hub_notice().await?).map(|(text, at)| json!({ "text": text, "at": at }));
     let config = state.config();
     Ok(Json(json!({
         "service": "shelfgauge-hub",
@@ -388,6 +419,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
         "registration": config.libraries.registration.as_str(),
         "accepting": accepting,
         "wait_max": WAIT_MAX,
+        "notice": notice,
         "operator": {
             "name": config.operator.name,
             "contact": config.operator.contact,
@@ -416,6 +448,54 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "max_publications": config.quotas.max_publications,
             "max_devices": config.quotas.max_devices,
         },
+    })))
+}
+
+/// `GET /api/library/state` (the library's token only): whether the operator
+/// suspended it, what it stores against its quotas, and the operator's notices about
+/// it and its accounts (oldest first, the newest 50), with the reasons.
+async fn library_state(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let config = state.config();
+    let defaults = config.quotas.clone();
+    let (suspended, usage, quotas, notices) = state
+        .db(move |conn| {
+            Ok((
+                store::library_suspended(conn, library)?,
+                store::usage(conn, library)?,
+                store::effective_quotas(conn, library, &defaults)?,
+                super::operator::notices(conn, library)?,
+            ))
+        })
+        .await?;
+    let notices: Vec<_> = (notices.iter())
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "at": n.at,
+                "kind": n.kind,
+                "account": n.account.map(|a| a.to_string()),
+                "detail": n.detail,
+                "reason": n.reason,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "suspended": suspended,
+        "usage": {
+            "bytes": usage.bytes,
+            "publications": usage.publications,
+            "accounts": usage.accounts,
+        },
+        "quotas": {
+            "max_bytes": quotas.max_bytes,
+            "max_publications": quotas.max_publications,
+            "max_accounts": config.libraries.max_members,
+        },
+        "notices": notices,
     })))
 }
 
@@ -742,7 +822,11 @@ async fn account(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let defaults = state.config().quotas.clone();
     let library = auth.library();
-    let (ids, usage, quotas, owner) = state
+    let account = match auth {
+        Auth::Device(device) => Some(device.account),
+        Auth::Library(_) => None,
+    };
+    let (ids, usage, quotas, owner, suspended) = state
         .db(move |conn| {
             let owner = store::owner_account(conn, library)?;
             Ok((
@@ -750,10 +834,12 @@ async fn account(
                 store::usage(conn, library)?,
                 store::effective_quotas(conn, library, &defaults)?,
                 store::account_ids(conn, owner)?.0,
+                store::suspension(conn, library, account)?,
             ))
         })
         .await?;
     let mut body = json!({
+        "suspended": suspended,
         "library": ids.0.to_string(),
         "handle": ids.1,
         "owner": owner.to_string(),
@@ -1709,6 +1795,15 @@ async fn push(
     let body = json_body(body)?;
     let account = sync_account(&state, auth, &headers).await?;
     let library = auth.library();
+    // A device of a suspended account is refused by `require_token`; the library's own
+    // token is refused here for that one account.
+    if let Auth::Library(_) = auth
+        && state
+            .db(move |conn| store::account_suspended(conn, account))
+            .await?
+    {
+        return Err(HubError::Suspended);
+    }
     if body.records.len() > MAX_SYNC_RECORDS {
         return Err(HubError::TooLarge);
     }

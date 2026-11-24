@@ -747,12 +747,18 @@ pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), H
 
 /// What a bearer token authenticates, if anything: a device (its account and library
 /// seen) or a library (its token seen), at most hourly.
-pub fn authenticate(conn: &Connection, token: &Secret, now: i64) -> Result<Option<Auth>, HubError> {
+pub fn authenticate(
+    conn: &Connection,
+    token: &Secret,
+    now: i64,
+) -> Result<Option<Authenticated>, HubError> {
     let hash = token.hash();
-    let device: Option<(i64, i64, i64, i64, String, i64)> = conn
+    let device: Option<(i64, i64, i64, i64, String, i64, bool)> = conn
         .query_row(
-            "SELECT d.id, d.account_id, d.last_seen_at, a.library_id, a.role, a.last_seen_at
+            "SELECT d.id, d.account_id, d.last_seen_at, a.library_id, a.role, a.last_seen_at,
+                    a.state <> 'active' OR l.state <> 'active'
              FROM devices d JOIN accounts a ON a.id = d.account_id
+                            JOIN libraries l ON l.id = a.library_id
              WHERE d.token_hash = ?1",
             [hash],
             |r| {
@@ -763,11 +769,12 @@ pub fn authenticate(conn: &Connection, token: &Secret, now: i64) -> Result<Optio
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((device, account, seen, library, role, account_seen)) = device {
+    if let Some((device, account, seen, library, role, account_seen, read_only)) = device {
         if now - seen >= SEEN_INTERVAL {
             conn.execute(
                 "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
@@ -780,21 +787,24 @@ pub fn authenticate(conn: &Connection, token: &Secret, now: i64) -> Result<Optio
                 params![account, now],
             )?;
         }
-        return Ok(Some(Auth::Device(DeviceAuth {
-            library,
-            account,
-            device,
-            role: Role::parse(&role),
-        })));
+        return Ok(Some(Authenticated {
+            auth: Auth::Device(DeviceAuth {
+                library,
+                account,
+                device,
+                role: Role::parse(&role),
+            }),
+            read_only,
+        }));
     }
-    let library: Option<(i64, i64)> = conn
+    let library: Option<(i64, i64, bool)> = conn
         .query_row(
-            "SELECT id, last_seen_at FROM libraries WHERE token_hash = ?1",
+            "SELECT id, last_seen_at, state <> 'active' FROM libraries WHERE token_hash = ?1",
             [hash],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((library, seen)) = library else {
+    let Some((library, seen, read_only)) = library else {
         return Ok(None);
     };
     if now - seen >= SEEN_INTERVAL {
@@ -803,7 +813,120 @@ pub fn authenticate(conn: &Connection, token: &Secret, now: i64) -> Result<Optio
             params![library, now],
         )?;
     }
-    Ok(Some(Auth::Library(library)))
+    Ok(Some(Authenticated {
+        auth: Auth::Library(library),
+        read_only,
+    }))
+}
+
+/// What a token authenticates, and whether the operator made it read only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Authenticated {
+    /// The device or library.
+    pub auth: Auth,
+    /// Whether its library (or a device's account) is suspended: only reading, signing
+    /// in and looking after its devices and password are allowed.
+    pub read_only: bool,
+}
+
+/// Whether the account `account` is suspended (or its library is).
+pub fn account_suspended(conn: &Connection, account: i64) -> Result<bool, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT a.state <> 'active' OR l.state <> 'active'
+             FROM accounts a JOIN libraries l ON l.id = a.library_id WHERE a.id = ?1",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// What the operator suspended for a request of `library` (and a device's `account`):
+/// `Some("library")`, `Some("account")` or `None`.
+pub fn suspension(
+    conn: &Connection,
+    library: i64,
+    account: Option<i64>,
+) -> Result<Option<&'static str>, HubError> {
+    if library_suspended(conn, library)? {
+        return Ok(Some("library"));
+    }
+    match account {
+        Some(account) if account_suspended(conn, account)? => Ok(Some("account")),
+        _ => Ok(None),
+    }
+}
+
+/// Whether the library `library` is suspended.
+pub fn library_suspended(conn: &Connection, library: i64) -> Result<bool, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT state <> 'active' FROM libraries WHERE id = ?1",
+            [library],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Sets the state of the library `library` (`active` or `suspended`); returns whether
+/// it changed.
+pub fn set_library_state(conn: &Connection, library: i64, state: &str) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "UPDATE libraries SET state = ?2 WHERE id = ?1 AND state <> ?2",
+        params![library, state],
+    )? > 0)
+}
+
+/// Sets the state of the account `account` (`active` or `suspended`); returns whether
+/// it changed.
+pub fn set_account_state(conn: &Connection, account: i64, state: &str) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "UPDATE accounts SET state = ?2 WHERE id = ?1 AND state <> ?2",
+        params![account, state],
+    )? > 0)
+}
+
+/// An account as the operator finds it by its address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountInfo {
+    /// The internal id.
+    pub id: i64,
+    /// The public id.
+    pub public_id: AccountId,
+    /// The internal id of its library.
+    pub library: i64,
+    /// Its role.
+    pub role: Role,
+    /// `active`, `suspended` or `deleting`.
+    pub state: String,
+}
+
+/// The account `name` of the library with `handle` (normalized), if there is one.
+pub fn account_by_address(
+    conn: &Connection,
+    name: &str,
+    handle: &str,
+) -> Result<Option<AccountInfo>, HubError> {
+    let row: Option<(i64, [u8; 16], i64, String, String)> = conn
+        .query_row(
+            "SELECT a.id, a.public_id, a.library_id, a.role, a.state
+             FROM accounts a JOIN libraries l ON l.id = a.library_id
+             WHERE l.handle = ?1 AND a.name = ?2",
+            params![handle, name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    Ok(
+        row.map(|(id, public_id, library, role, state)| AccountInfo {
+            id,
+            public_id: AccountId::new(public_id),
+            library,
+            role: Role::parse(&role),
+            state,
+        }),
+    )
 }
 
 /// The public id and handle of `library`.
@@ -1037,6 +1160,10 @@ pub fn redeem_invite(
     let Some((_, invite_id, library, existing)) = found else {
         return Err(HubError::InvalidSecret);
     };
+    // A suspended library takes no new people; a reset of a password still works.
+    if existing.is_none() && library_suspended(&tx, library)? {
+        return Err(HubError::Suspended);
+    }
     let account = match existing {
         Some(account) => {
             write_password(&tx, account, redeem.password, Some(("reset", None)), now)?;
@@ -2168,18 +2295,42 @@ mod tests {
             .query_row("SELECT token_hash FROM libraries", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stored, lib.token.hash());
+        let auth = |token: &Secret| authenticate(&conn, token, 1000).unwrap().map(|a| a.auth);
+        assert_eq!(auth(&lib.token), Some(Auth::Library(lib.library)));
         assert_eq!(
-            authenticate(&conn, &lib.token, 1000).unwrap(),
-            Some(Auth::Library(lib.library))
-        );
-        assert_eq!(
-            authenticate(&conn, &olga.token, 1000).unwrap(),
+            auth(&olga.token),
             Some(Auth::Device(DeviceAuth {
                 library: lib.library,
                 account: olga.account,
                 device: olga.device,
                 role: Role::Reader,
             }))
+        );
+        assert!(
+            !authenticate(&conn, &olga.token, 1000)
+                .unwrap()
+                .unwrap()
+                .read_only
+        );
+        set_account_state(&conn, olga.account, "suspended").unwrap();
+        assert!(
+            authenticate(&conn, &olga.token, 1000)
+                .unwrap()
+                .unwrap()
+                .read_only
+        );
+        assert!(
+            !authenticate(&conn, &lib.token, 1000)
+                .unwrap()
+                .unwrap()
+                .read_only
+        );
+        set_library_state(&conn, lib.library, "suspended").unwrap();
+        assert!(
+            authenticate(&conn, &lib.token, 1000)
+                .unwrap()
+                .unwrap()
+                .read_only
         );
         let unknown = Secret::generate().unwrap();
         assert_eq!(authenticate(&conn, &unknown, 1000).unwrap(), None);

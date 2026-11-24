@@ -134,7 +134,8 @@ These are the steps by hand; "Automatic setup" below does them with one script.
    chown -R shelfgauge: /srv/shelfgauge-hub
    ```
 
-   Edit `/srv/shelfgauge-hub/hub.toml`: the lines marked `CHANGE` (`allowed_hosts`
+   Edit `/srv/shelfgauge-hub/hub.toml` (the example lists every setting with its
+   default; an unknown key is an error): the lines marked `CHANGE` (`allowed_hosts`
    with your name, `[operator]`, `max_total_bytes` at about 80 % of the free disk), and
    `registration` (`"invite"` for people you know, `"open"` for anyone). Write the
    terms of use to `/srv/shelfgauge-hub/terms.txt` if the hub is open to people you do
@@ -181,9 +182,10 @@ rsync -a /srv/shelfgauge-hub/blobs/ /backup/blobs/
 (or Litestream for the database and the same `rsync`). To restore, put both, with
 `hub.toml` and `terms.txt`, into a data directory and start the hub.
 
-**Watching it**: an external check of `GET https://hub.example.org/api/info` (it says
-`"accepting": false` when `max_total_bytes` is reached), disk space, and
-`journalctl -u shelfgauge-hub`.
+**Watching it**: `shelfgauge hub status` on the server, an external check of
+`GET https://hub.example.org/api/info` (it says `"accepting": false` when
+`max_total_bytes` is reached), disk space, and `journalctl -u shelfgauge-hub`
+("Operating a hub" and "Checks" below).
 
 **Expiry and takedowns**: `publication_expiry_days` frees the hub's disk by deleting
 its copy of a book nobody opened for that many days; the phones that have the book
@@ -409,10 +411,86 @@ sqlite3 restored/hub.sqlite 'PRAGMA integrity_check;'
 
 [`shelfgauge-hub-watch`](../deploy/hub/shelfgauge-hub-watch) (every 5 minutes, as an
 unprivileged user) fetches `https://<hub>/api/info` over each address in DNS (IPv4 and
-IPv6), checks `accepting`, the certificate's days left (Caddy renews 30 days before)
-and the disk, and pings a Healthchecks.io check (`WATCH_HC_URL`); a problem pings
-`/fail` with the list, and no ping at all (the server down or suspended) is noticed by
-Healthchecks itself.
+IPv6), checks `accepting`, the certificate's days left (Caddy renews 30 days before),
+the hub's own warnings and the disk, and pings a Healthchecks.io check
+(`WATCH_HC_URL`); a problem pings `/fail` with the list, and no ping at all (the
+server down or suspended) is noticed by Healthchecks itself.
+
+The hub's warnings (those of `shelfgauge hub status`: storage above
+`[watch] storage_percent` of `max_total_bytes`, more limit refusals in an hour than
+`refusals_per_hour`, `hub.toml` changed but not reloaded) come from the file named by
+`[watch] status_file`, which the hub rewrites every minute
+(`/run/shelfgauge-hub/watch.txt`, the unit's `RuntimeDirectory`; the watch user cannot
+read the data directory). A file older than 5 minutes is a problem too. In
+`/etc/shelfgauge-hub-watch.env`, `STATUS_FILE` names another file (`none`: no such
+check, for a hub before 0.26) and `DISK_PERCENT` the disk threshold (default 80).
+
+## Operating a hub
+
+Everything is done on the server with the hub's CLI, as the hub's user
+(`sudo -u shelfgauge shelfgauge hub <command> --data /srv/shelfgauge-hub`); there is
+no web panel. Only people with a shell on the server can run it, and it reads and
+writes the hub's database directly, so a running hub sees each change at its next
+request. The commands show metadata in aggregate and by internal numbers (no handles,
+names or addresses, except the one an account command is given).
+
+**Settings** (`hub.toml`): every limit is a setting. `shelfgauge hub check` (without
+a URL) checks the file as a start would: unknown keys and caps that contradict each
+other (a per-token cap above the hub's, a library quota or blob above
+`max_total_bytes`) are errors; open registration without `max_libraries` or
+`max_total_bytes` is a warning. `systemctl reload shelfgauge-hub` (or
+`shelfgauge hub reload`, which checks the file and sends SIGHUP to the process named
+in `hub.pid` while it holds `hub.lock`) puts the file in force without a restart, so held calls and
+the in-memory rate limits stay; an invalid file changes nothing, and the log says
+why. The `[server]` keys and `limits.max_blob_bytes` need a restart (the log names
+them). `shelfgauge hub limits` lists each value in force, whether it comes from the
+default or `hub.toml`, the limits fixed by the protocol (record and catalog sizes,
+`wait_max`, the pairing time), and the libraries with quotas of their own.
+
+**State**: `shelfgauge hub status` (or `--json` for scripts) tells whether the hub
+serves (a held `hub.lock` and a status row it writes every minute), its version,
+libraries (suspended, new in 24 h) and accounts, storage against `max_total_bytes`,
+held calls, requests refused by a limit (today by kind, and in the last hour; counted
+in memory, so a restart starts them at 0), and warnings: not serving, `hub.toml`
+changed but not reloaded, storage or refusals over `[watch]`, no room for libraries.
+`shelfgauge hub libraries` lists every library with its state, age, last activity,
+accounts of `max_members`, books and bytes against its quota; `shelfgauge hub library
+<n>` shows one with the operator log's entries about it.
+
+**Acting on a library** (the order of the concept: reversible first):
+
+- `shelfgauge hub library <n> suspend --reason "<text>"` makes the library and all its
+  accounts read only: its members keep signing in, reading and exporting their data,
+  but nothing new reaches the hub (books, marks and positions, invites, a new handle,
+  deleting); `resume --reason` lifts it.
+- `shelfgauge hub account <name.library> suspend|resume --reason` does the same for
+  one person (a complaint sent to the operator's contact); the library's own account
+  goes with its library. `hub account <name.library> delete --reason` deletes a
+  suspended account (`--now` deletes one that is not).
+- `shelfgauge hub delete-library <n> --reason` deletes a suspended library;
+  `--now` deletes one that is not (plain abuse).
+- `shelfgauge hub quota <n> --max-bytes … --reason` and
+  `shelfgauge hub takedown <publication-id> --reason` as before, now with a reason.
+
+The library's admin sees every action on the library or its accounts, with the reason,
+on **Settings → Server and hub** (the hub keeps the newest 50 per library); the
+members see a suspension on their **My account** page. Every managing command
+(`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
+commands, `notice`, `reload`) is written to an append-only log in the database:
+`shelfgauge hub log` (`--library <n>`, `--limit`). The reasons stay in the database
+(the log and the library's notices) and never go to the journal.
+
+**Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
+paragraph) that the libraries show on **Settings → Server and hub** and the reader on
+**My account** and once at its start; `--clear` removes it, and readers see the change
+within a minute. `[operator] terms_version` names the version of the terms of use:
+when it changes, the reader shows "the terms of use changed" once to everyone
+signed in (and on the sign-in and invite pages).
+
+**The journal**: hub events name libraries and accounts by internal number, never an
+address, a handle or a reason. Keep it short: in `/etc/systemd/journald.conf`, set
+`MaxRetentionSec=14day` (and `systemctl restart systemd-journald`), so two weeks of
+request lines are all the server holds.
 
 ## Other proxies
 

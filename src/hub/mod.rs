@@ -66,7 +66,8 @@ pub use api::ACCOUNT_HEADER;
 pub use held::{MAX_HELD, MAX_HELD_PER_TOKEN, WAIT_MAX};
 pub use shelfgauge_core::address;
 pub use store::{
-    DeviceInfo, Expired, LibraryQuotas, LibrarySummary, MAX_LIBRARY_ACCOUNTS, PAIRING_TTL, Usage,
+    AccountInfo, DeviceInfo, Expired, LibraryQuotas, LibrarySummary, MAX_LIBRARY_ACCOUNTS,
+    PAIRING_TTL, Role, Usage,
 };
 
 /// The hub protocol this build speaks (V3 is 3; V2's hubs named none). A library and
@@ -108,9 +109,13 @@ pub const CONFIG_FILE: &str = "hub.toml";
 /// The file name of a hub's database in its data directory.
 pub const DATABASE_FILE: &str = "hub.sqlite";
 
-/// The file in the data directory that holds the process id of the hub serving it,
-/// locked while it serves ([`PidLock`]); `shelfgauge hub reload` signals that process.
+/// The file in the data directory that holds the process id of the hub serving it
+/// ([`PidLock`]); `shelfgauge hub reload` signals that process.
 pub const PID_FILE: &str = "hub.pid";
+
+/// The empty file a serving hub keeps locked ([`PidLock`]): separate from
+/// [`PID_FILE`], since a lock on Windows keeps other handles from reading the file.
+pub const LOCK_FILE: &str = "hub.lock";
 
 /// The `Content-Security-Policy` of every hub response: the reader app's scripts and
 /// WASM from the hub itself, images through `blob:` URLs, no inline code, no framing
@@ -135,7 +140,7 @@ pub enum HubError {
     #[error(transparent)]
     Config(#[from] crate::Error),
     /// Another hub process serves this data directory (its [`PID_FILE`] is locked).
-    #[error("another hub serves this data directory (its {PID_FILE} is locked)")]
+    #[error("another hub serves this data directory (it holds {LOCK_FILE})")]
     AlreadyServing,
     /// A database operation failed.
     #[error(transparent)]
@@ -202,6 +207,10 @@ pub enum HubError {
     /// Too many requests; retry after the duration.
     #[error("too many requests")]
     RateLimited(Duration),
+    /// The hub's operator suspended the library or the account: it may read, sign in
+    /// and look after its devices and password, nothing else.
+    #[error("the hub's operator suspended this library or account; it can only read for now")]
+    Suspended,
 }
 
 impl HubError {
@@ -224,6 +233,7 @@ impl HubError {
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            Self::Suspended => (StatusCode::FORBIDDEN, "suspended"),
             Self::NotAHub(_)
             | Self::AlreadyServing
             | Self::OtherDatabase
@@ -602,19 +612,33 @@ impl Hub {
     }
 
     /// Deletes the library `library` for the operator ([`delete_library`](Self::delete_library)),
-    /// logged with `reason`; returns whether it existed.
+    /// logged with `reason`; returns whether it existed. Only a suspended library is
+    /// deleted, unless `at_once` (`--now`, for plain abuse): reversible before
+    /// irreversible (V3 concept 3.6), so its members could export their data first.
     pub fn delete_library_by_operator(
         &self,
         library: i64,
         reason: &str,
+        at_once: bool,
         now: i64,
     ) -> Result<bool, HubError> {
+        let Some(summary) = self.library(library)? else {
+            return Ok(false);
+        };
+        if summary.state != "suspended" && !at_once {
+            return Err(HubError::Forbidden(
+                "suspend the library first (its members can still export their data), or \
+                 delete it with --now",
+            ));
+        }
         let deleted = self.delete_library(library)?;
         if deleted {
+            let detail = if at_once { "now" } else { "" };
             self.log_action(
                 &operator::Action {
                     action: "delete-library",
                     library: Some(library),
+                    detail,
                     reason,
                     ..Default::default()
                 },
@@ -622,6 +646,160 @@ impl Hub {
             )?;
         }
         Ok(deleted)
+    }
+
+    /// Suspends (`suspend`) or resumes the library `library` for the operator, logged
+    /// with `reason` and told to the library; `None`: no such library, else whether its
+    /// state changed. A suspended library and its accounts may only read, sign in and
+    /// look after devices and passwords.
+    pub fn set_library_suspended(
+        &self,
+        library: i64,
+        suspend: bool,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<bool>, HubError> {
+        let conn = self.lock();
+        if store::library_quotas(&conn, library)?.is_none() {
+            return Ok(None);
+        }
+        let (state, action) = if suspend {
+            ("suspended", "suspend")
+        } else {
+            ("active", "resume")
+        };
+        if !store::set_library_state(&conn, library, state)? {
+            return Ok(Some(false));
+        }
+        let entry = operator::Action {
+            action,
+            library: Some(library),
+            reason,
+            ..Default::default()
+        };
+        operator::log(&conn, &entry, now)?;
+        let kind = if suspend { "suspended" } else { "resumed" };
+        operator::add_notice(&conn, library, kind, None, "", reason, now)?;
+        tracing::info!(
+            library,
+            suspended = suspend,
+            "library state changed by the operator"
+        );
+        Ok(Some(true))
+    }
+
+    /// The account with the address `name.handle` (both normalized), if any.
+    pub fn account(&self, name: &str, handle: &str) -> Result<Option<AccountInfo>, HubError> {
+        store::account_by_address(&self.lock(), name, handle)
+    }
+
+    /// Suspends or resumes one account for the operator, logged with `reason` and told
+    /// to its library's admin; returns whether its state changed. The library's own
+    /// account is refused: suspend the library.
+    pub fn set_account_suspended(
+        &self,
+        account: &AccountInfo,
+        suspend: bool,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, HubError> {
+        if account.role == Role::Owner {
+            return Err(HubError::Forbidden(
+                "this is the library's own account: suspend the library instead",
+            ));
+        }
+        let conn = self.lock();
+        let state = if suspend { "suspended" } else { "active" };
+        if !store::set_account_state(&conn, account.id, state)? {
+            return Ok(false);
+        }
+        let (action, kind) = if suspend {
+            ("account-suspend", "account_suspended")
+        } else {
+            ("account-resume", "account_resumed")
+        };
+        let entry = operator::Action {
+            action,
+            library: Some(account.library),
+            account: Some(account.id),
+            reason,
+            ..Default::default()
+        };
+        operator::log(&conn, &entry, now)?;
+        let id = account.public_id;
+        operator::add_notice(&conn, account.library, kind, Some(&id), "", reason, now)?;
+        tracing::info!(
+            account = account.id,
+            suspended = suspend,
+            "account state changed by the operator"
+        );
+        Ok(true)
+    }
+
+    /// Deletes one account for the operator, logged with `reason` and told to its
+    /// library's admin. Only a suspended account, unless `at_once`; never the
+    /// library's own.
+    pub fn delete_account_by_operator(
+        &self,
+        account: &AccountInfo,
+        reason: &str,
+        at_once: bool,
+        now: i64,
+    ) -> Result<(), HubError> {
+        if account.role == Role::Owner {
+            return Err(HubError::Forbidden(
+                "this is the library's own account: it ends only with its library",
+            ));
+        }
+        if account.state != "suspended" && !at_once {
+            return Err(HubError::Forbidden(
+                "suspend the account first (the person can still export their data), or \
+                 delete it with --now",
+            ));
+        }
+        let conn = self.lock();
+        store::delete_account(&conn, account.id)?;
+        let entry = operator::Action {
+            action: "account-delete",
+            library: Some(account.library),
+            account: Some(account.id),
+            detail: if at_once { "now" } else { "" },
+            reason,
+        };
+        operator::log(&conn, &entry, now)?;
+        let id = account.public_id;
+        operator::add_notice(
+            &conn,
+            account.library,
+            "account_deleted",
+            Some(&id),
+            "",
+            reason,
+            now,
+        )?;
+        tracing::info!(account = account.id, "account deleted by the operator");
+        Ok(())
+    }
+
+    /// The operator's message to everyone and when it was set.
+    pub fn hub_notice(&self) -> Result<Option<(String, i64)>, HubError> {
+        operator::hub_notice(&self.lock())
+    }
+
+    /// Sets (or with `None` clears) the operator's message to everyone, logged.
+    pub fn set_hub_notice(&self, text: Option<&str>, now: i64) -> Result<(), HubError> {
+        let conn = self.lock();
+        operator::set_hub_notice(&conn, text, now)?;
+        let entry = operator::Action {
+            action: if text.is_some() {
+                "notice"
+            } else {
+                "notice-clear"
+            },
+            detail: text.unwrap_or(""),
+            ..Default::default()
+        };
+        operator::log(&conn, &entry, now)
     }
 
     /// Sets the own quotas of `library` for the operator, logged with `reason` and told
@@ -760,10 +938,22 @@ impl Hub {
 /// `hub.toml` as on disk) at `now`, with the counters of the serving hub's status row
 /// and the warnings of `[watch]`.
 pub fn status_report(hub: &Hub, dir: &Path, now: i64) -> Result<StatusReport, HubError> {
-    let config = hub.config();
-    let counts = hub.counts(now)?;
     let row = hub.status_row()?;
     let pid = PidLock::serving(dir)?;
+    build_report(hub, dir, now, pid, row)
+}
+
+/// [`status_report`] with the serving process `pid` and its status `row` given (the
+/// serving hub reports on itself for `[watch] status_file`).
+fn build_report(
+    hub: &Hub,
+    dir: &Path,
+    now: i64,
+    pid: Option<u32>,
+    row: Option<operator::StatusRow>,
+) -> Result<StatusReport, HubError> {
+    let config = hub.config();
+    let counts = hub.counts(now)?;
     let age = row.as_ref().map(|row| now - row.written_at);
     let serving = pid.is_some() && age.is_some_and(|age| age <= operator::STATUS_STALE_SECS);
     let max = config.limits.max_total_bytes;
@@ -871,6 +1061,34 @@ pub struct StatusReport {
     pub warnings: Vec<String>,
 }
 
+/// The first line of a `[watch] status_file`.
+pub const STATUS_FILE_HEADER: &str = "shelfgauge-hub-watch 1";
+
+/// Writes `report` to `path` for a watch script (replaced at once, readable by all):
+/// [`STATUS_FILE_HEADER`], `written_at <unix seconds>`, then one `warning <text>` line
+/// per warning. Aggregates only, no library or person.
+fn write_status_file(path: &Path, report: &StatusReport, at: i64) -> Result<(), HubError> {
+    use std::io::Write as _;
+    let mut text = format!("{STATUS_FILE_HEADER}\nwritten_at {at}\n");
+    for warning in &report.warnings {
+        text.push_str("warning ");
+        text.push_str(&warning.replace('\n', " "));
+        text.push('\n');
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| crate::Error::io(dir, e))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| crate::Error::io(path, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644));
+    }
+    file.persist(path)
+        .map_err(|e| crate::Error::io(path, e.error))?;
+    Ok(())
+}
+
 /// Reads and validates the `hub.toml` at `path`; also gives the SHA-256 of its text.
 fn load_config(path: &Path) -> Result<(HubConfig, [u8; 32]), HubError> {
     let text = std::fs::read_to_string(path).map_err(|e| crate::Error::io(path, e))?;
@@ -900,18 +1118,17 @@ pub fn check_config(dir: &Path) -> Result<(HubConfig, Vec<String>), HubError> {
     Ok((config, warnings))
 }
 
-/// The lock of a serving hub on its [`PID_FILE`]: held until dropped (the process
-/// ends), so a stale file of a hub that died is no hub.
+/// The lock of a serving hub on its [`LOCK_FILE`], held until dropped (the process
+/// ends, so the lock of a hub that died is free), with its process id in [`PID_FILE`].
 #[derive(Debug)]
 pub struct PidLock(#[allow(dead_code)] std::fs::File);
 
 impl PidLock {
-    /// Locks `<dir>/hub.pid` and writes this process's id into it;
-    /// [`HubError::AlreadyServing`] when another process holds it.
+    /// Locks `<dir>/hub.lock` and writes this process's id to `<dir>/hub.pid`;
+    /// [`HubError::AlreadyServing`] when another process holds the lock.
     pub fn acquire(dir: &Path) -> Result<Self, HubError> {
-        use std::io::Write as _;
-        let path = dir.join(PID_FILE);
-        let mut file = std::fs::OpenOptions::new()
+        let path = dir.join(LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
@@ -922,26 +1139,28 @@ impl PidLock {
             Err(std::fs::TryLockError::WouldBlock) => return Err(HubError::AlreadyServing),
             Err(std::fs::TryLockError::Error(e)) => return Err(crate::Error::io(&path, e).into()),
         }
-        file.set_len(0).map_err(|e| crate::Error::io(&path, e))?;
-        writeln!(file, "{}", std::process::id()).map_err(|e| crate::Error::io(&path, e))?;
+        let pid = dir.join(PID_FILE);
+        std::fs::write(&pid, format!("{}\n", std::process::id()))
+            .map_err(|e| crate::Error::io(&pid, e))?;
         Ok(Self(file))
     }
 
-    /// The process id of the hub serving `dir`, if one does (its file is locked).
+    /// The process id of the hub serving `dir`, if one does (its lock is held).
     pub fn serving(dir: &Path) -> Result<Option<u32>, HubError> {
-        let path = dir.join(PID_FILE);
+        let path = dir.join(LOCK_FILE);
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(crate::Error::io(&path, e).into()),
         };
         match file.try_lock_shared() {
-            // Nobody holds it: a file left by a hub that ended.
+            // Nobody holds it: a hub that ended.
             Ok(()) => return Ok(None),
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Err(crate::Error::io(&path, e).into()),
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| crate::Error::io(&path, e))?;
+        let pid = dir.join(PID_FILE);
+        let text = std::fs::read_to_string(&pid).map_err(|e| crate::Error::io(&pid, e))?;
         Ok(text.trim().parse().ok())
     }
 }
@@ -983,6 +1202,9 @@ fn read_terms(dir: &Path, name: &str) -> Result<Option<String>, HubError> {
     Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
+/// The operator's notice as read at an instant (`None`: no notice).
+type CachedNotice = (std::time::Instant, Option<(String, i64)>);
+
 /// The shared state of the hub's handlers.
 #[derive(Clone)]
 pub struct HubState(Arc<Inner>);
@@ -1008,6 +1230,9 @@ struct Inner {
     held: Arc<held::Held>,
     /// Requests refused by a limit, counted for `hub status`.
     refusals: operator::Refusals,
+    /// The operator's notice for `GET /api/info`, and when it was read (it is set by
+    /// another process, `hub notice`).
+    notice: Mutex<Option<CachedNotice>>,
     /// When this state was made (the hub started), Unix seconds.
     started_at: i64,
     clock: Clock,
@@ -1063,6 +1288,7 @@ impl HubState {
                 config.limits.max_held_calls as usize,
             )),
             refusals: operator::Refusals::default(),
+            notice: Mutex::new(None),
             started_at: clock(),
             clock,
             slow_request: trace::SLOW_REQUEST,
@@ -1100,8 +1326,10 @@ impl HubState {
             limits.max_held_calls_per_token as usize,
             limits.max_held_calls as usize,
         );
-        // `accepting` depends on max_total_bytes: check again at the next request.
+        // `accepting` depends on max_total_bytes: check again at the next request; the
+        // operator's notice is read again too.
         *self.0.accepting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.0.notice.lock().unwrap_or_else(|e| e.into_inner()) = None;
         tracing::info!(changed = ?reloaded.changed, "hub.toml reloaded");
         if !reloaded.restart_needed.is_empty() {
             tracing::warn!(
@@ -1157,7 +1385,18 @@ impl HubState {
             config_hash: self.hub().config_hash().to_vec(),
             counters: self.counters(),
         };
-        operator::write_status(&self.hub().lock(), &row)
+        operator::write_status(&self.hub().lock(), &row)?;
+        let file = self.config().watch.status_file.clone();
+        if !file.is_empty() {
+            let hub = self.hub();
+            let at = row.written_at;
+            let written = build_report(hub, &hub.dir, at, Some(std::process::id()), Some(row))
+                .and_then(|report| write_status_file(Path::new(&file), &report, at));
+            if let Err(e) = written {
+                tracing::warn!(error = %e, "cannot write `[watch] status_file`");
+            }
+        }
+        Ok(())
     }
 
     /// Answers every held call now and holds no more: the hub shuts down (so a
@@ -1202,6 +1441,26 @@ impl HubState {
         *self.0.accepting.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((std::time::Instant::now(), accepting));
         Ok(accepting)
+    }
+
+    /// The operator's notice, read from the database at most once a minute (since
+    /// `GET /api/info` asks without a token).
+    async fn hub_notice(&self) -> Result<Option<(String, i64)>, HubError> {
+        let cached = self
+            .0
+            .notice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some((at, notice)) = cached
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return Ok(notice);
+        }
+        let notice = self.db(|conn| operator::hub_notice(conn)).await?;
+        *self.0.notice.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), notice.clone()));
+        Ok(notice)
     }
 
     /// Runs `f` with the database on a blocking thread, in the request's span.

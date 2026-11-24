@@ -12,6 +12,8 @@ Wants=network-online.target
 [Service]
 User=shelfgauge
 ExecStart=/usr/local/bin/shelfgauge-hub-staging hub --data /srv/shelfgauge-hub-staging --log-format json
+# `systemctl reload shelfgauge-hub-staging` rereads hub.toml.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict

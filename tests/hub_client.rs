@@ -1757,6 +1757,100 @@ async fn the_owners_phone_gets_the_library_key_and_opens_a_book_with_it() {
     assert_eq!(key_id, 1);
 }
 
+/// Phase 41: Settings → Server and hub shows the hub operator's message, the
+/// suspension, the quotas in use and what the operator did, with the reasons.
+#[tokio::test]
+async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
+    let hub = TestHub::start().await;
+    let h = hub.state.hub();
+    let now = shelfgauge::annotations::now();
+    // Set before the hub first answers /api/info, which reads it once a minute.
+    h.set_hub_notice(Some("Maintenance on Sunday"), now)
+        .unwrap();
+    let lib = Lib::registered(&hub).await;
+    let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
+    hub.redeem(&secret, &one_time, "olga").await;
+    lib.sync().await;
+    let page = lib.get("/settings/server").await;
+    assert!(
+        page.body.contains("The library on its hub"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("Accounts: 2 of 16"), "{}", page.body);
+    assert!(
+        page.body.contains("has not acted on this library"),
+        "{}",
+        page.body
+    );
+
+    let olga = h.account("olga", "home").unwrap().unwrap();
+    h.set_account_suspended(&olga, true, "a complaint about spam", now)
+        .unwrap();
+    let id = h.libraries().unwrap()[0].id;
+    h.set_library_suspended(id, true, "unpaid & late", now)
+        .unwrap();
+
+    let page = lib.get("/settings/server").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let body = &page.body;
+    assert!(body.contains("Maintenance on Sunday"), "{body}");
+    assert!(body.contains("suspended this library"), "{body}");
+    assert!(body.contains("The account of Olga was suspended"), "{body}");
+    assert!(body.contains("Reason: a complaint about spam"), "{body}");
+    assert!(
+        body.contains("Reason: unpaid &#38; late"),
+        "escaped: {body}"
+    );
+    // Reading goes on: a sync with nothing to send still works.
+    lib.sync().await;
+    assert_eq!(lib.account().unwrap().sync_error, None);
+}
+
+/// Phase 41: a suspension refuses sending, not reading: the library's changes wait in
+/// its outbox (the sync says why), and reach the hub once the suspension is lifted.
+#[tokio::test]
+async fn a_suspended_librarys_changes_wait_and_are_sent_after_a_resume() {
+    let (hub, lib, phone, book, _) = with_phone().await;
+    lib.sync().await;
+    let h = hub.state.hub();
+    let id = h.libraries().unwrap()[0].id;
+    let now = shelfgauge::annotations::now();
+    h.set_library_suspended(id, true, "a check", now).unwrap();
+    let mark = lib.bookmark(book, "b3").await;
+    let waiting = || lib.value::<i64>("SELECT count(*) FROM hub_outbox");
+    assert!(waiting() > 0);
+    let reply = lib.post("/profile/hub", &[("action", "sync")]).await;
+    assert!(
+        reply.body.contains("suspended this library or account"),
+        "{}",
+        reply.body
+    );
+    let error = lib.account().unwrap().sync_error.unwrap_or_default();
+    assert!(error.contains("suspended"), "{error}");
+    assert!(waiting() > 0, "nothing is lost");
+    assert!(
+        !phone
+            .pull(&hub)
+            .await
+            .iter()
+            .any(|(_, record_id, _)| record_id == &mark),
+        "not on the hub yet"
+    );
+
+    h.set_library_suspended(id, false, "done", now).unwrap();
+    lib.sync().await;
+    assert_eq!(lib.account().unwrap().sync_error, None);
+    assert_eq!(waiting(), 0);
+    assert!(
+        phone
+            .pull(&hub)
+            .await
+            .iter()
+            .any(|(_, record_id, _)| record_id == &mark)
+    );
+}
+
 #[tokio::test]
 async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
     let hub = TestHub::start().await;

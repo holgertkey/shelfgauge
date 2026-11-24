@@ -824,6 +824,28 @@ async fn the_status_report_warns_about_what_needs_the_operator() {
 }
 
 #[tokio::test]
+async fn the_serving_hub_writes_its_warnings_for_a_watch_script() {
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("watch.txt");
+    let path = file.to_str().unwrap().to_owned();
+    let hub = TestHub::new(move |c| {
+        c.libraries.max_libraries = 1;
+        c.limits.max_total_bytes = 1 << 30;
+        c.watch.status_file = path;
+    });
+    hub.state.write_status().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, format!("shelfgauge-hub-watch 1\nwritten_at {T0}\n"));
+    hub.library("smiths").await;
+    hub.state.write_status().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let warnings: Vec<&str> = text.lines().filter(|l| l.starts_with("warning ")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("no room for new ones"), "{text}");
+    assert!(!text.contains("smiths"), "no library is named");
+}
+
+#[tokio::test]
 async fn operator_actions_are_logged_and_told_to_the_library() {
     let hub = TestHub::open();
     hub.library("smiths").await;
@@ -855,7 +877,7 @@ async fn operator_actions_are_logged_and_told_to_the_library() {
     );
     assert!(
         hub_ref
-            .delete_library_by_operator(id, "asked to", hub.now())
+            .delete_library_by_operator(id, "asked to", true, hub.now())
             .unwrap()
     );
     let log = hub_ref.log_entries(None, 10).unwrap();
@@ -866,6 +888,277 @@ async fn operator_actions_are_logged_and_told_to_the_library() {
         hub_ref.notices(id).unwrap().is_empty(),
         "gone with the library"
     );
+}
+
+fn records(data: u8) -> Value {
+    json!({ "records": [{ "kind": "position", "id": "p1", "data": b64(&[data; 40]) }] })
+}
+
+/// A suspended library and its accounts may read, sign in and export, and nothing
+/// else; the admin learns of it with the reason; a resume lifts it.
+#[tokio::test]
+async fn a_suspended_library_only_reads() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    push_one(&hub, &olga.token, "position", "p0").await;
+    assert_eq!(
+        hub.publish(&lib, &pub_id(1), 100).await.status,
+        StatusCode::CREATED
+    );
+    let pending = hub.invite(&lib, None).await;
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    let reason = "reported for spam";
+    assert_eq!(
+        hub.state
+            .hub()
+            .set_library_suspended(id, true, reason, hub.now())
+            .unwrap(),
+        Some(true)
+    );
+
+    let refused = |answer: Answer, what: &str| {
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{what}");
+        assert_eq!(answer.error(), "suspended", "{what}");
+    };
+    refused(
+        hub.post("/api/sync", Some(&olga.token), records(2)).await,
+        "a member's push",
+    );
+    refused(
+        hub.sync_as(&lib, &olga.account, Some(records(3))).await,
+        "the library's push",
+    );
+    refused(hub.publish(&lib, &pub_id(2), 100).await, "publishing");
+    refused(
+        hub.delete(&format!("/api/pub/{}", pub_id(1)), &lib.token)
+            .await,
+        "deleting a book",
+    );
+    refused(
+        hub.post(
+            "/api/library/invites",
+            Some(&lib.token),
+            json!({ "payload": b64(b"p") }),
+        )
+        .await,
+        "an invite",
+    );
+    refused(
+        hub.redeem(&pending, Some("ivan"), 2).await,
+        "a pending invite of someone new",
+    );
+    refused(
+        hub.post(
+            "/api/library/handle",
+            Some(&lib.token),
+            json!({ "handle": "other" }),
+        )
+        .await,
+        "a new handle",
+    );
+    refused(
+        hub.delete("/api/library", &lib.token).await,
+        "deleting the library",
+    );
+
+    // Reading, signing in and looking after devices still work.
+    let pulled = hub.get("/api/sync", Some(&olga.token)).await;
+    assert_eq!(pulled.status, StatusCode::OK);
+    assert_eq!(
+        pulled.json()["records"].as_array().unwrap().len(),
+        1,
+        "export works"
+    );
+    assert_eq!(
+        hub.get(
+            &format!("/api/pub/{}/manifest", pub_id(1)),
+            Some(&olga.token)
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let signed_in = hub.login("olga.smiths", 1).await;
+    assert_eq!(signed_in.status, StatusCode::CREATED);
+    let second = issued(&signed_in);
+    let account = hub.get("/api/account", Some(&second.token)).await.json();
+    assert_eq!(account["suspended"], "library");
+    assert_eq!(
+        hub.delete(&format!("/api/devices/{}", second.id), &second.token)
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+
+    let state = hub.get("/api/library/state", Some(&lib.token)).await;
+    assert_eq!(state.status, StatusCode::OK);
+    let state = state.json();
+    assert_eq!(state["suspended"], true);
+    assert_eq!(state["notices"][0]["kind"], "suspended");
+    assert_eq!(state["notices"][0]["reason"], reason);
+    assert_eq!(
+        hub.get("/api/library/state", Some(&olga.token))
+            .await
+            .status,
+        StatusCode::FORBIDDEN,
+        "the library's token only"
+    );
+
+    assert_eq!(
+        hub.state
+            .hub()
+            .set_library_suspended(id, false, "cleared", hub.now())
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        hub.post("/api/sync", Some(&olga.token), records(4))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["suspended"], false);
+    assert_eq!(state["notices"][1]["kind"], "resumed");
+    let log: Vec<String> = (hub.state.hub().log_entries(Some(id), 10).unwrap().iter())
+        .map(|e| e.action.clone())
+        .collect();
+    assert_eq!(log, ["resume", "suspend"]);
+}
+
+#[tokio::test]
+async fn a_suspended_account_only_reads_and_its_library_goes_on() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let ivan = hub.member(&lib, "ivan", 2).await;
+    let h = hub.state.hub();
+    let account = h.account("olga", "smiths").unwrap().unwrap();
+    assert!(
+        h.set_account_suspended(&account, true, "a complaint", hub.now())
+            .unwrap()
+    );
+    assert!(
+        !h.set_account_suspended(&account, true, "again", hub.now())
+            .unwrap()
+    );
+
+    let push = hub.post("/api/sync", Some(&olga.token), records(1)).await;
+    assert_eq!(push.error(), "suspended");
+    assert_eq!(
+        hub.sync_as(&lib, &olga.account, Some(records(1)))
+            .await
+            .error(),
+        "suspended"
+    );
+    assert_eq!(
+        hub.get("/api/sync", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        hub.get("/api/account", Some(&olga.token)).await.json()["suspended"],
+        "account"
+    );
+    // The others and the library itself go on.
+    assert_eq!(
+        hub.post("/api/sync", Some(&ivan.token), records(1))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        hub.publish(&lib, &pub_id(1), 10).await.status,
+        StatusCode::CREATED
+    );
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["suspended"], false);
+    assert_eq!(state["notices"][0]["kind"], "account_suspended");
+    assert_eq!(state["notices"][0]["account"], olga.account);
+
+    // The library's own account goes with its library; deleting needs a suspension.
+    let owner = h.account("admin", "smiths").unwrap().unwrap();
+    assert!(
+        h.set_account_suspended(&owner, true, "x", hub.now())
+            .is_err()
+    );
+    let ivan_account = h.account("ivan", "smiths").unwrap().unwrap();
+    assert!(
+        h.delete_account_by_operator(&ivan_account, "x", false, hub.now())
+            .is_err()
+    );
+    let account = h.account("olga", "smiths").unwrap().unwrap();
+    h.delete_account_by_operator(&account, "the complaint stands", false, hub.now())
+        .unwrap();
+    assert_eq!(
+        hub.get("/api/sync", Some(&olga.token)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    h.delete_account_by_operator(&ivan_account, "abuse", true, hub.now())
+        .unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    let kinds: Vec<&str> = (state["notices"].as_array().unwrap().iter())
+        .map(|n| n["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["account_suspended", "account_deleted", "account_deleted"]
+    );
+}
+
+#[tokio::test]
+async fn only_a_suspended_library_is_deleted_unless_at_once() {
+    let hub = TestHub::open();
+    hub.library("smiths").await;
+    hub.library("joneses").await;
+    let h = hub.state.hub();
+    let ids: Vec<i64> = h.libraries().unwrap().iter().map(|l| l.id).collect();
+    assert!(matches!(
+        h.delete_library_by_operator(ids[0], "x", false, hub.now()),
+        Err(HubError::Forbidden(_))
+    ));
+    h.set_library_suspended(ids[0], true, "x", hub.now())
+        .unwrap();
+    assert!(
+        h.delete_library_by_operator(ids[0], "x", false, hub.now())
+            .unwrap()
+    );
+    assert!(
+        h.delete_library_by_operator(ids[1], "abuse", true, hub.now())
+            .unwrap()
+    );
+    assert!(
+        !h.delete_library_by_operator(ids[1], "x", true, hub.now())
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn the_hubs_notice_is_in_info() {
+    let hub = TestHub::open();
+    assert_eq!(
+        hub.get("/api/info", None).await.json()["notice"],
+        Value::Null
+    );
+    hub.state
+        .hub()
+        .set_hub_notice(Some("Maintenance at 22:00 UTC"), hub.now())
+        .unwrap();
+    // Read again at a reload (and else within a minute).
+    std::fs::write(
+        hub.dir.path().join("hub.toml"),
+        "[libraries]\nregistration = \"open\"\nnew_libraries_per_address_per_day = 0\n",
+    )
+    .unwrap();
+    hub.state.reload().unwrap();
+    let info = hub.get("/api/info", None).await.json();
+    assert_eq!(info["notice"]["text"], "Maintenance at 22:00 UTC");
+    assert_eq!(info["notice"]["at"], T0);
+    hub.state.hub().set_hub_notice(None, hub.now()).unwrap();
+    assert_eq!(hub.state.hub().hub_notice().unwrap(), None);
+    let log = hub.state.hub().log_entries(None, 5).unwrap();
+    assert_eq!(log[0].action, "notice-clear");
+    assert_eq!(log[1].detail, "Maintenance at 22:00 UTC");
 }
 
 #[test]
@@ -883,8 +1176,9 @@ fn one_hub_serves_a_data_directory() {
         Err(HubError::AlreadyServing)
     ));
     drop(lock);
-    // The file stays, but nobody holds it: no hub.
+    // The files stay, but nobody holds the lock: no hub.
     assert!(dir.path().join("hub.pid").is_file());
+    assert!(dir.path().join("hub.lock").is_file());
     assert_eq!(PidLock::serving(dir.path()).unwrap(), None);
     PidLock::acquire(dir.path()).unwrap();
 }
@@ -2452,6 +2746,12 @@ fn the_example_hub_toml_is_valid() {
     assert_eq!(config.libraries.registration, Registration::Invite);
     assert_ne!(config.libraries.max_libraries, 0);
     assert_ne!(config.limits.max_total_bytes, 0);
+    // It lists every setting.
+    let listed = shelfgauge::hub::config::keys_in(&text);
+    let all: std::collections::BTreeSet<String> =
+        config.settings().into_iter().map(|(k, _)| k).collect();
+    assert_eq!(listed, all);
+    assert!(config.warnings().is_empty());
 }
 
 /// One GET against a hub opened in `dir` with `config`.

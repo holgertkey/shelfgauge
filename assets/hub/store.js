@@ -199,6 +199,12 @@ export async function forget(p) {
 /** Thrown when the hub no longer accepts an account's token (signed out, removed). */
 export class Unpaired extends Error {}
 
+/**
+ * The hub's operator suspended the library or the account: nothing is sent, the
+ * changes stay in the outbox, reading goes on.
+ */
+export class Suspended extends Error {}
+
 /** Thrown when the hub is out of reach behind its proxy (a 5xx answer). */
 export class Unreachable extends Error {}
 
@@ -565,6 +571,10 @@ export async function push(p, { keepalive = false } = {}) {
       keepalive: keepalive && body.length <= KEEPALIVE_BYTES,
     }, p.token);
     if (!response.ok) {
+      const code = response.status === 403 ? await response.json().then((b) => b.error).catch(() => null) : null;
+      if (code === "suspended") {
+        throw new Suspended("The hub's operator suspended this library or account: changes stay on this device for now.");
+      }
       throw new Error(`push: ${response.status}`);
     }
     const answer = await response.json();

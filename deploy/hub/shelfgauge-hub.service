@@ -13,7 +13,12 @@ Wants=network-online.target
 [Service]
 User=shelfgauge
 ExecStart=/usr/local/bin/shelfgauge-hub hub --data /srv/shelfgauge-hub --log-format json
+# `systemctl reload shelfgauge-hub` rereads hub.toml (as `shelfgauge hub reload`).
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
+# hub.toml's [watch] status_file, readable by shelfgauge-hub-watch.
+RuntimeDirectory=shelfgauge-hub
+RuntimeDirectoryMode=0755
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

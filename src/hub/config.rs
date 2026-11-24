@@ -122,6 +122,10 @@ storage_percent = 80
 # A warning when the hub refused this many requests by a limit in the last hour
 # (0 = never).
 refusals_per_hour = 100
+# A file the serving hub rewrites every minute with its warnings, for a watch script
+# that may not read the data directory (an absolute path, e.g.
+# "/run/shelfgauge-hub/watch.txt"; empty = none).
+status_file = ""
 "#;
 
 /// The keys a running hub keeps until it is restarted: the listener, the `Host`
@@ -385,6 +389,9 @@ pub struct WatchConfig {
     pub storage_percent: u8,
     /// Requests refused by a limit in the last hour that are warned about; 0 = never.
     pub refusals_per_hour: u32,
+    /// The file the serving hub rewrites every minute with its warnings (an absolute
+    /// path; empty = none).
+    pub status_file: String,
 }
 
 impl Default for WatchConfig {
@@ -392,6 +399,7 @@ impl Default for WatchConfig {
         Self {
             storage_percent: 80,
             refusals_per_hour: 100,
+            status_file: String::new(),
         }
     }
 }
@@ -574,6 +582,15 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "watch.storage_percent",
                 "must be between 1 and 100",
+            ));
+        }
+        let status_file = &self.watch.status_file;
+        if !status_file.is_empty()
+            && (!Path::new(status_file).has_root() || status_file.chars().any(char::is_control))
+        {
+            return Err(ConfigError::new(
+                "watch.status_file",
+                "must be an absolute path, or empty",
             ));
         }
         self.check_contradictions()

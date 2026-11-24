@@ -20,7 +20,7 @@ use shelfgauge::profiles::{Profile, Role, password, session, store as profile_st
 use shelfgauge::scanner::{BackgroundScan, ScanPhase, ScanProgress, Scanner};
 use shelfgauge::web;
 
-use cli::{Cli, HubAction, Mode, ProfilesAction};
+use cli::{AccountCommand, Cli, HubAction, Mode, ProfilesAction, StateCommand};
 
 /// The allocator of the static Linux build (musl's own is slow under many threads).
 #[cfg(target_env = "musl")]
@@ -161,7 +161,106 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 n => println!("{n} libraries."),
             }
         }
-        HubAction::Library { library } => {
+        HubAction::Library {
+            library,
+            change: Some(change),
+        } => {
+            let (suspend, reason) = match change {
+                StateCommand::Suspend { reason } => (true, reason),
+                StateCommand::Resume { reason } => (false, reason),
+            };
+            let reason = reason_text(&reason)?;
+            match hub.set_library_suspended(library, suspend, &reason, now)? {
+                None => {
+                    anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)")
+                }
+                Some(false) => println!(
+                    "Library {library} is {} already.",
+                    if suspend {
+                        "suspended"
+                    } else {
+                        "not suspended"
+                    }
+                ),
+                Some(true) if suspend => println!(
+                    "Suspended library {library}: it and its accounts can only read and \
+                     export now; its admin is told the reason."
+                ),
+                Some(true) => println!("Library {library} is active again."),
+            }
+        }
+        HubAction::Account { address, change } => {
+            let (name, handle) = hub::address::parse_sign_in(&address).ok_or_else(|| {
+                anyhow::anyhow!("{address:?} is not an address of this hub (name.library)")
+            })?;
+            let Some(account) = hub.account(&name, &handle)? else {
+                anyhow::bail!("there is no account {name}.{handle} on this hub");
+            };
+            match change {
+                None => println!(
+                    "Account {name}.{handle}: internal number {}, library {}, {}, {}",
+                    account.id,
+                    account.library,
+                    account.role.as_str(),
+                    account.state
+                ),
+                Some(AccountCommand::Suspend { .. } | AccountCommand::Resume { .. })
+                    if account.role == hub::Role::Owner =>
+                {
+                    anyhow::bail!(
+                        "{name}.{handle} is the library's own account: use `shelfgauge hub \
+                         library {} suspend` (or `resume`)",
+                        account.library
+                    );
+                }
+                Some(AccountCommand::Suspend { reason }) => {
+                    let reason = reason_text(&reason)?;
+                    if hub.set_account_suspended(&account, true, &reason, now)? {
+                        println!(
+                            "Suspended {name}.{handle}: it can only read and export now; \
+                             its library's admin is told the reason."
+                        );
+                    } else {
+                        println!("{name}.{handle} is suspended already.");
+                    }
+                }
+                Some(AccountCommand::Resume { reason }) => {
+                    let reason = reason_text(&reason)?;
+                    if hub.set_account_suspended(&account, false, &reason, now)? {
+                        println!("{name}.{handle} is active again.");
+                    } else {
+                        println!("{name}.{handle} is not suspended.");
+                    }
+                }
+                Some(AccountCommand::Delete {
+                    reason,
+                    now: at_once,
+                }) => {
+                    let reason = reason_text(&reason)?;
+                    hub.delete_account_by_operator(&account, &reason, at_once, now)?;
+                    println!("Deleted {name}.{handle} with its devices and reading data.");
+                }
+            }
+        }
+        HubAction::Notice { text, clear } => {
+            if clear {
+                hub.set_hub_notice(None, now)?;
+                println!("The hub's notice is removed (readers see it go within a minute).");
+            } else if let Some(text) = text {
+                let text = reason_text(&text)?;
+                hub.set_hub_notice(Some(&text), now)?;
+                println!("The hub's notice is set (readers see it within a minute).");
+            } else {
+                match hub.hub_notice()? {
+                    Some((text, at)) => println!("{} (set {})", text, unix_time_text(at)),
+                    None => println!("The hub has no notice."),
+                }
+            }
+        }
+        HubAction::Library {
+            library,
+            change: None,
+        } => {
             let Some(l) = hub.library(library)? else {
                 anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)");
             };
@@ -232,9 +331,13 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             unreachable!("handled before the hub is opened")
         }
         HubAction::Limits => print_limits(&hub, &config_path)?,
-        HubAction::DeleteLibrary { library, reason } => {
+        HubAction::DeleteLibrary {
+            library,
+            reason,
+            now: at_once,
+        } => {
             let reason = reason_text(&reason)?;
-            if hub.delete_library_by_operator(library, &reason, now)? {
+            if hub.delete_library_by_operator(library, &reason, at_once, now)? {
                 println!(
                     "Deleted library {library} with its accounts, devices, books and reading \
                      data."
@@ -328,12 +431,12 @@ fn check_hub_config(data: &std::path::Path) -> anyhow::Result<()> {
 /// `shelfgauge hub reload`: checks the hub.toml in `data` and sends SIGHUP to the hub
 /// serving it.
 fn reload_hub(data: &std::path::Path) -> anyhow::Result<()> {
-    use shelfgauge::hub::{CONFIG_FILE, Hub, PID_FILE, PidLock, operator};
+    use shelfgauge::hub::{CONFIG_FILE, Hub, LOCK_FILE, PidLock, operator};
     // The file first: an invalid one would be refused by the hub anyway.
     let hub = Hub::open(data, false)?.hub;
     let Some(pid) = PidLock::serving(data)? else {
         anyhow::bail!(
-            "no hub serves {} now (no locked {PID_FILE}); the next start reads {CONFIG_FILE}",
+            "no hub serves {} now ({LOCK_FILE} is not held); the next start reads {CONFIG_FILE}",
             data.display()
         );
     };

@@ -2,10 +2,14 @@
 # Installed on the server as /usr/local/sbin/shelfgauge-hub-watch (setup.sh), run every
 # 5 minutes by shelfgauge-hub-watch.timer as the system user shelfgauge-watch (no root;
 # DynamicUser breaks resolvectl over D-Bus). Settings in /etc/shelfgauge-hub-watch.env:
-# HUB_DOMAIN and HC_URL (a Healthchecks.io ping URL). Checks the hub the way
-# the world sees it: https://HUB_DOMAIN/api/info over IPv4 and IPv6 (DNS, Caddy,
-# the certificate, the hub), that the hub accepts new books, the certificate's days left
-# (Caddy renews 30 days before), and free space on /. Pings Healthchecks.io: success, or
+# HUB_DOMAIN and HC_URL (a Healthchecks.io ping URL), optionally STATUS_FILE (default
+# /run/shelfgauge-hub/watch.txt, hub.toml's [watch] status_file; "none" skips it) and
+# DISK_PERCENT (default 80). Checks the hub the way the world sees it:
+# https://HUB_DOMAIN/api/info over IPv4 and IPv6 (DNS, Caddy, the certificate, the
+# hub), that the hub accepts new books, the certificate's days left (Caddy renews 30
+# days before), the warnings the hub writes every minute (storage over its share, a
+# burst of limit refusals, hub.toml changed but not reloaded), and space on /. Pings
+# Healthchecks.io: success, or
 # /fail with the list of problems. No ping at all (server down or suspended, no network)
 # is noticed by Healthchecks itself after the grace time.
 set -uo pipefail
@@ -41,8 +45,24 @@ if ! openssl s_client -connect "${ip4:-$host}:443" -servername "$host" </dev/nul
     openssl x509 -noout -checkend $((20 * 86400)) >/dev/null 2>&1; then
   problems+=("the certificate expires within 20 days (or could not be read): Caddy did not renew it")
 fi
+status=${STATUS_FILE:-/run/shelfgauge-hub/watch.txt}
+if [ "$status" != none ]; then
+  if ! { IFS= read -r header && IFS= read -r written; } 2>/dev/null <"$status" ||
+      [ "$header" != "shelfgauge-hub-watch 1" ]; then
+    problems+=("no hub status in $status (is [watch] status_file set?)")
+  elif ! [[ "${written#written_at }" =~ ^[0-9]+$ ]]; then
+    problems+=("the hub status in $status is not readable")
+  else
+    age=$(( $(date +%s) - ${written#written_at } ))
+    [ "$age" -le 300 ] || problems+=("the hub wrote no status for ${age} s")
+    while IFS= read -r line; do
+      case "$line" in "warning "*) problems+=("hub: ${line#warning }") ;; esac
+    done <"$status"
+  fi
+fi
+limit=${DISK_PERCENT:-80}
 used=$(df --output=pcent / | tail -1 | tr -dc 0-9)
-[ "$used" -lt 90 ] || problems+=("disk / is ${used}% full")
+[ "$used" -lt "$limit" ] || problems+=("disk / is ${used}% full (DISK_PERCENT=$limit)")
 
 if [ ${#problems[@]} -eq 0 ]; then
   curl -fsS -m 15 --retry 3 -o /dev/null --data-raw "ok, disk ${used}%" "$HC_URL" || true

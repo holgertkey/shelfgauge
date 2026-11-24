@@ -8,7 +8,35 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Added
+
+- Hub operators get their first tools on the server: `shelfgauge hub status`
+  (`--json` for scripts) tells whether the hub serves, its libraries and accounts,
+  storage, held calls, requests refused by a limit and what needs attention;
+  `hub limits` lists every setting in force and where it comes from; `hub library <n>`
+  shows one library; `hub log` prints the operator's own append-only log.
+- `shelfgauge hub reload` (or `systemctl reload shelfgauge-hub`) applies an edited
+  `hub.toml` without a restart; `shelfgauge hub check` without a URL checks the file
+  first.
+- A library or one person can be suspended (`hub library <n> suspend`,
+  `hub account <name.library> suspend`): read only, with signing in, reading and
+  exporting kept; the library's admin sees every action of the operator with its
+  reason on **Settings → Server and hub**, next to the library's quotas in use, and
+  the members see a suspension on **My account**.
+- `shelfgauge hub notice "<text>"` tells every library and reader something; a new
+  `[operator] terms_version` makes the reader say once that the terms changed.
+- New `hub.toml` settings: `[libraries] max_members`, `[limits] max_held_calls` and
+  `max_held_calls_per_token`, and `[watch]` thresholds and `status_file`, which
+  `shelfgauge-hub-watch` now checks.
+
 ### Changed
+
+- `hub.toml` is strict: an unknown key, or caps that contradict each other, keep the
+  hub from starting (or a reload from applying) and say which key; a hub serving a
+  data directory refuses a second one on it.
+- `hub takedown`, `hub delete-library` and a `hub quota` change need `--reason`, which
+  the library's admin is told; `delete-library` deletes only a suspended library
+  unless `--now`.
 
 - Addresses on the hub take the form of the network of libraries, like an e-mail
   address: `grandma.smiths@hub.example.org` (the person, their library, the hub), shown

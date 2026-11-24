@@ -868,6 +868,7 @@ mod tests {
             quotas: None,
             wait_max: None,
             protocol: Some(crate::hub::PROTOCOLS),
+            notice: None,
         };
         // One minor version below this build.
         let (major, minor) = major_minor(crate::VERSION).unwrap();

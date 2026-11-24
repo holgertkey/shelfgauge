@@ -441,7 +441,14 @@ async function shelfItems(p) {
  * copies of books that left its shelf. The account as stored now.
  */
 async function syncAccount(p) {
-  await store.push(p);
+  try {
+    await store.push(p);
+  } catch (e) {
+    // Suspended: the changes wait in the outbox, reading goes on.
+    if (!(e instanceof store.Suspended)) {
+      throw e;
+    }
+  }
   await store.pull(p);
   p = await store.takeLibraryKeys(p);
   const shelved = new Set((await store.shelf(p)).map((i) => i.content_key));
@@ -739,6 +746,22 @@ function contactNode(contact) {
   return contact;
 }
 
+/** The operator's message in `GET /api/info` (`hub notice`), if any. */
+function hubNotice(info) {
+  const n = info && info.notice;
+  return n && typeof n.text === "string" && n.text && Number.isFinite(n.at) ? n : null;
+}
+
+/** What the operator suspended for account `p` (`library`, `account`), or null. */
+async function suspension(p) {
+  const response = await store.api("account", {}, p.token).catch(() => null);
+  if (!response || !response.ok) {
+    return null;
+  }
+  const body = await response.json().catch(() => ({}));
+  return body.suspended === "library" || body.suspended === "account" ? body.suspended : null;
+}
+
 /** The hub's address, version, operator and terms (shown paired or not). */
 function hubSection(info) {
   const operator = info && typeof info.operator === "object" && info.operator ? info.operator : {};
@@ -753,7 +776,12 @@ function hubSection(info) {
     pairs.push(["Contact", contactNode(operator.contact)]);
   }
   if (operator.terms === true) {
-    pairs.push(["Terms of use", el("a", { href: `${base}/terms` }, "Read the terms")]);
+    const version = typeof operator.terms_version === "string" && operator.terms_version ? ` (version ${operator.terms_version})` : "";
+    pairs.push(["Terms of use", el("span", {}, el("a", { href: `${base}/terms` }, "Read the terms"), version)]);
+  }
+  const message = hubNotice(info);
+  if (message) {
+    pairs.push(["From the operator", `${message.text} (${new Date(message.at * 1000).toLocaleDateString()})`]);
   }
   return el("section", { class: "hub-device-hub" }, el("h2", {}, "Hub"), facts(pairs));
 }
@@ -841,6 +869,12 @@ async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
     el("h2", {}, libraryName(p)),
     facts([["Your address", `${fullAddress(p.name, p.handle)}`], ["This device", store.deviceName()]]));
+  const suspended = await suspension(p);
+  if (suspended) {
+    section.append(notice(suspended === "library"
+      ? "The hub's operator suspended this library: you can read and export your data, but new marks and positions stay on this device for now."
+      : "The hub's operator suspended your account: you can read and export your data, but new marks and positions stay on this device for now.", { error: true }));
+  }
   const list = el("ul", { class: "device-list hub-devices" }, el("li", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), list);
   const owner = p.role === "owner";
@@ -2314,6 +2348,7 @@ async function checkProtocol() {
   const info = await store.api("info").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const range = info && info.protocol;
   if (!range || (range.min <= store.PROTOCOL && store.PROTOCOL <= range.max)) {
+    await hubMessages(info);
     return;
   }
   const reload = el("button", { type: "button" }, "Reload");
@@ -2323,6 +2358,59 @@ async function checkProtocol() {
     : "This hub runs an older shelfgauge than this page; reload it, or ask the hub's operator.";
   // Before the app, not in it: a page drawn later replaces what the app holds.
   document.getElementById("hub-app").before(notice(text, { error: true, action: reload }));
+}
+
+/** A value of this browser's local storage (null when it cannot be read). */
+function localValue(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Keeps a value in this browser's local storage, if it can. */
+function keepLocal(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (e) {
+    // Private windows may refuse: the line shows again next time.
+  }
+}
+
+/** The local storage keys of what this browser has seen. */
+const SEEN_NOTICE = "sg-hub-notice-seen";
+const SEEN_TERMS = "sg-hub-terms-seen";
+
+/**
+ * At start, above the app: the operator's message (once per message, until
+ * dismissed), and the terms of use when the hub names a version this browser has not
+ * dismissed: "changed" for a signed-in person, and on the sign-in and invite pages.
+ */
+async function hubMessages(info) {
+  if (!info) {
+    return;
+  }
+  const app = document.getElementById("hub-app");
+  const message = hubNotice(info);
+  if (message && localValue(SEEN_NOTICE) !== String(message.at) && route !== "/device") {
+    app.before(notice(`From the hub's operator: ${message.text}`, { dismiss: () => keepLocal(SEEN_NOTICE, String(message.at)) }));
+  }
+  const operator = info.operator || {};
+  const version = typeof operator.terms_version === "string" ? operator.terms_version : "";
+  if (!version || operator.terms !== true || localValue(SEEN_TERMS) === version) {
+    return;
+  }
+  const signingIn = route === "/signin" || route === "/invite";
+  if (!signingIn && !(await store.accounts().catch(() => [])).length) {
+    return;
+  }
+  const seen = localValue(SEEN_TERMS);
+  const text = seen === null
+    ? `This hub has terms of use (version ${version}).`
+    : `The hub's terms of use changed (version ${version}).`;
+  const link = el("a", { href: `${base}/terms` }, "Read them");
+  app.before(notice(text, { action: link, dismiss: () => keepLocal(SEEN_TERMS, version) }));
 }
 
 showAccountAvatar().catch((e) => console.error(e));

@@ -1022,6 +1022,93 @@ async fn hub_host_refusals_are_logged_once_per_name() {
     }
 }
 
+/// Phase 41: the operator's actions are logged by internal number only; their reasons,
+/// the hub's notice and the account's address never reach the journal (they may name
+/// a person), and a refused change of a suspended library logs no secret either.
+#[tokio::test]
+async fn operator_reasons_and_addresses_are_never_logged() {
+    use shelfgauge::hub::config::{HubConfig, Registration};
+    use shelfgauge::hub::{Hub, HubState};
+
+    let capture = Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=debug",
+        LogFormat::Text,
+        false,
+    ));
+    let data = tempfile::tempdir().unwrap();
+    let mut config = HubConfig::default();
+    config.libraries.registration = Registration::Open;
+    let hub = Hub::with_config(data.path(), config).unwrap();
+    let state = HubState::new(hub);
+    let app = common::local(shelfgauge::hub::router(state.clone()));
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/libraries")
+                .header(header::HOST, "localhost:8743")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"handle":"secrethandle","owner_name":"ownername"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = created.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let token = json["token"].as_str().unwrap().to_owned();
+    let h = state.hub();
+    let now = shelfgauge::annotations::now();
+    let id = h.libraries().unwrap()[0].id;
+    h.set_library_suspended(id, true, "reason-marker-1", now)
+        .unwrap();
+    h.set_hub_notice(Some("notice-marker-2"), now).unwrap();
+    let owner = h.account("ownername", "secrethandle").unwrap().unwrap();
+    assert!(
+        h.set_account_suspended(&owner, true, "reason-marker-3", now)
+            .is_err()
+    );
+    let own = shelfgauge::hub::LibraryQuotas {
+        max_bytes: Some(1 << 20),
+        max_publications: None,
+    };
+    h.set_library_quotas_by_operator(id, &own, "reason-marker-4", now)
+        .unwrap();
+    let refused = app
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/api/library")
+                .header(header::HOST, "localhost:8743")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    h.delete_library_by_operator(id, "reason-marker-5", false, now)
+        .unwrap();
+    let log = capture.text();
+    assert!(
+        log.contains("library state changed by the operator"),
+        "{log}"
+    );
+    assert!(log.contains(&format!("library={id}")), "{log}");
+    for secret in [
+        "reason-marker",
+        "notice-marker",
+        "secrethandle",
+        "ownername",
+        token.as_str(),
+    ] {
+        assert!(!log.contains(secret), "{secret} logged:\n{log}");
+    }
+}
+
 /// At start, a hub on loopback says what a reverse proxy or ngrok in front of it needs.
 #[test]
 fn hub_start_hints_name_the_missing_settings() {

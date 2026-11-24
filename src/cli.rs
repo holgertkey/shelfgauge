@@ -156,10 +156,31 @@ pub enum HubCommand {
     /// usage against the quota, own quotas (no handles, names or secrets).
     Libraries,
     /// Show one library in detail (the number from `hub libraries`) with the operator
-    /// log's entries about it.
+    /// log's entries about it; `suspend` or `resume` it.
     Library {
         /// The library's internal number.
         library: i64,
+        /// Suspend or resume it.
+        #[command(subcommand)]
+        change: Option<StateCommand>,
+    },
+    /// Show, suspend, resume or delete one account (a complaint about one person), by
+    /// its address `name.library`. The library's own account goes with its library.
+    Account {
+        /// The address, e.g. olga.smiths.
+        address: String,
+        /// What to do; show it when omitted.
+        #[command(subcommand)]
+        change: Option<AccountCommand>,
+    },
+    /// Show, set or clear the operator's message to everyone (in /api/info, the
+    /// libraries' settings and the reader).
+    Notice {
+        /// The message (one paragraph, at most 500 characters); show it when omitted.
+        text: Option<String>,
+        /// Remove the message.
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
     },
     /// Show the hub's state: whether it serves, its version, libraries and accounts,
     /// storage, held calls, refusals by limit, and warnings (`[watch]`).
@@ -202,6 +223,10 @@ pub enum HubCommand {
         /// Why (kept in the operator log).
         #[arg(long)]
         reason: String,
+        /// Delete a library that is not suspended (plain abuse); else suspend it first,
+        /// so its members can export their data.
+        #[arg(long)]
+        now: bool,
     },
     /// Show or set a library's own quotas, which replace the hub's `[quotas]`: a
     /// number (bytes may end in KiB, MiB, GiB or TiB), 0 for no limit, or `default`
@@ -219,6 +244,53 @@ pub enum HubCommand {
         /// log).
         #[arg(long)]
         reason: Option<String>,
+    },
+}
+
+/// `shelfgauge hub library <n> suspend|resume`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum StateCommand {
+    /// Stop everything but reading: no publishing, invites, pushes or other changes;
+    /// its members keep signing in, reading and exporting their data. The library's
+    /// admin is told the reason.
+    Suspend {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Lift a suspension.
+    Resume {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `shelfgauge hub account <address> …`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AccountCommand {
+    /// Make the account read only (signing in, reading and export stay); its library's
+    /// admin is told the reason.
+    Suspend {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Lift the account's suspension.
+    Resume {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Delete the account with its devices and reading data (a suspended one, or any
+    /// with --now).
+    Delete {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+        /// Delete an account that is not suspended.
+        #[arg(long)]
+        now: bool,
     },
 }
 
@@ -386,10 +458,26 @@ pub enum HubAction {
     },
     /// List the libraries.
     Libraries,
-    /// Show one library.
+    /// Show one library, or suspend or resume it.
     Library {
         /// The internal id.
         library: i64,
+        /// The change, if any.
+        change: Option<StateCommand>,
+    },
+    /// Show or change one account.
+    Account {
+        /// The address as given.
+        address: String,
+        /// The change, if any.
+        change: Option<AccountCommand>,
+    },
+    /// Show, set or clear the hub's notice.
+    Notice {
+        /// The new text.
+        text: Option<String>,
+        /// Whether to clear it.
+        clear: bool,
     },
     /// Show the hub's state.
     Status {
@@ -421,6 +509,8 @@ pub enum HubAction {
         library: i64,
         /// The reason.
         reason: String,
+        /// Whether a library that is not suspended may be deleted.
+        now: bool,
     },
     /// Show or change a library's own quotas (`None`: unchanged).
     Quota {
@@ -540,16 +630,28 @@ impl Cli {
                     None => HubAction::Serve,
                     Some(HubCommand::Takedown { id, reason }) => HubAction::Takedown { id, reason },
                     Some(HubCommand::Libraries) => HubAction::Libraries,
-                    Some(HubCommand::Library { library }) => HubAction::Library { library },
+                    Some(HubCommand::Library { library, change }) => {
+                        HubAction::Library { library, change }
+                    }
+                    Some(HubCommand::Account { address, change }) => {
+                        HubAction::Account { address, change }
+                    }
+                    Some(HubCommand::Notice { text, clear }) => HubAction::Notice { text, clear },
                     Some(HubCommand::Status { json }) => HubAction::Status { json },
                     Some(HubCommand::Log { library, limit }) => HubAction::Log { library, limit },
                     Some(HubCommand::Invite) => HubAction::Invite,
                     Some(HubCommand::Check { url }) => HubAction::Check { url },
                     Some(HubCommand::Reload) => HubAction::Reload,
                     Some(HubCommand::Limits) => HubAction::Limits,
-                    Some(HubCommand::DeleteLibrary { library, reason }) => {
-                        HubAction::DeleteLibrary { library, reason }
-                    }
+                    Some(HubCommand::DeleteLibrary {
+                        library,
+                        reason,
+                        now,
+                    }) => HubAction::DeleteLibrary {
+                        library,
+                        reason,
+                        now,
+                    },
                     Some(HubCommand::Quota {
                         library,
                         max_bytes,
@@ -794,7 +896,52 @@ mod tests {
         );
         assert_eq!(
             parse(&["hub", "library", "3"]).unwrap().mode,
-            Mode::Hub(HubAction::Library { library: 3 })
+            Mode::Hub(HubAction::Library {
+                library: 3,
+                change: None
+            })
+        );
+        assert_eq!(
+            parse(&["hub", "library", "3", "suspend", "--reason", "spam"])
+                .unwrap()
+                .mode,
+            Mode::Hub(HubAction::Library {
+                library: 3,
+                change: Some(StateCommand::Suspend {
+                    reason: "spam".into()
+                })
+            })
+        );
+        assert!(
+            parse(&["hub", "library", "3", "suspend"]).is_err(),
+            "a reason"
+        );
+        assert_eq!(
+            parse(&[
+                "hub",
+                "account",
+                "olga.smiths",
+                "delete",
+                "--reason",
+                "x",
+                "--now"
+            ])
+            .unwrap()
+            .mode,
+            Mode::Hub(HubAction::Account {
+                address: "olga.smiths".into(),
+                change: Some(AccountCommand::Delete {
+                    reason: "x".into(),
+                    now: true
+                })
+            })
+        );
+        assert_eq!(
+            parse(&["hub", "notice", "--clear"]).unwrap().mode,
+            Mode::Hub(HubAction::Notice {
+                text: None,
+                clear: true
+            })
         );
         assert_eq!(
             parse(&["hub", "log", "--library", "3"]).unwrap().mode,
@@ -838,7 +985,8 @@ mod tests {
                 .mode,
             Mode::Hub(HubAction::DeleteLibrary {
                 library: 7,
-                reason: "spam".into()
+                reason: "spam".into(),
+                now: false
             })
         );
 

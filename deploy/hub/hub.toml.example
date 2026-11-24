@@ -1,6 +1,9 @@
 # A start for a hub behind Caddy (or ngrok) on the same machine; see docs/HUB.md.
-# Copy it to <data>/hub.toml before the first start, or merge it into the hub.toml
-# the hub created (that file describes every key). Restart the hub after editing.
+# Copy it to <data>/hub.toml before the first start (setup.sh does). It lists every
+# setting; a line left at its default may also be deleted. An unknown key is an error.
+# After editing: `shelfgauge hub check --data <data>`, then `systemctl reload
+# shelfgauge-hub` (or `shelfgauge hub reload`); the [server] keys and
+# limits.max_blob_bytes need a restart. `shelfgauge hub limits` shows what is in force.
 # Lines marked CHANGE need your values.
 
 [server]
@@ -9,6 +12,8 @@ port = 8743
 # CHANGE: the name the hub is reached under (the Caddyfile's domain, or the ngrok
 # domain, e.g. "your-name.ngrok-free.dev").
 allowed_hosts = ["hub.example.org"]
+# URL prefix of all routes, when the proxy serves the hub under a path.
+base_path = "/"
 # Caddy and the ngrok agent run on this machine and name the client in
 # X-Forwarded-For. This is the default; a proxy on another machine goes here too.
 trusted_proxies = ["127.0.0.1", "::1"]
@@ -18,9 +23,16 @@ trusted_proxies = ["127.0.0.1", "::1"]
 # who reaches the hub (then keep max_libraries set, never 0).
 registration = "invite"
 max_libraries = 100
+# How long a hub invite code is valid, in days.
+invite_days = 7
+# With open registration: libraries created per client address (an IPv6 /64) and day.
 new_libraries_per_address_per_day = 3
 # Accounts and libraries unused for a year are deleted (0 = never).
 expiry_days = 365
+# The longest a library admin's invite of a member is valid, in days.
+member_invite_max_days = 7
+# The most accounts of a library, its own included (1 to 16, the profile limit).
+max_members = 16
 
 [operator]
 # CHANGE: who runs the hub and where to report abuse (an e-mail address or an
@@ -28,14 +40,25 @@ expiry_days = 365
 name = ""
 contact = ""
 terms_file = "terms.txt"
+# The version of the terms (e.g. "2026-11-24"): when it changes, the reader shows
+# "the terms of use changed" once to everyone signed in. Empty: no version.
+terms_version = ""
 
 [quotas]
-# Per library: 1 GiB and 300 books; per account: 5 devices.
+# Per library: 1 GiB and 300 books; per account: 5 devices (0 = no limit).
 max_bytes = 1073741824
 max_publications = 300
 max_devices = 5
 
+[passwords]
+# Argon2id parameters for new and changed hub passwords (never below 19456 KiB and 2
+# iterations).
+memory_kib = 19456
+iterations = 2
+
 [limits]
+# The largest blob (one part or image of a book), in bytes; at most quotas.max_bytes.
+max_blob_bytes = 67108864
 # CHANGE: about 80 % of the free disk (here 20 GiB); 0 = no limit.
 max_total_bytes = 21474836480
 # Books not opened for half a year are deleted here (0 = never); phones that have
@@ -43,3 +66,21 @@ max_total_bytes = 21474836480
 # until the phones have them, and a phone without the book asks its library, which
 # sends it again when its computer is on.
 publication_expiry_days = 180
+# API requests per minute and device token.
+requests_per_minute = 600
+# Requests per hour without a token (sign-in, invites, pairing), per client address.
+public_requests_per_hour = 60
+# Calls held open (long polling) on the hub, and per token.
+max_held_calls = 4096
+max_held_calls_per_token = 2
+
+[watch]
+# `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this
+# share of limits.max_total_bytes, in percent...
+storage_percent = 80
+# ...or refused this many requests by a limit in the last hour (0 = never).
+refusals_per_hour = 100
+# The file the hub rewrites every minute with its warnings, for shelfgauge-hub-watch
+# (which may not read the data directory); /run/shelfgauge-hub is the unit's
+# RuntimeDirectory.
+status_file = "/run/shelfgauge-hub/watch.txt"

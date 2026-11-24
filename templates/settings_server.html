@@ -9,6 +9,15 @@
 <div class="notice settings-notice error" role="alert"><span>{{ error }}</span></div>
 {%- endif %}
 
+{%- if let Some(on_hub) = on_hub %}
+{%- if let Some((text, when)) = on_hub.hub_notice %}
+<div class="notice settings-notice" role="note"><span>From the hub's operator ({{ when }}): {{ text }}</span></div>
+{%- endif %}
+{%- if on_hub.suspended %}
+<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). <a href="#on-hub">Why</a></span></div>
+{%- endif %}
+{%- endif %}
+
 {%- if !overridden.is_empty() %}
 <div class="notice settings-notice" role="note"><span>Started with <code>{{ overridden|join(" ") }}</code>: the restart keeps these options, so they still win over the address and port saved here.</span></div>
 {%- endif %}
@@ -86,6 +95,31 @@
     <button type="submit">Restart shelfgauge</button>
   </form>
 </section>
+
+{%- if let Some(on_hub) = on_hub %}
+<section class="settings-section" id="on-hub">
+  <h2>The library on its hub</h2>
+  {%- if let Some(error) = on_hub.error %}
+  <p class="muted">The hub cannot tell now: {{ error }}</p>
+  {%- else %}
+  <ul class="plain-list">
+    {%- for line in on_hub.usage %}
+    <li>{{ line }}</li>
+    {%- endfor %}
+  </ul>
+  {%- if on_hub.notices.is_empty() %}
+  <p class="muted">The hub's operator has not acted on this library.</p>
+  {%- else %}
+  <h3>From the hub's operator</h3>
+  <ul class="plain-list">
+    {%- for n in on_hub.notices %}
+    <li><span class="muted">{{ n.when }}</span> {{ n.text }}{% if !n.reason.is_empty() %} Reason: {{ n.reason }}{% endif %}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- endif %}
+</section>
+{%- endif %}
 
 {%- if let Some(handle) = handle %}
 <section class="settings-section" id="handle">

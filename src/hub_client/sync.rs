@@ -436,6 +436,20 @@ pub fn send_library_keys(
     Ok(out.len())
 }
 
+/// `sent`, or 0 when the hub refused it for a suspension (kept in `suspended`).
+fn unless_suspended(
+    sent: Result<usize, SyncError>,
+    suspended: &mut Option<ClientError>,
+) -> Result<usize, SyncError> {
+    match sent {
+        Err(SyncError::Client(e)) if e.code() == Some("suspended") => {
+            *suspended = Some(e);
+            Ok(0)
+        }
+        other => other,
+    }
+}
+
 /// One full sync of `account`: hand it newer library keys, push the outbox, finish
 /// removals, pull and merge, finish the removals the pull started (a member took a
 /// book off the Bookshelf), notice expired publications; records the outcome on the
@@ -450,9 +464,14 @@ pub fn sync_once(
     now: i64,
 ) -> Result<Report, SyncError> {
     let mut report = Report::default();
+    // A suspension refuses sending but not reading: the outbox waits, the pull goes
+    // on, and the sync ends with the refusal (shown on the profile page).
+    let mut suspended = None;
     let result = (|| {
-        report.pushed += send_library_keys(userdata, target, account, client, instance)?;
-        report.pushed += push(userdata, target, account, client)?;
+        let keys = send_library_keys(userdata, target, account, client, instance);
+        report.pushed += unless_suspended(keys, &mut suspended)?;
+        let pushed = push(userdata, target, account, client);
+        report.pushed += unless_suspended(pushed, &mut suspended)?;
         let removing = |userdata: &UserData| -> Result<Vec<ShelfEntry>, SyncError> {
             Ok(store::shelf(&userdata.lock(), account.profile)?
                 .into_iter()
@@ -460,8 +479,10 @@ pub fn sync_once(
                 .collect())
         };
         let before = removing(userdata)?;
-        for entry in &before {
-            take_down(userdata, target, account, client, entry);
+        if suspended.is_none() {
+            for entry in &before {
+                take_down(userdata, target, account, client, entry);
+            }
         }
         pull(
             userdata,
@@ -476,6 +497,7 @@ pub fn sync_once(
         // round, not the next.
         for entry in removing(userdata)?
             .iter()
+            .filter(|_| suspended.is_none())
             .filter(|e| !before.iter().any(|b| b.content_key == e.content_key))
         {
             let done = take_down(userdata, target, account, client, entry);
@@ -487,7 +509,10 @@ pub fn sync_once(
             );
         }
         check_expired(userdata, target, account, client)?;
-        Ok(())
+        match suspended.take() {
+            Some(e) => Err(SyncError::Client(e)),
+            None => Ok(()),
+        }
     })();
     let outcome = match &result {
         Ok(()) => Ok(now),

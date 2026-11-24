@@ -285,6 +285,11 @@ impl ClientError {
                  tomorrow."
                     .to_owned()
             }
+            Some("suspended") => {
+                "The hub's operator suspended this library or account: it can only read for \
+                 now (Settings → Server and hub tells why)."
+                    .to_owned()
+            }
             Some("unauthorized") => {
                 "The hub no longer knows this library (it was deleted there, or it expired)."
                     .to_owned()
@@ -359,6 +364,74 @@ pub struct HubInfo {
     /// at once and ignores `wait`).
     #[serde(default)]
     pub wait_max: Option<u32>,
+    /// The operator's message to everyone (`hub notice`), if any.
+    #[serde(default)]
+    pub notice: Option<HubNotice>,
+}
+
+/// The operator's message in [`HubInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HubNotice {
+    /// The text (one paragraph).
+    pub text: String,
+    /// When it was set (Unix seconds).
+    pub at: i64,
+}
+
+/// What `GET /api/library/state` says: the library on its hub as the operator sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LibraryState {
+    /// Whether the operator suspended the library (it can only read).
+    pub suspended: bool,
+    /// What it stores.
+    pub usage: LibraryUsage,
+    /// Its quotas in effect (0 = no limit).
+    pub quotas: LibraryQuotaLimits,
+    /// What the operator did to it or its accounts, oldest first.
+    pub notices: Vec<OperatorNotice>,
+}
+
+/// The usage in [`LibraryState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct LibraryUsage {
+    /// Stored bytes.
+    pub bytes: u64,
+    /// Publications.
+    pub publications: u64,
+    /// Accounts, the library's own included.
+    pub accounts: u64,
+}
+
+/// The quotas in [`LibraryState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct LibraryQuotaLimits {
+    /// Stored bytes; 0 = no limit.
+    pub max_bytes: u64,
+    /// Publications; 0 = no limit.
+    pub max_publications: u64,
+    /// Accounts.
+    pub max_accounts: u64,
+}
+
+/// An action of the operator in [`LibraryState`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OperatorNotice {
+    /// Its number.
+    pub id: i64,
+    /// When (Unix seconds).
+    pub at: i64,
+    /// `takedown`, `quota`, `suspended`, `resumed`, `account_suspended`,
+    /// `account_resumed` or `account_deleted`.
+    pub kind: String,
+    /// The account's public id, for an action on one account.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// What changed (a publication id, the new quotas).
+    #[serde(default)]
+    pub detail: String,
+    /// The operator's reason.
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// The quotas in [`HubInfo`] (the hub's defaults; the operator may give a library
@@ -378,6 +451,9 @@ pub struct HubOperator {
     pub contact: String,
     /// Whether the hub has terms of use (at `/terms`).
     pub terms: bool,
+    /// The version of the terms (absent before 0.26; empty: none).
+    #[serde(default)]
+    pub terms_version: String,
 }
 
 /// The password parameters in [`HubInfo`].
@@ -647,6 +723,18 @@ impl HubClient {
             .call()
             .map_err(transport)?;
         empty(response)
+    }
+
+    /// `GET /api/library/state`: the library's suspension, usage, quotas and the
+    /// operator's notices.
+    pub fn library_state(&self, token: &Secret) -> Result<LibraryState, ClientError> {
+        let response = self
+            .agent
+            .get(self.url.api("library/state"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        answer(response)
     }
 
     /// `POST /api/library/handle`.
@@ -1269,6 +1357,11 @@ mod tests {
         );
         assert!(error(429, "library_limit").user_text().contains("tomorrow"));
         assert!(error(429, "rate_limited").user_text().contains("busy"));
+        assert!(
+            error(403, "suspended")
+                .user_text()
+                .contains("Settings → Server and hub")
+        );
     }
 
     #[test]

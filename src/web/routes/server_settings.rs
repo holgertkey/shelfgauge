@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::render;
+use super::{date, date_time, render};
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
 use crate::config::{AuthMode, Config};
 use crate::hub::address::normalize_label;
@@ -58,10 +58,152 @@ struct ServerPage {
     handle: Option<String>,
     /// How every member's address ends: `.handle@hub`.
     address_end: Option<String>,
+    /// The library as its hub sees it, when it is on one.
+    on_hub: Option<OnHubView>,
     action: String,
     restart_action: String,
     hub_action: String,
     settings_action: String,
+}
+
+/// The library on its hub as the page shows it: the operator's message, the
+/// suspension, the quotas and what the operator did, with the reasons.
+#[derive(Debug, Default)]
+struct OnHubView {
+    /// Why the hub could not tell.
+    error: Option<String>,
+    /// The operator's message to everyone, with its date.
+    hub_notice: Option<(String, String)>,
+    suspended: bool,
+    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`.
+    usage: Vec<String>,
+    /// Newest first.
+    notices: Vec<OperatorNoticeView>,
+}
+
+/// One action of the operator.
+#[derive(Debug)]
+struct OperatorNoticeView {
+    when: String,
+    text: String,
+    reason: String,
+}
+
+/// A byte count as `12.0 MiB`.
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// `used of max` (`max` 0: no limit).
+fn of(used: String, max: u64, max_text: impl Fn(u64) -> String) -> String {
+    match max {
+        0 => format!("{used} (no limit)"),
+        max => format!("{used} of {}", max_text(max)),
+    }
+}
+
+/// What an operator notice says, with the account's profile name when it is known.
+fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, String)]) -> String {
+    let who = || {
+        let name = (notice.account.as_deref())
+            .and_then(|id| names.iter().find(|(account, _)| account == id))
+            .map(|(_, name)| name.clone());
+        match name {
+            Some(name) => format!("The account of {name}"),
+            None => "An account of the library".to_owned(),
+        }
+    };
+    match notice.kind.as_str() {
+        "suspended" => "The hub's operator suspended the library: it and its members can only \
+                        read and export for now."
+            .to_owned(),
+        "resumed" => "The hub's operator lifted the library's suspension.".to_owned(),
+        "takedown" => format!(
+            "The hub's operator took a book down ({}); it cannot be sent to the hub again.",
+            notice.detail.trim_start_matches("publication=")
+        ),
+        "quota" => format!(
+            "The hub's operator changed the library's quotas ({}).",
+            notice.detail
+        ),
+        "account_suspended" => format!("{} was suspended: it can only read and export.", who()),
+        "account_resumed" => format!("{} is no longer suspended.", who()),
+        "account_deleted" => format!("{} was deleted by the hub's operator.", who()),
+        other => format!("The hub's operator: {other}."),
+    }
+}
+
+/// The library as its hub sees it (one call each to `/api/info` and
+/// `/api/library/state`).
+async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<OnHubView, AppError> {
+    let (url, token) = (library.hub_url.clone(), library.token.clone());
+    let fetched = super::hub::call(state, url, move |c| {
+        Ok((c.info()?, c.library_state(&token)?))
+    })
+    .await?;
+    let (info, hub_state) = match fetched {
+        Ok(fetched) => fetched,
+        Err(e) => {
+            return Ok(OnHubView {
+                error: Some(e.user_text()),
+                ..OnHubView::default()
+            });
+        }
+    };
+    let names: Vec<(String, String)> = super::profiles::user(state, |_, conn| {
+        let mut names = Vec::new();
+        for account in store::accounts(conn)? {
+            if let (Some(id), Some(profile)) = (
+                account.account,
+                crate::profiles::store::get(conn, account.profile)?,
+            ) {
+                names.push((id.to_string(), profile.name));
+            }
+        }
+        Ok(names)
+    })
+    .await?;
+    let usage = &hub_state.usage;
+    let quotas = &hub_state.quotas;
+    Ok(OnHubView {
+        error: None,
+        hub_notice: info.notice.map(|n| (n.text, date(n.at))),
+        suspended: hub_state.suspended,
+        usage: vec![
+            format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
+            format!(
+                "Books: {}",
+                of(
+                    usage.publications.to_string(),
+                    quotas.max_publications,
+                    |n| n.to_string()
+                )
+            ),
+            format!(
+                "Accounts: {}",
+                of(usage.accounts.to_string(), quotas.max_accounts, |n| n
+                    .to_string())
+            ),
+        ],
+        notices: (hub_state.notices.iter().rev())
+            .map(|n| OperatorNoticeView {
+                when: date_time(n.at),
+                text: notice_text(n, &names),
+                reason: n.reason.clone(),
+            })
+            .collect(),
+    })
 }
 
 /// The query of `GET /settings/server`: what was just done.
@@ -158,6 +300,10 @@ async fn page_response(
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
     let library = super::hub::hub_library(state).await?;
+    let on_hub = match &library {
+        Some(library) => Some(on_hub_view(state, library).await?),
+        None => None,
+    };
     let bind = config.server.bind.to_string();
     let urls = state.urls();
     let page = ServerPage {
@@ -184,6 +330,7 @@ async fn page_response(
             .as_ref()
             .map(|l| format!(".{}@{}", l.handle, l.hub_url.address_host())),
         handle: library.map(|l| l.handle),
+        on_hub,
         action: urls.settings_action("server"),
         restart_action: urls.settings_action("restart"),
         hub_action: urls.profile_hub(),
