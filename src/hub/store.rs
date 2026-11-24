@@ -19,7 +19,7 @@ use crate::storage::migrations;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -219,6 +219,63 @@ END;
 CREATE TRIGGER catalog_blobs_removed AFTER DELETE ON catalog_blobs BEGIN
     UPDATE hub_bytes SET bytes = bytes - OLD.size WHERE id = 1;
 END;
+"#;
+
+/// Version 2 of V3 (Phase 41): the operator's tools.
+///
+/// - `operator_log`: every managing command, append-only (triggers refuse UPDATE and
+///   DELETE); libraries and accounts by internal id, kept after they are deleted.
+/// - `hub_status`: one row the serving hub writes every minute (its start, version,
+///   the hash of the `hub.toml` it read, its in-memory counters as JSON), read by
+///   `hub status`.
+/// - `library_notices`: what the operator did to a library or one of its accounts,
+///   with the reason, read by the library's token only.
+/// - `hub_notice`: the operator's message to everyone (`hub notice`), at most one.
+const V2: &str = r#"
+CREATE TABLE operator_log (
+    id         INTEGER PRIMARY KEY,
+    at         INTEGER NOT NULL,
+    action     TEXT    NOT NULL,
+    library_id INTEGER,
+    account_id INTEGER,
+    detail     TEXT    NOT NULL DEFAULT '',
+    reason     TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TRIGGER operator_log_kept BEFORE UPDATE ON operator_log BEGIN
+    SELECT RAISE(ABORT, 'the operator log is append-only');
+END;
+
+CREATE TRIGGER operator_log_not_deleted BEFORE DELETE ON operator_log BEGIN
+    SELECT RAISE(ABORT, 'the operator log is append-only');
+END;
+
+CREATE TABLE hub_status (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    started_at  INTEGER NOT NULL,
+    written_at  INTEGER NOT NULL,
+    version     TEXT    NOT NULL,
+    config_hash BLOB    NOT NULL,
+    counters    TEXT    NOT NULL
+);
+
+CREATE TABLE library_notices (
+    id         INTEGER PRIMARY KEY,
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    kind       TEXT    NOT NULL,
+    account    BLOB,
+    detail     TEXT    NOT NULL DEFAULT '',
+    reason     TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE INDEX library_notices_library ON library_notices (library_id);
+
+CREATE TABLE hub_notice (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    text   TEXT    NOT NULL,
+    set_at INTEGER NOT NULL
+);
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
@@ -526,6 +583,8 @@ pub struct LibrarySummary {
     pub usage: Usage,
     /// Its own quotas.
     pub quotas: LibraryQuotas,
+    /// `active` or `suspended`.
+    pub state: String,
 }
 
 /// An account as its library lists it.
@@ -832,15 +891,17 @@ pub fn remove_all_devices(conn: &Connection, account: i64) -> Result<usize, HubE
 }
 
 /// Stores a member invite of `library`: for a new account (`account` is `None`;
-/// refused when the accounts and pending invites of new people reach
-/// [`MAX_LIBRARY_ACCOUNTS`]) or a password reset of the reader account `account`.
-/// Returns the secret, the invite's public id and its expiry.
+/// refused when the accounts and pending invites of new people reach `max_accounts`,
+/// `[libraries] max_members`, at most [`MAX_LIBRARY_ACCOUNTS`]) or a password reset of
+/// the reader account `account`. Returns the secret, the invite's public id and its
+/// expiry.
 pub fn create_member_invite(
     conn: &Connection,
     library: i64,
     account: Option<i64>,
     payload: &[u8],
     days: u32,
+    max_accounts: u64,
     now: i64,
 ) -> Result<(Secret, AccountId, i64), HubError> {
     conn.execute("DELETE FROM member_invites WHERE expires_at <= ?1", [now])?;
@@ -853,7 +914,7 @@ pub fn create_member_invite(
                 [library],
                 |r| r.get(0),
             )?;
-            if taken as u64 >= MAX_LIBRARY_ACCOUNTS {
+            if taken as u64 >= max_accounts.min(MAX_LIBRARY_ACCOUNTS) {
                 return Err(HubError::Quota("accounts"));
             }
         }
@@ -1983,22 +2044,36 @@ pub fn current_seq(conn: &Connection, account: i64) -> Result<i64, HubError> {
 
 /// Every library with its usage, oldest first.
 pub fn libraries(conn: &Connection) -> Result<Vec<LibrarySummary>, HubError> {
+    summaries(conn, None)
+}
+
+/// The library `library` as [`libraries`] lists it (`None`: no such library).
+pub fn library_summary(
+    conn: &Connection,
+    library: i64,
+) -> Result<Option<LibrarySummary>, HubError> {
+    Ok(summaries(conn, Some(library))?.pop())
+}
+
+fn summaries(conn: &Connection, only: Option<i64>) -> Result<Vec<LibrarySummary>, HubError> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.created_at,
                 max(l.last_seen_at, coalesce((SELECT max(last_seen_at) FROM accounts
-                                              WHERE library_id = l.id), 0))
-         FROM libraries l ORDER BY l.id",
+                                              WHERE library_id = l.id), 0)),
+                l.state
+         FROM libraries l WHERE ?1 IS NULL OR l.id = ?1 ORDER BY l.id",
     )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let rows: Vec<(i64, i64, i64)> = rows.collect::<Result<_, _>>()?;
+    let rows = stmt.query_map([only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    let rows: Vec<(i64, i64, i64, String)> = rows.collect::<Result<_, _>>()?;
     rows.into_iter()
-        .map(|(id, created_at, last_seen_at)| {
+        .map(|(id, created_at, last_seen_at, state)| {
             Ok(LibrarySummary {
                 id,
                 created_at,
                 last_seen_at,
                 usage: usage(conn, id)?,
                 quotas: library_quotas(conn, id)?.unwrap_or_default(),
+                state,
             })
         })
         .collect()
@@ -2031,7 +2106,8 @@ mod tests {
 
     /// A reader account `name` of `library` with one device, made through an invite.
     fn member(conn: &mut Connection, library: i64, name: &str, now: i64) -> NewDevice {
-        let (secret, _, _) = create_member_invite(conn, library, None, b"p", 7, now).unwrap();
+        let (secret, _, _) =
+            create_member_invite(conn, library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, now).unwrap();
         let password = password(1);
         let redeem = Redeem {
             name: Some(name),
@@ -2138,8 +2214,16 @@ mod tests {
     fn an_invite_creates_an_account_once_and_a_taken_name_spends_nothing() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let (secret, invite_id, expires) =
-            create_member_invite(&conn, lib.library, None, b"sealed", 7, 0).unwrap();
+        let (secret, invite_id, expires) = create_member_invite(
+            &conn,
+            lib.library,
+            None,
+            b"sealed",
+            7,
+            MAX_LIBRARY_ACCOUNTS,
+            0,
+        )
+        .unwrap();
         assert_eq!(expires, 7 * DAY);
         let preview = preview_invite(&conn, &secret, 0).unwrap();
         assert_eq!(preview.handle, "smiths");
@@ -2184,16 +2268,21 @@ mod tests {
     fn invites_expire_and_count_against_the_library_cap() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let (late, _, _) = create_member_invite(&conn, lib.library, None, b"p", 1, 0).unwrap();
+        let (late, _, _) =
+            create_member_invite(&conn, lib.library, None, b"p", 1, MAX_LIBRARY_ACCOUNTS, 0)
+                .unwrap();
         assert!(matches!(
             preview_invite(&conn, &late, DAY),
             Err(HubError::InvalidSecret)
         ));
         // The owner and 15 pending invites fill the library; an expired one is gone.
         for _ in 0..MAX_LIBRARY_ACCOUNTS - 1 {
-            create_member_invite(&conn, lib.library, None, b"p", 7, DAY).unwrap();
+            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
+                .unwrap();
         }
-        let err = create_member_invite(&conn, lib.library, None, b"p", 7, DAY).unwrap_err();
+        let err =
+            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
+                .unwrap_err();
         assert!(matches!(err, HubError::Quota("accounts")), "{err}");
         // A pending invite withdrawn makes room again.
         let (_, id, _) = {
@@ -2204,12 +2293,21 @@ mod tests {
                 })
                 .unwrap();
             assert!(delete_member_invite(&conn, lib.library, &AccountId::new(first)).unwrap());
-            create_member_invite(&conn, lib.library, None, b"p", 7, DAY).unwrap()
+            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
+                .unwrap()
         };
         let _ = id;
         // The owner's password is not reset by an invite.
-        let err =
-            create_member_invite(&conn, lib.library, Some(lib.owner), b"p", 7, DAY).unwrap_err();
+        let err = create_member_invite(
+            &conn,
+            lib.library,
+            Some(lib.owner),
+            b"p",
+            7,
+            MAX_LIBRARY_ACCOUNTS,
+            DAY,
+        )
+        .unwrap_err();
         assert!(matches!(err, HubError::Forbidden(_)), "{err}");
     }
 
@@ -2219,8 +2317,16 @@ mod tests {
         let lib = library(&mut conn, "smiths");
         let olga = member(&mut conn, lib.library, "olga", 0);
         assert_eq!(password_change(&conn, olga.account).unwrap(), None);
-        let (secret, _, _) =
-            create_member_invite(&conn, lib.library, Some(olga.account), b"r", 7, 5).unwrap();
+        let (secret, _, _) = create_member_invite(
+            &conn,
+            lib.library,
+            Some(olga.account),
+            b"r",
+            7,
+            MAX_LIBRARY_ACCOUNTS,
+            5,
+        )
+        .unwrap();
         let preview = preview_invite(&conn, &secret, 5).unwrap();
         assert_eq!(preview.name.as_deref(), Some("olga"));
         let new = password(3);

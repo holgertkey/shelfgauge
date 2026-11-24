@@ -1,0 +1,487 @@
+//! The operator's tools (V3 Phase 41, concept 3.6): the append-only operator log, the
+//! status row the serving hub writes for `shelfgauge hub status`, the hub's counts,
+//! and the refusals counted in memory.
+//!
+//! Only metadata the hub already has, and in aggregate: counters per hub (and per
+//! library in the database), never per person. Libraries and accounts appear by their
+//! internal ids; a reason the operator writes is stored here and in the library's
+//! notice, never in the journal (it may name a person).
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::HubError;
+
+/// The longest reason of an operator action, in characters.
+pub const MAX_REASON_CHARS: usize = 500;
+
+/// A status row older than this (seconds) means the hub is not serving.
+pub const STATUS_STALE_SECS: i64 = 180;
+
+/// How often the serving hub writes its status row (seconds).
+pub const STATUS_INTERVAL_SECS: u64 = 60;
+
+/// Checks the reason of an operator action: one paragraph of at most
+/// [`MAX_REASON_CHARS`] characters without control characters other than newlines.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::operator::check_reason;
+///
+/// assert_eq!(check_reason("  spam  ").unwrap(), "spam");
+/// assert!(check_reason("a\u{7}b").is_err());
+/// ```
+pub fn check_reason(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.chars().count() > MAX_REASON_CHARS {
+        return Err(format!(
+            "the reason is longer than {MAX_REASON_CHARS} characters"
+        ));
+    }
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err("the reason has control characters".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
+/// One entry of the operator log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    /// The entry's number.
+    pub id: i64,
+    /// When (Unix seconds).
+    pub at: i64,
+    /// The command (`invite`, `takedown`, `quota`, `delete-library`, `suspend`, …).
+    pub action: String,
+    /// The library's internal id, if the action was on one.
+    pub library: Option<i64>,
+    /// The account's internal id, if the action was on one.
+    pub account: Option<i64>,
+    /// What changed (a quota's new value, a publication id), not personal.
+    pub detail: String,
+    /// The reason the operator gave.
+    pub reason: String,
+}
+
+/// An action of the operator, to be logged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Action<'a> {
+    /// The command.
+    pub action: &'a str,
+    /// The library's internal id.
+    pub library: Option<i64>,
+    /// The account's internal id.
+    pub account: Option<i64>,
+    /// What changed.
+    pub detail: &'a str,
+    /// The reason.
+    pub reason: &'a str,
+}
+
+/// Appends `action` to the operator log at `now`.
+pub fn log(conn: &Connection, action: &Action<'_>, now: i64) -> Result<(), HubError> {
+    conn.execute(
+        "INSERT INTO operator_log (at, action, library_id, account_id, detail, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            now,
+            action.action,
+            action.library,
+            action.account,
+            action.detail,
+            action.reason
+        ],
+    )?;
+    Ok(())
+}
+
+/// The newest `limit` entries of the operator log (of one library, if given), newest
+/// first.
+pub fn entries(
+    conn: &Connection,
+    library: Option<i64>,
+    limit: u32,
+) -> Result<Vec<LogEntry>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at, action, library_id, account_id, detail, reason FROM operator_log
+         WHERE ?1 IS NULL OR library_id = ?1 ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![library, limit], |r| {
+        Ok(LogEntry {
+            id: r.get(0)?,
+            at: r.get(1)?,
+            action: r.get(2)?,
+            library: r.get(3)?,
+            account: r.get(4)?,
+            detail: r.get(5)?,
+            reason: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What the operator did to a library or one of its accounts, as the library reads it
+/// (`GET /api/library/notices`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The notice's number (increasing).
+    pub id: i64,
+    /// When.
+    pub at: i64,
+    /// `takedown`, `quota`, `suspended`, `resumed`, `account_suspended`,
+    /// `account_resumed`, `account_deleted`.
+    pub kind: String,
+    /// The account's public id, for an action on one account.
+    pub account: Option<super::AccountId>,
+    /// What changed (a publication id, the new quotas).
+    pub detail: String,
+    /// The operator's reason.
+    pub reason: String,
+}
+
+/// The most notices kept per library: the oldest go first.
+pub const MAX_NOTICES: i64 = 50;
+
+/// Adds a notice for `library` (keeping the newest [`MAX_NOTICES`]).
+pub fn add_notice(
+    conn: &Connection,
+    library: i64,
+    kind: &str,
+    account: Option<&super::AccountId>,
+    detail: &str,
+    reason: &str,
+    now: i64,
+) -> Result<(), HubError> {
+    conn.execute(
+        "INSERT INTO library_notices (library_id, created_at, kind, account, detail, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            library,
+            now,
+            kind,
+            account.map(|a| a.as_bytes().to_vec()),
+            detail,
+            reason
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM library_notices WHERE library_id = ?1 AND id NOT IN
+           (SELECT id FROM library_notices WHERE library_id = ?1 ORDER BY id DESC LIMIT ?2)",
+        params![library, MAX_NOTICES],
+    )?;
+    Ok(())
+}
+
+/// The notices of `library`, oldest first.
+pub fn notices(conn: &Connection, library: i64) -> Result<Vec<Notice>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, created_at, kind, account, detail, reason FROM library_notices
+         WHERE library_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([library], |r| {
+        Ok(Notice {
+            id: r.get(0)?,
+            at: r.get(1)?,
+            kind: r.get(2)?,
+            account: r
+                .get::<_, Option<Vec<u8>>>(3)?
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .map(super::AccountId::new),
+            detail: r.get(4)?,
+            reason: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The in-memory counters of a serving hub, as its status row holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counters {
+    /// Calls held open now.
+    pub held: u64,
+    /// Calls answered at once over a cap of held calls, since the start.
+    pub held_over_cap: u64,
+    /// The UTC day (Unix seconds / 86 400) of `refused_today`.
+    pub day: i64,
+    /// Requests refused by a limit today, by error code (`rate_limited`,
+    /// `quota_exceeded`, …).
+    pub refused_today: BTreeMap<String, u64>,
+    /// Requests refused by a limit in the last hour.
+    pub refused_last_hour: u64,
+}
+
+/// The status row of the serving hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRow {
+    /// When the hub started.
+    pub started_at: i64,
+    /// When it wrote this row.
+    pub written_at: i64,
+    /// Its program version.
+    pub version: String,
+    /// The SHA-256 of the `hub.toml` text it read last.
+    pub config_hash: Vec<u8>,
+    /// Its counters.
+    pub counters: Counters,
+}
+
+/// Writes the status row.
+pub fn write_status(conn: &Connection, row: &StatusRow) -> Result<(), HubError> {
+    let counters =
+        serde_json::to_string(&row.counters).map_err(|e| HubError::Io(std::io::Error::other(e)))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO hub_status
+           (id, started_at, written_at, version, config_hash, counters)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+        params![
+            row.started_at,
+            row.written_at,
+            row.version,
+            row.config_hash,
+            counters
+        ],
+    )?;
+    Ok(())
+}
+
+/// The status row, if a hub ever served this database.
+pub fn read_status(conn: &Connection) -> Result<Option<StatusRow>, HubError> {
+    let row = conn
+        .query_row(
+            "SELECT started_at, written_at, version, config_hash, counters FROM hub_status
+             WHERE id = 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(
+        |(started_at, written_at, version, config_hash, counters)| StatusRow {
+            started_at,
+            written_at,
+            version,
+            config_hash,
+            counters: serde_json::from_str(&counters).unwrap_or_default(),
+        },
+    ))
+}
+
+/// The hub's libraries and accounts, counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct HubCounts {
+    /// Libraries.
+    pub libraries: u64,
+    /// Suspended libraries.
+    pub suspended_libraries: u64,
+    /// Libraries created in the last 24 hours.
+    pub new_libraries_day: u64,
+    /// Accounts, the libraries' own included.
+    pub accounts: u64,
+    /// Suspended accounts.
+    pub suspended_accounts: u64,
+    /// Devices.
+    pub devices: u64,
+    /// Publications.
+    pub publications: u64,
+    /// Bytes stored for all libraries.
+    pub bytes: u64,
+}
+
+/// Counts the hub's libraries and accounts at `now`.
+pub fn counts(conn: &Connection, now: i64) -> Result<HubCounts, HubError> {
+    Ok(conn.query_row(
+        "SELECT (SELECT count(*) FROM libraries),
+                (SELECT count(*) FROM libraries WHERE state = 'suspended'),
+                (SELECT count(*) FROM libraries WHERE created_at > ?1),
+                (SELECT count(*) FROM accounts),
+                (SELECT count(*) FROM accounts WHERE state = 'suspended'),
+                (SELECT count(*) FROM devices),
+                (SELECT count(*) FROM publications),
+                (SELECT bytes FROM hub_bytes WHERE id = 1)",
+        [now - 86_400],
+        |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+            Ok(HubCounts {
+                libraries: n(0)?,
+                suspended_libraries: n(1)?,
+                new_libraries_day: n(2)?,
+                accounts: n(3)?,
+                suspended_accounts: n(4)?,
+                devices: n(5)?,
+                publications: n(6)?,
+                bytes: n(7)?,
+            })
+        },
+    )?)
+}
+
+/// The error codes counted as refusals by a limit.
+pub const REFUSAL_CODES: &[&str] = &[
+    "rate_limited",
+    "library_limit",
+    "quota_exceeded",
+    "hub_full",
+    "too_large",
+    "device_limit",
+    "suspended",
+];
+
+/// A request refused by a limit, with its error code: set on the response by
+/// [`HubError`]'s answer, counted by the hub's middleware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused(pub(crate) &'static str);
+
+/// Refusals counted in memory (gone at a restart): per code for the UTC day, and in
+/// total per minute for the last hour.
+#[derive(Debug, Default)]
+pub(crate) struct Refusals {
+    inner: Mutex<RefusalsInner>,
+}
+
+#[derive(Debug)]
+struct RefusalsInner {
+    day: i64,
+    today: BTreeMap<&'static str, u64>,
+    /// `(minute, count)` per slot `minute % 60`.
+    minutes: [(i64, u64); 60],
+}
+
+impl Default for RefusalsInner {
+    fn default() -> Self {
+        Self {
+            day: 0,
+            today: BTreeMap::new(),
+            minutes: [(i64::MIN, 0); 60],
+        }
+    }
+}
+
+impl Refusals {
+    /// Counts a refusal with `code` at `now` (Unix seconds).
+    pub(crate) fn count(&self, code: &'static str, now: i64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let day = now.div_euclid(86_400);
+        if inner.day != day {
+            inner.day = day;
+            inner.today.clear();
+        }
+        *inner.today.entry(code).or_insert(0) += 1;
+        let minute = now.div_euclid(60);
+        let slot = &mut inner.minutes[minute.rem_euclid(60) as usize];
+        if slot.0 != minute {
+            *slot = (minute, 0);
+        }
+        slot.1 += 1;
+    }
+
+    /// The counters at `now`: today's per code, and the total of the last hour.
+    pub(crate) fn snapshot(&self, now: i64) -> (i64, BTreeMap<String, u64>, u64) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let day = now.div_euclid(86_400);
+        let today = if inner.day == day {
+            (inner.today.iter())
+                .map(|(k, v)| ((*k).to_owned(), *v))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let minute = now.div_euclid(60);
+        let hour = (inner.minutes.iter())
+            .filter(|(m, _)| *m <= minute && minute.saturating_sub(*m) < 60)
+            .map(|(_, n)| n)
+            .sum();
+        (day, today, hour)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_is_append_only() {
+        let conn = super::super::store::open_in_memory();
+        let action = Action {
+            action: "quota",
+            library: Some(3),
+            detail: "max_bytes=1024",
+            reason: "asked by the admin",
+            ..Action::default()
+        };
+        log(&conn, &action, 10).unwrap();
+        log(
+            &conn,
+            &Action {
+                action: "invite",
+                ..Action::default()
+            },
+            20,
+        )
+        .unwrap();
+        let all = entries(&conn, None, 10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].action, "invite", "newest first");
+        let own = entries(&conn, Some(3), 10).unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].reason, "asked by the admin");
+        assert!(conn.execute("DELETE FROM operator_log", []).is_err());
+        assert!(
+            conn.execute("UPDATE operator_log SET reason = ''", [])
+                .is_err()
+        );
+        assert_eq!(entries(&conn, None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_status_row_round_trips() {
+        let conn = super::super::store::open_in_memory();
+        assert_eq!(read_status(&conn).unwrap(), None);
+        let mut row = StatusRow {
+            started_at: 1,
+            written_at: 2,
+            version: "0.26.0".into(),
+            config_hash: vec![7; 32],
+            counters: Counters::default(),
+        };
+        row.counters.refused_today.insert("rate_limited".into(), 3);
+        write_status(&conn, &row).unwrap();
+        row.written_at = 62;
+        write_status(&conn, &row).unwrap();
+        assert_eq!(read_status(&conn).unwrap(), Some(row));
+    }
+
+    #[test]
+    fn refusals_are_counted_per_day_and_hour() {
+        let refusals = Refusals::default();
+        let t = 86_400 * 100 + 3600;
+        refusals.count("rate_limited", t);
+        refusals.count("rate_limited", t + 30);
+        refusals.count("hub_full", t + 1800);
+        let (_, today, hour) = refusals.snapshot(t + 1800);
+        assert_eq!(today["rate_limited"], 2);
+        assert_eq!(hour, 3);
+        let (_, _, hour) = refusals.snapshot(t + 3600 + 61);
+        assert_eq!(hour, 1, "the first two are over an hour old");
+        let (_, today, hour) = refusals.snapshot(t + 86_400);
+        assert!(today.is_empty(), "a new day");
+        assert_eq!(hour, 0);
+    }
+
+    #[test]
+    fn reasons_are_checked() {
+        assert!(check_reason(&"x".repeat(MAX_REASON_CHARS + 1)).is_err());
+        assert_eq!(check_reason("one\ntwo").unwrap(), "one\ntwo");
+    }
+}

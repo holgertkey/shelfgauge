@@ -392,6 +392,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "name": config.operator.name,
             "contact": config.operator.contact,
             "terms": state.hub().terms().is_some(),
+            "terms_version": config.operator.terms_version,
         },
         "passwords": {
             "algorithm": "argon2id",
@@ -407,7 +408,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "max_sync_body_bytes": SYNC_BODY_LIMIT,
             "publication_expiry_days": config.limits.publication_expiry_days,
             "pairing_ttl_secs": store::PAIRING_TTL,
-            "max_library_accounts": store::MAX_LIBRARY_ACCOUNTS,
+            "max_library_accounts": config.libraries.max_members,
             "member_invite_max_days": config.libraries.member_invite_max_days,
         },
         "quotas": {
@@ -1122,7 +1123,9 @@ async fn create_invite(
     let library = library_only(auth)?;
     let body = json_body(body)?;
     let payload = decode(&body.payload, MAX_PAYLOAD_BYTES, "invalid payload")?;
-    let max = state.config().libraries.member_invite_max_days;
+    let config = state.config();
+    let max = config.libraries.member_invite_max_days;
+    let max_members = config.libraries.max_members;
     let days = body.days.unwrap_or(MEMBER_INVITE_DAYS).clamp(1, max);
     let account = match body.account.as_deref() {
         Some(id) => Some(member(&state, library, id).await?),
@@ -1130,7 +1133,9 @@ async fn create_invite(
     };
     let now = state.now();
     let (secret, id, expires_at) = state
-        .db(move |conn| store::create_member_invite(conn, library, account, &payload, days, now))
+        .db(move |conn| {
+            store::create_member_invite(conn, library, account, &payload, days, max_members, now)
+        })
         .await?;
     tracing::info!(library, reset = account.is_some(), "member invite created");
     let body = json!({

@@ -84,8 +84,11 @@ fn main() -> anyhow::Result<()> {
 fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Result<()> {
     use shelfgauge::hub::{self, Hub, HubState};
 
-    if let HubAction::Check { url } = &action {
-        return check_hub(url);
+    match &action {
+        HubAction::Check { url: Some(url) } => return check_hub(url),
+        HubAction::Check { url: None } => return check_hub_config(data),
+        HubAction::Reload => return reload_hub(data),
+        _ => {}
     }
 
     let create = explicit && action == HubAction::Serve;
@@ -94,15 +97,30 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
     if opened.created {
         tracing::info!(config = ?config_path, "created a new hub");
     }
-    for key in &opened.unknown_keys {
-        tracing::warn!(key = ?key, config = ?config_path, "unknown config key is ignored");
-    }
     let hub = opened.hub;
+    // A second hub on the same data is refused.
+    let pid_lock = if action == HubAction::Serve {
+        Some(hub::PidLock::acquire(data).map_err(|e| match e {
+            hub::HubError::AlreadyServing => anyhow::anyhow!(
+                "another hub serves {} already (stop it first, or use `shelfgauge hub reload`)",
+                data.display()
+            ),
+            e => e.into(),
+        })?)
+    } else {
+        None
+    };
     let now = shelfgauge::annotations::now();
     match action {
         HubAction::Serve => {
-            let listener = hub::bind(hub.config())?;
-            hub::log_start_hints(hub.config());
+            let config = hub.config();
+            let listener = hub::bind(&config)?;
+            hub::log_start_hints(&config);
+            for warning in config.warnings() {
+                tracing::warn!("{warning}");
+            }
+            tracing::info!(values = %config.log_line(), "hub settings in force");
+            let _pid_lock = pid_lock;
             let state = HubState::new(hub);
             let url = state.display_url();
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -118,13 +136,15 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             })?;
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
-        HubAction::Takedown { id } => {
+        HubAction::Takedown { id, reason } => {
+            let reason = reason_text(&reason)?;
             let id: shelfgauge::publication::format::PublicationId = id
                 .trim()
                 .to_ascii_lowercase()
                 .parse()
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            if hub.takedown(&id, now)? {
+            let library = hub.takedown_by_operator(&id, &reason, now)?;
+            if library.is_some() {
                 println!("Took the publication down; its id is refused from now on.");
             } else {
                 println!("There is no such publication; its id is refused from now on.");
@@ -132,39 +152,89 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         }
         HubAction::Libraries => {
             let libraries = hub.libraries()?;
+            let config = hub.config();
             for l in &libraries {
-                let days = |t: i64| (now - t).max(0) / 86_400;
-                let own = if l.quotas.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "  own quotas: {}",
-                        quota_text(&l.quotas.over(&hub.config().quotas))
-                    )
-                };
-                println!(
-                    "{:>5}  created {} days ago  last seen {} days ago  {} accounts  \
-                     {} devices  {} publications  {} records  {} bytes{own}",
-                    l.id,
-                    days(l.created_at),
-                    days(l.last_seen_at),
-                    l.usage.accounts,
-                    l.usage.devices,
-                    l.usage.publications,
-                    l.usage.records,
-                    l.usage.bytes
-                );
+                println!("{}", library_line(l, &config, now));
             }
             match libraries.len() {
                 1 => println!("1 library."),
                 n => println!("{n} libraries."),
             }
         }
-        HubAction::Check { .. } => {
+        HubAction::Library { library } => {
+            let Some(l) = hub.library(library)? else {
+                anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)");
+            };
+            let config = hub.config();
+            let quotas = l.quotas.over(&config.quotas);
+            println!("Library {}", l.id);
+            println!("  state          {}", l.state);
+            println!("  created        {} days ago", days_ago(l.created_at, now));
+            println!(
+                "  last activity  {} days ago",
+                days_ago(l.last_seen_at, now)
+            );
+            println!(
+                "  accounts       {} of {} (the library's own included)",
+                l.usage.accounts, config.libraries.max_members
+            );
+            println!("  devices        {}", l.usage.devices);
+            println!(
+                "  publications   {}{}",
+                l.usage.publications,
+                match quotas.max_publications {
+                    0 => String::new(),
+                    n => format!(" of {n}"),
+                }
+            );
+            println!("  records        {}", l.usage.records);
+            println!(
+                "  stored         {}",
+                usage_text(l.usage.bytes, quotas.max_bytes)
+            );
+            println!(
+                "  quotas         {} ({})",
+                quota_text(&quotas),
+                if l.quotas.is_empty() {
+                    "the hub's"
+                } else {
+                    "own"
+                }
+            );
+            let entries = hub.log_entries(Some(library), 20)?;
+            if entries.is_empty() {
+                println!("  The operator log has nothing about it.");
+            } else {
+                println!("  Operator log (newest first):");
+                for e in &entries {
+                    println!("    {}", log_line(e));
+                }
+            }
+        }
+        HubAction::Status { json } => {
+            let report = hub::status_report(&hub, data, now)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_status(&report, &hub.config());
+            }
+        }
+        HubAction::Log { library, limit } => {
+            let entries = hub.log_entries(library, limit)?;
+            for e in entries.iter().rev() {
+                println!("{}", log_line(e));
+            }
+            if entries.is_empty() {
+                println!("The operator log is empty.");
+            }
+        }
+        HubAction::Check { .. } | HubAction::Reload => {
             unreachable!("handled before the hub is opened")
         }
-        HubAction::DeleteLibrary { library } => {
-            if hub.delete_library(library)? {
+        HubAction::Limits => print_limits(&hub, &config_path)?,
+        HubAction::DeleteLibrary { library, reason } => {
+            let reason = reason_text(&reason)?;
+            if hub.delete_library_by_operator(library, &reason, now)? {
                 println!(
                     "Deleted library {library} with its accounts, devices, books and reading \
                      data."
@@ -177,6 +247,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             library,
             max_bytes,
             max_publications,
+            reason,
         } => {
             let Some(mut own) = hub.library_quotas(library)? else {
                 anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)");
@@ -193,7 +264,13 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 }
             }
             if changed {
-                hub.set_library_quotas(library, &own)?;
+                let Some(reason) = reason else {
+                    anyhow::bail!(
+                        "a quota change needs `--reason <text>`: the library's admin is told it"
+                    );
+                };
+                let reason = reason_text(&reason)?;
+                hub.set_library_quotas_by_operator(library, &own, &reason, now)?;
             }
             let defaults = &hub.config().quotas;
             println!(
@@ -208,11 +285,131 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         }
         HubAction::Invite => {
             let (code, _) = hub.invite(now)?;
+            hub.log_action(
+                &hub::operator::Action {
+                    action: "invite",
+                    ..Default::default()
+                },
+                now,
+            )?;
             println!("{}", code.as_str());
             eprintln!(
                 "A one-time invite code, valid for {} days: enter it when creating a \
                  library on this hub.",
                 hub.config().libraries.invite_days
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `shelfgauge hub check` without a URL: checks the hub.toml in `data`.
+fn check_hub_config(data: &std::path::Path) -> anyhow::Result<()> {
+    let (config, warnings) = shelfgauge::hub::check_config(data)?;
+    for warning in &warnings {
+        println!("warning: {warning}");
+    }
+    let path = data.join(shelfgauge::hub::CONFIG_FILE);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    println!(
+        "{} is valid: {} settings, {} of them set in the file{}.",
+        path.display(),
+        config.settings().len(),
+        shelfgauge::hub::config::keys_in(&text).len(),
+        match warnings.len() {
+            0 => String::new(),
+            1 => ", 1 warning".to_owned(),
+            n => format!(", {n} warnings"),
+        }
+    );
+    Ok(())
+}
+
+/// `shelfgauge hub reload`: checks the hub.toml in `data` and sends SIGHUP to the hub
+/// serving it.
+fn reload_hub(data: &std::path::Path) -> anyhow::Result<()> {
+    use shelfgauge::hub::{CONFIG_FILE, Hub, PID_FILE, PidLock, operator};
+    // The file first: an invalid one would be refused by the hub anyway.
+    let hub = Hub::open(data, false)?.hub;
+    let Some(pid) = PidLock::serving(data)? else {
+        anyhow::bail!(
+            "no hub serves {} now (no locked {PID_FILE}); the next start reads {CONFIG_FILE}",
+            data.display()
+        );
+    };
+    send_hangup(pid)?;
+    let action = operator::Action {
+        action: "reload",
+        ..Default::default()
+    };
+    hub.log_action(&action, shelfgauge::annotations::now())?;
+    println!(
+        "Asked the hub (process {pid}) to reload {CONFIG_FILE}; its log tells what changed \
+         and which keys need a restart."
+    );
+    Ok(())
+}
+
+/// Sends SIGHUP to the process `pid` (with `kill`, so no unsafe code).
+#[cfg(unix)]
+fn send_hangup(pid: u32) -> anyhow::Result<()> {
+    let status = std::process::Command::new("kill")
+        .args(["-HUP", &pid.to_string()])
+        .status()
+        .context("cannot run `kill`")?;
+    anyhow::ensure!(
+        status.success(),
+        "`kill -HUP {pid}` failed (run it as the hub's user, or `systemctl reload` its unit)"
+    );
+    Ok(())
+}
+
+/// A hub on Windows reloads only by a restart.
+#[cfg(not(unix))]
+fn send_hangup(_pid: u32) -> anyhow::Result<()> {
+    anyhow::bail!("`hub reload` needs a Unix system; restart the hub to read hub.toml again")
+}
+
+/// `shelfgauge hub limits`: every setting with its source, the protocol's fixed
+/// limits, the libraries' own quotas.
+fn print_limits(hub: &shelfgauge::hub::Hub, config_path: &std::path::Path) -> anyhow::Result<()> {
+    use shelfgauge::hub::config::{RESTART_ONLY, keys_in};
+    let config = hub.config();
+    let text = std::fs::read_to_string(config_path)
+        .with_context(|| format!("cannot read {}", config_path.display()))?;
+    let set = keys_in(&text);
+    let settings = config.settings();
+    let width = settings.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    println!("Settings ({}):", config_path.display());
+    for (key, value) in &settings {
+        let source = if set.contains(key) {
+            "hub.toml"
+        } else {
+            "default"
+        };
+        let restart = if RESTART_ONLY.contains(&key.as_str()) {
+            "  (restart to change)"
+        } else {
+            ""
+        };
+        println!("  {key:<width$}  {value:<12}  {source}{restart}");
+    }
+    println!("Fixed by the protocol (published in /api/info):");
+    for (key, value) in shelfgauge::hub::fixed_limits() {
+        println!("  {key:<width$}  {value}");
+    }
+    let own: Vec<_> = (hub.libraries()?.into_iter())
+        .filter(|l| !l.quotas.is_empty())
+        .collect();
+    if own.is_empty() {
+        println!("No library has quotas of its own.");
+    } else {
+        println!("Libraries with quotas of their own (over [quotas]):");
+        for l in own {
+            println!(
+                "  {:>5}  {}",
+                l.id,
+                quota_text(&l.quotas.over(&config.quotas))
             );
         }
     }
@@ -254,6 +451,173 @@ fn check_hub(url: &str) -> anyhow::Result<()> {
         );
     }
     anyhow::bail!("the hub serves a reader app that differs from shelfgauge {version}")
+}
+
+/// The reason of an operator action, checked.
+fn reason_text(text: &str) -> anyhow::Result<String> {
+    let reason = shelfgauge::hub::operator::check_reason(text).map_err(|e| anyhow::anyhow!(e))?;
+    anyhow::ensure!(!reason.is_empty(), "the reason is empty");
+    Ok(reason)
+}
+
+/// Whole days from `at` to `now`.
+fn days_ago(at: i64, now: i64) -> i64 {
+    (now - at).max(0) / 86_400
+}
+
+/// A byte count as `12.3 MiB`.
+fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Stored bytes against a quota: `120.0 MiB of 1.0 GiB (12 %)`.
+fn usage_text(bytes: u64, max: u64) -> String {
+    match max {
+        0 => size_text(bytes),
+        max => format!(
+            "{} of {} ({:.0} %)",
+            size_text(bytes),
+            size_text(max),
+            bytes as f64 * 100.0 / max as f64
+        ),
+    }
+}
+
+/// One line of `hub libraries`.
+fn library_line(
+    l: &shelfgauge::hub::LibrarySummary,
+    config: &shelfgauge::hub::config::HubConfig,
+    now: i64,
+) -> String {
+    let quotas = l.quotas.over(&config.quotas);
+    let own = if l.quotas.is_empty() {
+        ""
+    } else {
+        "  own quotas"
+    };
+    format!(
+        "{:>5}  {:<9}  created {} d ago  active {} d ago  {}/{} accounts  {} devices  \
+         {} publications  {}{own}",
+        l.id,
+        l.state,
+        days_ago(l.created_at, now),
+        days_ago(l.last_seen_at, now),
+        l.usage.accounts,
+        config.libraries.max_members,
+        l.usage.devices,
+        l.usage.publications,
+        usage_text(l.usage.bytes, quotas.max_bytes),
+    )
+}
+
+/// One line of the operator log.
+fn log_line(e: &shelfgauge::hub::operator::LogEntry) -> String {
+    let mut line = format!("#{} {} {}", e.id, unix_time_text(e.at), e.action);
+    if let Some(library) = e.library {
+        line.push_str(&format!(" library={library}"));
+    }
+    if let Some(account) = e.account {
+        line.push_str(&format!(" account={account}"));
+    }
+    if !e.detail.is_empty() {
+        line.push_str(&format!(" {}", e.detail));
+    }
+    if !e.reason.is_empty() {
+        line.push_str(&format!(" reason: {}", e.reason.replace('\n', " / ")));
+    }
+    line
+}
+
+/// Unix seconds as `2026-11-24 07:10 UTC`.
+fn unix_time_text(at: i64) -> String {
+    let days = at.div_euclid(86_400);
+    let secs = at.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        secs / 3600,
+        secs % 3600 / 60
+    )
+}
+
+/// `shelfgauge hub status` for people.
+fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::config::HubConfig) {
+    match (&r.hub_version, r.serving) {
+        (Some(version), true) => println!(
+            "Serving: yes, shelfgauge {version} (process {}), status {} s old",
+            r.pid.unwrap_or(0),
+            r.status_age_secs.unwrap_or(0)
+        ),
+        _ => println!("Serving: no"),
+    }
+    println!(
+        "Protocol: {}..={}  registration: {}  this command: shelfgauge {}",
+        r.protocol.min, r.protocol.max, r.registration, r.version
+    );
+    let c = &r.counts;
+    println!(
+        "Libraries: {}{} ({} suspended, {} new in 24 h)",
+        c.libraries,
+        match r.max_libraries {
+            0 => String::new(),
+            n => format!(" of {n}"),
+        },
+        c.suspended_libraries,
+        c.new_libraries_day
+    );
+    println!(
+        "Accounts: {} ({} suspended)  devices: {}  publications: {}",
+        c.accounts, c.suspended_accounts, c.devices, c.publications
+    );
+    println!(
+        "Stored: {}  accepting new data: {}",
+        usage_text(c.bytes, r.max_total_bytes),
+        if r.accepting { "yes" } else { "no" }
+    );
+    if let Some(counters) = &r.counters {
+        println!(
+            "Held calls: {} of {} (answered at once over a cap since the start: {})",
+            counters.held, config.limits.max_held_calls, counters.held_over_cap
+        );
+        let today: Vec<String> = (counters.refused_today.iter())
+            .map(|(code, n)| format!("{code} {n}"))
+            .collect();
+        println!(
+            "Refused by a limit: {} in the last hour; today: {}",
+            counters.refused_last_hour,
+            if today.is_empty() {
+                "none".to_owned()
+            } else {
+                today.join(", ")
+            }
+        );
+    }
+    if r.warnings.is_empty() {
+        println!("No warnings.");
+    }
+    for warning in &r.warnings {
+        println!("warning: {warning}");
+    }
 }
 
 /// A library's quotas as `max 1073741824 bytes, no publication limit`.

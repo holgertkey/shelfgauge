@@ -120,8 +120,9 @@ pub enum Command {
     Profiles(ProfilesCommand),
     /// Run a hub: encrypted books and reading data for the phones and other devices of
     /// shelfgauge libraries (`hub takedown`, `libraries`, `invite`, `delete-library`,
-    /// `quota` manage it; `hub check <url>` compares a hub's reader app with
-    /// this build).
+    /// `quota`, `reload` manage it; `hub limits` lists its settings; `hub check`
+    /// checks its hub.toml, `hub check <url>` compares a hub's reader app with this
+    /// build).
     Hub(HubArgs),
 }
 
@@ -143,27 +144,64 @@ pub struct HubArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum HubCommand {
     /// Delete a publication, whichever library it belongs to, and refuse its id from
-    /// now on.
+    /// now on; its library's admin is told the reason.
     Takedown {
         /// The publication id (32 hex digits, from its /r/<id> link).
         id: String,
+        /// Why (told to the library's admin, kept in the operator log).
+        #[arg(long)]
+        reason: String,
     },
-    /// List the libraries: internal id, age, accounts, devices, usage, own quotas (no
-    /// handles, names or secrets).
+    /// List the libraries: internal id, state, age, last activity, accounts, devices,
+    /// usage against the quota, own quotas (no handles, names or secrets).
     Libraries,
+    /// Show one library in detail (the number from `hub libraries`) with the operator
+    /// log's entries about it.
+    Library {
+        /// The library's internal number.
+        library: i64,
+    },
+    /// Show the hub's state: whether it serves, its version, libraries and accounts,
+    /// storage, held calls, refusals by limit, and warnings (`[watch]`).
+    Status {
+        /// Print JSON (for scripts such as shelfgauge-hub-watch).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the operator log, newest first: every managing command with its reason.
+    Log {
+        /// Only the entries about this library.
+        #[arg(long, value_name = "N")]
+        library: Option<i64>,
+        /// The most entries printed.
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
     /// Create a one-time invite code for creating a library on this hub.
     Invite,
-    /// Check that the hub at URL serves exactly this build's reader app (run it with
-    /// the hub's version); needs no data directory.
+    /// Check the hub.toml of the data directory (and its terms file) as a start or a
+    /// reload would, with warnings about risky values; with URL, instead check that
+    /// the hub at URL serves exactly this build's reader app (run it with the hub's
+    /// version; needs no data directory).
     Check {
         /// The hub's address, e.g. https://hub.example.org.
-        url: String,
+        url: Option<String>,
     },
+    /// Make the hub serving the data directory read its hub.toml and terms file again
+    /// (SIGHUP; Unix only). The file is checked first; the [server] keys and
+    /// limits.max_blob_bytes need a restart.
+    Reload,
+    /// List every setting in force with where its value comes from (default or
+    /// hub.toml), the fixed limits of the protocol, and the libraries' own quotas.
+    Limits,
     /// Delete a library with its accounts, devices, books and reading data (the number
     /// from `hub libraries`).
     DeleteLibrary {
         /// The library's internal number.
         library: i64,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
     },
     /// Show or set a library's own quotas, which replace the hub's `[quotas]`: a
     /// number (bytes may end in KiB, MiB, GiB or TiB), 0 for no limit, or `default`
@@ -177,6 +215,10 @@ pub enum HubCommand {
         /// Publications.
         #[arg(long, value_name = "N", value_parser = parse_quota_count)]
         max_publications: Option<QuotaValue>,
+        /// Why (needed for a change; told to the library's admin, kept in the operator
+        /// log).
+        #[arg(long)]
+        reason: Option<String>,
     },
 }
 
@@ -339,20 +381,46 @@ pub enum HubAction {
     Takedown {
         /// The publication id as given.
         id: String,
+        /// The reason.
+        reason: String,
     },
     /// List the libraries.
     Libraries,
+    /// Show one library.
+    Library {
+        /// The internal id.
+        library: i64,
+    },
+    /// Show the hub's state.
+    Status {
+        /// Whether to print JSON.
+        json: bool,
+    },
+    /// Print the operator log.
+    Log {
+        /// Only this library's entries.
+        library: Option<i64>,
+        /// The most entries.
+        limit: u32,
+    },
     /// Create a hub invite code.
     Invite,
-    /// Compare a hub's reader app with this build's.
+    /// Check the data directory's hub.toml, or (with a URL) compare a hub's reader app
+    /// with this build's.
     Check {
         /// The hub's address as given.
-        url: String,
+        url: Option<String>,
     },
+    /// Reload a serving hub's hub.toml.
+    Reload,
+    /// List the settings in force.
+    Limits,
     /// Delete a library.
     DeleteLibrary {
         /// The internal id.
         library: i64,
+        /// The reason.
+        reason: String,
     },
     /// Show or change a library's own quotas (`None`: unchanged).
     Quota {
@@ -362,6 +430,8 @@ pub enum HubAction {
         max_bytes: Option<QuotaValue>,
         /// Publications.
         max_publications: Option<QuotaValue>,
+        /// The reason of a change.
+        reason: Option<String>,
     },
 }
 
@@ -468,21 +538,28 @@ impl Cli {
             Some(Command::Hub(args)) => {
                 let action = match args.command {
                     None => HubAction::Serve,
-                    Some(HubCommand::Takedown { id }) => HubAction::Takedown { id },
+                    Some(HubCommand::Takedown { id, reason }) => HubAction::Takedown { id, reason },
                     Some(HubCommand::Libraries) => HubAction::Libraries,
+                    Some(HubCommand::Library { library }) => HubAction::Library { library },
+                    Some(HubCommand::Status { json }) => HubAction::Status { json },
+                    Some(HubCommand::Log { library, limit }) => HubAction::Log { library, limit },
                     Some(HubCommand::Invite) => HubAction::Invite,
                     Some(HubCommand::Check { url }) => HubAction::Check { url },
-                    Some(HubCommand::DeleteLibrary { library }) => {
-                        HubAction::DeleteLibrary { library }
+                    Some(HubCommand::Reload) => HubAction::Reload,
+                    Some(HubCommand::Limits) => HubAction::Limits,
+                    Some(HubCommand::DeleteLibrary { library, reason }) => {
+                        HubAction::DeleteLibrary { library, reason }
                     }
                     Some(HubCommand::Quota {
                         library,
                         max_bytes,
                         max_publications,
+                        reason,
                     }) => HubAction::Quota {
                         library,
                         max_bytes,
                         max_publications,
+                        reason,
                     },
                 };
                 Invocation {
@@ -699,10 +776,32 @@ mod tests {
         let inv = parse(&["hub"]).unwrap();
         assert_eq!(inv.path, PathBuf::from("."));
         assert!(!inv.explicit_path, "only an existing hub is served");
-        let inv = parse(&["hub", "takedown", "ab12", "--data", "d"]).unwrap();
+        let inv = parse(&["hub", "takedown", "ab12", "--data", "d", "--reason", "x"]).unwrap();
         assert_eq!(
             inv.mode,
-            Mode::Hub(HubAction::Takedown { id: "ab12".into() })
+            Mode::Hub(HubAction::Takedown {
+                id: "ab12".into(),
+                reason: "x".into()
+            })
+        );
+        assert!(
+            parse(&["hub", "takedown", "ab12"]).is_err(),
+            "a takedown needs a reason"
+        );
+        assert_eq!(
+            parse(&["hub", "status", "--json"]).unwrap().mode,
+            Mode::Hub(HubAction::Status { json: true })
+        );
+        assert_eq!(
+            parse(&["hub", "library", "3"]).unwrap().mode,
+            Mode::Hub(HubAction::Library { library: 3 })
+        );
+        assert_eq!(
+            parse(&["hub", "log", "--library", "3"]).unwrap().mode,
+            Mode::Hub(HubAction::Log {
+                library: Some(3),
+                limit: 50
+            })
         );
         assert_eq!(inv.path, PathBuf::from("d"));
         assert_eq!(
@@ -719,12 +818,28 @@ mod tests {
                 .unwrap()
                 .mode,
             Mode::Hub(HubAction::Check {
-                url: "https://hub.example.org".into()
+                url: Some("https://hub.example.org".into())
             })
         );
+        let inv = parse(&["hub", "check", "--data", "/srv/hub"]).unwrap();
+        assert_eq!(inv.mode, Mode::Hub(HubAction::Check { url: None }));
+        assert_eq!(inv.path, PathBuf::from("/srv/hub"));
         assert_eq!(
-            parse(&["hub", "delete-library", "7"]).unwrap().mode,
-            Mode::Hub(HubAction::DeleteLibrary { library: 7 })
+            parse(&["hub", "reload"]).unwrap().mode,
+            Mode::Hub(HubAction::Reload)
+        );
+        assert_eq!(
+            parse(&["hub", "limits"]).unwrap().mode,
+            Mode::Hub(HubAction::Limits)
+        );
+        assert_eq!(
+            parse(&["hub", "delete-library", "7", "--reason", "spam"])
+                .unwrap()
+                .mode,
+            Mode::Hub(HubAction::DeleteLibrary {
+                library: 7,
+                reason: "spam".into()
+            })
         );
 
         assert!(parse(&["hub", "accounts"]).is_err());
@@ -744,6 +859,7 @@ mod tests {
                 library: 7,
                 max_bytes: Some(QuotaValue::Limit(2 << 30)),
                 max_publications: Some(QuotaValue::Default),
+                reason: None,
             })
         );
         assert!(parse(&["hub", "quota", "7", "--max-bytes", "2GB"]).is_err());

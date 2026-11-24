@@ -22,6 +22,7 @@
 
 pub mod check;
 pub mod config;
+pub mod operator;
 
 mod api;
 mod blobs;
@@ -36,7 +37,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -81,11 +82,35 @@ pub const PROTOCOLS: crate::publication::format::VersionRange =
         max: PROTOCOL,
     };
 
+/// The limits a format or the protocol depends on, which no setting changes (V3
+/// Phase 41, decision 1), as `(name, value)`: published in `GET /api/info` and
+/// listed by `shelfgauge hub limits`.
+pub fn fixed_limits() -> Vec<(&'static str, String)> {
+    vec![
+        ("protocol", format!("{}..={}", PROTOCOLS.min, PROTOCOLS.max)),
+        ("max_record_bytes", api::MAX_RECORD_BYTES.to_string()),
+        ("max_sync_records", api::MAX_SYNC_RECORDS.to_string()),
+        ("max_sync_body_bytes", api::SYNC_BODY_LIMIT.to_string()),
+        (
+            "max_catalog_blob_bytes",
+            api::MAX_CATALOG_BLOB_BYTES.to_string(),
+        ),
+        ("max_library_accounts", MAX_LIBRARY_ACCOUNTS.to_string()),
+        ("wait_max_secs", WAIT_MAX.to_string()),
+        ("pairing_ttl_secs", PAIRING_TTL.to_string()),
+        ("max_login_delay_secs", limits::MAX_LOGIN_DELAY.to_string()),
+    ]
+}
+
 /// The file name of a hub's config file in its data directory.
 pub const CONFIG_FILE: &str = "hub.toml";
 
 /// The file name of a hub's database in its data directory.
 pub const DATABASE_FILE: &str = "hub.sqlite";
+
+/// The file in the data directory that holds the process id of the hub serving it,
+/// locked while it serves ([`PidLock`]); `shelfgauge hub reload` signals that process.
+pub const PID_FILE: &str = "hub.pid";
 
 /// The `Content-Security-Policy` of every hub response: the reader app's scripts and
 /// WASM from the hub itself, images through `blob:` URLs, no inline code, no framing
@@ -109,6 +134,9 @@ pub enum HubError {
     /// The config file cannot be read or is invalid.
     #[error(transparent)]
     Config(#[from] crate::Error),
+    /// Another hub process serves this data directory (its [`PID_FILE`] is locked).
+    #[error("another hub serves this data directory (its {PID_FILE} is locked)")]
+    AlreadyServing,
     /// A database operation failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
@@ -197,6 +225,7 @@ impl HubError {
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::NotAHub(_)
+            | Self::AlreadyServing
             | Self::OtherDatabase
             | Self::Config(_)
             | Self::Storage(_)
@@ -220,6 +249,9 @@ impl IntoResponse for HubError {
             body["devices"] = api::device_list(devices, None);
         }
         let mut response = (status, axum::Json(body)).into_response();
+        if let Some(code) = operator::REFUSAL_CODES.iter().find(|c| **c == code) {
+            response.extensions_mut().insert(operator::Refused(code));
+        }
         if let Self::Unauthorized = self {
             response
                 .headers_mut()
@@ -370,9 +402,13 @@ const EXPIRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// An opened hub data directory: its config, database and blobs.
 pub struct Hub {
-    config: HubConfig,
-    /// The text of `[operator] terms_file`, read when the hub is opened.
-    terms: Option<String>,
+    dir: PathBuf,
+    /// Replaced as a whole by [`reload`](Self::reload).
+    config: RwLock<Arc<HubConfig>>,
+    /// The SHA-256 of the `hub.toml` text in force (zeros: none was read).
+    config_hash: RwLock<[u8; 32]>,
+    /// The text of `[operator] terms_file`, read when the hub is opened or reloaded.
+    terms: RwLock<Option<Arc<str>>>,
     db: Mutex<Connection>,
     blobs: BlobStore,
 }
@@ -390,8 +426,17 @@ pub struct OpenedHub {
     pub hub: Hub,
     /// Whether the data directory (its `hub.toml`) was created now.
     pub created: bool,
-    /// Dotted paths of unknown keys in `hub.toml`.
-    pub unknown_keys: Vec<String>,
+}
+
+/// What [`Hub::reload`] put in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloaded {
+    /// The keys whose new values wait for a restart ([`config::RESTART_ONLY`]).
+    pub restart_needed: Vec<&'static str>,
+    /// The keys whose values changed and are in force now.
+    pub changed: Vec<String>,
+    /// [`HubConfig::warnings`] of the new values.
+    pub warnings: Vec<String>,
 }
 
 impl Hub {
@@ -408,13 +453,10 @@ impl Hub {
         } else {
             return Err(HubError::NotAHub(dir.to_owned()));
         };
-        let loaded = HubConfig::load(&config_path)?;
-        let hub = Self::with_config(dir, loaded.config)?;
-        Ok(OpenedHub {
-            hub,
-            created,
-            unknown_keys: loaded.unknown_keys,
-        })
+        let (config, hash) = load_config(&config_path)?;
+        let hub = Self::with_config(dir, config)?;
+        *hub.config_hash.write().unwrap_or_else(|e| e.into_inner()) = hash;
+        Ok(OpenedHub { hub, created })
     }
 
     /// Opens the database and blobs in `dir` with `config` instead of `hub.toml` (the
@@ -425,21 +467,79 @@ impl Hub {
         let conn = store::open(&dir.join(DATABASE_FILE))?;
         let terms = read_terms(dir, &config.operator.terms_file)?;
         Ok(Self {
-            config,
-            terms,
+            dir: dir.to_owned(),
+            config: RwLock::new(Arc::new(config)),
+            config_hash: RwLock::new([0; 32]),
+            terms: RwLock::new(terms.map(Arc::from)),
             db: Mutex::new(conn),
             blobs: BlobStore::new(dir.join("blobs")),
         })
     }
 
-    /// The configuration.
-    pub fn config(&self) -> &HubConfig {
-        &self.config
+    /// The configuration in force.
+    pub fn config(&self) -> Arc<HubConfig> {
+        Arc::clone(&self.config.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The SHA-256 of the `hub.toml` text in force (zeros: the config was given, not
+    /// read).
+    pub fn config_hash(&self) -> [u8; 32] {
+        *self.config_hash.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Appends an action of the operator to the operator log.
+    pub fn log_action(&self, action: &operator::Action<'_>, now: i64) -> Result<(), HubError> {
+        operator::log(&self.lock(), action, now)
+    }
+
+    /// The newest `limit` entries of the operator log (of one library), newest first.
+    pub fn log_entries(
+        &self,
+        library: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<operator::LogEntry>, HubError> {
+        operator::entries(&self.lock(), library, limit)
+    }
+
+    /// The status row the serving hub wrote last, if any.
+    pub fn status_row(&self) -> Result<Option<operator::StatusRow>, HubError> {
+        operator::read_status(&self.lock())
+    }
+
+    /// The hub's libraries and accounts, counted at `now`.
+    pub fn counts(&self, now: i64) -> Result<operator::HubCounts, HubError> {
+        operator::counts(&self.lock(), now)
     }
 
     /// The terms of use, if the hub has them.
-    pub fn terms(&self) -> Option<&str> {
-        self.terms.as_deref()
+    pub fn terms(&self) -> Option<Arc<str>> {
+        self.terms.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Reads `hub.toml` and the terms file again and puts them in force, except the
+    /// keys of [`config::RESTART_ONLY`], which keep their values until a restart. A
+    /// file that cannot be read or is invalid (an unknown key included) changes
+    /// nothing: the error says why.
+    pub fn reload(&self) -> Result<Reloaded, HubError> {
+        let (new, hash) = load_config(&self.dir.join(CONFIG_FILE))?;
+        let terms = read_terms(&self.dir, &new.operator.terms_file)?;
+        let old = self.config();
+        let restart_needed = old.restart_only_changes(&new);
+        let new = old.reloaded(new);
+        let before: std::collections::HashMap<_, _> = old.settings().into_iter().collect();
+        let changed = (new.settings().into_iter())
+            .filter(|(key, value)| before.get(key) != Some(value))
+            .map(|(key, _)| key)
+            .collect();
+        let warnings = new.warnings();
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
+        *self.terms.write().unwrap_or_else(|e| e.into_inner()) = terms.map(Arc::from);
+        *self.config_hash.write().unwrap_or_else(|e| e.into_inner()) = hash;
+        Ok(Reloaded {
+            restart_needed,
+            changed,
+            warnings,
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -449,7 +549,7 @@ impl Hub {
     /// Creates a hub invite code valid for `[libraries] invite_days`; returns it and
     /// its expiry time.
     pub fn invite(&self, now: i64) -> Result<(Secret, i64), HubError> {
-        let days = self.config.libraries.invite_days;
+        let days = self.config().libraries.invite_days;
         let code = store::create_hub_invite(&self.lock(), days, now)?;
         Ok((code, now + i64::from(days) * 86_400))
     }
@@ -465,6 +565,105 @@ impl Hub {
         Ok(library.is_some())
     }
 
+    /// Takes the publication `id` down for the operator: as [`takedown`](Self::takedown),
+    /// logged with `reason`, and the owning library gets a notice; returns that
+    /// library, if the publication existed.
+    pub fn takedown_by_operator(
+        &self,
+        id: &PublicationId,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<i64>, HubError> {
+        let library = {
+            let conn = self.lock();
+            let library = store::takedown(&conn, id, now)?;
+            let detail = format!("publication={id}");
+            operator::log(
+                &conn,
+                &operator::Action {
+                    action: "takedown",
+                    library,
+                    detail: &detail,
+                    reason,
+                    ..Default::default()
+                },
+                now,
+            )?;
+            if let Some(library) = library {
+                operator::add_notice(&conn, library, "takedown", None, &detail, reason, now)?;
+            }
+            library
+        };
+        self.blobs.remove(id)?;
+        if let Some(library) = library {
+            tracing::info!(library, "publication taken down by the operator");
+        }
+        Ok(library)
+    }
+
+    /// Deletes the library `library` for the operator ([`delete_library`](Self::delete_library)),
+    /// logged with `reason`; returns whether it existed.
+    pub fn delete_library_by_operator(
+        &self,
+        library: i64,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, HubError> {
+        let deleted = self.delete_library(library)?;
+        if deleted {
+            self.log_action(
+                &operator::Action {
+                    action: "delete-library",
+                    library: Some(library),
+                    reason,
+                    ..Default::default()
+                },
+                now,
+            )?;
+        }
+        Ok(deleted)
+    }
+
+    /// Sets the own quotas of `library` for the operator, logged with `reason` and told
+    /// to the library by a notice; returns whether it exists.
+    pub fn set_library_quotas_by_operator(
+        &self,
+        library: i64,
+        quotas: &LibraryQuotas,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, HubError> {
+        let conn = self.lock();
+        if !store::set_library_quotas(&conn, library, quotas)? {
+            return Ok(false);
+        }
+        let value = |v: Option<u64>| v.map_or_else(|| "default".to_owned(), |n| n.to_string());
+        let detail = format!(
+            "max_bytes={} max_publications={}",
+            value(quotas.max_bytes),
+            value(quotas.max_publications)
+        );
+        operator::log(
+            &conn,
+            &operator::Action {
+                action: "quota",
+                library: Some(library),
+                detail: &detail,
+                reason,
+                ..Default::default()
+            },
+            now,
+        )?;
+        operator::add_notice(&conn, library, "quota", None, &detail, reason, now)?;
+        tracing::info!(library, "quotas changed by the operator");
+        Ok(true)
+    }
+
+    /// The notices of `library`, oldest first.
+    pub fn notices(&self, library: i64) -> Result<Vec<operator::Notice>, HubError> {
+        operator::notices(&self.lock(), library)
+    }
+
     /// Every library with its usage (internal ids, no handles, names or secrets).
     pub fn libraries(&self) -> Result<Vec<LibrarySummary>, HubError> {
         store::libraries(&self.lock())
@@ -478,7 +677,7 @@ impl Hub {
     /// transaction for 1000 idle accounts kept the hub from answering for 12 s
     /// (`.debug/perf-hub.md`).
     pub fn expire(&self, now: i64) -> Result<(usize, usize), HubError> {
-        let days = self.config.limits.publication_expiry_days;
+        let days = self.config().limits.publication_expiry_days;
         let mut publications = 0;
         loop {
             let ids = store::expire(&self.lock(), days, now, EXPIRY_BATCH)?;
@@ -492,7 +691,7 @@ impl Hub {
         if publications > 0 {
             tracing::info!(count = publications, "expired publications deleted");
         }
-        let days = self.config.libraries.expiry_days;
+        let days = self.config().libraries.expiry_days;
         let (mut libraries, mut accounts) = (0, 0);
         loop {
             let expired = store::expire_libraries(&mut self.lock(), days, now, EXPIRY_BATCH)?;
@@ -524,6 +723,11 @@ impl Hub {
         Ok(true)
     }
 
+    /// The library `library` as [`libraries`](Self::libraries) lists it.
+    pub fn library(&self, library: i64) -> Result<Option<LibrarySummary>, HubError> {
+        store::library_summary(&self.lock(), library)
+    }
+
     /// The own quotas of the library `library` (`None`: no such library).
     pub fn library_quotas(&self, library: i64) -> Result<Option<LibraryQuotas>, HubError> {
         store::library_quotas(&self.lock(), library)
@@ -549,6 +753,196 @@ impl Hub {
                 tracing::warn!(error = %e, "cannot remove the blobs of a deleted publication");
             }
         }
+    }
+}
+
+/// What `shelfgauge hub status` shows: the hub in `dir` (opened as `hub`, its
+/// `hub.toml` as on disk) at `now`, with the counters of the serving hub's status row
+/// and the warnings of `[watch]`.
+pub fn status_report(hub: &Hub, dir: &Path, now: i64) -> Result<StatusReport, HubError> {
+    let config = hub.config();
+    let counts = hub.counts(now)?;
+    let row = hub.status_row()?;
+    let pid = PidLock::serving(dir)?;
+    let age = row.as_ref().map(|row| now - row.written_at);
+    let serving = pid.is_some() && age.is_some_and(|age| age <= operator::STATUS_STALE_SECS);
+    let max = config.limits.max_total_bytes;
+    let storage_percent = (max > 0).then(|| counts.bytes as f64 * 100.0 / max as f64);
+    let accepting = max == 0 || counts.bytes < max;
+    let mut warnings = config.warnings();
+    if !serving {
+        warnings.push(match (pid, age) {
+            (None, _) => "no hub serves this data directory".to_owned(),
+            (Some(_), None) => "the hub has not written its status yet".to_owned(),
+            (Some(_), Some(age)) => format!("the hub has not written its status for {age} s"),
+        });
+    }
+    if let Some(row) = &row {
+        if serving && config_file_hash(dir).is_some_and(|hash| hash[..] != row.config_hash[..]) {
+            warnings.push(
+                "hub.toml changed since the hub read it: run `shelfgauge hub reload`".to_owned(),
+            );
+        }
+        if serving && row.version != crate::VERSION {
+            warnings.push(format!(
+                "the hub runs shelfgauge {}, this command is {}",
+                row.version,
+                crate::VERSION
+            ));
+        }
+        let threshold = config.watch.refusals_per_hour;
+        if serving && threshold > 0 && row.counters.refused_last_hour >= u64::from(threshold) {
+            warnings.push(format!(
+                "{} requests were refused by a limit in the last hour (`watch.refusals_per_hour` = {threshold})",
+                row.counters.refused_last_hour
+            ));
+        }
+    }
+    if let Some(percent) = storage_percent
+        && percent >= f64::from(config.watch.storage_percent)
+    {
+        warnings.push(format!(
+            "the hub stores {percent:.0} % of `limits.max_total_bytes`{}",
+            if accepting {
+                ""
+            } else {
+                ": it is full and refuses new data"
+            }
+        ));
+    }
+    let max_libraries = config.libraries.max_libraries;
+    if max_libraries > 0 && counts.libraries >= max_libraries {
+        warnings.push(format!(
+            "the hub has {} libraries, `libraries.max_libraries` is {max_libraries}: no room for new ones",
+            counts.libraries
+        ));
+    }
+    Ok(StatusReport {
+        version: crate::VERSION.to_owned(),
+        protocol: PROTOCOLS,
+        serving,
+        pid,
+        hub_version: row.as_ref().map(|r| r.version.clone()),
+        started_at: row.as_ref().map(|r| r.started_at),
+        status_age_secs: age,
+        registration: config.libraries.registration.as_str(),
+        counts,
+        max_libraries,
+        max_total_bytes: max,
+        storage_percent,
+        accepting,
+        counters: row.map(|r| r.counters),
+        warnings,
+    })
+}
+
+/// The report of [`status_report`] (`shelfgauge hub status --json` prints it).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StatusReport {
+    /// This program's version.
+    pub version: String,
+    /// The protocols this build speaks.
+    pub protocol: crate::publication::format::VersionRange,
+    /// Whether a hub serves the data directory and wrote its status lately.
+    pub serving: bool,
+    /// The serving hub's process id.
+    pub pid: Option<u32>,
+    /// The version the serving hub runs (from its status row).
+    pub hub_version: Option<String>,
+    /// When the serving hub started.
+    pub started_at: Option<i64>,
+    /// How long ago its status row was written, in seconds.
+    pub status_age_secs: Option<i64>,
+    /// `[libraries] registration`.
+    pub registration: &'static str,
+    /// Libraries, accounts and bytes.
+    pub counts: operator::HubCounts,
+    /// `[libraries] max_libraries` (0 = no limit).
+    pub max_libraries: u64,
+    /// `[limits] max_total_bytes` (0 = no limit).
+    pub max_total_bytes: u64,
+    /// The bytes stored as a share of `max_total_bytes`, in percent.
+    pub storage_percent: Option<f64>,
+    /// Whether the hub accepts new data.
+    pub accepting: bool,
+    /// The serving hub's counters (held calls, refusals), from its status row.
+    pub counters: Option<operator::Counters>,
+    /// What needs the operator's attention.
+    pub warnings: Vec<String>,
+}
+
+/// Reads and validates the `hub.toml` at `path`; also gives the SHA-256 of its text.
+fn load_config(path: &Path) -> Result<(HubConfig, [u8; 32]), HubError> {
+    let text = std::fs::read_to_string(path).map_err(|e| crate::Error::io(path, e))?;
+    let config = HubConfig::from_toml(&text, path)?;
+    Ok((config, Sha256::digest(text.as_bytes()).into()))
+}
+
+/// The SHA-256 of the `hub.toml` text in the data directory `dir` (`None`: none can be
+/// read), to compare with what the serving hub read ([`operator::StatusRow`]).
+pub fn config_file_hash(dir: &Path) -> Option<[u8; 32]> {
+    let text = std::fs::read(dir.join(CONFIG_FILE)).ok()?;
+    Some(Sha256::digest(&text).into())
+}
+
+/// Checks the `hub.toml` of the data directory `dir` and its terms file without
+/// opening the database (`shelfgauge hub check` without a URL): an error when the hub
+/// would refuse to start with them, else the configuration and its
+/// [`HubConfig::warnings`].
+pub fn check_config(dir: &Path) -> Result<(HubConfig, Vec<String>), HubError> {
+    let path = dir.join(CONFIG_FILE);
+    if !path.is_file() {
+        return Err(HubError::NotAHub(dir.to_owned()));
+    }
+    let config = HubConfig::load(&path)?;
+    read_terms(dir, &config.operator.terms_file)?;
+    let warnings = config.warnings();
+    Ok((config, warnings))
+}
+
+/// The lock of a serving hub on its [`PID_FILE`]: held until dropped (the process
+/// ends), so a stale file of a hub that died is no hub.
+#[derive(Debug)]
+pub struct PidLock(#[allow(dead_code)] std::fs::File);
+
+impl PidLock {
+    /// Locks `<dir>/hub.pid` and writes this process's id into it;
+    /// [`HubError::AlreadyServing`] when another process holds it.
+    pub fn acquire(dir: &Path) -> Result<Self, HubError> {
+        use std::io::Write as _;
+        let path = dir.join(PID_FILE);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| crate::Error::io(&path, e))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(HubError::AlreadyServing),
+            Err(std::fs::TryLockError::Error(e)) => return Err(crate::Error::io(&path, e).into()),
+        }
+        file.set_len(0).map_err(|e| crate::Error::io(&path, e))?;
+        writeln!(file, "{}", std::process::id()).map_err(|e| crate::Error::io(&path, e))?;
+        Ok(Self(file))
+    }
+
+    /// The process id of the hub serving `dir`, if one does (its file is locked).
+    pub fn serving(dir: &Path) -> Result<Option<u32>, HubError> {
+        let path = dir.join(PID_FILE);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(crate::Error::io(&path, e).into()),
+        };
+        match file.try_lock_shared() {
+            // Nobody holds it: a file left by a hub that ended.
+            Ok(()) => return Ok(None),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(crate::Error::io(&path, e).into()),
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| crate::Error::io(&path, e))?;
+        Ok(text.trim().parse().ok())
     }
 }
 
@@ -612,6 +1006,10 @@ struct Inner {
     online: Mutex<std::collections::HashMap<i64, i64>>,
     /// The calls held open (long polling).
     held: Arc<held::Held>,
+    /// Requests refused by a limit, counted for `hub status`.
+    refusals: operator::Refusals,
+    /// When this state was made (the hub started), Unix seconds.
+    started_at: i64,
     clock: Clock,
     slow_request: Duration,
 }
@@ -634,7 +1032,7 @@ impl HubState {
     }
 
     fn build(hub: Hub, clock: Clock) -> Self {
-        let config = &hub.config;
+        let config = hub.config();
         let hosts = HostAllowlist::new(&config.server.as_server_config());
         let base = match config.server.base_path.as_str() {
             "/" => String::new(),
@@ -660,7 +1058,12 @@ impl HubState {
             refused_hosts: Mutex::new(HashSet::new()),
             accepting: Mutex::new(None),
             online: Mutex::new(std::collections::HashMap::new()),
-            held: Arc::new(held::Held::default()),
+            held: Arc::new(held::Held::with_caps(
+                config.limits.max_held_calls_per_token as usize,
+                config.limits.max_held_calls as usize,
+            )),
+            refusals: operator::Refusals::default(),
+            started_at: clock(),
             clock,
             slow_request: trace::SLOW_REQUEST,
         }))
@@ -671,9 +1074,49 @@ impl HubState {
         &self.0.hub
     }
 
-    /// The configuration.
-    pub fn config(&self) -> &HubConfig {
-        &self.0.hub.config
+    /// The configuration in force.
+    pub fn config(&self) -> Arc<HubConfig> {
+        self.0.hub.config()
+    }
+
+    /// Reloads `hub.toml` ([`Hub::reload`]) and resizes the rate limiters and the
+    /// caps of held calls to the new values, keeping their state (the counts, the
+    /// calls held now). Logs what changed, what waits for a restart, the warnings,
+    /// and the values in force; an invalid file is logged and changes nothing.
+    pub fn reload(&self) -> Result<Reloaded, HubError> {
+        let reloaded = match self.0.hub.reload() {
+            Ok(reloaded) => reloaded,
+            Err(e) => {
+                tracing::error!(error = %e, "hub.toml was not reloaded; the values in force stay");
+                return Err(e);
+            }
+        };
+        let config = self.config();
+        let limits = &config.limits;
+        self.0.devices.set_rate(limits.requests_per_minute);
+        self.0.public.set_limit(limits.public_requests_per_hour);
+        (self.0.new_libraries).set_limit(config.libraries.new_libraries_per_address_per_day);
+        self.0.held.set_caps(
+            limits.max_held_calls_per_token as usize,
+            limits.max_held_calls as usize,
+        );
+        // `accepting` depends on max_total_bytes: check again at the next request.
+        *self.0.accepting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        tracing::info!(changed = ?reloaded.changed, "hub.toml reloaded");
+        if !reloaded.restart_needed.is_empty() {
+            tracing::warn!(
+                keys = ?reloaded.restart_needed,
+                "these hub.toml values take effect only after a restart"
+            );
+        }
+        for warning in &reloaded.warnings {
+            tracing::warn!("{warning}");
+        }
+        tracing::info!(values = %config.log_line(), "hub settings in force");
+        if let Err(e) = self.write_status() {
+            tracing::warn!(error = %e, "cannot write the hub's status row");
+        }
+        Ok(reloaded)
     }
 
     /// The current time in Unix seconds.
@@ -690,6 +1133,31 @@ impl HubState {
         } else {
             online.remove(&library);
         }
+    }
+
+    /// The counters of this hub now (for its status row).
+    pub fn counters(&self) -> operator::Counters {
+        let (day, refused_today, refused_last_hour) = self.0.refusals.snapshot(self.now());
+        operator::Counters {
+            held: self.0.held.total() as u64,
+            held_over_cap: self.0.held.over_cap(),
+            day,
+            refused_today,
+            refused_last_hour,
+        }
+    }
+
+    /// Writes the status row `hub status` reads: the start, version, the `hub.toml`
+    /// in force and [`counters`](Self::counters).
+    pub fn write_status(&self) -> Result<(), HubError> {
+        let row = operator::StatusRow {
+            started_at: self.0.started_at,
+            written_at: self.now(),
+            version: crate::VERSION.to_owned(),
+            config_hash: self.hub().config_hash().to_vec(),
+            counters: self.counters(),
+        };
+        operator::write_status(&self.hub().lock(), &row)
     }
 
     /// Answers every held call now and holds no more: the hub shuts down (so a
@@ -853,6 +1321,15 @@ impl HubState {
     }
 }
 
+/// Middleware: counts the answers refused by a limit ([`operator::Refused`]).
+async fn count_refusals(State(state): State<HubState>, req: Request, next: Next) -> Response {
+    let response = next.run(req).await;
+    if let Some(operator::Refused(code)) = response.extensions().get() {
+        state.0.refusals.count(code, state.now());
+    }
+    response
+}
+
 /// Middleware: hardening headers on every response; API answers are never cached.
 async fn security_headers(req: Request, next: Next) -> Response {
     let api = req.uri().path().contains("/api/");
@@ -886,6 +1363,7 @@ pub fn router(state: HubState) -> Router {
             panic_response as fn() -> Response,
             trace::catch_panics_with,
         ))
+        .layer(from_fn_with_state(state.clone(), count_refusals))
         .layer(from_fn_with_state(state.clone(), check_host))
         .layer(from_fn(security_headers))
         .layer(from_fn_with_state(trace, trace::trace_requests))
@@ -893,9 +1371,10 @@ pub fn router(state: HubState) -> Router {
 }
 
 /// Serves the hub on `listener` until `shutdown` completes, deleting expired
-/// publications and idle libraries and accounts on start and daily. At the shutdown
-/// the held calls are answered at once ([`HubState::close_held`]); requests in flight
-/// are waited for.
+/// publications and idle libraries and accounts on start and daily, and (on Unix)
+/// reloading `hub.toml` on SIGHUP ([`HubState::reload`]). At the shutdown the held
+/// calls are answered at once ([`HubState::close_held`]); requests in flight are
+/// waited for.
 pub async fn serve(
     listener: std::net::TcpListener,
     state: HubState,
@@ -915,6 +1394,40 @@ pub async fn serve(
             }
         })
     };
+    let status = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut every =
+                tokio::time::interval(Duration::from_secs(operator::STATUS_INTERVAL_SECS));
+            loop {
+                every.tick().await;
+                let state = state.clone();
+                let run = tokio::task::spawn_blocking(move || state.write_status());
+                if let Ok(Err(e)) = run.await {
+                    tracing::warn!(error = %e, "cannot write the hub's status row");
+                }
+            }
+        })
+    };
+    #[cfg(unix)]
+    let reload = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut hangup = match signal(SignalKind::hangup()) {
+                Ok(hangup) => hangup,
+                Err(e) => {
+                    tracing::warn!(error = %e, "cannot listen for SIGHUP: `hub reload` will not work");
+                    return;
+                }
+            };
+            while hangup.recv().await.is_some() {
+                let state = state.clone();
+                // Logged by `reload` either way.
+                let _ = tokio::task::spawn_blocking(move || state.reload()).await;
+            }
+        })
+    };
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let closing = state.clone();
     let shutdown = async move {
@@ -928,5 +1441,8 @@ pub async fn serve(
     .with_graceful_shutdown(shutdown)
     .await;
     expiry.abort();
+    status.abort();
+    #[cfg(unix)]
+    reload.abort();
     result
 }

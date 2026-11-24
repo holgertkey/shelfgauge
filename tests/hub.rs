@@ -348,6 +348,7 @@ async fn info_is_public_and_tells_the_limits() {
     assert_eq!(json["limits"]["max_library_accounts"], 16);
     assert_eq!(json["limits"]["member_invite_max_days"], 7);
     assert_eq!(json["quotas"]["max_devices"], 5);
+    assert_eq!(json["operator"]["terms_version"], "");
     assert_eq!(
         json["passwords"],
         json!({ "algorithm": "argon2id", "memory_kib": 19456, "iterations": 2, "parallelism": 1 })
@@ -660,6 +661,232 @@ async fn a_library_holds_at_most_sixteen_accounts_with_pending_invites() {
         StatusCode::NOT_FOUND,
         "another library's account"
     );
+}
+
+#[tokio::test]
+async fn max_members_is_a_setting_below_the_profile_limit() {
+    let hub = TestHub::new(|c| c.libraries.max_members = 3);
+    let info = hub.get("/api/info", None).await.json();
+    assert_eq!(info["limits"]["max_library_accounts"], 3);
+    let lib = hub.library("smiths").await;
+    hub.member(&lib, "olga", 1).await;
+    hub.invite(&lib, None).await;
+    let full = hub
+        .post(
+            "/api/library/invites",
+            Some(&lib.token),
+            json!({ "payload": b64(b"p") }),
+        )
+        .await;
+    assert_eq!(full.error(), "quota_exceeded", "owner, olga and one invite");
+}
+
+/// A reload puts a new `hub.toml` in force for the next request, keeps the limiters'
+/// counts and the restart-only keys, and an invalid file changes nothing.
+#[tokio::test]
+async fn a_reload_changes_a_limit_seen_by_the_next_request() {
+    let hub = TestHub::new(|c| c.limits.requests_per_minute = 2);
+    let lib = hub.library("smiths").await;
+    let config_path = hub.dir.path().join("hub.toml");
+    for _ in 0..2 {
+        assert_eq!(
+            hub.get("/api/pub", Some(&lib.token)).await.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        hub.get("/api/pub", Some(&lib.token)).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // An unknown key: refused, the old values stay.
+    std::fs::write(&config_path, "[limits]\nrequests_per_mintue = 600\n").unwrap();
+    assert!(hub.state.reload().is_err());
+    assert_eq!(hub.state.config().limits.requests_per_minute, 2);
+
+    std::fs::write(
+        &config_path,
+        "[libraries]\nregistration = \"open\"\nnew_libraries_per_address_per_day = 0\n\
+         max_members = 2\n\
+         [server]\nport = 9999\n\
+         [operator]\nterms_version = \"2026-11-24\"\n\
+         [limits]\nrequests_per_minute = 6000\nmax_blob_bytes = 2048\n",
+    )
+    .unwrap();
+    let reloaded = hub.state.reload().unwrap();
+    assert_eq!(
+        reloaded.restart_needed,
+        ["server.port", "limits.max_blob_bytes"]
+    );
+    assert!(
+        reloaded
+            .changed
+            .contains(&"limits.requests_per_minute".to_owned()),
+        "{:?}",
+        reloaded.changed
+    );
+    let config = hub.state.config();
+    assert_eq!(
+        config.server.port,
+        shelfgauge::hub::config::DEFAULT_HUB_PORT
+    );
+    assert_eq!(config.limits.max_blob_bytes, 64 * 1024 * 1024);
+    // The empty bucket refills at the new rate (100 a second).
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        hub.get("/api/pub", Some(&lib.token)).await.status,
+        StatusCode::OK
+    );
+    let info = hub.get("/api/info", None).await.json();
+    assert_eq!(info["operator"]["terms_version"], "2026-11-24");
+    assert_eq!(info["limits"]["max_library_accounts"], 2);
+    assert_eq!(info["limits"]["max_blob_bytes"], 64 * 1024 * 1024);
+}
+
+#[test]
+fn a_hub_toml_with_an_unknown_key_or_a_contradiction_does_not_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.toml");
+    std::fs::write(&path, "[limits]\nmax_held_call = 1\n").unwrap();
+    let error = Hub::open(dir.path(), false).unwrap_err().to_string();
+    assert!(error.contains("limits.max_held_call"), "{error}");
+    assert!(shelfgauge::hub::check_config(dir.path()).is_err());
+    std::fs::write(
+        &path,
+        "[limits]\nmax_held_calls = 1\nmax_held_calls_per_token = 2\n",
+    )
+    .unwrap();
+    let error = Hub::open(dir.path(), false).unwrap_err().to_string();
+    assert!(error.contains("max_held_calls_per_token"), "{error}");
+    std::fs::write(&path, "[libraries]\nregistration = \"open\"\n").unwrap();
+    let (_, warnings) = shelfgauge::hub::check_config(dir.path()).unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        shelfgauge::hub::check_config(empty.path()).is_err(),
+        "no hub.toml"
+    );
+}
+
+#[tokio::test]
+async fn refusals_are_counted_and_reach_the_status_row() {
+    let hub = TestHub::new(|c| c.limits.requests_per_minute = 1);
+    let lib = hub.library("smiths").await;
+    hub.get("/api/pub", Some(&lib.token)).await;
+    let refused = hub.get("/api/pub", Some(&lib.token)).await;
+    assert_eq!(refused.error(), "rate_limited");
+    hub.state.write_status().unwrap();
+    let row = hub.state.hub().status_row().unwrap().unwrap();
+    assert_eq!(row.started_at, T0);
+    assert_eq!(row.version, shelfgauge::VERSION);
+    assert_eq!(row.counters.refused_today["rate_limited"], 1);
+    assert_eq!(row.counters.refused_last_hour, 1);
+    assert_eq!(row.counters.held, 0);
+}
+
+#[tokio::test]
+async fn the_status_report_warns_about_what_needs_the_operator() {
+    let hub = TestHub::new(|c| {
+        c.libraries.max_libraries = 10;
+        c.limits.max_total_bytes = 1 << 30;
+    });
+    let dir = hub.dir.path();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(!report.serving);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("no hub serves")),
+        "{:?}",
+        report.warnings
+    );
+
+    let _lock = shelfgauge::hub::PidLock::acquire(dir).unwrap();
+    let lib = hub.library("smiths").await;
+    hub.state.write_status().unwrap();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(report.serving, "{:?}", report.warnings);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(report.counts.libraries, 1);
+    assert_eq!(report.counts.accounts, 1);
+    assert_eq!(report.counts.new_libraries_day, 1);
+
+    // An edited hub.toml, then a stale row.
+    std::fs::write(dir.join("hub.toml"), "").unwrap();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("hub reload")),
+        "{:?}",
+        report.warnings
+    );
+    hub.advance(600);
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(!report.serving, "the row is stale");
+    assert!(lib.token.len() > 10);
+}
+
+#[tokio::test]
+async fn operator_actions_are_logged_and_told_to_the_library() {
+    let hub = TestHub::open();
+    hub.library("smiths").await;
+    let hub_ref = hub.state.hub();
+    let id = hub_ref.libraries().unwrap()[0].id;
+    let own = shelfgauge::hub::LibraryQuotas {
+        max_bytes: Some(1 << 20),
+        max_publications: None,
+    };
+    assert!(
+        hub_ref
+            .set_library_quotas_by_operator(id, &own, "the disk is small", hub.now())
+            .unwrap()
+    );
+    let missing: PublicationId = pub_id(9).parse().unwrap();
+    assert_eq!(
+        hub_ref
+            .takedown_by_operator(&missing, "a complaint", hub.now())
+            .unwrap(),
+        None
+    );
+    let notices = hub_ref.notices(id).unwrap();
+    assert_eq!(notices.len(), 1, "no notice for an unknown publication");
+    assert_eq!(notices[0].kind, "quota");
+    assert_eq!(notices[0].reason, "the disk is small");
+    assert_eq!(
+        notices[0].detail,
+        "max_bytes=1048576 max_publications=default"
+    );
+    assert!(
+        hub_ref
+            .delete_library_by_operator(id, "asked to", hub.now())
+            .unwrap()
+    );
+    let log = hub_ref.log_entries(None, 10).unwrap();
+    let actions: Vec<&str> = log.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["delete-library", "takedown", "quota"]);
+    assert_eq!(hub_ref.log_entries(Some(id), 10).unwrap().len(), 2);
+    assert!(
+        hub_ref.notices(id).unwrap().is_empty(),
+        "gone with the library"
+    );
+}
+
+#[test]
+fn one_hub_serves_a_data_directory() {
+    use shelfgauge::hub::PidLock;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(PidLock::serving(dir.path()).unwrap(), None);
+    let lock = PidLock::acquire(dir.path()).unwrap();
+    assert_eq!(
+        PidLock::serving(dir.path()).unwrap(),
+        Some(std::process::id())
+    );
+    assert!(matches!(
+        PidLock::acquire(dir.path()),
+        Err(HubError::AlreadyServing)
+    ));
+    drop(lock);
+    // The file stays, but nobody holds it: no hub.
+    assert!(dir.path().join("hub.pid").is_file());
+    assert_eq!(PidLock::serving(dir.path()).unwrap(), None);
+    PidLock::acquire(dir.path()).unwrap();
 }
 
 #[tokio::test]
@@ -2216,8 +2443,7 @@ async fn forwarded_values_of_an_untrusted_peer_are_ignored() {
 fn the_example_hub_toml_is_valid() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/hub/hub.toml.example");
     let text = std::fs::read_to_string(&path).unwrap();
-    let (config, unknown) = HubConfig::from_toml(&text, &path).unwrap();
-    assert!(unknown.is_empty(), "{unknown:?}");
+    let config = HubConfig::from_toml(&text, &path).unwrap();
     assert_eq!(config.server, {
         let mut server = HubConfig::default().server;
         server.allowed_hosts = vec!["hub.example.org".into()];
@@ -2740,7 +2966,7 @@ fn a_hub_is_created_only_when_asked() {
     drop(opened);
     let reopened = Hub::open(&data, false).unwrap();
     assert!(!reopened.created);
-    assert_eq!(reopened.hub.config(), &HubConfig::default());
+    assert_eq!(*reopened.hub.config(), HubConfig::default());
 }
 
 #[tokio::test]

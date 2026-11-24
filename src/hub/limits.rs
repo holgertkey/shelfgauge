@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The number of keys kept before stale entries are dropped.
@@ -33,7 +34,8 @@ struct Bucket {
 /// A token bucket per device id.
 #[derive(Debug)]
 pub(crate) struct DeviceLimiter {
-    per_minute: f64,
+    /// Changed by a reload ([`set_rate`](Self::set_rate)).
+    per_minute: AtomicU32,
     buckets: Mutex<HashMap<i64, Bucket>>,
 }
 
@@ -41,27 +43,33 @@ impl DeviceLimiter {
     /// Allows `per_minute` requests per device and minute.
     pub(crate) fn new(per_minute: u32) -> Self {
         Self {
-            per_minute: f64::from(per_minute.max(1)),
+            per_minute: AtomicU32::new(per_minute.max(1)),
             buckets: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Allows `per_minute` requests from now on; the buckets keep what they hold (a
+    /// smaller rate caps them at the next request).
+    pub(crate) fn set_rate(&self, per_minute: u32) {
+        self.per_minute.store(per_minute.max(1), Ordering::Relaxed);
     }
 
     /// Takes one request of `device` at `now`: `Err` with the wait when its bucket is
     /// empty.
     pub(crate) fn take(&self, device: i64, now: Instant) -> Result<(), Duration> {
-        let rate = self.per_minute / 60.0;
+        let per_minute = f64::from(self.per_minute.load(Ordering::Relaxed));
+        let rate = per_minute / 60.0;
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= PRUNE_AT {
-            // A bucket that has been refilled completely is the same as none.
-            let full = Duration::from_secs_f64(self.per_minute / rate);
-            map.retain(|_, b| now.saturating_duration_since(b.updated) < full);
+            // A bucket that has been refilled completely (in a minute) is the same as none.
+            map.retain(|_, b| now.saturating_duration_since(b.updated) < Duration::from_secs(60));
         }
         let bucket = map.entry(device).or_insert(Bucket {
-            tokens: self.per_minute,
+            tokens: per_minute,
             updated: now,
         });
         let elapsed = now.saturating_duration_since(bucket.updated).as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed * rate).min(self.per_minute);
+        bucket.tokens = (bucket.tokens + elapsed * rate).min(per_minute);
         bucket.updated = now;
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
@@ -197,8 +205,8 @@ struct Window {
 /// A fixed window per client address (`None`: the shared budget of loopback peers).
 #[derive(Debug)]
 pub(crate) struct WindowLimiter {
-    /// 0 = no limit.
-    per_window: u32,
+    /// 0 = no limit; changed by a reload ([`set_limit`](Self::set_limit)).
+    per_window: AtomicU32,
     length: Duration,
     windows: Mutex<HashMap<Option<IpAddr>, Window>>,
 }
@@ -208,10 +216,16 @@ impl WindowLimiter {
     /// limit).
     pub(crate) fn new(per_window: u32, length: Duration) -> Self {
         Self {
-            per_window,
+            per_window: AtomicU32::new(per_window),
             length,
             windows: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Allows `per_window` events per window from now on (0 = no limit); the windows
+    /// keep their counts.
+    pub(crate) fn set_limit(&self, per_window: u32) {
+        self.per_window.store(per_window, Ordering::Relaxed);
     }
 
     /// Counts an event of `address` at `now`: `Err` with the wait when its window is
@@ -240,7 +254,8 @@ impl WindowLimiter {
         now: Instant,
         count: bool,
     ) -> Result<(), Duration> {
-        if self.per_window == 0 {
+        let per_window = self.per_window.load(Ordering::Relaxed);
+        if per_window == 0 {
             return Ok(());
         }
         let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
@@ -257,7 +272,7 @@ impl WindowLimiter {
                 started: now,
                 requests: 0,
             };
-        } else if window.requests >= self.per_window {
+        } else if window.requests >= per_window {
             return Err(self.length - age);
         }
         if count {
@@ -378,6 +393,27 @@ mod tests {
         assert!(limiter.take(2, start).is_ok(), "per device");
         assert!(limiter.take(1, start + Duration::from_secs(1)).is_ok());
         assert!(limiter.take(1, start + Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_new_rate_keeps_the_buckets() {
+        let limiter = DeviceLimiter::new(2);
+        let start = Instant::now();
+        limiter.take(1, start).unwrap();
+        limiter.take(1, start).unwrap();
+        limiter.set_rate(600);
+        // The empty bucket stays empty, but refills at the new rate.
+        assert!(limiter.take(1, start).is_err());
+        assert!(limiter.take(1, start + Duration::from_millis(200)).is_ok());
+        let window = WindowLimiter::new(1, HOUR);
+        let ip = Some("192.0.2.1".parse().unwrap());
+        window.begin(ip, start).unwrap();
+        assert!(window.begin(ip, start).is_err());
+        window.set_limit(2);
+        window.begin(ip, start).unwrap();
+        assert!(window.begin(ip, start).is_err(), "the count was kept");
+        window.set_limit(0);
+        window.begin(ip, start).unwrap();
     }
 
     #[test]

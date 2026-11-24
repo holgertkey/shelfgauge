@@ -150,7 +150,8 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
 /// `GET /terms`: the terms of use and the operator's contact (not cached by the app:
 /// the current text comes from the hub).
 async fn terms(State(state): State<HubState>) -> Response {
-    let operator = &state.config().operator;
+    let config = state.config();
+    let operator = &config.operator;
     let paragraphs = state.hub().terms().map_or_else(Vec::new, |text| {
         text.replace("\r\n", "\n")
             .split("\n\n")

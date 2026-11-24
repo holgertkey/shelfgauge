@@ -6,11 +6,14 @@
 //! answer is read from the database afterwards as without waiting. A library's
 //! waiters are woken by a device pushing a request record (`book_request`,
 //! `cover_request`), an account's by any push to it. Each token holds at most
-//! [`MAX_HELD_PER_TOKEN`] calls and the hub at most [`MAX_HELD`]; a call over a cap,
+//! `[limits] max_held_calls_per_token` calls and the hub at most `max_held_calls`
+//! (by default [`MAX_HELD_PER_TOKEN`] and [`MAX_HELD`]; a reload changes them without
+//! dropping the calls held); a call over a cap,
 //! or after the hub began to shut down, is answered at once (no error, so the client
 //! falls back to its interval). Shutting down wakes every held call.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -20,10 +23,11 @@ use tokio::sync::watch;
 /// `proxy_read_timeout` (named as `wait_max` in `GET /api/info`).
 pub const WAIT_MAX: u32 = 25;
 
-/// The most calls one token holds at once.
+/// The default of `[limits] max_held_calls_per_token`: the most calls one token holds
+/// at once.
 pub const MAX_HELD_PER_TOKEN: usize = 2;
 
-/// The most calls the hub holds at once.
+/// The default of `[limits] max_held_calls`: the most calls the hub holds at once.
 pub const MAX_HELD: usize = 4096;
 
 /// What a held call waits for.
@@ -39,8 +43,10 @@ pub(super) enum Topic {
 pub(super) struct Held {
     inner: Mutex<Inner>,
     closing: watch::Sender<bool>,
-    max_per_token: usize,
-    max: usize,
+    max_per_token: AtomicUsize,
+    max: AtomicUsize,
+    /// Calls answered at once because a cap was reached, since the start.
+    over_cap: AtomicU64,
 }
 
 #[derive(Default)]
@@ -64,9 +70,26 @@ impl Held {
         Self {
             inner: Mutex::new(Inner::default()),
             closing: watch::Sender::new(false),
-            max_per_token,
-            max,
+            max_per_token: AtomicUsize::new(max_per_token),
+            max: AtomicUsize::new(max),
+            over_cap: AtomicU64::new(0),
         }
+    }
+
+    /// New caps from now on (a reload); the calls held now stay until they end.
+    pub(super) fn set_caps(&self, max_per_token: usize, max: usize) {
+        self.max_per_token.store(max_per_token, Ordering::Relaxed);
+        self.max.store(max, Ordering::Relaxed);
+    }
+
+    /// The calls held now.
+    pub(super) fn total(&self) -> usize {
+        self.lock().total
+    }
+
+    /// The calls answered at once over a cap since the start.
+    pub(super) fn over_cap(&self) -> u64 {
+        self.over_cap.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -82,8 +105,11 @@ impl Held {
         }
         let mut inner = self.lock();
         let count = inner.per_token.get(&bucket).copied().unwrap_or(0);
-        if count >= self.max_per_token || inner.total >= self.max {
+        if count >= self.max_per_token.load(Ordering::Relaxed)
+            || inner.total >= self.max.load(Ordering::Relaxed)
+        {
             tracing::debug!("a held call over the cap is answered at once");
+            self.over_cap.fetch_add(1, Ordering::Relaxed);
             return None;
         }
         *inner.per_token.entry(bucket).or_insert(0) += 1;
@@ -112,12 +138,6 @@ impl Held {
     /// Wakes every held call and holds no more (the hub shuts down).
     pub(super) fn close(&self) {
         self.closing.send_replace(true);
-    }
-
-    /// The calls held now, for tests.
-    #[cfg(test)]
-    fn total(&self) -> usize {
-        self.lock().total
     }
 }
 
@@ -186,6 +206,22 @@ mod tests {
         assert!(held.lock().topics.is_empty());
         assert!(held.lock().per_token.is_empty());
         assert!(held.hold(1, Topic::Account(1)).is_some());
+        assert_eq!(held.over_cap(), 2);
+    }
+
+    #[tokio::test]
+    async fn new_caps_keep_the_calls_held() {
+        let held = Arc::new(Held::with_caps(1, 2));
+        let a = held.hold(1, Topic::Account(1)).unwrap();
+        let b = held.hold(2, Topic::Account(2)).unwrap();
+        held.set_caps(1, 1);
+        assert_eq!(held.total(), 2, "nothing dropped");
+        assert!(held.hold(3, Topic::Account(3)).is_none());
+        drop((a, b));
+        held.set_caps(2, 3);
+        let _c = held.hold(1, Topic::Account(1)).unwrap();
+        let _d = held.hold(1, Topic::Account(1)).unwrap();
+        assert!(held.hold(1, Topic::Account(1)).is_none());
     }
 
     #[tokio::test]

@@ -1,8 +1,10 @@
 //! The hub's configuration file, `<data>/hub.toml`.
 //!
-//! Loaded like a library's `config.toml`: created with [`DEFAULT_HUB_TOML`] when the
-//! hub is created, unknown keys are reported (not fatal), values are validated. A hub
-//! has no settings page: the file is edited and the hub restarted.
+//! Created with [`DEFAULT_HUB_TOML`] when the hub is created. Strict: an unknown key
+//! (a typo, or a key of another version) is an error, values are validated, and values
+//! that contradict each other are refused (V3 concept S27: every limit is a setting).
+//! A hub has no settings page: the file is edited and `shelfgauge hub reload` (SIGHUP)
+//! makes the running hub read it again; the keys of [`RESTART_ONLY`] need a restart.
 
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
@@ -10,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::store::MAX_LIBRARY_ACCOUNTS;
 use crate::config::{ConfigError, ServerConfig, normalize_base_path};
 use crate::error::{Error, Result};
 
@@ -20,7 +23,9 @@ pub const DEFAULT_HUB_PORT: u16 = 8743;
 pub const DEFAULT_MAX_BLOB_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The content of a newly created `hub.toml`; parses to [`HubConfig::default`].
-pub const DEFAULT_HUB_TOML: &str = r#"# shelfgauge hub configuration. Restart the hub after editing.
+pub const DEFAULT_HUB_TOML: &str = r#"# shelfgauge hub configuration. After editing, `shelfgauge hub reload` makes the running
+# hub read it again (the [server] keys and `limits.max_blob_bytes` need a restart);
+# `shelfgauge hub check` checks it first. An unknown key is an error.
 
 [server]
 # Address to listen on. The hub has no TLS of its own: put it behind a reverse proxy
@@ -58,6 +63,9 @@ new_libraries_per_address_per_day = 3
 expiry_days = 0
 # The longest a library admin's invite of a member is valid, in days.
 member_invite_max_days = 7
+# The most accounts of a library, its own included (pending invites of new people
+# count too); at most 16, the profile limit of a library.
+max_members = 16
 
 [operator]
 # Shown by the hub's /terms page, GET /api/info and the reader's This device page.
@@ -68,6 +76,9 @@ contact = ""
 # Terms of use as plain text, a file in the data directory (served at /terms; a
 # missing file means no terms). Blank lines separate paragraphs.
 terms_file = "terms.txt"
+# The version of the terms (e.g. "2026-11-24"); when it changes, the reader asks its
+# people to read them again. Empty: no version.
+terms_version = ""
 
 [quotas]
 # Per library; 0 = no limit.
@@ -99,7 +110,31 @@ requests_per_minute = 600
 # Requests per hour to the routes without a token (sign-in, invites, pairing, new
 # libraries), per client address (an IPv6 /64); see `server.trusted_proxies`.
 public_requests_per_hour = 60
+# Calls held open until something changes (long polling) on the whole hub, and per
+# device or library token; a call over a cap is answered at once.
+max_held_calls = 4096
+max_held_calls_per_token = 2
+
+[watch]
+# Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
+# when the stored bytes reach this share of `limits.max_total_bytes`, in percent.
+storage_percent = 80
+# A warning when the hub refused this many requests by a limit in the last hour
+# (0 = never).
+refusals_per_hour = 100
 "#;
+
+/// The keys a running hub keeps until it is restarted: the listener, the `Host`
+/// allowlist and the proxies are set up once, and the blob size is the body limit of
+/// its route. `hub reload` logs which of them changed.
+pub const RESTART_ONLY: &[&str] = &[
+    "server.bind",
+    "server.port",
+    "server.allowed_hosts",
+    "server.base_path",
+    "server.trusted_proxies",
+    "limits.max_blob_bytes",
+];
 
 /// The complete configuration of a hub.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +152,8 @@ pub struct HubConfig {
     pub limits: LimitsConfig,
     /// The `[passwords]` section.
     pub passwords: PasswordsConfig,
+    /// The `[watch]` section.
+    pub watch: WatchConfig,
 }
 
 /// The `[server]` section: where the hub listens.
@@ -202,6 +239,9 @@ pub struct LibrariesConfig {
     pub expiry_days: u32,
     /// The longest a member invite is valid, in days (at least 1).
     pub member_invite_max_days: u32,
+    /// The most accounts of a library, the owner's included, with the pending invites
+    /// of new people (1 to [`MAX_LIBRARY_ACCOUNTS`]).
+    pub max_members: u64,
 }
 
 impl Default for LibrariesConfig {
@@ -213,6 +253,7 @@ impl Default for LibrariesConfig {
             new_libraries_per_address_per_day: 3,
             expiry_days: 0,
             member_invite_max_days: 7,
+            max_members: MAX_LIBRARY_ACCOUNTS,
         }
     }
 }
@@ -227,6 +268,8 @@ pub struct OperatorConfig {
     pub contact: String,
     /// The terms of use: a plain text file in the data directory; empty = none.
     pub terms_file: String,
+    /// The version of the terms; empty = none. A reader asks again when it changes.
+    pub terms_version: String,
 }
 
 impl Default for OperatorConfig {
@@ -235,12 +278,16 @@ impl Default for OperatorConfig {
             name: String::new(),
             contact: String::new(),
             terms_file: "terms.txt".to_owned(),
+            terms_version: String::new(),
         }
     }
 }
 
 /// The longest `[operator] name` and `contact`, in characters.
 const MAX_OPERATOR_TEXT: usize = 200;
+
+/// The longest `[operator] terms_version`, in characters.
+const MAX_TERMS_VERSION: usize = 64;
 
 /// The `[quotas]` section, 0 = no limit: bytes and publications per library, devices
 /// per account.
@@ -309,6 +356,10 @@ pub struct LimitsConfig {
     pub requests_per_minute: u32,
     /// Requests per hour to the routes without a token, per client address (at least 1).
     pub public_requests_per_hour: u32,
+    /// Calls held open at once on the hub (0 = none is held).
+    pub max_held_calls: u32,
+    /// Calls held open at once per token (at most `max_held_calls`).
+    pub max_held_calls_per_token: u32,
 }
 
 impl Default for LimitsConfig {
@@ -319,17 +370,30 @@ impl Default for LimitsConfig {
             publication_expiry_days: 0,
             requests_per_minute: 600,
             public_requests_per_hour: 60,
+            max_held_calls: super::held::MAX_HELD as u32,
+            max_held_calls_per_token: super::held::MAX_HELD_PER_TOKEN as u32,
         }
     }
 }
 
-/// The result of [`HubConfig::load`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedHubConfig {
-    /// The validated configuration.
-    pub config: HubConfig,
-    /// Dotted paths of keys in the file that the hub does not know.
-    pub unknown_keys: Vec<String>,
+/// The `[watch]` section: when `shelfgauge hub status` warns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatchConfig {
+    /// The share of `limits.max_total_bytes` stored that is warned about, in percent
+    /// (1 to 100).
+    pub storage_percent: u8,
+    /// Requests refused by a limit in the last hour that are warned about; 0 = never.
+    pub refusals_per_hour: u32,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            storage_percent: 80,
+            refusals_per_hour: 100,
+        }
+    }
 }
 
 impl HubConfig {
@@ -352,18 +416,13 @@ impl HubConfig {
     }
 
     /// Loads and validates the config file at `path`.
-    pub fn load(path: &Path) -> Result<LoadedHubConfig> {
+    pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| Error::io(path, e))?;
-        let (config, unknown_keys) = Self::from_toml(&text, path)?;
-        Ok(LoadedHubConfig {
-            config,
-            unknown_keys,
-        })
+        Self::from_toml(&text, path)
     }
 
     /// Parses and validates config file content; `path` is only used in error messages.
-    ///
-    /// Returns the config and the sorted dotted paths of unknown keys.
+    /// An unknown key is an error ([`Error::ConfigSyntax`] naming every one).
     ///
     /// # Examples
     ///
@@ -371,12 +430,12 @@ impl HubConfig {
     /// use std::path::Path;
     /// use shelfgauge::hub::config::{HubConfig, Registration};
     ///
-    /// let text = "[libraries]\nregistration = \"open\"\n[server]\nprot = 1\n";
-    /// let (config, unknown) = HubConfig::from_toml(text, Path::new("hub.toml")).unwrap();
+    /// let text = "[libraries]\nregistration = \"open\"\n";
+    /// let config = HubConfig::from_toml(text, Path::new("hub.toml")).unwrap();
     /// assert_eq!(config.libraries.registration, Registration::Open);
-    /// assert_eq!(unknown, ["server.prot"]);
+    /// assert!(HubConfig::from_toml("[server]\nprot = 1\n", Path::new("hub.toml")).is_err());
     /// ```
-    pub fn from_toml(text: &str, path: &Path) -> Result<(Self, Vec<String>)> {
+    pub fn from_toml(text: &str, path: &Path) -> Result<Self> {
         let syntax_error = |e: toml::de::Error| Error::ConfigSyntax {
             path: path.to_owned(),
             message: e.to_string().trim_end().to_owned(),
@@ -387,12 +446,27 @@ impl HubConfig {
             unknown_keys.push(key.to_string());
         })
         .map_err(syntax_error)?;
-        unknown_keys.sort();
+        if !unknown_keys.is_empty() {
+            unknown_keys.sort();
+            return Err(Error::ConfigSyntax {
+                path: path.to_owned(),
+                message: format!(
+                    "unknown key{} {} (a typo, or a key of another version of shelfgauge; \
+                     the hub.toml a new hub creates lists every key)",
+                    if unknown_keys.len() == 1 { "" } else { "s" },
+                    unknown_keys
+                        .iter()
+                        .map(|k| format!("`{k}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            });
+        }
         config.validate().map_err(|error| Error::InvalidConfig {
             path: path.to_owned(),
             error,
         })?;
-        Ok((config, unknown_keys))
+        Ok(config)
     }
 
     /// Checks all values and normalizes `server.base_path` in place.
@@ -481,30 +555,199 @@ impl HubConfig {
                 "must be at least 1",
             ));
         }
+        if !(1..=MAX_LIBRARY_ACCOUNTS).contains(&self.libraries.max_members) {
+            return Err(ConfigError::new(
+                "libraries.max_members",
+                format!(
+                    "must be between 1 and {MAX_LIBRARY_ACCOUNTS} (the profile limit of a library)"
+                ),
+            ));
+        }
+        let version = &self.operator.terms_version;
+        if version.chars().count() > MAX_TERMS_VERSION || version.chars().any(char::is_control) {
+            return Err(ConfigError::new(
+                "operator.terms_version",
+                format!("must be one line of at most {MAX_TERMS_VERSION} characters"),
+            ));
+        }
+        if !(1..=100).contains(&self.watch.storage_percent) {
+            return Err(ConfigError::new(
+                "watch.storage_percent",
+                "must be between 1 and 100",
+            ));
+        }
+        self.check_contradictions()
+    }
+
+    /// Refuses caps that contradict each other: one that can never be reached because
+    /// another, smaller one stops everything before it.
+    fn check_contradictions(&self) -> Result<(), ConfigError> {
+        let limits = &self.limits;
+        let quotas = &self.quotas;
+        if limits.max_held_calls_per_token > limits.max_held_calls {
+            return Err(ConfigError::new(
+                "limits.max_held_calls_per_token",
+                format!(
+                    "is more than `limits.max_held_calls` ({})",
+                    limits.max_held_calls
+                ),
+            ));
+        }
+        if limits.max_total_bytes > 0 && quotas.max_bytes > limits.max_total_bytes {
+            return Err(ConfigError::new(
+                "quotas.max_bytes",
+                format!(
+                    "is more than the whole hub stores (`limits.max_total_bytes` = {})",
+                    limits.max_total_bytes
+                ),
+            ));
+        }
+        if limits.max_total_bytes > 0 && limits.max_blob_bytes > limits.max_total_bytes {
+            return Err(ConfigError::new(
+                "limits.max_blob_bytes",
+                format!(
+                    "is more than the whole hub stores (`limits.max_total_bytes` = {})",
+                    limits.max_total_bytes
+                ),
+            ));
+        }
+        if quotas.max_bytes > 0 && limits.max_blob_bytes > quotas.max_bytes {
+            return Err(ConfigError::new(
+                "limits.max_blob_bytes",
+                format!(
+                    "is more than a library may store (`quotas.max_bytes` = {})",
+                    quotas.max_bytes
+                ),
+            ));
+        }
         Ok(())
     }
+
+    /// Valid but risky values, one sentence each: logged at the start and by
+    /// `hub reload`, printed by `hub check`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub::config::{HubConfig, Registration};
+    ///
+    /// let mut config = HubConfig::default();
+    /// assert!(config.warnings().is_empty());
+    /// config.libraries.registration = Registration::Open;
+    /// assert_eq!(config.warnings().len(), 2);
+    /// ```
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.libraries.registration == Registration::Open {
+            if self.libraries.max_libraries == 0 {
+                warnings.push(
+                    "registration is open and `libraries.max_libraries` is 0: anyone can \
+                     create any number of libraries (V3 concept 3.6)"
+                        .to_owned(),
+                );
+            }
+            if self.limits.max_total_bytes == 0 {
+                warnings.push(
+                    "registration is open and `limits.max_total_bytes` is 0: the hub \
+                     stores until the disk is full"
+                        .to_owned(),
+                );
+            }
+        }
+        warnings
+    }
+
+    /// The keys of [`RESTART_ONLY`] whose values differ between `self` (the running
+    /// hub's) and `new`.
+    pub fn restart_only_changes(&self, new: &Self) -> Vec<&'static str> {
+        let (a, b) = (&self.server, &new.server);
+        let changed = [
+            a.bind != b.bind,
+            a.port != b.port,
+            a.allowed_hosts != b.allowed_hosts,
+            a.base_path != b.base_path,
+            a.trusted_proxies != b.trusted_proxies,
+            self.limits.max_blob_bytes != new.limits.max_blob_bytes,
+        ];
+        (RESTART_ONLY.iter().zip(changed))
+            .filter_map(|(key, changed)| changed.then_some(*key))
+            .collect()
+    }
+
+    /// `new` with the values of [`RESTART_ONLY`] taken from `self`: what a reload puts
+    /// in force.
+    pub fn reloaded(&self, mut new: Self) -> Self {
+        new.server = self.server.clone();
+        new.limits.max_blob_bytes = self.limits.max_blob_bytes;
+        new
+    }
+
+    /// Every setting as `(dotted key, value)` in the order of the file, the values in
+    /// TOML syntax (`"invite"`, `16`, `["127.0.0.1"]`).
+    pub fn settings(&self) -> Vec<(String, String)> {
+        let text = toml::to_string(self).unwrap_or_default();
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (section, item) in doc.iter() {
+            let Some(table) = item.as_table() else {
+                continue;
+            };
+            for (key, value) in table.iter() {
+                let value = value
+                    .as_value()
+                    .map(|v| v.clone().decorated("", "").to_string())
+                    .unwrap_or_default();
+                out.push((format!("{section}.{key}"), value));
+            }
+        }
+        out
+    }
+
+    /// The settings as one line for the log: `server.port=8743 libraries.max_members=16 …`.
+    pub fn log_line(&self) -> String {
+        (self.settings().iter())
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The dotted keys set in the hub.toml text `text` (those not set have their
+/// defaults); empty when the text does not parse.
+pub fn keys_in(text: &str) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    if let Ok(doc) = text.parse::<toml_edit::DocumentMut>() {
+        for (section, item) in doc.iter() {
+            if let Some(table) = item.as_table_like() {
+                for (key, _) in table.iter() {
+                    keys.insert(format!("{section}.{key}"));
+                }
+            }
+        }
+    }
+    keys
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn parse(text: &str) -> Result<(HubConfig, Vec<String>)> {
+    fn parse(text: &str) -> Result<HubConfig> {
         HubConfig::from_toml(text, Path::new("hub.toml"))
     }
 
     #[test]
     fn password_parameters_are_read() {
-        let (config, _) = parse("[passwords]\nmemory_kib = 65536\niterations = 3").unwrap();
+        let config = parse("[passwords]\nmemory_kib = 65536\niterations = 3").unwrap();
         assert_eq!(config.passwords.memory_kib, 65536);
     }
 
     #[test]
     fn default_template_parses_to_the_default_config() {
-        let (config, unknown) = parse(DEFAULT_HUB_TOML).unwrap();
-        assert_eq!(config, HubConfig::default());
-        assert!(unknown.is_empty(), "{unknown:?}");
-        assert_eq!(parse("").unwrap().0, HubConfig::default());
+        assert_eq!(parse(DEFAULT_HUB_TOML).unwrap(), HubConfig::default());
+        assert_eq!(parse("").unwrap(), HubConfig::default());
     }
 
     #[test]
@@ -554,6 +797,20 @@ mod tests {
             key("[limits]\npublic_requests_per_hour = 0"),
             "limits.public_requests_per_hour"
         );
+        assert_eq!(key("[libraries]\nmax_members = 0"), "libraries.max_members");
+        assert_eq!(
+            key("[libraries]\nmax_members = 17"),
+            "libraries.max_members"
+        );
+        assert_eq!(
+            key("[operator]\nterms_version = \"a\\tb\""),
+            "operator.terms_version"
+        );
+        assert_eq!(key("[watch]\nstorage_percent = 0"), "watch.storage_percent");
+        assert_eq!(
+            key("[watch]\nstorage_percent = 101"),
+            "watch.storage_percent"
+        );
         assert!(matches!(
             parse("[libraries]\nregistration = \"closed\"").unwrap_err(),
             Error::ConfigSyntax { .. }
@@ -561,8 +818,98 @@ mod tests {
     }
 
     #[test]
+    fn unknown_keys_are_refused_and_named() {
+        let message = match parse("[server]\nprot = 1\n[mail]\nx = 2\n").unwrap_err() {
+            Error::ConfigSyntax { message, .. } => message,
+            other => panic!("expected ConfigSyntax, got {other:?}"),
+        };
+        assert!(message.contains("`mail`"), "{message}");
+        assert!(message.contains("`server.prot`"), "{message}");
+    }
+
+    #[test]
+    fn contradicting_caps_are_refused() {
+        let key = |text: &str| match parse(text).unwrap_err() {
+            Error::InvalidConfig { error, .. } => error.key,
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        };
+        assert_eq!(
+            key("[limits]\nmax_held_calls = 1\nmax_held_calls_per_token = 2"),
+            "limits.max_held_calls_per_token"
+        );
+        assert_eq!(
+            key("[limits]\nmax_total_bytes = 2048\n[quotas]\nmax_bytes = 4096"),
+            "quotas.max_bytes"
+        );
+        assert_eq!(
+            key("[limits]\nmax_total_bytes = 2048\nmax_blob_bytes = 4096"),
+            "limits.max_blob_bytes"
+        );
+        assert_eq!(
+            key("[quotas]\nmax_bytes = 2048\n[limits]\nmax_blob_bytes = 4096"),
+            "limits.max_blob_bytes"
+        );
+        // 0 is no limit, never a contradiction.
+        parse("[limits]\nmax_total_bytes = 0\nmax_blob_bytes = 1024\n[quotas]\nmax_bytes = 4096\n")
+            .unwrap();
+        parse("[limits]\nmax_held_calls = 0\nmax_held_calls_per_token = 0\n").unwrap();
+    }
+
+    #[test]
+    fn an_open_hub_without_caps_is_warned_about() {
+        let open = parse("[libraries]\nregistration = \"open\"\n").unwrap();
+        let warnings = open.warnings();
+        assert!(warnings[0].contains("max_libraries"), "{warnings:?}");
+        assert!(warnings[1].contains("max_total_bytes"), "{warnings:?}");
+        let capped = parse(
+            "[libraries]\nregistration = \"open\"\nmax_libraries = 10\n\
+             [limits]\nmax_total_bytes = 1073741824\n",
+        )
+        .unwrap();
+        assert!(capped.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_reload_keeps_the_restart_only_keys() {
+        let old = HubConfig::default();
+        let new = parse(
+            "[server]\nport = 9000\n[limits]\nmax_blob_bytes = 2048\nrequests_per_minute = 5\n",
+        )
+        .unwrap();
+        assert_eq!(
+            old.restart_only_changes(&new),
+            ["server.port", "limits.max_blob_bytes"]
+        );
+        let reloaded = old.reloaded(new);
+        assert_eq!(reloaded.server.port, DEFAULT_HUB_PORT);
+        assert_eq!(reloaded.limits.max_blob_bytes, DEFAULT_MAX_BLOB_BYTES);
+        assert_eq!(reloaded.limits.requests_per_minute, 5);
+        assert!(old.restart_only_changes(&reloaded).is_empty());
+    }
+
+    #[test]
+    fn settings_are_listed_in_file_order_with_their_source() {
+        let settings = HubConfig::default().settings();
+        assert_eq!(
+            settings[0],
+            ("server.bind".to_owned(), "\"127.0.0.1\"".to_owned())
+        );
+        let keys: Vec<&str> = settings.iter().map(|(k, _)| k.as_str()).collect();
+        for key in RESTART_ONLY {
+            assert!(keys.contains(key), "{key}");
+        }
+        assert!(keys.contains(&"libraries.max_members"));
+        assert!(keys.contains(&"watch.refusals_per_hour"));
+        // Every key the default file names is listed, and nothing else.
+        let named = keys_in(DEFAULT_HUB_TOML);
+        assert_eq!(named, keys.iter().map(|k| (*k).to_owned()).collect());
+        let line = HubConfig::default().log_line();
+        assert!(line.contains("libraries.max_members=16"), "{line}");
+    }
+
+    #[test]
     fn base_path_is_normalized() {
-        let (config, _) = parse("[server]\nbase_path = \"hub/\"").unwrap();
+        let config = parse("[server]\nbase_path = \"hub/\"").unwrap();
         assert_eq!(config.server.base_path, "/hub");
         assert_eq!(config.server.as_server_config().base_path, "/hub");
     }
@@ -573,6 +920,6 @@ mod tests {
         let path = dir.path().join("hub.toml");
         assert!(HubConfig::create_default(&path).unwrap());
         assert!(!HubConfig::create_default(&path).unwrap());
-        assert_eq!(HubConfig::load(&path).unwrap().config, HubConfig::default());
+        assert_eq!(HubConfig::load(&path).unwrap(), HubConfig::default());
     }
 }
