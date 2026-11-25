@@ -92,6 +92,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- In focus mode the first line of a page is no longer shaded at the top (its
+  capitals and accents were) by the fade under the running head: the page starts
+  where the letters clear it. In the library and the hub reader.
 - The library's name now reaches every device of its members, also a phone paired
   with Read on phone or signed in on a new device (before, only an invite brought it,
   and the reader showed the handle); a new name in Settings → Server and hub reaches

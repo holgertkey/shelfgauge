@@ -209,12 +209,54 @@ function shelfgaugeReaderStart(signal) {
   }
 
   // The top of the readable area while focus mode hides the top bar: below the running
-  // head (fixed, so the same whether the bar is shown). Page numbers count pages of
-  // this height.
+  // head (fixed, so the same whether the bar is shown) and its fade towards the text,
+  // so that the letters of the first line, capitals and accents (the top of the text's
+  // own box) are not shaded: a line's box may reach into the fade only by the leading
+  // above its letters. At least 4 px below the head. Page numbers count pages of this
+  // height.
   function readingTop() {
     const head = document.querySelector(".running-head");
-    return (head ? Math.max(head.getBoundingClientRect().bottom, 0) : 0) + 4;
+    if (!head || getComputedStyle(head).display === "none") {
+      return 4;
+    }
+    const fade = parseFloat(getComputedStyle(head, "::after").height) || 0;
+    return Math.max(head.getBoundingClientRect().bottom, 0) + Math.max(4, fade - leadingAbove());
   }
+
+  // The space between the top of a text line's box and the top of its letters' box
+  // (half the leading) in the body text, measured once per reading settings and font.
+  let leadingCache = null;
+  function leadingAbove() {
+    if (leadingCache !== null) {
+      return leadingCache;
+    }
+    let gap = 0;
+    const range = document.createRange();
+    for (const p of text.querySelectorAll("p")) {
+      const node = Array.from(p.childNodes).find((n) => n.nodeType === Node.TEXT_NODE && n.data.trim());
+      if (!node) {
+        continue;
+      }
+      range.selectNodeContents(node);
+      const box = Array.from(range.getClientRects()).find((r) => r.height > 0);
+      const lineHeight = parseFloat(getComputedStyle(p).lineHeight);
+      if (box && lineHeight > 0) {
+        gap = Math.max((lineHeight - box.height) / 2, 0);
+        leadingCache = gap;
+      }
+      break;
+    }
+    return gap;
+  }
+  // Another font, size or spacing (reader settings on the root, a font arriving).
+  const leadingObserver = new MutationObserver(() => {
+    leadingCache = null;
+  });
+  leadingObserver.observe(document.documentElement, { attributes: true });
+  onAbort(() => leadingObserver.disconnect());
+  document.fonts?.addEventListener("loadingdone", () => {
+    leadingCache = null;
+  }, { signal });
 
   // The top of the readable area: below the top bar, or below the running head while
   // focus mode hides the bar (its box may still be sliding away).

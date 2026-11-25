@@ -544,7 +544,11 @@ does not open the book again; the page left keeps its block in its address
 Page turns (`reader.js`, touch screens only): a tap on the outer 30 % of the text on
 either side or a sideways swipe (at least 60 px, mostly horizontal, within 600 ms, not
 from the screen edges of 24 px) turns a page; a tap in the middle shows or hides the top
-bar in focus mode, and a turn hides it. A page ends at the start of the text line at the
+bar in focus mode, and a turn hides it. In focus mode a page starts below the running
+head and its fade (`::after`, 0.75rem) where the letters of the first line leave the
+fade: its line box may reach into it only by the half-leading above the letters
+(measured from a body paragraph's text box, at least 4 px below the head;
+`readingTop`). A page ends at the start of the text line at the
 bottom edge (found from the text boxes across the column), so that line opens the next
 page uncut; it is lit up briefly (`.turn-line`; on the last page of a part, where the
 turn moves less than a page and the line stays down the page, until the next touch,
