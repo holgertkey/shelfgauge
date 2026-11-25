@@ -549,7 +549,15 @@ bottom edge (found from the text boxes across the column), so that line opens th
 page uncut; it is lit up briefly (`.turn-line`). With the edge in the space between two
 lines or paragraphs, the first line past it opens the next page (without one near, the
 page starts right after the last whole line); a line shown whole at the edge is not
-repeated. Only an image or a table at the edge turns a page less one line. In focus mode (all
+repeated. Only an image or a table at the edge turns a page less one line. A scroll of
+the reader's own (all pointers: touch, the wheel, Space/Page Down/arrows, the scroll bar;
+started by that input, ended at `scrollend` or 200 ms without scrolling, so a wheel's
+steps are one scroll), however short (from 2 px), lights up the boundary of what
+was read with the same `.turn-line`: down the last whole readable line at the bottom
+before the scroll, up the first whole line at the top, where it is at rest; not when it
+has left the screen, and not for a scroll during a page turn or a reflow
+(`pageTurnUntil`, `layoutScrollUntil`), after a link or button click or a `hashchange`,
+during a pinch or a selection (`setupScrollLine`). In focus mode (all
 pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend`, else
 150 ms without scrolling), covers the text line cut by the bottom edge (`.page-cut`, in
 the document down to the screen bottom, re-placed on resize and `visualViewport`

@@ -2508,6 +2508,166 @@ function shelfgaugeReaderStart(signal) {
     coverCut();
   }
 
+  // ---------- The boundary lit after a scroll ----------
+
+  // A scroll of the reader's own (a finger, the wheel, Space or Page Down, the arrows,
+  // the scroll bar), however short, lights up the boundary of what was read, where it
+  // is once the page is at rest, as a page turn lights its
+  // kept line: scrolling down the last whole line at the bottom before the scroll (the
+  // new text starts below it), scrolling up the first whole line at the top (the new
+  // text starts above it). Not when that line has left the screen, after a page turn,
+  // a jump (a link, the contents, a search hit) or a reflow, nor during a selection.
+  // The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one scroll.
+  // Less than this (in pixels) is no scroll: the browser settling a few pixels.
+  const SCROLL_LINE_MIN = 2;
+  const SCROLL_LINE_IDLE_MS = 200;
+  const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp"]);
+
+  // The text line in direction `dir` from the edge at `edge`: the line there when it is
+  // whole on the page, else the nearest whole one inside (a cut line, or the space
+  // between paragraphs at the edge), in document coordinates; null for an image or a
+  // table at the edge.
+  function edgeLine(edge, dir) {
+    const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
+    let line = lineAt(edge - dir);
+    if (line && (dir > 0 ? line.bottom > edge + 1 : line.top < edge - 1)) {
+      line = lineBeyond(dir > 0 ? line.top - 1 : line.bottom + 1, -dir, 2 * lineHeight);
+    } else if (!line) {
+      line = lineBeyond(edge, -dir, 2 * lineHeight);
+    }
+    return line && { top: line.top + window.scrollY, bottom: line.bottom + window.scrollY };
+  }
+
+  // The edges of the readable page: below the top bar, above the status line and the
+  // part of its fade where a line reads poorly.
+  function readableEdges() {
+    return { top: topLimit(), bottom: bottomLimit() - fadeHeight() * (1 - FADE_SLACK) };
+  }
+
+  function setupScrollLine() {
+    // The scroll under way: where it started and both boundaries then, or null.
+    let scroll = null;
+    let timer = 0;
+    let touching = false;
+    // A restart (another part in the hub's reader) drops a scroll under way.
+    onAbort(() => {
+      clearTimeout(timer);
+      scroll = null;
+    });
+    const begin = () => {
+      if (scroll) {
+        return;
+      }
+      const edges = readableEdges();
+      scroll = {
+        y: window.scrollY,
+        down: edgeLine(edges.bottom, 1),
+        up: edgeLine(edges.top, -1),
+        spoiled: false,
+      };
+    };
+    const atRest = () => {
+      clearTimeout(timer);
+      timer = 0;
+      if (touching || !scroll) {
+        return;
+      }
+      const done = scroll;
+      scroll = null;
+      const delta = window.scrollY - done.y;
+      if (done.spoiled || selecting() || Math.abs(delta) < SCROLL_LINE_MIN) {
+        return;
+      }
+      const line = delta > 0 ? done.down : done.up;
+      if (!line) {
+        return;
+      }
+      const edges = readableEdges();
+      const top = line.top - window.scrollY;
+      const bottom = line.bottom - window.scrollY;
+      if (top >= edges.top - 1 && bottom <= edges.bottom + 1) {
+        lightLine(line.top, line.bottom, false);
+      }
+    };
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(atRest, SCROLL_LINE_IDLE_MS);
+    };
+    const input = () => {
+      begin();
+      // Ends a scroll that never came (the end of the part, a tap).
+      later();
+    };
+    window.addEventListener("wheel", (event) => {
+      if (!event.ctrlKey) {
+        input();
+      }
+    }, { passive: true, signal });
+    window.addEventListener("keydown", (event) => {
+      const target = event.target;
+      if (
+        !SCROLL_KEYS.has(event.key) ||
+        event.ctrlKey || event.metaKey || event.altKey ||
+        (target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))
+      ) {
+        return;
+      }
+      input();
+    }, { signal });
+    // The scroll bar: a press beside the page's content box.
+    window.addEventListener("mousedown", (event) => {
+      if (event.clientX >= document.documentElement.clientWidth) {
+        input();
+      }
+    }, { passive: true, signal });
+    window.addEventListener("touchstart", (event) => {
+      touching = event.touches.length > 0;
+      if (event.touches.length > 1 && scroll) {
+        // A pinch.
+        scroll.spoiled = true;
+      }
+      input();
+    }, { passive: true, signal });
+    for (const type of ["touchend", "touchcancel"]) {
+      window.addEventListener(type, (event) => {
+        touching = event.touches.length > 0;
+        if (!touching) {
+          later();
+        }
+      }, { passive: true, signal });
+    }
+    // A link or a button (a note, the contents, the track, Back to text) moves the page
+    // itself.
+    document.addEventListener("click", (event) => {
+      if (
+        scroll &&
+        event.target instanceof Element &&
+        event.target.closest("a[href], button, summary, [role='button']")
+      ) {
+        scroll.spoiled = true;
+      }
+    }, { capture: true, signal });
+    window.addEventListener("hashchange", () => {
+      if (scroll) {
+        scroll.spoiled = true;
+      }
+    }, { signal });
+    window.addEventListener("scroll", () => {
+      if (!scroll) {
+        return;
+      }
+      if (Date.now() < pageTurnUntil || Date.now() < layoutScrollUntil) {
+        scroll.spoiled = true;
+      }
+      later();
+    }, { passive: true, signal });
+    window.addEventListener("scrollend", () => {
+      if (scroll) {
+        atRest();
+      }
+    }, { signal });
+  }
+
   // The link in the text nearest to the point, within LINK_REACH.
   function linkNear(x, y) {
     let nearest = null;
@@ -4558,6 +4718,7 @@ function shelfgaugeReaderStart(signal) {
   setupPosition();
   setupPaging();
   setupCut();
+  setupScrollLine();
   setupNotes();
   setupWakeLock();
   highlight();
