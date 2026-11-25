@@ -2021,8 +2021,13 @@ function shelfgaugeReaderStart(signal) {
   // forward, to the right back. Scrolling stays as it is. A page ends at the start of
   // the line cut by the bottom edge (or of the last line), which opens the next page,
   // so no line is cut at the top and the last line stays in view; that line is lit up
-  // briefly. The text slides away and back in the direction of the turn (not with
-  // reduced motion). At the end of a part the next part opens, at its start the
+  // briefly. The page left is frozen and slides off like a shutter over the new one, to
+  // the left forward, to the right back (a view transition of 350 ms, reader.css);
+  // the running head and the status line stay. A swipe leads it with the finger
+  // (dragShutter): let go past a third of the width or thrown, the page turns, else it
+  // comes back. Without view transitions
+  // the text slides away and back in the direction of the turn; nothing with reduced
+  // motion. At the end of a part the next part opens, at its start the
   // previous one at its end (`#end`). Not on links and controls, with a selection (a tap
   // does nothing then, see Creating marks), an open note or panel (the tap closes it),
   // or in a table that scrolls sideways;
@@ -2035,6 +2040,10 @@ function shelfgaugeReaderStart(signal) {
   const TAP_ZONE = 0.3;
   const LINK_REACH = 24;
   const EDGE = 24;
+  // A swipe leads the shutter once the finger went this far sideways; its speed at the
+  // release is taken over this last time.
+  const DRAG_SLOP = 10;
+  const DRAG_SPEED_MS = 100;
   const TURN_SHIFT = 24;
   const TURN_OUT_MS = 80;
   const TURN_IN_MS = 120;
@@ -2044,6 +2053,8 @@ function shelfgaugeReaderStart(signal) {
   let hideBar = () => {};
   // The scroll of a turn still sliding out (run at once by the next turn).
   let pendingTurn = null;
+  // The view transition of a turn under way (skipped by the next turn), or null.
+  let turnTransition = null;
   // Until this time a new selection is the browser's answer to quick taps, not the
   // reader's: it is dropped.
   let tapSelectionUntil = 0;
@@ -2217,6 +2228,13 @@ function shelfgaugeReaderStart(signal) {
       pendingTurn = null;
       turn();
     }
+    if (turnTransition) {
+      const turn = turnTransition;
+      turnTransition = null;
+      turn.settle();
+      turn.transition.skipTransition();
+      endShutter();
+    }
     for (const animation of text.getAnimations()) {
       animation.cancel();
     }
@@ -2300,13 +2318,39 @@ function shelfgaugeReaderStart(signal) {
     }, { signal: stay.signal });
   }
 
+  // Whether a turn in this direction leaves the part (or the book): the text ends
+  // above the bottom edge (starts below the top edge).
+  function atPartEdge(forward) {
+    const rect = text.getBoundingClientRect();
+    return forward ? rect.bottom <= bottomLimit() + 2 : rect.top >= topLimit() - 2;
+  }
+
   function turnPage(forward) {
     flushTurn();
     hideBar();
-    const top = topLimit();
-    const bottom = bottomLimit();
-    const rect = text.getBoundingClientRect();
-    if (forward && rect.bottom <= bottom + 2) {
+    if (atPartEdge(forward)) {
+      leavePart(forward);
+      return;
+    }
+    const scroll = turnScroll(forward);
+    if (reducedMotion.matches) {
+      scroll();
+      return;
+    }
+    if (typeof document.startViewTransition === "function") {
+      shutter(forward, scroll);
+      return;
+    }
+    if (typeof text.animate !== "function") {
+      scroll();
+      return;
+    }
+    slide(forward, scroll);
+  }
+
+  // The next part, or the previous one at its end.
+  function leavePart(forward) {
+    if (forward) {
       const next = partLink("next");
       if (next) {
         markSequential(next.href);
@@ -2316,14 +2360,19 @@ function shelfgaugeReaderStart(signal) {
       }
       return;
     }
-    if (!forward && rect.top >= top - 2) {
-      const prev = partLink("prev");
-      if (prev) {
-        markSequential(prev.href);
-        go(`${prev.href.split("#")[0]}#end`, { sequential: true });
-      }
-      return;
+    const prev = partLink("prev");
+    if (prev) {
+      markSequential(prev.href);
+      go(`${prev.href.split("#")[0]}#end`, { sequential: true });
     }
+  }
+
+  // The scroll of a turn within the part, measured now: the function that makes it.
+  // With `later`, the kept line is not lit yet: the scroll returns the function that
+  // lights it (a drag lights it once the turn is done).
+  function turnScroll(forward) {
+    const top = topLimit();
+    const bottom = bottomLimit();
     const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
     const height = bottom - top;
     // Forward: the line cut at the bottom edge goes to the top (a line shown whole is
@@ -2364,7 +2413,7 @@ function shelfgaugeReaderStart(signal) {
       delta = forward ? whole.bottom + 1 - top : whole.top - 1 - bottom;
       band = null;
     }
-    const scroll = () => {
+    return (later = false) => {
       pageTurnUntil = Date.now() + 400;
       // The band in the document, from where it is before the scroll: less than a page
       // before the end of the part (or after its start) the page moves only as far as
@@ -2376,17 +2425,24 @@ function shelfgaugeReaderStart(signal) {
       const room = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
       const last = forward && room < delta - 1;
       window.scrollBy({ top: delta, behavior: "instant" });
-      if (band) {
-        lightLine(band[0] + at, band[1] + at, last);
-      }
+      const light = () => {
+        if (band) {
+          lightLine(band[0] + at, band[1] + at, last);
+        }
+      };
       // Turning back, the kept line ends the page: no cover until the reader moves on.
       cutPaused = !forward;
       coverCut();
+      if (later) {
+        return light;
+      }
+      light();
+      return null;
     };
-    if (reducedMotion.matches || typeof text.animate !== "function") {
-      scroll();
-      return;
-    }
+  }
+
+  // The turn without view transitions: the text slides away and back.
+  function slide(forward, scroll) {
     const shift = forward ? -TURN_SHIFT : TURN_SHIFT;
     pendingTurn = scroll;
     const out = text.animate(
@@ -2404,6 +2460,171 @@ function shelfgaugeReaderStart(signal) {
         { duration: TURN_IN_MS, easing: "ease-out" },
       );
     }, { signal });
+  }
+
+  // The shutter: `scroll` runs once the browser has the picture of the page left,
+  // which then slides off over the new page (the classes on the root pick the
+  // direction in reader.css).
+  function shutter(forward, scroll) {
+    document.documentElement.classList.add("sg-turning", forward ? "sg-turn-forward" : "sg-turn-back");
+    pendingTurn = scroll;
+    const transition = document.startViewTransition(() => {
+      if (pendingTurn === scroll) {
+        pendingTurn = null;
+        scroll();
+      }
+    });
+    const turn = { transition, settle: () => {} };
+    turnTransition = turn;
+    transition.ready.catch(() => {});
+    transition.updateCallbackDone.catch((e) => console.error(e));
+    transition.finished.catch(() => {}).finally(() => {
+      if (turnTransition === turn) {
+        turnTransition = null;
+        endShutter();
+      }
+    });
+  }
+
+  // The shutter led by a finger (a swipe within the part): the turn is made at once
+  // under the picture of the page left, whose slide stands paused and follows the
+  // finger (`move` with the share of the width travelled). `release` with the
+  // finger's speed towards the turn (px/ms): the turn is done when the picture went
+  // DRAG_DONE of the way or is thrown (DRAG_THROW), and the slide runs on at the
+  // finger's speed (at least as fast as a tap's); else the picture comes back and the
+  // page is scrolled back as it lands. `cancel` takes it back. The kept line lights
+  // up once the turn is done. Returns null when the turn leaves the part.
+  const DRAG_DONE = 1 / 3;
+  const DRAG_THROW = 0.4;
+  const DRAG_TAP_MS = 350;
+  const DRAG_MIN_MS = 80;
+  function dragShutter(forward) {
+    flushTurn();
+    hideBar();
+    if (atPartEdge(forward)) {
+      return null;
+    }
+    const scroll = turnScroll(forward);
+    const root = document.documentElement;
+    root.classList.add("sg-turning", "sg-dragging", forward ? "sg-turn-forward" : "sg-turn-back");
+    const before = window.scrollY;
+    let after = null;
+    let light = null;
+    // The picture's slide (once the browser has it), the share travelled, and the end
+    // chosen at the release: null while the finger holds it, else "done" or "back".
+    let animation = null;
+    let share = 0;
+    let end = null;
+    let speed = 0;
+    // No slide to lead (the browser skipped it), or the transition is over: the
+    // release only settles the turn.
+    let still = false;
+    const transition = document.startViewTransition(() => {
+      light = scroll(true);
+      after = window.scrollY;
+    });
+    const scrollBack = () => {
+      pageTurnUntil = Date.now() + 400;
+      window.scrollTo({ top: before, behavior: "instant" });
+      cutPaused = false;
+      coverCut();
+    };
+    // The turn's outcome made at once: by the next turn, a restart, or the end.
+    const settle = () => {
+      if (end === "done") {
+        light?.();
+      } else if (after !== null) {
+        scrollBack();
+      }
+      light = null;
+      after = null;
+    };
+    const turn = { transition, settle };
+    turnTransition = turn;
+    const finishTurn = () => {
+      if (turnTransition === turn) {
+        turnTransition = null;
+        settle();
+        transition.skipTransition();
+        endShutter();
+      }
+    };
+    const run = () => {
+      if (end === null) {
+        return;
+      }
+      if (still || !animation) {
+        if (still) {
+          finishTurn();
+        }
+        return;
+      }
+      const duration = animation.effect.getComputedTiming().duration;
+      const left = end === "done" ? 1 - share : share;
+      // The rest of the way at the finger's speed (px/ms over the width), within
+      // DRAG_MIN_MS and a tap's time for the whole width.
+      const width = window.innerWidth;
+      let ms = speed > 0 ? (left * width) / speed : DRAG_TAP_MS * left;
+      ms = Math.max(Math.min(ms, DRAG_TAP_MS * left), Math.min(DRAG_MIN_MS, DRAG_TAP_MS * left));
+      const rate = ms > 0 ? (left * duration) / ms : 1000;
+      animation.playbackRate = end === "done" ? rate : -rate;
+      // Back at the start: the page scrolled back in the same frame, before the
+      // transition shows the live page.
+      animation.addEventListener("finish", finishTurn, { signal });
+      animation.play();
+    };
+    transition.ready.then(() => {
+      animation = document.getAnimations().find(
+        (a) => a.effect && a.effect.pseudoElement === "::view-transition-old(root)",
+      ) || null;
+      if (!animation) {
+        still = true;
+        run();
+        return;
+      }
+      animation.pause();
+      animation.currentTime = share * animation.effect.getComputedTiming().duration;
+      run();
+    }, () => {
+      // Skipped by the browser: the turn stands without a picture until the release.
+      still = true;
+      run();
+    });
+    transition.updateCallbackDone.catch((e) => console.error(e));
+    transition.finished.catch(() => {}).finally(() => {
+      still = true;
+      run();
+    });
+    return {
+      // The page under the picture moved by a scroll of the browser's own (a swipe
+      // drifting into a vertical pan).
+      drifted: () => after !== null && Math.abs(window.scrollY - after) > 2,
+      move(value) {
+        share = Math.min(Math.max(value, 0), 1);
+        if (animation && end === null) {
+          animation.currentTime = share * animation.effect.getComputedTiming().duration;
+        }
+      },
+      release(towards) {
+        if (end !== null) {
+          return;
+        }
+        end = towards > DRAG_THROW || (share >= DRAG_DONE && towards > -DRAG_THROW / 2) ? "done" : "back";
+        speed = Math.abs(towards);
+        run();
+      },
+      cancel() {
+        if (end === null) {
+          end = "back";
+          speed = 0;
+          run();
+        }
+      },
+    };
+  }
+
+  function endShutter() {
+    document.documentElement.classList.remove("sg-turning", "sg-dragging", "sg-turn-forward", "sg-turn-back");
   }
 
   // ---------- Whole lines at the bottom ----------
@@ -2734,7 +2955,9 @@ function shelfgaugeReaderStart(signal) {
 
   // Whether a touch at `target` may turn a page.
   function turnsPages(target) {
-    if (!(target instanceof Element) || !article.contains(target)) {
+    // During a shutter the touch goes to the root (over the transition's pictures).
+    const shuttering = turnTransition !== null && target === document.documentElement;
+    if (!shuttering && (!(target instanceof Element) || !article.contains(target))) {
       return false;
     }
     if (target.closest("a, button, input, textarea, select, summary, label, .mark-popup")) {
@@ -2777,23 +3000,82 @@ function shelfgaugeReaderStart(signal) {
           y: touch.clientY,
           t: Date.now(),
           edge: touch.clientX < EDGE || touch.clientX > window.innerWidth - EDGE,
+          // A link under the picture of the page left is not the one seen there.
+          shutter: turnTransition !== null,
+          // The finger's last DRAG_SPEED_MS (for its speed at the release).
+          track: [{ x: touch.clientX, t: performance.now() }],
+          // The shutter it leads, or null; `still` once it is a scroll or a swipe
+          // out of the part instead.
+          drag: null,
+          still: false,
+          forward: false,
         }
         : null;
     }, { passive: true, signal });
+    const canDrag = () => typeof document.startViewTransition === "function" && !reducedMotion.matches;
+    const record = (touch) => {
+      const now = performance.now();
+      start.track.push({ x: touch.clientX, t: now });
+      while (start.track.length > 2 && now - start.track[0].t > DRAG_SPEED_MS) {
+        start.track.shift();
+      }
+    };
     document.addEventListener("touchmove", (event) => {
       if (event.touches.length > 1) {
+        start?.drag?.cancel();
         start = null;
+        return;
       }
+      if (!start || start.edge) {
+        return;
+      }
+      const touch = event.touches[0];
+      record(touch);
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (!start.drag && !start.still) {
+        if (Math.abs(dx) >= DRAG_SLOP && Math.abs(dx) > 2 * Math.abs(dy) && canDrag()) {
+          start.forward = dx < 0;
+          start.drag = dragShutter(start.forward);
+          // Out of the part: the swipe opens the next part at the release, as before.
+          start.still = !start.drag;
+        } else if (Math.abs(dy) >= DRAG_SLOP) {
+          start.still = true;
+        }
+      }
+      if (start.drag) {
+        if (start.drag.drifted()) {
+          start.drag.cancel();
+          start = null;
+          return;
+        }
+        start.drag.move((start.forward ? -dx : dx) / window.innerWidth);
+      }
+    }, { passive: true, signal });
+    document.addEventListener("touchcancel", () => {
+      start?.drag?.cancel();
+      start = null;
     }, { passive: true, signal });
     document.addEventListener("touchend", (event) => {
       if (!start || event.touches.length > 0) {
         return;
       }
       const touch = event.changedTouches[0];
+      if (start.drag) {
+        record(touch);
+        const first = start.track[0];
+        const last = start.track[start.track.length - 1];
+        const elapsed = last.t - first.t;
+        const speed = elapsed > 0 ? (last.x - first.x) / elapsed : 0;
+        start.drag.release(start.forward ? -speed : speed);
+        start = null;
+        return;
+      }
       const dx = touch.clientX - start.x;
       const dy = touch.clientY - start.y;
       const dt = Date.now() - start.t;
       const edge = start.edge;
+      const overShutter = start.shutter;
       start = null;
       if (Math.abs(dx) >= SWIPE_MIN && Math.abs(dx) > 2 * Math.abs(dy) && dt <= SWIPE_MS) {
         if (!edge) {
@@ -2809,7 +3091,7 @@ function shelfgaugeReaderStart(signal) {
       // Long enough for the browser's double tap (about 300 ms), short enough not to
       // drop a long press soon after the tap.
       tapSelectionUntil = Date.now() + 350;
-      const link = linkNear(touch.clientX, touch.clientY);
+      const link = overShutter ? null : linkNear(touch.clientX, touch.clientY);
       if (link) {
         link.click();
         return;
@@ -4767,6 +5049,13 @@ function shelfgaugeReaderStart(signal) {
   highlight();
   // A restart: what this start added to the page outside the text goes.
   onAbort(() => {
+    if (turnTransition) {
+      const turn = turnTransition;
+      turnTransition = null;
+      turn.settle();
+      turn.transition.skipTransition();
+    }
+    endShutter();
     hidePopup();
     noteRef = null;
     closeNote();

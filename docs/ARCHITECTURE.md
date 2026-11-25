@@ -565,8 +565,23 @@ pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend
 the document down to the screen bottom, re-placed on resize and `visualViewport`
 resize), so only whole lines show. The bottom edge is the top of the status line, but
 at most the visible height less its height: while a browser toolbar slides, the status
-line can still be laid out below the screen. The text slides
-out and back in (Web Animations, 80 + 120 ms, not with `prefers-reduced-motion`). At a
+line can still be laid out below the screen. The page left is
+frozen and slides off like a shutter over the new one, to the left forward, to the right
+back: a same-document view transition (`document.startViewTransition`, the scroll in its
+update callback; `::view-transition-old(root)` above the new page, 350 ms, a light
+shadow; classes `sg-turning`, `sg-turn-forward`/`sg-turn-back` on the root while it
+runs). A swipe leads it (`dragShutter`): once the finger has gone 10 px sideways (mostly
+horizontal, not from the screen edges, not out of the part) the turn is made under the
+picture, whose slide (linear, `sg-dragging`) stands paused and follows the finger
+through `currentTime`; let go past a third of the width or thrown (over 0.4 px/ms over
+the last 100 ms) it runs on at the finger's speed (at least a tap's), else back with a
+negative `playbackRate`, and its `finish` scrolls the page back in the same frame; a
+vertical pan under it, a second finger or `touchcancel` take it back. The kept line
+lights up once the turn is done. The running head and the status line get their own `view-transition-name` then and
+stay, showing the new page's at once. A turn during a shutter skips it
+(`skipTransition`) and turns again; such a touch reaches the root, so it turns pages but
+opens no link. Without view transitions the text slides out and back in (Web
+Animations, 80 + 120 ms); nothing with `prefers-reduced-motion`. At a
 part's end the next part opens, at its start the previous one with `#end` (scrolled to
 its end, the hash dropped). The reader article has `touch-action: pan-y pinch-zoom` and
 the page `overscroll-behavior-x: none`, so the browser neither zooms on a double tap

@@ -44,6 +44,12 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- A page turn on a touch screen looks like a shutter: the page you leave slides off,
+  to the left forward and to the right back, uncovering the next one; the running
+  head and the status line stay. A swipe holds the page under your finger: let it go
+  past a third of the screen, or throw it, and the page turns; else it comes back.
+  Quick taps still turn at once. Nothing moves with reduced motion; a browser without
+  view transitions keeps the short slide.
 - On the last page of a part the line to read on from, somewhere down the page,
   stays lit until you touch the screen, scroll or press a key, instead of 3.6 s; a
   turned phone puts it out. In the library and the hub reader.

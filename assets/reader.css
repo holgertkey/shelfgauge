@@ -1929,6 +1929,58 @@ mark.sg-pending {
   pointer-events: none;
 }
 
+/* The shutter of a page turn (reader.js, shutter): the picture of the page left lies
+   over the new page and slides off, to the left forward, to the right back. The
+   running head and the status line are pictures of their own: they stay, showing
+   the new page's at once. Only while a turn runs (`sg-turning`). */
+:root.sg-turning.reading-focus .running-head {
+  view-transition-name: sg-head;
+}
+
+:root.sg-turning.reading-focus .status-line {
+  view-transition-name: sg-status;
+}
+
+:root.sg-turning::view-transition-old(root) {
+  z-index: 1;
+  box-shadow: 0 0 1.5rem rgb(0 0 0 / 0.25);
+  animation: 350ms ease-in-out both sg-shutter-left;
+}
+
+/* Led by a finger: the slide stands paused and follows it (reader.js, dragShutter). */
+:root.sg-dragging::view-transition-old(root) {
+  animation-timing-function: linear;
+}
+
+:root.sg-turning.sg-turn-back::view-transition-old(root) {
+  animation-name: sg-shutter-right;
+}
+
+:root.sg-turning::view-transition-new(root),
+:root.sg-turning::view-transition-group(sg-head),
+:root.sg-turning::view-transition-group(sg-status),
+:root.sg-turning::view-transition-new(sg-head),
+:root.sg-turning::view-transition-new(sg-status) {
+  animation: none;
+}
+
+:root.sg-turning::view-transition-old(sg-head),
+:root.sg-turning::view-transition-old(sg-status) {
+  display: none;
+}
+
+@keyframes sg-shutter-left {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes sg-shutter-right {
+  to {
+    transform: translateX(100%);
+  }
+}
+
 /* The text line cut by the bottom edge of a page at rest (reader.js): covered, so only
    whole lines show. In the document, below the bars and the status line's fade. */
 .page-cut {
