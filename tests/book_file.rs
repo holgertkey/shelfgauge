@@ -412,33 +412,38 @@ async fn a_book_put_back_on_the_shelf_from_its_file_stays_this_librarys() {
         serde_json::json!({ "records": [{ "kind": "shelf_item", "id": id, "data": URL_SAFE_NO_PAD.encode(data) }] })
     };
     let now = shelfgauge::annotations::now();
+    // The library marks its shelf items with its id on the hub, not a name: a rename
+    // or a new handle leaves its files its own.
+    let mark = hub_store::library(&lib.userdata.lock())
+        .unwrap()
+        .unwrap()
+        .library_id
+        .to_string();
     let (status, _) = hub
         .api(
             Method::POST,
             "sync",
             Some(phone.token.as_str()),
-            Some(device_puts_back(
-                "Home library",
-                opened.id.to_string(),
-                now + 10,
-            )),
+            Some(device_puts_back(&mark, opened.id.to_string(), now + 10)),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     lib.sync().await;
     let entry = lib.shelf()[0].clone();
     assert_eq!(entry.kind, ShelfKind::File);
-    assert!(entry.own, "the file names this library");
+    assert!(entry.own, "the file carries this library's mark");
+    assert_eq!(entry.instance, mark);
     let card = lib.get(&format!("/book/{book}")).await;
-    assert!(!card.body.contains("from Home library"), "{}", card.body);
+    assert!(!card.body.contains("On the hub, from"), "{}", card.body);
 
-    // A file of another library (same book, its own publication) is that library's.
+    // A file of another library (same book, its own publication) is that library's,
+    // whatever name it carries (here this library's own name, which is no mark).
     let (status, _) = hub
         .api(
             Method::POST,
             "sync",
             Some(phone.token.as_str()),
-            Some(device_puts_back("Office", "ab".repeat(16), now + 20)),
+            Some(device_puts_back("Home library", "ab".repeat(16), now + 20)),
         )
         .await;
     assert_eq!(status, StatusCode::OK);

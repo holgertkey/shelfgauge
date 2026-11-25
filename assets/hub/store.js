@@ -357,7 +357,8 @@ export async function takeLibraryKeys(p) {
       if (id !== `k${value.key_id}`) {
         continue;
       }
-      if (typeof value.library_name === "string" && value.library_name
+      // An empty name too: the admin took it away, the short address shows.
+      if (typeof value.library_name === "string"
         && (!named || value.key_id > named.key_id)) {
         named = { key_id: value.key_id, name: value.library_name };
       }

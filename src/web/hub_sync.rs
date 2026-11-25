@@ -100,7 +100,8 @@ pub(crate) async fn sync_account(
         };
         let client = state.hub_client(&library.hub_url);
         let book_id = book_finder(&state);
-        let instance = super::routes::hub::instance_name(&state);
+        let instance = super::routes::hub::shelf_mark(&library);
+        let library_name = super::routes::hub::device_name(&state);
         let report = sync::sync_once(
             state.userdata(),
             target,
@@ -108,6 +109,7 @@ pub(crate) async fn sync_account(
             &client,
             &book_id,
             &instance,
+            &library_name,
             now(),
         );
         if let Ok(report) = &report {
@@ -873,7 +875,7 @@ async fn pull_requests(
             };
             let client = state.hub_client(&library.hub_url);
             let book_id = book_finder(&state);
-            let instance = super::routes::hub::instance_name(&state);
+            let instance = super::routes::hub::shelf_mark(&library);
             let mut report = Report::default();
             sync::pull(
                 state.userdata(),

@@ -370,8 +370,11 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
     // The library it came from (at the left), the percentage and the buttons (at the
     // right): a line of their own, whatever the length of the title.
     const row = el("div", { class: "hub-book-row" });
-    if (i.instance) {
-      const from = el("span", { class: "muted hub-book-from" }, `from ${i.instance}`);
+    // Every book on an account's shelf comes from its library: the library's name now
+    // (its short address without one), not the one kept with the book when it came,
+    // so a rename or a name taken away shows on every book.
+    if (i.account) {
+      const from = el("span", { class: "muted hub-book-from" }, `from ${libraryName(i.account)}`);
       fromLabels.push([i, from]);
       row.append(from);
     }
@@ -2948,7 +2951,8 @@ async function readerPage(id) {
         book_key: null,
         content_key: book.summary.content_key,
         format_version: c.FORMAT_VERSION,
-        instance: p.library_name || p.handle,
+        // The library's mark (its id), as the library writes it.
+        instance: p.library,
         kind: copy ? "file" : "upload",
         publication: id,
         title: book.summary.title || "",

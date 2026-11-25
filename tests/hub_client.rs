@@ -320,6 +320,29 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(name, "Babushka");
 }
 
+/// A library without a name for the devices sends none (not its folder's name): the
+/// invite and the key records carry an empty name, and the devices show its short
+/// address. Its shelf items still name it by its folder (how it knows its own files).
+#[tokio::test]
+async fn a_library_without_a_name_sends_none_to_the_devices() {
+    let hub = TestHub::start().await;
+    let lib = Lib::new(&hub.url, "");
+    lib.create_library(&hub.invite()).await;
+    let (_, secret, one_time) = lib.invite_someone(&hub, "Grandma").await;
+    let member = hub.redeem(&secret, &one_time, "grandma").await;
+    assert_eq!(member.payload.library_name, "");
+    let phone = lib.phone(&hub).await;
+    lib.sync().await;
+    let key = phone
+        .pull(&hub)
+        .await
+        .into_iter()
+        .find(|(kind, id, _)| kind == "library_key" && id == "k1")
+        .and_then(|(_, _, value)| value)
+        .expect("the first key generation");
+    assert_eq!(key["library_name"], "", "{key}");
+}
+
 /// The library's name reaches every device with the library key records, also one
 /// paired without an invite (the owner's phone), and a rename sends them again, newer,
 /// so the devices' merge takes the new name.
@@ -667,7 +690,11 @@ async fn open_on_phone_publishes_the_book_with_its_marks() {
     let entry = &shelf[0];
     assert_eq!(entry.state, ShelfState::Published);
     assert!(entry.own);
-    assert_eq!(entry.instance, "Home library");
+    // Marked with the library's id on the hub, not its name.
+    let library = shelfgauge::hub_client::store::library(&lib.userdata.lock())
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.instance, library.library_id.to_string());
     let id = entry.publication.unwrap();
     let book_key = entry.book_key.clone().unwrap();
     assert_eq!(lib.outbox(), 0, "everything was pushed");
@@ -704,7 +731,7 @@ async fn open_on_phone_publishes_the_book_with_its_marks() {
                     value["book_key"],
                     URL_SAFE_NO_PAD.encode(book_key.as_bytes())
                 );
-                assert_eq!(value["instance"], "Home library");
+                assert_eq!(value["instance"], library.library_id.to_string());
                 assert_eq!(value["format_version"], 2);
             }
             "annotation" => {

@@ -65,7 +65,8 @@
     </div>
     <div class="field">
       <label for="hub-name">The library's name on the devices</label>
-      <input type="text" id="hub-name" name="instance_name" value="{{ instance_name }}" maxlength="64" placeholder="the library folder's name">
+      <input type="text" id="hub-name" name="instance_name" value="{{ instance_name }}" maxlength="64" placeholder="none: the devices show @handle" aria-describedby="hub-device-name-hint">
+      <p class="hint" id="hub-device-name-hint">Empty: the devices show the library's short address.</p>
     </div>
     <div class="field">
       <label for="hub-sync">Minutes between syncs</label>

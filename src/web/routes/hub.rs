@@ -144,19 +144,17 @@ fn done_text(done: Option<&str>) -> Option<String> {
     )
 }
 
-/// The name of this library on the members' devices.
-pub(crate) fn instance_name(state: &AppState) -> String {
-    let configured = state.config().hub.instance_name.clone();
-    if !configured.is_empty() {
-        return configured;
-    }
-    state
-        .library()
-        .root()
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "shelfgauge".to_owned())
+/// The name the admin gave this library for the members' devices, or empty: the
+/// devices then show its short address (`@handle`).
+pub(crate) fn device_name(state: &AppState) -> String {
+    state.config().hub.instance_name.clone()
+}
+
+/// How this library marks the shelf items it writes (`instance`): its id on the hub,
+/// which a rename or a new handle leaves as it is, so it knows its own book files when
+/// a device puts one back on the shelf.
+pub(crate) fn shelf_mark(library: &HubLibrary) -> String {
+    library.library_id.to_string()
 }
 
 /// A handle or name suggested from `text`: lower case ASCII letters and digits, other
@@ -322,7 +320,8 @@ async fn page_response(
                 create = Some(CreateView {
                     hub_url: url.to_string(),
                     host: url.address_host().to_owned(),
-                    handle: suggest_label(&instance_name(state), "library"),
+                    // From the library's name, if it has one; else the admin types it.
+                    handle: suggest_label(&device_name(state), ""),
                     owner_name: suggest_label(&owner_name, "admin"),
                     invite: info.registration != "open",
                     operator,

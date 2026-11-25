@@ -620,7 +620,7 @@ pub struct ShelfEntry {
     pub kind: ShelfKind,
     /// Where it stands.
     pub state: ShelfState,
-    /// The name of the library that published it.
+    /// The mark of the library that put it on the shelf (its id, `shelf_mark`).
     pub instance: String,
     /// The title.
     pub title: String,

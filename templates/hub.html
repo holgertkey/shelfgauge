@@ -12,7 +12,7 @@
 {%- if let Some(library) = library %}
 <section class="settings-section" id="hub-library">
   <h2>The library on the hub</h2>
-  <p>On <code>{{ library.hub_url }}</code> as <code>{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>.{{ library.handle }}@{{ library.host }}</code>.</p>
+  <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>.{{ library.handle }}@{{ library.host }}</code>.</p>
   {%- if admin %}
   <p class="hint">Invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
   {%- endif %}

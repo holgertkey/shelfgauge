@@ -350,7 +350,7 @@ pub struct Report {
 }
 
 /// Pulls everything after `account`'s last `seq` and merges it; `book_id` finds the
-/// library's book with a content key, `instance` is this library's name. Runs
+/// library's book with a content key, `instance` is this library's mark on the shelf (`shelf_mark`). Runs
 /// blocking HTTP.
 pub fn pull(
     userdata: &UserData,
@@ -453,7 +453,9 @@ fn unless_suspended(
 /// One full sync of `account`: hand it newer library keys, push the outbox, finish
 /// removals, pull and merge, finish the removals the pull started (a member took a
 /// book off the Bookshelf), notice expired publications; records the outcome on the
-/// account. `instance` is this library's name on the shelf. Runs blocking HTTP.
+/// account. `instance` is this library's mark on the shelf (its id), `library_name` the name
+/// the devices show (empty: its short address). Runs blocking HTTP.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_once(
     userdata: &UserData,
     target: Target<'_>,
@@ -461,6 +463,7 @@ pub fn sync_once(
     client: &HubClient,
     book_id: &dyn Fn(&[u8]) -> Option<i64>,
     instance: &str,
+    library_name: &str,
     now: i64,
 ) -> Result<Report, SyncError> {
     let mut report = Report::default();
@@ -468,7 +471,7 @@ pub fn sync_once(
     // on, and the sync ends with the refusal (shown on the profile page).
     let mut suspended = None;
     let result = (|| {
-        let keys = send_library_keys(userdata, target, account, client, instance);
+        let keys = send_library_keys(userdata, target, account, client, library_name);
         report.pushed += unless_suspended(keys, &mut suspended)?;
         let pushed = push(userdata, target, account, client);
         report.pushed += unless_suspended(pushed, &mut suspended)?;

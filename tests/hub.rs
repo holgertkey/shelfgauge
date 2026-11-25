@@ -2107,6 +2107,15 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
         !reader.contains("saveOffline"),
         "no second pass over the blobs"
     );
+    // A book's "from" names its library as it is now (its short address without a
+    // name), not the name kept with the book; an empty name taken from the library's
+    // keys is a name taken away.
+    assert!(reader.contains("`from ${libraryName(i.account)}`"));
+    assert!(!reader.contains("`from ${i.instance}`"));
+    let store = String::from_utf8(hub.get("/assets/store.js", None).await.body).unwrap();
+    assert!(store.contains(
+        "if (typeof value.library_name === \"string\"\n        && (!named || value.key_id > named.key_id)) {"
+    ));
 }
 
 #[tokio::test]

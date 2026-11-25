@@ -897,8 +897,10 @@ independent features.
   hub, which is decided later.
 - **Roles**: the *instance* (local shelfgauge, owns the library and `userdata.sqlite`),
   the *hub*, and *devices* (browsers running the hub's reader app). Several instances may
-  share one account; books are matched by content key and the shelf shows each book's
-  library (`[hub] instance_name`).
+  share one account; books are matched by content key. A shelf item's `instance` is the
+  mark of the library that put it there (its hub id, `shelf_mark`; how it knows its own
+  book files put back on the shelf); the Bookshelf names a book's library as it is now
+  (`[hub] instance_name`, else `@handle`).
 - **Accounts are anonymous** (no email). Authentication and encryption are separate:
   a revocable *device token* authorizes API calls and binds them to the account; the
   *account key* (32 bytes, only on clients: `userdata.sqlite`, never `config.toml`;
@@ -1045,7 +1047,10 @@ otherwise.
   separates the hub, a dot the person from the library: `smiths@hub`, `olga.smiths@hub`,
   `*.smiths@hub`; names and handles have no dot. One's own address and anything passed
   on are shown in full; the short form on one's own hub is a handle with a leading `@`
-  (`@olga.smiths`, `Address::display_from`); typing is forgiving (`olga.smiths`,
+  (`@olga.smiths`, `Address::display_from`), always with the `@` wherever the interface
+  shows it (the library's `@smiths` instead of a missing name, "from @smiths" on the
+  Bookshelf, the Hub page); the end of a full address (`.smiths@hub`) and a handle to
+  type stay bare; typing is forgiving (`olga.smiths`,
   `@olga.smiths`, the full form, `olga` in one's own library: `Here`, `Bare`); a hub's
   name is
   checked in the core (DNS labels, an optional port, no trailing dot, no IDN). The
@@ -1324,7 +1329,8 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   worker like the other pages; the reading view has not it; its home link, the outline
   logo shown on a phone, leads back, and so does its sidebar's book link when the
   catalog kept here lacks the book: `linkBookCard` in `hub.js` points it at the book's
-  card in Explore otherwise): the library names from the shelf items' `instance`,
+  card in Explore otherwise): the library names (the accounts' library names, else
+  `@handle`),
   the device name (`GET /api/devices`, the `current` entry, opened with the account
   key), last sync (`state["synced_at"]`, written when a pull reaches the hub's newest
   record) and the outbox count, local counts (`store.offline()`, book file copies)
@@ -1506,7 +1512,9 @@ card's shelf section and the sync worker
 
 - **Config** `[hub]`: `url` (the hub for new accounts; `HubUrl` requires `https://`,
   `http://` only for a loopback host; normalized, no query, fragment or user info),
-  `instance_name` (default: the library folder's name), `sync_interval_minutes`. Only
+  `instance_name` (the name on the devices; empty: they show `@handle`; it also
+  suggests the handle when the library is put on a hub, else the field starts empty),
+  `sync_interval_minutes`. Only
   in `config.toml`. An account keeps the URL it was made on.
 - **HTTP client**: `ureq` 3 (blocking, run on a blocking thread) with rustls + `ring`
   and the platform verifier (the OS trust store, so a hub behind a private CA works

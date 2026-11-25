@@ -65,7 +65,7 @@
         <button type="submit" name="action" value="export">Download book file</button>
       </form>
       {%- when "published" %}
-      <p>On the hub{% if let Some(other) = shelf.other %}, from {{ other }}{% endif %}: scan the code with your phone, or send the link to anyone in the library. It opens with your marks and position.</p>
+      <p>On the hub: scan the code with your phone, or send the link to anyone in the library. It opens with your marks and position.</p>
       {%- if let Some((link, svg)) = shelf.link %}
       <details class="book-link" open>
         <summary>Book link and QR code</summary>

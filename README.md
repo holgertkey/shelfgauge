@@ -358,7 +358,7 @@ as it is now. When changes take effect:
 | `annotations.max_note_length` | `10000` | The longest note, in characters; `1`–`1000000`. Lowering a limit never changes saved quotes. |
 | `annotations.removed_book_retention_days` | `30` | Days to keep the bookmarks and quotes of a book that was removed from the library, in case it comes back (a moved folder, an unmounted drive); `0` deletes them at the next scan. |
 | `hub.url` | `""` | The [hub](#running-a-hub) for reading on phones, e.g. `"https://hub.example.org"`; empty = none. HTTPS is required (`http://` only for `127.0.0.1`, `::1` or `localhost`); certificates are checked against the computer's trust store. It is used when the library is put on the hub; it cannot change while the library is there. |
-| `hub.instance_name` | `""` | The name of this library on your other devices; empty = the library folder's name. |
+| `hub.instance_name` | `""` | The name of this library on your other devices; empty = its short address (`@handle`). |
 | `hub.sync_interval_minutes` | `5` | Minutes between syncs with the hub; `1`–`1440`. |
 | `hub.show_online` | `true` | Whether the library's members see in the reader's Explore when this computer is online. |
 | `hub.images` | `"reduced"` | Images in books sent to devices (from then on): `"reduced"` (at most 1080 px wide, JPEG or PNG), `"original"` or `"none"` (text only). |

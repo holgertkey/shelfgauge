@@ -101,6 +101,17 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- A library without a name for the devices (an empty **The library's name on the
+  devices**) no longer sends its folder's name: the devices show its short address,
+  `@mylib`, also on My account; taking the name away reaches the devices already set
+  up.
+- The Bookshelf's "from …" shows the library's current name (or `@handle`) on every
+  book, also those that came before a rename.
+- The Hub page names the library by its short address with `@`.
+- The library knows its own book files put back on the shelf by its id on the hub,
+  not by its name: a rename no longer makes them look like another library's. The
+  library folder's name is no longer used for anything: putting the library on a hub
+  suggests its short address from the library's name, else the field starts empty.
 - In focus mode the first line of a page is no longer shaded at the top (its
   capitals and accents were) by the fade under the running head: the page starts
   where the letters clear it. In the library and the hub reader.

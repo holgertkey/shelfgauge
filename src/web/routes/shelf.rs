@@ -41,8 +41,6 @@ pub(crate) struct ShelfView {
     /// `none`, `uploading`, `published`, `file` (on the shelf as book files),
     /// `expired`, `removing` or `protected`.
     pub(crate) state: &'static str,
-    /// The library that published it, when it is another one.
-    pub(crate) other: Option<String>,
     /// The book link and its QR code, when it is published.
     pub(crate) link: Option<(String, String)>,
     /// Whether the profile is the owner (it may pair a phone with the book).
@@ -73,10 +71,10 @@ pub(crate) fn view(
         (library, store::shelf_entry(&conn, profile, &key)?)
     };
     let action = state.urls().book_hub(book.id);
-    let (state_name, other, link) = match &entry {
-        None if book.status == BookStatus::Protected => ("protected", None, None),
+    let (state_name, link) = match &entry {
+        None if book.status == BookStatus::Protected => ("protected", None),
         None if !readable => return Ok(None),
-        None => ("none", None, None),
+        None => ("none", None),
         Some(entry) => {
             let link = match (entry.state, entry.publication) {
                 (ShelfState::Published, Some(id)) if entry.kind == ShelfKind::Upload => {
@@ -85,7 +83,6 @@ pub(crate) fn view(
                 }
                 _ => None,
             };
-            let other = (!entry.own).then(|| entry.instance.clone());
             let name = match entry.state {
                 ShelfState::Uploading => "uploading",
                 ShelfState::Published if entry.kind == ShelfKind::File => "file",
@@ -93,13 +90,12 @@ pub(crate) fn view(
                 ShelfState::Expired => "expired",
                 ShelfState::Removing => "removing",
             };
-            (name, other, link)
+            (name, link)
         }
     };
     Ok(Some(ShelfView {
         owner: profile.is_owner(),
         state: state_name,
-        other,
         link,
         action,
     }))
@@ -356,7 +352,7 @@ pub(crate) async fn publish(
     if entry.is_some_and(|e| e.state == ShelfState::Published && e.kind == ShelfKind::Upload) {
         return Ok("published");
     }
-    let instance = super::hub::instance_name(state);
+    let instance = super::hub::shelf_mark(&library);
     let userdata = state.userdata_handle();
     let url = library.hub_url.clone();
     let progress = Arc::clone(&publishing.progress);
@@ -548,7 +544,7 @@ async fn export(
     let Some((info, publication)) = build(state, id).await? else {
         return Ok(Err("protected"));
     };
-    let instance = super::hub::instance_name(state);
+    let instance = super::hub::shelf_mark(&library);
     let userdata = state.userdata_handle();
     let made = blocking(move || -> Result<(Vec<u8>, String), AppError> {
         let pub_id = generate_publication_id().map_err(random)?;

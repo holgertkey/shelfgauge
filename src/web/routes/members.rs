@@ -12,7 +12,7 @@ use askama::Template;
 use axum::http::header;
 use axum::response::{IntoResponse, Redirect, Response};
 
-use super::hub::{call, hub_account, hub_library, instance_name};
+use super::hub::{call, device_name, hub_account, hub_library};
 use super::{date, date_time, render};
 use crate::annotations::now;
 use crate::hub_client::keys::{self, AccountKey, InviteLibraryKey, InvitePayload};
@@ -161,7 +161,7 @@ pub(crate) async fn invite(
     let one_time = AccountKey::generate().map_err(random)?;
     let payload = InvitePayload {
         library_id: library.library_id.to_string(),
-        library_name: instance_name(state),
+        library_name: device_name(state),
         profile_name: name.clone(),
         account_key: key.to_text(),
         library_key: InviteLibraryKey {

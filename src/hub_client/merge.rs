@@ -130,7 +130,8 @@ fn drop_outbox(
 }
 
 /// Applies one pulled record of `profile`'s account; `book_id` finds the library's
-/// book with a content key, `instance` is this library's name on the shelf.
+/// book with a content key, `instance` is this library's mark on the shelf (its id: a book file whose item
+/// carries it is this library's own).
 pub fn apply(
     conn: &Connection,
     profile: ProfileId,

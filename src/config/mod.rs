@@ -96,7 +96,7 @@ removed_book_retention_days = 30
 # 127.0.0.1, ::1 or localhost). Each profile registers its own account on it under
 # My profile → Phone and other devices; an account keeps the hub it was made on.
 url = ""
-# The name of this library on your other devices; empty = the library folder's name.
+# The name of this library on your other devices; empty = its short address (@handle).
 instance_name = ""
 # Minutes between syncs with the hub (also after each change).
 sync_interval_minutes = 5
@@ -270,7 +270,7 @@ pub struct HubConfig {
     /// The hub's URL for new accounts; empty = no hub. Validated by
     /// [`HubUrl::parse`](crate::hub_client::HubUrl::parse) and normalized to its form.
     pub url: String,
-    /// The library's name on the other devices; empty = the library folder's name.
+    /// The library's name on the other devices; empty = its short address (`@handle`).
     pub instance_name: String,
     /// Minutes between syncs.
     pub sync_interval_minutes: u32,
