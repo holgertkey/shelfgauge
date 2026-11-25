@@ -2224,17 +2224,22 @@ function shelfgaugeReaderStart(signal) {
 
   // How long the kept line stays lit after a page turn, and how much of that it stays
   // fully lit before it fades. On the last page of a part the turn moves less than a
-  // page and the line is somewhere down the page, not at the top: it stays lit three
-  // times as long there, fading at the same pace.
+  // page and the line is somewhere down the page, not at the top: it stays lit there
+  // until the reader's next action (a touch, the wheel, a key, a press of the mouse),
+  // then fades in TURN_LINE_OUT_MS; a change of the width (a reflow) puts it out at
+  // once. A tab left and come back to keeps it.
   const TURN_LINE_MS = 1200;
   const TURN_LINE_HOLD = 0.4;
-  const TURN_LINE_LONG_MS = 3 * TURN_LINE_MS;
-  const TURN_LINE_LONG_HOLD = 1 - (1 - TURN_LINE_HOLD) * (TURN_LINE_MS / TURN_LINE_LONG_MS);
+  const TURN_LINE_OUT_MS = 250;
+  // The listeners of a band kept lit, stopped when it goes.
+  let turnLineStay = null;
 
   // Lights up the band from `top` to `bottom` of the document (not the window) over
-  // the text column: it stays on its line wherever the scroll ends. `long` for the
+  // the text column: it stays on its line wherever the scroll ends. `stay` for the
   // last page of a part. A band still lit from the turn before goes out.
-  function lightLine(top, bottom, long) {
+  function lightLine(top, bottom, stay) {
+    turnLineStay?.abort();
+    turnLineStay = null;
     for (const old of document.querySelectorAll(".turn-line")) {
       old.remove();
     }
@@ -2248,13 +2253,51 @@ function shelfgaugeReaderStart(signal) {
     mark.style.width = `${rect.width}px`;
     mark.style.height = `${Math.max(bottom - top, 0)}px`;
     document.body.append(mark);
-    const hold = long ? TURN_LINE_LONG_HOLD : TURN_LINE_HOLD;
-    const fade = mark.animate([{ opacity: 1 }, { opacity: 1, offset: hold }, { opacity: 0 }], {
-      duration: long ? TURN_LINE_LONG_MS : TURN_LINE_MS,
+    if (stay) {
+      keepLit(mark);
+      return;
+    }
+    const fade = mark.animate([{ opacity: 1 }, { opacity: 1, offset: TURN_LINE_HOLD }, { opacity: 0 }], {
+      duration: TURN_LINE_MS,
       easing: "ease-in",
     });
     fade.addEventListener("finish", () => mark.remove(), { signal });
     fade.addEventListener("cancel", () => mark.remove(), { signal });
+  }
+
+  // Keeps `mark` lit until the reader's next action (see TURN_LINE_OUT_MS).
+  function keepLit(mark) {
+    const stay = new AbortController();
+    turnLineStay = stay;
+    const stop = () => {
+      stay.abort();
+      if (turnLineStay === stay) {
+        turnLineStay = null;
+      }
+    };
+    signal.addEventListener("abort", stop, { signal: stay.signal });
+    const out = () => {
+      stop();
+      const fade = mark.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: TURN_LINE_OUT_MS,
+        easing: "ease-in",
+      });
+      fade.addEventListener("finish", () => mark.remove(), { signal });
+      fade.addEventListener("cancel", () => mark.remove(), { signal });
+    };
+    const options = { capture: true, passive: true, signal: stay.signal };
+    for (const type of ["touchstart", "wheel", "keydown", "mousedown"]) {
+      window.addEventListener(type, out, options);
+    }
+    // Another width reflows the text: the band would light another line. Not for
+    // another height only (a browser toolbar sliding in or out).
+    const width = window.innerWidth;
+    window.addEventListener("resize", () => {
+      if (window.innerWidth !== width) {
+        stop();
+        mark.remove();
+      }
+    }, { signal: stay.signal });
   }
 
   function turnPage(forward) {

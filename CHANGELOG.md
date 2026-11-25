@@ -44,6 +44,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- On the last page of a part the line to read on from, somewhere down the page,
+  stays lit until you touch the screen, scroll or press a key, instead of 3.6 s; a
+  turned phone puts it out. In the library and the hub reader.
 - `hub.toml` is strict: an unknown key, or caps that contradict each other, keep the
   hub from starting (or a reload from applying) and say which key; a hub serving a
   data directory refuses a second one on it.
