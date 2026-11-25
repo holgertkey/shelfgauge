@@ -2582,6 +2582,11 @@
   // there. Until then the reading position is not saved; reading on past the link's
   // target until a position is saved drops the way back (`leftReturn`).
   // Ctrl/Cmd/Shift-clicks stay plain links.
+  // Into another part, the way back is the browser's Back when the page left is the
+  // entry before this one (its `returnToken` in `history.state`): the browser shows that
+  // page again as it was (from its page cache), so the hub's reader does not open the
+  // book again (slow, and slower still without the internet). The page left keeps
+  // its block in its address, for a browser that loads it again.
   const RETURN_KEY = "shelfgauge-return";
   const notePages = new Map();
   let notePanel = null;
@@ -2621,13 +2626,18 @@
 
   function rememberReturn(url) {
     const block = topBlock();
+    const to = url.pathname + url.search;
     writeReturn({
       from: here(),
       block: block ? block.id : null,
       y: window.scrollY,
-      to: url.pathname + url.search,
+      to,
       target: decodeURIComponent(url.hash.slice(1)),
+      token: Math.random().toString(36).slice(2),
     });
+    if (block && to !== here()) {
+      history.replaceState(history.state, "", `${here()}#${block.id}`);
+    }
   }
 
   // False while the way back is pending and `block` is not past the link's target
@@ -2827,9 +2837,26 @@
     const state = readReturn();
     if (state && state.to === here()) {
       showReturn(state);
+      if (state.token && state.from !== here()) {
+        history.replaceState(Object.assign({}, history.state, { returnToken: state.token }), "");
+      }
     } else if (state) {
       writeReturn(null);
     }
+    // Shown again from the browser's page cache (Back): without the note left open,
+    // and with the way back only if it still leads from here (as on a new load).
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) {
+        noteRef = null;
+        closeNote();
+        const again = readReturn();
+        if (again && again.to === here()) {
+          showReturn(again);
+        } else {
+          hideReturn();
+        }
+      }
+    });
     for (const link of document.querySelectorAll(".back-to-text")) {
       link.addEventListener("click", (event) => {
         const back = readReturn();
@@ -2842,6 +2869,10 @@
         } else {
           // Leaving this page must not save the place the link led to.
           suspendPosition();
+          if (back && back.token && history.state && history.state.returnToken === back.token) {
+            event.preventDefault();
+            history.back();
+          }
         }
       });
     }

@@ -879,8 +879,10 @@ export async function takenDown(p, id) {
  * Fetches blob `path` of publication `id` (raw ciphertext); null if it is gone (and
  * not kept here: the Service Worker serves a kept copy instead of a `404`).
  */
-export async function blob(p, id, path) {
-  const response = await api(`pub/${id}/${path}`, {}, p.token);
+export async function blob(p, id, path, { kept = false } = {}) {
+  // `kept`: the Service Worker serves its copy of the manifest without asking the hub
+  // first (sw.js), as it does for the other blobs.
+  const response = await api(`pub/${id}/${path}`, kept ? { headers: { "X-Shelfgauge-Kept": "1" } } : {}, p.token);
   if (response.status === 404 || response.status === 410) {
     return null;
   }

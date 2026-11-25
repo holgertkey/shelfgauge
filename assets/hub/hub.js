@@ -1972,6 +1972,11 @@ async function showFind(book, raw, hit) {
 }
 
 function startReader(book, item, p) {
+  try {
+    sessionStorage.setItem(OPENED_KEY, book.id);
+  } catch (e) {
+    // Every part asks the hub for the manifest then.
+  }
   const sync = new Sync(p, () => document.dispatchEvent(new Event("shelfgauge:lists")));
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
   // Images in note panels and anything else added later.
@@ -1994,6 +1999,18 @@ function startReader(book, item, p) {
   document.head.append(script);
 }
 
+// The publication last opened in this tab (its manifest came from the hub then): its
+// other parts open with the kept manifest, without waiting for the hub.
+const OPENED_KEY = "shelfgauge-opened";
+
+function openedHere() {
+  try {
+    return sessionStorage.getItem(OPENED_KEY);
+  } catch (e) {
+    return null;
+  }
+}
+
 /** The account here whose book file copy, shelf item or library has publication `id`. */
 async function findAccount(id) {
   const all = await store.accounts();
@@ -2003,16 +2020,18 @@ async function findAccount(id) {
       return { p, copy, sealed: await store.copyBlob(p, id, "manifest") };
     }
   }
+  // Another part of the book open in this tab: the manifest the hub gave then.
+  const kept = openedHere() === id;
   for (const p of all) {
     if ((await store.shelf(p).catch(() => [])).some((i) => i.publication === id)) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest") };
+      return { p, copy: null, sealed: await store.blob(p, id, "manifest", { kept }) };
     }
   }
   // An earlier publication of a shelf book, kept whole here (`keptCopy`).
   for (const p of all) {
     const key = (await store.offlineMarks(p).catch(() => new Map())).get(id);
     if (key) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest"), kept: key };
+      return { p, copy: null, sealed: await store.blob(p, id, "manifest", { kept }), kept: key };
     }
   }
   // A link of a book not on the shelf yet: the hub answers only the library's members.

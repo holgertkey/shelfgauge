@@ -13,6 +13,8 @@
 // - publication blobs: parts and images never change (a changed book is a new
 //   publication), so they are served from the cache once fetched; the manifest comes
 //   from the network when it answers in time (the hub counts its fetches as openings),
+//   unless the reader asks for the kept copy (`X-Shelfgauge-Kept`: another part of a
+//   book open in this tab, so it opens at once without the internet too),
 //   else from the cache — also when a reverse proxy answers 5xx for a hub that is
 //   down, and when the hub no longer has it (`404`: expired or deleted there): a copy
 //   here stays as long as the book is on the shelf (the app drops the copies of books
@@ -107,7 +109,8 @@ self.addEventListener("fetch", (event) => {
   } else if (path.startsWith("/assets/")) {
     event.respondWith((async () => (await caches.match(url.pathname, { cacheName: SHELL })) || fetch(request))());
   } else if (BLOB.test(path)) {
-    event.respondWith(blob(request, url, path.endsWith("/manifest")));
+    // The reader asks for the kept manifest of a book it has open in this tab already.
+    event.respondWith(blob(request, url, path.endsWith("/manifest") && !request.headers.has("X-Shelfgauge-Kept")));
   }
 });
 

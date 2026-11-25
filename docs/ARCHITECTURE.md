@@ -536,7 +536,11 @@ without its title and ids), so there is no extra route. "Open in notes" and any 
 link in the text to a place in the book remember the reading place in
 `sessionStorage`; the page they lead to shows "Back to text" in the status line,
 before the track, and in the reader head (the one for screen readers), which returns
-to that block. Modified clicks stay plain links.
+to that block. Into another part the way back is `history.back()` when the entry before
+is the page left (a token in the return state, copied into `history.state` of the page
+it leads to): the browser shows that page from its page cache, so the hub's reader
+does not open the book again; the page left keeps its block in its address
+(`replaceState`) for a browser that loads it anew. Modified clicks stay plain links.
 Page turns (`reader.js`, touch screens only): a tap on the outer 30 % of the text on
 either side or a sideways swipe (at least 60 px, mostly horizontal, within 600 ms, not
 from the screen edges of 24 px) turns a page; a tap in the middle shows or hides the top
@@ -1383,7 +1387,9 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   a book at that very moment might; accepted); a publication's parts
   and images never change, so they are served from the cache `shelfgauge-blobs` once
   fetched; its manifest comes from the network when it answers within 4 s (the hub's
-  expiry counts manifest fetches; a `410`, a takedown, deletes the cached copy), else
+  expiry counts manifest fetches; a `410`, a takedown, deletes the cached copy),
+  unless the reader asks for the kept copy with `X-Shelfgauge-Kept` (another part of
+  the publication last opened in this tab, `sessionStorage` `shelfgauge-opened`), else
   — on a network error, a timeout, a `5xx` from the reverse proxy in front of a hub
   that is down, or a `404` (the hub's copy expired or was deleted,
   Phase 31.3) — from the cache; the rest of the API is never cached (a `5xx` there is

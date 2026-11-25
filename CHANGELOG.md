@@ -67,6 +67,10 @@ Build numbers (`+NNN`) do not get their own sections.
 - A book asked for again while the library was already sending it (two of its tasks
   taking the same request) was answered with a refusal, so the phone stopped waiting
   half a second before the book came; such a request now waits for that upload.
+- In the hub's reader, **Back to text** from a note in another part returns at once:
+  the browser shows the page left again as it was, instead of opening the book anew
+  (which took seconds, and sometimes did not end without the internet). Another part
+  of a book already open in the tab no longer waits for the hub before it opens.
 
 ### Removed
 
