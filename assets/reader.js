@@ -210,53 +210,17 @@ function shelfgaugeReaderStart(signal) {
 
   // The top of the readable area while focus mode hides the top bar: below the running
   // head (fixed, so the same whether the bar is shown) and its fade towards the text,
-  // so that the letters of the first line, capitals and accents (the top of the text's
-  // own box) are not shaded: a line's box may reach into the fade only by the leading
-  // above its letters. At least 4 px below the head. Page numbers count pages of this
-  // height.
+  // so that the letters of the first line, capitals and accents, are not shaded (a page
+  // turn and a place put back align the top of the letters' box with it). At least 4 px
+  // below the head. Page numbers count pages of this height.
   function readingTop() {
     const head = document.querySelector(".running-head");
     if (!head || getComputedStyle(head).display === "none") {
       return 4;
     }
     const fade = parseFloat(getComputedStyle(head, "::after").height) || 0;
-    return Math.max(head.getBoundingClientRect().bottom, 0) + Math.max(4, fade - leadingAbove());
+    return Math.max(head.getBoundingClientRect().bottom, 0) + Math.max(4, fade);
   }
-
-  // The space between the top of a text line's box and the top of its letters' box
-  // (half the leading) in the body text, measured once per reading settings and font.
-  let leadingCache = null;
-  function leadingAbove() {
-    if (leadingCache !== null) {
-      return leadingCache;
-    }
-    let gap = 0;
-    const range = document.createRange();
-    for (const p of text.querySelectorAll("p")) {
-      const node = Array.from(p.childNodes).find((n) => n.nodeType === Node.TEXT_NODE && n.data.trim());
-      if (!node) {
-        continue;
-      }
-      range.selectNodeContents(node);
-      const box = Array.from(range.getClientRects()).find((r) => r.height > 0);
-      const lineHeight = parseFloat(getComputedStyle(p).lineHeight);
-      if (box && lineHeight > 0) {
-        gap = Math.max((lineHeight - box.height) / 2, 0);
-        leadingCache = gap;
-      }
-      break;
-    }
-    return gap;
-  }
-  // Another font, size or spacing (reader settings on the root, a font arriving).
-  const leadingObserver = new MutationObserver(() => {
-    leadingCache = null;
-  });
-  leadingObserver.observe(document.documentElement, { attributes: true });
-  onAbort(() => leadingObserver.disconnect());
-  document.fonts?.addEventListener("loadingdone", () => {
-    leadingCache = null;
-  }, { signal });
 
   // The top of the readable area: below the top bar, or below the running head while
   // focus mode hides the bar (its box may still be sliding away).
@@ -2537,9 +2501,9 @@ function shelfgaugeReaderStart(signal) {
   // under the picture of the page left, whose slide stands paused and follows the
   // finger (`move` with the share of the width travelled). `release` with the
   // finger's speed towards the turn (px/ms): the turn is done when the picture went
-  // DRAG_DONE of the way or is thrown (DRAG_THROW), and the slide runs on at the
-  // finger's speed (at least as fast as a tap's); else the picture comes back and the
-  // page is scrolled back as it lands. `cancel` takes it back. The kept line lights
+  // DRAG_DONE of the way or is thrown (DRAG_THROW, at least SWIPE_MIN far), and the
+  // slide runs on at the finger's speed (at least as fast as a tap's); else the
+  // picture comes back and the page is scrolled back as it lands. `cancel` takes it back. The kept line lights
   // up once the turn is done. Returns null when the turn leaves the part.
   const DRAG_DONE = 1 / 3;
   const DRAG_THROW = 0.4;
@@ -2656,7 +2620,10 @@ function shelfgaugeReaderStart(signal) {
         if (end !== null) {
           return;
         }
-        end = towards > DRAG_THROW || (share >= DRAG_DONE && towards > -DRAG_THROW / 2) ? "done" : "back";
+        // A throw counts from SWIPE_MIN on, as a swipe did: a quick twitch of the
+        // finger sideways turns nothing.
+        const thrown = towards > DRAG_THROW && share * window.innerWidth >= SWIPE_MIN;
+        end = thrown || (share >= DRAG_DONE && towards > -DRAG_THROW / 2) ? "done" : "back";
         speed = Math.abs(towards);
         run();
       },
@@ -2828,7 +2795,11 @@ function shelfgaugeReaderStart(signal) {
   // new text starts below it), scrolling up the first whole line at the top (the new
   // text starts above it). Not when that line has left the screen, after a page turn,
   // a jump (a link, the contents, a search hit) or a reflow, nor during a selection.
-  // The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one scroll.
+  // The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one scroll (a
+  // wheel scroll ends by that pause only: without smooth scrolling every step has its
+  // own `scrollend`). Both boundaries are measured whenever the page is at rest, so a
+  // scroll starts from them even when its input comes after the page has moved (a
+  // wheel step without smooth scrolling is scrolled before its `wheel` event).
   // Less than this (in pixels) is no scroll: the browser settling a few pixels.
   const SCROLL_LINE_MIN = 2;
   const SCROLL_LINE_IDLE_MS = 200;
@@ -2860,22 +2831,37 @@ function shelfgaugeReaderStart(signal) {
     let scroll = null;
     let timer = 0;
     let touching = false;
+    // The page at its last rest: where it was and both boundaries then; `restTimer`
+    // while a scroll that is not the reader's (or a reflow) has not settled yet.
+    let rest = null;
+    let restTimer = 0;
+    const measure = () => {
+      const edges = readableEdges();
+      return { y: window.scrollY, down: edgeLine(edges.bottom, 1), up: edgeLine(edges.top, -1) };
+    };
+    const takeRest = () => {
+      clearTimeout(restTimer);
+      restTimer = 0;
+      rest = measure();
+    };
+    const restLater = () => {
+      clearTimeout(restTimer);
+      restTimer = setTimeout(takeRest, SCROLL_LINE_IDLE_MS);
+    };
     // A restart (another part in the hub's reader) drops a scroll under way.
     onAbort(() => {
       clearTimeout(timer);
+      clearTimeout(restTimer);
       scroll = null;
     });
-    const begin = () => {
+    const begin = (wheel = false) => {
       if (scroll) {
+        scroll.wheel = scroll.wheel || wheel;
         return;
       }
-      const edges = readableEdges();
-      scroll = {
-        y: window.scrollY,
-        down: edgeLine(edges.bottom, 1),
-        up: edgeLine(edges.top, -1),
-        spoiled: false,
-      };
+      // From the last rest, unless the page has not settled since it moved.
+      const from = rest && !restTimer ? rest : measure();
+      scroll = { ...from, spoiled: false, wheel };
     };
     const atRest = () => {
       clearTimeout(timer);
@@ -2885,6 +2871,7 @@ function shelfgaugeReaderStart(signal) {
       }
       const done = scroll;
       scroll = null;
+      takeRest();
       const delta = window.scrollY - done.y;
       if (done.spoiled || selecting() || Math.abs(delta) < SCROLL_LINE_MIN) {
         return;
@@ -2904,14 +2891,14 @@ function shelfgaugeReaderStart(signal) {
       clearTimeout(timer);
       timer = setTimeout(atRest, SCROLL_LINE_IDLE_MS);
     };
-    const input = () => {
-      begin();
+    const input = (wheel = false) => {
+      begin(wheel);
       // Ends a scroll that never came (the end of the part, a tap).
       later();
     };
     window.addEventListener("wheel", (event) => {
       if (!event.ctrlKey) {
-        input();
+        input(true);
       }
     }, { passive: true, signal });
     window.addEventListener("keydown", (event) => {
@@ -2965,6 +2952,8 @@ function shelfgaugeReaderStart(signal) {
     }, { signal });
     window.addEventListener("scroll", () => {
       if (!scroll) {
+        // Not the reader's (a jump, a turn, a reflow): measured once it settles.
+        restLater();
         return;
       }
       if (Date.now() < pageTurnUntil || Date.now() < layoutScrollUntil) {
@@ -2973,10 +2962,21 @@ function shelfgaugeReaderStart(signal) {
       later();
     }, { passive: true, signal });
     window.addEventListener("scrollend", () => {
-      if (scroll) {
+      if (scroll && !scroll.wheel) {
         atRest();
       }
     }, { signal });
+    // The text moving without a scroll (fonts, images, another width or setting).
+    if ("ResizeObserver" in window) {
+      const observer = new ResizeObserver(() => {
+        if (!scroll) {
+          restLater();
+        }
+      });
+      observer.observe(text);
+      onAbort(() => observer.disconnect());
+    }
+    takeRest();
   }
 
   // The link in the text nearest to the point, within LINK_REACH.

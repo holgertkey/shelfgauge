@@ -546,10 +546,9 @@ Page turns (`reader.js`, touch screens only): a tap on the outer 30 % of the tex
 either side or a sideways swipe (at least 60 px, mostly horizontal, within 600 ms, not
 from the screen edges of 24 px) turns a page; a tap in the middle shows or hides the top
 bar in focus mode, and a turn hides it. In focus mode a page starts below the running
-head and its fade (`::after`, 0.75rem) where the letters of the first line leave the
-fade: its line box may reach into it only by the half-leading above the letters
-(measured from a body paragraph's text box, at least 4 px below the head;
-`readingTop`). A page ends at the start of the text line at the
+head and its fade (`::after`, 0.75rem), so the letters of the first line are not shaded:
+turns and places put back align the top of the letters' box with it (at least 4 px below
+the head; `readingTop`). A page ends at the start of the text line at the
 bottom edge (found from the text boxes across the column), so that line opens the next
 page uncut; it is lit up briefly (`.turn-line`; on the last page of a part, where the
 turn moves less than a page and the line stays down the page, until the next touch,
@@ -558,8 +557,10 @@ lines or paragraphs, the first line past it opens the next page (without one nea
 page starts right after the last whole line); a line shown whole at the edge is not
 repeated. Only an image or a table at the edge turns a page less one line. A scroll of
 the reader's own (all pointers: touch, the wheel, Space/Page Down/arrows, the scroll bar;
-started by that input, ended at `scrollend` or 200 ms without scrolling, so a wheel's
-steps are one scroll), however short (from 2 px), lights up the boundary of what
+started by that input, ended at `scrollend` or 200 ms without scrolling; a wheel's
+scroll only by the pause, so its steps are one scroll; both boundaries are measured at
+every rest, so a wheel step scrolled before its `wheel` event, as without smooth
+scrolling, still starts from them), however short (from 2 px), lights up the boundary of what
 was read with the same `.turn-line`: down the last whole readable line at the bottom
 before the scroll, up the first whole line at the top, where it is at rest; not when it
 has left the screen, and not for a scroll during a page turn or a reflow
@@ -579,7 +580,7 @@ runs). A swipe leads it (`dragShutter`): once the finger has gone 10 px sideways
 horizontal, not from the screen edges, not out of the part) the turn is made under the
 picture, whose slide (linear, `sg-dragging`) stands paused and follows the finger
 through `currentTime`; let go past a third of the width or thrown (over 0.4 px/ms over
-the last 100 ms) it runs on at the finger's speed (at least a tap's), else back with a
+the last 100 ms, at least 60 px far, so a quick twitch turns nothing) it runs on at the finger's speed (at least a tap's), else back with a
 negative `playbackRate`, and its `finish` scrolls the page back in the same frame; a
 vertical pan under it, a second finger or `touchcancel` take it back. The kept line
 lights up once the turn is done. The running head and the status line get their own `view-transition-name` then and
