@@ -1518,6 +1518,10 @@ mark.sg-pending {
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 }
 
+.settings-form .setting.turn[hidden] {
+  display: none;
+}
+
 .settings-form .setting {
   display: flex;
   flex-wrap: wrap;

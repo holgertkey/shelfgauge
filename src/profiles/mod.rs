@@ -218,6 +218,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("align", &["left", "justify"]),
     ("status", &["on", "off"]),
     ("awake", &["10", "off", "5", "30"]),
+    ("turn", &["shutter", "off"]),
 ];
 
 /// The values of earlier versions that were replaced: name, old value, the value now.
@@ -459,6 +460,15 @@ mod tests {
             let s = ProfileSettings::parse(&format!(r#"{{"awake":"{value}"}}"#));
             assert_eq!(s.get("awake"), Some(value));
         }
+    }
+
+    #[test]
+    fn page_turn_shutter() {
+        // The shutter is the default; only Off is kept.
+        assert!(ProfileSettings::parse(r#"{"turn":"shutter"}"#).is_empty());
+        assert!(ProfileSettings::parse(r#"{"turn":"slide"}"#).is_empty());
+        let s = ProfileSettings::parse(r#"{"turn":"off"}"#);
+        assert_eq!(s.get("turn"), Some("off"));
     }
 
     /// The Custom theme's colors: `#rrggbb` only, lowercased; kept with any theme; the

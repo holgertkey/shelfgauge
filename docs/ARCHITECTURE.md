@@ -585,7 +585,9 @@ lights up once the turn is done. The running head and the status line get their 
 stay, showing the new page's at once. A turn during a shutter skips it
 (`skipTransition`) and turns again; such a touch reaches the root, so it turns pages but
 opens no link. Without view transitions the text slides out and back in (Web
-Animations, 80 + 120 ms); nothing with `prefers-reduced-motion`. At a
+Animations, 80 + 120 ms); nothing with `prefers-reduced-motion` or with the reader
+setting **Page turn** Off (`turn`: `shutter` or `off`, `data-rturn`; offered in the
+settings panel on touch screens only), where a swipe turns on letting go. At a
 part's end the next part opens, at its start the previous one with `#end` (scrolled to
 its end, the hash dropped). The reader article has `touch-action: pan-y pinch-zoom` and
 the page `overscroll-behavior-x: none`, so the browser neither zooms on a double tap

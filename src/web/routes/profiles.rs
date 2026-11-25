@@ -595,6 +595,7 @@ fn reader_summary(settings: &ProfileSettings) -> String {
             } else {
                 format!("screen kept on for {value} min")
             }),
+            "turn" => Some("page turns without the shutter".to_owned()),
             _ => None,
         })
         .collect();

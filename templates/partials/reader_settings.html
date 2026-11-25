@@ -89,6 +89,12 @@
     <label><input type="radio" name="awake" value="30"><span>30 min</span></label>
     <p class="setting-note" hidden>Not available here: it needs HTTPS and a recent browser.</p>
   </fieldset>
+  {# Page turns are made on touch screens only: reader.js shows this there. #}
+  <fieldset class="setting turn" hidden>
+    <legend>Page turn</legend>
+    <label><input type="radio" name="turn" value="shutter"><span>Shutter</span></label>
+    <label><input type="radio" name="turn" value="off"><span>Off</span></label>
+  </fieldset>
   <div class="settings-foot">
     <div class="toggles">
       <label class="focus-toggle"><input type="checkbox" name="focus"> Focus mode <kbd>f</kbd></label>

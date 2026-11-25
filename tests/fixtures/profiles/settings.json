@@ -9,5 +9,6 @@
   "width": ["3", "0", "1", "2", "4", "5", "6", "7"],
   "align": ["left", "justify"],
   "status": ["on", "off"],
-  "awake": ["10", "off", "5", "30"]
+  "awake": ["10", "off", "5", "30"],
+  "turn": ["shutter", "off"]
 }

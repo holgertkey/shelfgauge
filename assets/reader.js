@@ -2067,7 +2067,8 @@ function shelfgaugeReaderStart(signal) {
   // the left forward, to the right back (a view transition of 350 ms, reader.css);
   // the running head and the status line stay. A swipe leads it with the finger
   // (dragShutter): let go past a third of the width or thrown, the page turns, else it
-  // comes back. Without view transitions
+  // comes back. The reader settings' Page turn: Off turns at once (a swipe on letting
+  // go). Without view transitions
   // the text slides away and back in the direction of the turn; nothing with reduced
   // motion. At the end of a part the next part opens, at its start the
   // previous one at its end (`#end`). Not on links and controls, with a selection (a tap
@@ -2090,6 +2091,11 @@ function shelfgaugeReaderStart(signal) {
   const TURN_OUT_MS = 80;
   const TURN_IN_MS = 120;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  // The shutter (or the slide): not with reduced motion, nor with the Page turn
+  // setting Off (`data-rturn`).
+  function animatedTurns() {
+    return !reducedMotion.matches && document.documentElement.dataset.rturn !== "off";
+  }
   // Set by setupSettings: the top bar in focus mode.
   let toggleBar = () => {};
   let hideBar = () => {};
@@ -2345,9 +2351,8 @@ function shelfgaugeReaderStart(signal) {
       fade.addEventListener("finish", () => mark.remove(), { signal });
       fade.addEventListener("cancel", () => mark.remove(), { signal });
     };
-    const options = { capture: true, passive: true, signal: stay.signal };
     for (const type of ["touchstart", "wheel", "keydown", "mousedown"]) {
-      window.addEventListener(type, out, options);
+      window.addEventListener(type, out, { capture: true, passive: true, signal: stay.signal });
     }
     // Another width reflows the text: the band would light another line. Not for
     // another height only (a browser toolbar sliding in or out).
@@ -2375,7 +2380,7 @@ function shelfgaugeReaderStart(signal) {
       return;
     }
     const scroll = turnScroll(forward);
-    if (reducedMotion.matches) {
+    if (!animatedTurns()) {
       scroll();
       return;
     }
@@ -3054,7 +3059,7 @@ function shelfgaugeReaderStart(signal) {
         }
         : null;
     }, { passive: true, signal });
-    const canDrag = () => typeof document.startViewTransition === "function" && !reducedMotion.matches;
+    const canDrag = () => typeof document.startViewTransition === "function" && animatedTurns();
     const record = (touch) => {
       const now = performance.now();
       start.track.push({ x: touch.clientX, t: now });
@@ -4252,6 +4257,15 @@ function shelfgaugeReaderStart(signal) {
     } else if (form && settingsButton) {
       settingsButton.hidden = false;
       form.addEventListener("submit", (event) => event.preventDefault(), { signal });
+      // Page turns, and so their setting, only on touch screens.
+      const turnField = form.querySelector(".setting.turn");
+      if (turnField) {
+        const offer = () => {
+          turnField.hidden = !coarse.matches;
+        };
+        offer();
+        coarse.addEventListener("change", offer, { signal });
+      }
       form.addEventListener("change", (event) => {
         const input = event.target;
         if (input.name === "theme") {

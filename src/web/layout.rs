@@ -120,6 +120,7 @@ const READER_ATTRS: &[(&str, &str)] = &[
     ("align", "ralign"),
     ("status", "rstatus"),
     ("awake", "rawake"),
+    ("turn", "rturn"),
 ];
 
 /// The profile as the layout shows it: the attributes of `<html>` and the avatar menu.

@@ -876,6 +876,18 @@ async fn reader_settings_assets_agree_on_the_values() {
     ] {
         assert!(reader_js.contains(part), "{part} missing in reader.js");
     }
+    // Page turn: the shutter by default, Off turns at once (read by reader.js, no CSS
+    // preset); the setting is offered on touch screens only.
+    assert!(theme_js.contains("turn: [\"shutter\", \"off\"],"));
+    assert!(theme_js.contains("turn: \"rturn\","));
+    for part in [
+        "document.documentElement.dataset.rturn !== \"off\"",
+        "if (!animatedTurns()) {\n      scroll();",
+        "typeof document.startViewTransition === \"function\" && animatedTurns()",
+        "turnField.hidden = !coarse.matches;",
+    ] {
+        assert!(reader_js.contains(part), "{part} missing in reader.js");
+    }
     // Sizes: 15 steps, 14 to 28px a pixel apart; 4 (18px, the old size) is the default.
     assert!(theme_js.contains(
         "size: [\"4\", \"0\", \"1\", \"2\", \"3\", \"5\", \"6\", \"7\", \"8\", \"9\", \"10\", \"11\", \"12\", \"13\", \"14\"],"
@@ -1004,12 +1016,13 @@ async fn the_cut_line_is_found_across_the_column() {
         "lineAt probes the caret"
     );
     // The cover and a forward turn take the same line: cut by the edge, or faded by the
-    // fade above the status line deeper than FADE_SLACK of it.
+    // fade above the status line deeper than FADE_SLACK of it. A turn within the part
+    // is measured by turnScroll (for a tap and for a swipe leading the shutter).
     let turn_page = reader_js
-        .split("function turnPage(forward) {")
+        .split("function turnScroll(forward) {")
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
-        .expect("turnPage in reader.js");
+        .expect("turnScroll in reader.js");
     assert!(turn_page.contains("let line = forward ? cutLine() : lineAt(top + 1);"));
     // A line found within LINE_SLOP of the bottom edge but whole on the page is not
     // repeated: the next page starts after it.
@@ -1074,16 +1087,20 @@ async fn the_cut_line_is_found_across_the_column() {
     // kept line, wherever the scroll ends.
     assert!(reader_js.contains("const at = window.scrollY + delta;\n"));
     assert!(reader_js.contains(
-        "window.scrollBy({ top: delta, behavior: \"instant\" });\n      if (band) {\n        lightLine(band[0] + at, band[1] + at, last);"
+        "window.scrollBy({ top: delta, behavior: \"instant\" });\n      const light = () => {\n        if (band) {\n          lightLine(band[0] + at, band[1] + at, last);"
     ));
     // There, turning forward with less than the turn left to scroll, the line stays
-    // lit three times as long, fading at the same pace; a band still lit goes out.
+    // lit until the reader's next action (keepLit), put out at once by another width;
+    // a band still lit goes out.
     assert!(reader_js.contains("const last = forward && room < delta - 1;"));
-    assert!(reader_js.contains("const TURN_LINE_LONG_MS = 3 * TURN_LINE_MS;"));
-    assert!(reader_js.contains(
-        "const TURN_LINE_LONG_HOLD = 1 - (1 - TURN_LINE_HOLD) * (TURN_LINE_MS / TURN_LINE_LONG_MS);"
-    ));
-    assert!(reader_js.contains("duration: long ? TURN_LINE_LONG_MS : TURN_LINE_MS,"));
+    assert!(reader_js.contains("if (stay) {\n      keepLit(mark);"));
+    assert!(
+        reader_js.contains(
+            "for (const type of [\"touchstart\", \"wheel\", \"keydown\", \"mousedown\"]) {"
+        )
+    );
+    assert!(reader_js.contains("if (window.innerWidth !== width) {"));
+    assert!(reader_js.contains("turnLineStay?.abort();"));
     assert!(reader_js.contains(
         "for (const old of document.querySelectorAll(\".turn-line\")) {\n      old.remove();"
     ));
