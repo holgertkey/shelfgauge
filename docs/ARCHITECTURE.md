@@ -845,7 +845,12 @@ person, not authentication.
   browser (*This browser* on the Settings page).
 - **Custom theme and Auto's pair** (Phase 31.8): Custom has two settings that hold a
   color, `cbg` and `caccent` (`profiles::COLOR_SETTINGS`, `#rrggbb` only); Auto has
-  `tlight` and `tdark` (enumerated in `SETTINGS`, `AUTO` in `theme.js`). All four are
+  `tlight` and `tdark` (enumerated in `SETTINGS`, `AUTO` in `theme.js`). A second tap on
+  Auto in the reader's panel (Custom sits under it, first in the dark themes' row) shows
+  the other side's theme for now (`flipAuto`): kept in this browser only
+  (`localStorage` `shelfgauge-auto-flip`, the system scheme it was made under and when),
+  never in the profile, and over when the system scheme changes, after 12 hours, or when
+  a theme is chosen; a third tap goes back. All four are
   kept with any theme and by the reading-settings reset, and rendered as `data-*` on
   `<html>`. `assets/palette.js` (loaded before `theme.js`, also in the hub's offline
   shell) derives the whole theme from the two colors in OKLCH, keeping the limits of

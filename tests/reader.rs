@@ -764,7 +764,8 @@ async fn reader_settings_panel_is_on_read_pages_only() {
         );
         assert!(read.body.contains(&label), "{label} missing");
     }
-    // Two rows of circles: Auto and the light themes, then the dark ones and Custom.
+    // Two rows of circles: Auto and the light themes, then Custom (under Auto) and the
+    // dark ones.
     let rows: Vec<&str> = read
         .body
         .split("<div class=\"swatch-row\">")
@@ -772,14 +773,31 @@ async fn reader_settings_panel_is_on_read_pages_only() {
         .map(|r| r.split("</div>").next().unwrap())
         .collect();
     assert_eq!(rows.len(), 2);
-    for (row, themes) in rows.iter().zip([&THEMES[..5], &THEMES[5..]]) {
-        for theme in themes {
-            assert!(
-                row.contains(&format!("name=\"theme\" value=\"{theme}\"")),
-                "{theme} in {row}"
-            );
-        }
+    for (row, themes) in rows.iter().zip([
+        &["", "light", "sepia", "mist", "sage"][..],
+        &["custom", "dark", "navy", "forest", "wine"][..],
+    ]) {
+        let values: Vec<&str> = row
+            .split("name=\"theme\" value=\"")
+            .skip(1)
+            .map(|v| v.split('"').next().unwrap())
+            .collect();
+        assert_eq!(&values[..], themes, "{row}");
     }
+    // A second tap on Auto shows the other side's theme for now, in this browser only,
+    // until the system scheme changes (at most 12 hours); choosing a theme ends it.
+    let theme_js = server.ok("/assets/theme.js").await.body;
+    for part in [
+        "const FLIP_KEY = \"shelfgauge-auto-flip\";",
+        "const FLIP_MS = 12 * 60 * 60 * 1000;",
+        "const side = night.matches !== autoFlipped() ? \"tdark\" : \"tlight\";",
+        "// A theme chosen, or Auto chosen anew: Auto follows the system again.\n    putFlip(false);",
+        "flipAuto,",
+    ] {
+        assert!(theme_js.contains(part), "{part} missing in theme.js");
+    }
+    let reader_js = server.ok("/assets/reader.js").await.body;
+    assert!(reader_js.contains("settings.flipAuto();\n          syncTheme();"));
     // Auto's day and night menus and Custom's colors, hidden until their theme.
     for (name, values) in [
         ("tlight", &["light", "sepia", "mist", "sage", "custom"][..]),

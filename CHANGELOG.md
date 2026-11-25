@@ -46,6 +46,10 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- With the Auto theme, a second tap on **Auto** in the reader's settings shows the
+  other side's theme for now (the night's by day, the day's at night), on this device
+  only; it follows the system again when the system switches, after 12 hours, or on a
+  third tap. **Custom** moved under **Auto**, first in the row of dark themes.
 - The font in the reader's settings is chosen from a menu instead of eight buttons,
   which shortens the panel on a phone; the menu shows the chosen font's name in that
   font, and opening the panel no longer downloads every reading font.

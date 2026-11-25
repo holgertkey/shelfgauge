@@ -22,6 +22,12 @@ const shelfgaugeReader = (() => {
   const FOCUS_KEY = "shelfgauge-focus";
   // The settings of the hub's reader app (`data-local-settings`).
   const LOCAL_KEY = "shelfgauge-hub-reader";
+  // Auto showing the other side's theme for now (flipAuto): the system scheme it was
+  // turned against and when, in this browser only.
+  const FLIP_KEY = "shelfgauge-auto-flip";
+  // A flip ends when the system scheme changes, or at the latest after this long (the
+  // page may have been closed when the scheme changed).
+  const FLIP_MS = 12 * 60 * 60 * 1000;
   const OPTIONS = {
     font: ["sans", "serif", "literata", "pt-serif", "merriweather", "lora", "inter", "jetbrains-mono"],
     size: ["4", "0", "1", "2", "3", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"],
@@ -242,11 +248,52 @@ const shelfgaugeReader = (() => {
     return shelfgaugePalette.derive(root.dataset.cbg, root.dataset.caccent).scheme;
   }
 
+  // The system scheme now: `light` or `dark`.
+  function systemScheme() {
+    return night.matches ? "dark" : "light";
+  }
+
+  // Whether Auto shows the other side's theme for now: flipped under this system
+  // scheme, less than FLIP_MS ago.
+  function autoFlipped() {
+    try {
+      const flip = JSON.parse(localStorage.getItem(FLIP_KEY));
+      return Boolean(flip) && flip.scheme === systemScheme() && Date.now() - flip.at < FLIP_MS;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function putFlip(on) {
+    try {
+      if (on) {
+        localStorage.setItem(FLIP_KEY, JSON.stringify({ scheme: systemScheme(), at: Date.now() }));
+      } else {
+        localStorage.removeItem(FLIP_KEY);
+      }
+    } catch (e) {
+      // Storage unavailable: Auto follows the system.
+    }
+  }
+
+  // With Auto chosen, shows the other side's theme (the night's by day, the day's at
+  // night), or the system's side again; returns whether the other side is shown.
+  // Ends by itself when the system scheme changes. Not saved to the profile: it is
+  // for this device and this time of day.
+  function flipAuto() {
+    if (!("auto" in root.dataset)) {
+      return false;
+    }
+    putFlip(!autoFlipped());
+    show();
+    return autoFlipped();
+  }
+
   // The theme Auto shows now: the night's under a dark system setting, else the
-  // day's. Custom only on the side of its scheme; on the other one (its colors
-  // changed since it was chosen), that side's default.
+  // day's (the other way round while flipped). Custom only on the side of its scheme;
+  // on the other one (its colors changed since it was chosen), that side's default.
   function autoTheme() {
-    const side = night.matches ? "tdark" : "tlight";
+    const side = night.matches !== autoFlipped() ? "tdark" : "tlight";
     const theme = AUTO[side].includes(root.dataset[side]) ? root.dataset[side] : AUTO[side][0];
     const scheme = theme === "custom" ? customScheme() : null;
     if (scheme && scheme !== (side === "tdark" ? "dark" : "light")) {
@@ -302,6 +349,8 @@ const shelfgaugeReader = (() => {
   // colors starts from the theme shown now, so nothing jumps.
   function setTheme(theme) {
     const value = THEMES.includes(theme) ? theme : "";
+    // A theme chosen, or Auto chosen anew: Auto follows the system again.
+    putFlip(false);
     if (value === "custom" && Object.keys(colors()).length < COLORS.length) {
       putColors(shownColors() || { cbg: "#ffffff", caccent: "#0969da" });
     }
@@ -426,6 +475,10 @@ const shelfgaugeReader = (() => {
   show();
   // A phone turning to night mode while a book is open.
   night.addEventListener("change", () => {
+    // The system turned the way the flip had turned: the flip is over.
+    if (!autoFlipped()) {
+      putFlip(false);
+    }
     if ("auto" in root.dataset) {
       show();
       // The reader's settings panel shows Custom's colors while it is shown.
@@ -444,6 +497,8 @@ const shelfgaugeReader = (() => {
     choice,
     setTheme,
     setAuto,
+    flipAuto,
+    autoFlipped,
     setColors,
     custom,
     customScheme,

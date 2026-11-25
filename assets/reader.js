@@ -4147,6 +4147,14 @@ function shelfgaugeReaderStart(signal) {
                 : side === "dark" ? "#0d1117" : "#ffffff",
           );
         }
+        // Auto's other side for now (a second tap on Auto, theme.js flipAuto).
+        const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const [systemSide, otherSide] = dark ? ["night", "day"] : ["day", "night"];
+        notes.push(
+          settings.autoFlipped()
+            ? `The ${otherSide}'s theme for now: tap Auto again for the ${systemSide}'s.`
+            : `Tap Auto again for the ${otherSide}'s theme for now.`,
+        );
         form.style.setProperty(
           "--swatch-auto",
           `linear-gradient(135deg, ${backgrounds[0]} 50%, ${backgrounds[1]} 50%)`,
@@ -4317,6 +4325,19 @@ function shelfgaugeReaderStart(signal) {
         }
       }, { signal });
       form.addEventListener("click", (event) => {
+        // A tap on Auto while it is chosen (a checked radio gives no change): the other
+        // side's theme for now, or the system's again.
+        const input = event.target;
+        if (
+          input instanceof HTMLInputElement &&
+          input.name === "theme" &&
+          input.value === "" &&
+          settings.choice() === ""
+        ) {
+          settings.flipAuto();
+          syncTheme();
+          return;
+        }
         const button = event.target.closest("[data-step]");
         if (button) {
           step(button.closest(".stepper").dataset.name, Number(button.dataset.step));
