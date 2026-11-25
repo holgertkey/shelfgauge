@@ -721,8 +721,13 @@ async fn reader_settings_panel_is_on_read_pages_only() {
             continue;
         }
         for value in values {
-            let radio = format!("name=\"{name}\" value=\"{value}\"");
-            assert!(read.body.contains(&radio), "{radio} missing");
+            // The font from a menu, the others from radios.
+            let choice = if name == "font" {
+                format!("<option value=\"{value}\"")
+            } else {
+                format!("name=\"{name}\" value=\"{value}\"")
+            };
+            assert!(read.body.contains(&choice), "{choice} missing");
         }
     }
     // Size, line spacing and width: − and + around the value, no radios.
@@ -1625,14 +1630,30 @@ async fn reading_fonts_are_served_with_their_licenses() {
     // A system font of the same name never stands in for a bundled one, and the
     // system stacks never fetch one.
     assert!(!reader_css.contains("font-family: \"PT Serif\""));
-    // The panel draws each name in its font; a font change waits for the font.
+    // The panel's font menu: drawn in the chosen font (reader.js sets its class), each
+    // option with its font's class; a font change waits for the font.
     let id = lib.id_of("full.fb2");
     let read = server.ok(&format!("/book/{id}/read")).await;
     assert!(read.body.contains("<fieldset class=\"setting fonts\">"));
+    assert!(
+        read.body
+            .contains("<select name=\"font\" class=\"font-select\" aria-label=\"Font\">")
+    );
+    for folder in &folders {
+        let name = folder.strip_prefix("fonts/").unwrap();
+        assert!(
+            read.body
+                .contains(&format!("<option value=\"{name}\" class=\"font-{name}\">")),
+            "{name} in the font menu"
+        );
+    }
+    assert!(!read.body.contains("type=\"radio\" name=\"font\""));
     let reader_js = server.ok("/assets/reader.js").await.body;
     for part in [
         "document.fonts.load(`400 1em \"${family}\"`)",
         "document.fonts?.addEventListener(\"loadingdone\"",
+        "fontMenu.className = `font-select font-${current.font}`;",
+        "bundledFamily(getComputedStyle(option).fontFamily)",
     ] {
         assert!(reader_js.contains(part), "{part} missing in reader.js");
     }

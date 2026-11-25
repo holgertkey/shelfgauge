@@ -483,8 +483,9 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
 - Reader settings (font family: the system sans or serif stack, or one of six bundled
   reading fonts — Literata, PT Serif, Merriweather, Lora, Inter, JetBrains Mono — under
   family names of our own (`sg-…`) that fall back to a system stack; only the chosen
-  font's four faces are fetched (and each font's regular face while the panel is open,
-  for its name there), a font change waits up to 3 s for its font before keeping the
+  font's four faces are fetched (chosen in the panel from a menu, `select[name=font]`,
+  drawn in the chosen font through its `font-*` class; each option has its font's class
+  for a browser that draws options in their fonts), a font change waits up to 3 s for its font before keeping the
   place, a late font re-scrolls to the target block as late images do, and the hub's Service Worker keeps a drawn font file outside the shell's
   precache, under its version; size, line height, column width,
   alignment, how long the screen stays on: the Screen Wake Lock API holds it for

@@ -46,6 +46,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- The font in the reader's settings is chosen from a menu instead of eight buttons,
+  which shortens the panel on a phone; the menu shows the chosen font's name in that
+  font, and opening the panel no longer downloads every reading font.
 - A page turn on a touch screen looks like a shutter: the page you leave slides off,
   to the left forward and to the right back, uncovering the next one; the running
   head and the status line stay. A swipe holds the page under your finger: let it go

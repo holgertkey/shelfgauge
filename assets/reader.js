@@ -4052,6 +4052,14 @@ function shelfgaugeReaderStart(signal) {
           input.checked = input.value === value;
         }
       }
+      // The font menu, drawn in the chosen font.
+      const fontMenu = form.querySelector('select[name="font"]');
+      if (fontMenu) {
+        if (fontMenu.value !== current.font) {
+          fontMenu.value = current.font;
+        }
+        fontMenu.className = `font-select font-${current.font}`;
+      }
       form.elements.focus.checked = focused();
       const style = getComputedStyle(text);
       const fontSize = parseFloat(style.fontSize);
@@ -4285,8 +4293,9 @@ function shelfgaugeReaderStart(signal) {
           // A bundled font first, so the place is kept against its own line breaks; a
           // later choice (or Defaults) wins over one still waiting.
           const choice = ++fontChoice;
-          const label = input.nextElementSibling;
-          const family = label && bundledFamily(getComputedStyle(label).fontFamily);
+          // The option's class gives its font family (reader.css).
+          const option = input.selectedOptions && input.selectedOptions[0];
+          const family = option && bundledFamily(getComputedStyle(option).fontFamily);
           if (!family) {
             update("font", input.value);
           } else {

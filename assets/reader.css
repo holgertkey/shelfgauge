@@ -1576,6 +1576,26 @@ mark.sg-pending {
   outline-offset: 1px;
 }
 
+/* The font menu, like the Day and Night menus; its font family comes from the
+   chosen font's class below (reader.js), the UI font for Sans. */
+.settings-form .font-select {
+  flex: 1;
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  font-family: var(--font);
+  font-size: 0.9rem;
+  color: var(--fg);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.settings-form .font-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .settings-form .font-serif {
   font-family: var(--serif);
 }
@@ -1602,18 +1622,6 @@ mark.sg-pending {
 
 .settings-form .font-jetbrains-mono {
   font-family: "sg-jetbrains-mono", var(--mono);
-}
-
-/* Eight fonts: two columns, each name drawn in its font. */
-.settings-form .fonts {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-}
-
-.settings-form .fonts label span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .settings-form .stepper button {

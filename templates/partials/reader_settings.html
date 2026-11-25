@@ -47,16 +47,20 @@
     <label class="color-field"><input type="color" name="caccent"><span>Accent</span></label>
     <p class="setting-note colors-note" hidden></p>
   </fieldset>
+  {# The menu is drawn in the chosen font (reader.js sets its class); each option has
+     its font's class too, for a browser that draws options in their fonts. #}
   <fieldset class="setting fonts">
     <legend>Font</legend>
-    <label><input type="radio" name="font" value="sans"><span class="font-sans">Sans</span></label>
-    <label><input type="radio" name="font" value="serif"><span class="font-serif">Serif</span></label>
-    <label><input type="radio" name="font" value="literata"><span class="font-literata">Literata</span></label>
-    <label><input type="radio" name="font" value="pt-serif"><span class="font-pt-serif">PT Serif</span></label>
-    <label><input type="radio" name="font" value="merriweather"><span class="font-merriweather">Merriweather</span></label>
-    <label><input type="radio" name="font" value="lora"><span class="font-lora">Lora</span></label>
-    <label><input type="radio" name="font" value="inter"><span class="font-inter">Inter</span></label>
-    <label><input type="radio" name="font" value="jetbrains-mono"><span class="font-jetbrains-mono">JetBrains Mono</span></label>
+    <select name="font" class="font-select" aria-label="Font">
+      <option value="sans" class="font-sans">Sans</option>
+      <option value="serif" class="font-serif">Serif</option>
+      <option value="literata" class="font-literata">Literata</option>
+      <option value="pt-serif" class="font-pt-serif">PT Serif</option>
+      <option value="merriweather" class="font-merriweather">Merriweather</option>
+      <option value="lora" class="font-lora">Lora</option>
+      <option value="inter" class="font-inter">Inter</option>
+      <option value="jetbrains-mono" class="font-jetbrains-mono">JetBrains Mono</option>
+    </select>
   </fieldset>
   <fieldset class="setting stepper size" data-name="size">
     <legend>Size</legend>
