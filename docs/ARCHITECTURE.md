@@ -1389,8 +1389,14 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   pushes when the page is hidden. Pulled records merge by the instance's rule (newer
   `updated_at`, ties by plaintext bytes); a pending local change that loses leaves the
   outbox; a `null` record (the book left the shelf) always wins. Lists redraw when a
-  pull changed records (`shelfgauge:lists` event). Opened from the shelf, a book pulls
-  first (at most 3 s) and resumes at the newest position.
+  pull changed records (`shelfgauge:lists` event). Opened from the shelf, a book opens
+  at once at this device's position and pulls in the background (Phase 41.1,
+  `opening` in `hub.js`): a newer position from another device moves the page there
+  while the reader has not tapped, turned or scrolled yet, and after that shows the
+  offer "Continue where you read on another device (part `<n>` of `<m>`, `<p>` %)"
+  (**Continue**, a jump; ✕), gone at the next part or a screen read on; a position
+  saved meanwhile waits for that pull (at most 10 s), so that the place the book
+  opened at is not saved over the newer one.
 - **Offline** (`templates/hub/sw.js`, served at `{base}/sw.js` with the base path,
   the list of the shell's files and their version — a hash over every file and the
   pages — filled in; scope = the base path): the app's pages (`/`, `/pair`,
@@ -1402,13 +1408,13 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   so a book open in that tab never mixes files of two versions (another tab loading
   a book at that very moment might; accepted); a publication's parts
   and images never change, so they are served from the cache `shelfgauge-blobs` once
-  fetched; its manifest comes from the network when it answers within 4 s (the hub's
-  expiry counts manifest fetches; a `410`, a takedown, deletes the cached copy),
-  unless the reader asks for the kept copy with `X-Shelfgauge-Kept` (another part of
-  the publication last opened in this tab, `sessionStorage` `shelfgauge-opened`), else
-  — on a network error, a timeout, a `5xx` from the reverse proxy in front of a hub
-  that is down, or a `404` (the hub's copy expired or was deleted,
-  Phase 31.3) — from the cache; the rest of the API is never cached (a `5xx` there is
+  fetched; so is its manifest, at once (Phase 41.1: a book on the device never waits
+  for the hub), while the hub is asked for it in the background (`revalidate`; the
+  hub's expiry counts manifest fetches): a `410`, a takedown, deletes the cached
+  copies and posts `{ type: "taken-down", publication }` to the open pages, whose
+  reader closes the book; a network error, a `5xx` from the reverse proxy in front of
+  a hub that is down, or a `404` (the hub's copy expired or was deleted, Phase 31.3)
+  keep the copy. Without a copy the manifest is awaited from the network. The rest of the API is never cached (a `5xx` there is
   "unreachable" for the app, not an error). A full storage only means no offline
   copy: the worker still serves, and a book counts as kept on the device ("This
   device") only when every blob is in the cache. IndexedDB connections close on `versionchange` (a newer app in

@@ -62,6 +62,11 @@ Build numbers (`+NNN`) do not get their own sections.
   "Opening the book…" and the same without the internet. Back returns from a jump
   (the contents, a note, a search result) and leaves the book after reading through
   its parts.
+- A book on the device opens at once, also when the hub is slow to answer: it no
+  longer waits up to 4 s for the hub, nor up to 3 s for a position read on another
+  device. That position, when newer, comes a moment later: the page goes there by
+  itself if you have not started reading yet, else it offers **Continue where you read
+  on another device**.
 
 ### Fixed
 

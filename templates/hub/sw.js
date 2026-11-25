@@ -11,14 +11,14 @@
 //   served from there, across app versions; a copy of a version this worker does not
 //   list is dropped when it takes over;
 // - publication blobs: parts and images never change (a changed book is a new
-//   publication), so they are served from the cache once fetched; the manifest comes
-//   from the network when it answers in time (the hub counts its fetches as openings),
-//   unless the reader asks for the kept copy (`X-Shelfgauge-Kept`: another part of a
-//   book open in this tab, so it opens at once without the internet too),
-//   else from the cache — also when a reverse proxy answers 5xx for a hub that is
-//   down, and when the hub no longer has it (`404`: expired or deleted there): a copy
-//   here stays as long as the book is on the shelf (the app drops the copies of books
-//   that left it); only a takedown (`410`) deletes it at once;
+//   publication), so they are served from the cache once fetched; so is the manifest,
+//   at once (a book on the device never waits for the hub), and the hub is asked for
+//   it in the background (it counts the fetch as an opening): a takedown (`410`)
+//   deletes the copies and tells the open pages (`{ type: "taken-down" }`); a reverse
+//   proxy's 5xx for a hub that is down, or a hub that no longer has it (`404`: expired
+//   or deleted there) leave the copy, which stays as long as the book is on the shelf
+//   (the app drops the copies of books that left it). Without a copy the manifest is
+//   awaited from the network;
 // - the rest of the API: always the network;
 // - a book file shared to the installed app (`share_target`, `POST /share`): kept in
 //   the cache SHARED for the app to open, answered with `303` to `/open?shared=1`.
@@ -84,8 +84,6 @@ self.addEventListener("activate", (event) => {
 
 const BLOB = /^\/api\/pub\/[0-9a-f]{32}\/(manifest|p\/[0-9]+|i\/[0-9]+)$/;
 const PAGE = /^\/(pair|open|device|signin|invite|showcase|r\/[0-9a-f]{32})?$/;
-// How long the manifest may take before the cached copy is used.
-const MANIFEST_WAIT_MS = 4000;
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
@@ -110,7 +108,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith((async () => (await caches.match(url.pathname, { cacheName: SHELL })) || fetch(request))());
   } else if (BLOB.test(path)) {
     // The reader asks for the kept manifest of a book it has open in this tab already.
-    event.respondWith(blob(request, url, path.endsWith("/manifest") && !request.headers.has("X-Shelfgauge-Kept")));
+    event.respondWith(blob(event, request, url, path.endsWith("/manifest")));
   }
 });
 
@@ -161,7 +159,39 @@ function isBlob(response) {
   return response.ok && response.headers.get("Content-Type") === "application/octet-stream";
 }
 
-async function blob(request, url, manifest) {
+/** Deletes every kept blob of the publication of blob `key` (a takedown). */
+async function dropPublication(cache, key) {
+  const prefix = key.slice(0, key.lastIndexOf("/"));
+  for (const old of await cache.keys()) {
+    if (old.url.startsWith(`${prefix}/`)) {
+      await cache.delete(old);
+    }
+  }
+}
+
+/**
+ * The hub asked for a manifest served from the copy: kept again when it answers with
+ * it; a takedown (`410`) deletes the copies and tells the open pages.
+ */
+async function revalidate(request, cache, key) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (e) {
+    return; // Out of reach: the copy stays.
+  }
+  if (isBlob(response)) {
+    await keep(cache, key, response);
+  } else if (response.status === 410) {
+    await dropPublication(cache, key);
+    const publication = (key.match(/\/api\/pub\/([0-9a-f]{32})\//) || [])[1];
+    for (const client of await self.clients.matchAll({ type: "window" })) {
+      client.postMessage({ type: "taken-down", publication });
+    }
+  }
+}
+
+async function blob(event, request, url, manifest) {
   const cache = await caches.open(BLOBS);
   const key = url.origin + url.pathname;
   let cached = await cache.match(key);
@@ -179,26 +209,19 @@ async function blob(request, url, manifest) {
     }
     return response;
   }
-  const response = await within(request, cached ? MANIFEST_WAIT_MS : 60000);
+  if (cached) {
+    // At once; the hub in the background.
+    event.waitUntil(revalidate(request.clone(), cache, key));
+    return cached;
+  }
+  const response = await within(request, 60000);
   if (response && isBlob(response)) {
     await keep(cache, key, response.clone());
     return response;
   }
   if (response && response.status === 410) {
-    // Taken down by the hub's operator: so are the copies here.
-    const prefix = key.slice(0, key.lastIndexOf("/"));
-    for (const old of await cache.keys()) {
-      if (old.url.startsWith(`${prefix}/`)) {
-        await cache.delete(old);
-      }
-    }
-    return response;
-  }
-  // Out of reach, slow, the proxy says the hub is down (5xx) or answers with its own
-  // page, or the hub's copy is gone (`404`: expired, or deleted by the library, whose
-  // removal from the shelf drops this copy at the next sync): the copy, if any.
-  if (cached && (!response || response.status >= 500 || response.status === 404 || response.ok)) {
-    return cached;
+    // Taken down by the hub's operator: so are the parts kept here.
+    await dropPublication(cache, key);
   }
   return response || fetch(request);
 }

@@ -1921,6 +1921,14 @@ function deviceSource(book, item, p, sync) {
     },
     async savePosition(body, keepalive) {
       await book.text();
+      // Opened from the shelf: after the pull for a newer place from another device.
+      const o = opening;
+      if (o && o.pulled) {
+        await Promise.race([o.pulled, after(OPENING_PULL_WAIT_MS)]);
+      }
+      if (o && o.skip) {
+        return;
+      }
       const position = JSON.parse(book.reader.position(body.block));
       if (!position) {
         return; // In the notes: not a reading position.
@@ -1976,11 +1984,6 @@ async function showFind(book, raw, hit) {
  * images of nodes added later; reader.js is loaded by the first `renderPart`.
  */
 function prepareReader(book, item, p) {
-  try {
-    sessionStorage.setItem(OPENED_KEY, book.id);
-  } catch (e) {
-    // Every part asks the hub for the manifest then.
-  }
   const sync = new Sync(p, () => document.dispatchEvent(new Event("shelfgauge:lists")));
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
   // reader.js waits for `renderPart` (once per part shown in this page).
@@ -2011,6 +2014,17 @@ function prepareReader(book, item, p) {
   });
   addEventListener("click", partLink);
   addEventListener("popstate", partBack);
+  // The hub's answer for the manifest, asked in the background (sw.js): a takedown
+  // closes the book (its copies here are gone).
+  navigator.serviceWorker?.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "taken-down" && view && event.data.publication === view.book.id) {
+      if (view.controller) {
+        view.controller.abort();
+      }
+      view = null;
+      readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
+    }
+  });
 }
 
 // ---- Parts in the page ----
@@ -2025,6 +2039,103 @@ function prepareReader(book, item, p) {
 
 /** The book open in this page: `{ book, item, p, index, controller }`, or null. */
 let view = null;
+/**
+ * A book opened from the shelf at this device's position, until the pull for a newer
+ * one from another device is in: `{ base, touched, skip, pulled }` (`base` the position
+ * record it opened at; `touched` once the reader turns, scrolls or taps; `skip` while
+ * the page goes to that newer place itself, so the place left is not saved over it;
+ * `pulled` the pull), or null.
+ */
+let opening = null;
+// A position saved meanwhile waits for the opening's pull at most this long (else
+// the place the book opened at, saved after the dwell, would be newer than the
+// place read on another device and win over it).
+const OPENING_PULL_WAIT_MS = 10000;
+
+/** The address of position record `position` (`?part=&o=#b`), or null outside the parts. */
+function positionAddress(reader, position) {
+  const part = position && Number.isInteger(position.block) ? reader.partOf(`b${position.block}`) : undefined;
+  if (part === undefined) {
+    return null;
+  }
+  // The line in the block (reader.js scrolls to it and drops `o`).
+  const offset = Number.isInteger(position.offset) && position.offset > 0 ? position.offset : 0;
+  return `?part=${part + 1}${offset ? `&o=${offset}` : ""}#b${position.block}`;
+}
+
+/**
+ * The opening's pull in the background: a newer position from another device moves
+ * the page there while the reader has not turned, scrolled or tapped yet; after that
+ * it offers to (`continueNotice`).
+ */
+function watchOpening(v) {
+  const o = opening;
+  const touch = () => {
+    o.touched = true;
+  };
+  for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+    addEventListener(type, touch, { capture: true, passive: true, once: true });
+  }
+  o.pulled.then(async () => {
+    const now = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(v.item.content_key)));
+    const newer = now && Number.isInteger(now.block) && (!o.base || (Number(now.updated_at) || 0) > (Number(o.base.updated_at) || 0)) && (!o.base || now.block !== o.base.block || now.offset !== o.base.offset);
+    const address = newer ? positionAddress(v.book.reader, now) : null;
+    if (!address) {
+      opening = null;
+      return;
+    }
+    if (!o.touched) {
+      // The place left is not saved over the newer one.
+      o.skip = true;
+      v.controller.abort();
+      history.replaceState(null, "", address);
+      swap();
+      await swapping;
+      opening = null;
+      return;
+    }
+    opening = null;
+    continueNotice(v, now, address);
+  }).catch((e) => {
+    console.error(e);
+    opening = null;
+  });
+}
+
+/**
+ * The offer to go on where the book was read on another device: a button and a
+ * dismiss; gone at the next part shown, or once the reader has read a screen on.
+ */
+function continueNotice(v, position, address) {
+  const parts = v.book.summary.parts;
+  const part = v.book.reader.partOf(`b${position.block}`);
+  // Permille, as the shelf shows it.
+  const share = Number.isFinite(position.progress) ? `, ${Math.min(Math.floor(position.progress / 10), 100)} %` : "";
+  const box = el("div", { class: "hub-continue", role: "status", lang: "en" });
+  const close = () => {
+    box.remove();
+    removeEventListener("scroll", onScroll);
+  };
+  const startY = window.scrollY;
+  const onScroll = () => {
+    if (Math.abs(window.scrollY - startY) > window.innerHeight) {
+      close();
+    }
+  };
+  const go = el("button", { type: "button" }, "Continue");
+  go.addEventListener("click", () => {
+    close();
+    v.controller.abort();
+    history.pushState(null, "", address);
+    swap();
+  });
+  const dismiss = el("button", { type: "button", class: "hub-continue-close", title: "Dismiss", "aria-label": "Dismiss" }, "✕");
+  dismiss.addEventListener("click", close);
+  box.append(el("span", {}, `Continue where you read on another device (part ${part + 1} of ${parts.length}${share})`), go, dismiss);
+  document.body.append(box);
+  addEventListener("scroll", onScroll, { passive: true });
+  v.closeNotice = close;
+}
 /** The swaps in turn. */
 let swapping = Promise.resolve();
 
@@ -2050,11 +2161,27 @@ async function renderPart(v, { y = null } = {}) {
   const count = book.summary.parts.length;
   const share = params.has("progress") ? Number(params.get("progress")) : NaN;
   const index = partOfAddress(book);
+  // reader.js loads (once) while the part is made.
+  if (v.loadScript) {
+    const load = v.loadScript;
+    v.loadScript = null;
+    load();
+  }
   let html = "<p class=\"empty\">This book has no text.</p>";
   if (count) {
     await book.part(index);
     html = book.reader.renderPart(index);
   }
+  // Everything that waits comes before the part is shown, so that no tap or key falls
+  // between it and reader.js's start: the saved place (which reader.js does not save
+  // again: just opening the book here must not overwrite a newer position from
+  // another device), the search results of the address, reader.js loaded.
+  const saved = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(book.summary.content_key)));
+  const raw = params.get("find");
+  if (raw && raw.trim() && count) {
+    await showFind(book, raw, Number(params.get("hit")));
+  }
+  await v.started;
   // A swap that came after this one stopped the reader again: it is shown, not this.
   if (v.controller) {
     v.controller.abort();
@@ -2067,13 +2194,6 @@ async function renderPart(v, { y = null } = {}) {
     const block = blockAtShare(document.querySelector("article.reader .text"), book.summary.parts[index].progress || { start: 0, end: 0 }, share);
     history.replaceState(history.state, "", `?part=${index + 1}${block ? `#${block.id}` : ""}`);
   }
-  const raw = params.get("find");
-  if (raw && raw.trim() && count) {
-    await showFind(book, raw, Number(params.get("hit")));
-  }
-  // The saved place, which reader.js does not save again (just opening the book
-  // here must not overwrite a newer position from another device).
-  const saved = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(book.summary.content_key)));
   if (saved && Number.isInteger(saved.block)) {
     document.querySelector("article.reader").dataset.savedPosition = `b${saved.block}:${Number.isInteger(saved.offset) ? saved.offset : 0}`;
   }
@@ -2082,12 +2202,6 @@ async function renderPart(v, { y = null } = {}) {
     window.scrollTo({ top: 0, behavior: "instant" });
   }
   v.controller = new AbortController();
-  if (v.loadScript) {
-    const load = v.loadScript;
-    v.loadScript = null;
-    load();
-  }
-  await v.started;
   window.shelfgaugeReader.start(v.controller.signal);
   if (y !== null) {
     window.scrollTo({ top: y, behavior: "instant" });
@@ -2101,6 +2215,10 @@ async function renderPart(v, { y = null } = {}) {
  * way back, the search of another address, the data of the part, the phone's sidebar.
  */
 function resetPart() {
+  if (view && view.closeNotice) {
+    view.closeNotice();
+    view.closeNotice = null;
+  }
   for (const link of document.querySelectorAll(".back-to-text")) {
     link.hidden = true;
     link.removeAttribute("href");
@@ -2244,18 +2362,6 @@ function partBack() {
   swap({ y });
 }
 
-// The publication last opened in this tab (its manifest came from the hub then): its
-// other parts open with the kept manifest, without waiting for the hub.
-const OPENED_KEY = "shelfgauge-opened";
-
-function openedHere() {
-  try {
-    return sessionStorage.getItem(OPENED_KEY);
-  } catch (e) {
-    return null;
-  }
-}
-
 /** The account here whose book file copy, shelf item or library has publication `id`. */
 async function findAccount(id) {
   const all = await store.accounts();
@@ -2265,18 +2371,17 @@ async function findAccount(id) {
       return { p, copy, sealed: await store.copyBlob(p, id, "manifest") };
     }
   }
-  // Another part of the book open in this tab: the manifest the hub gave then.
-  const kept = openedHere() === id;
+  // A book on the device: the Service Worker serves its kept manifest at once.
   for (const p of all) {
     if ((await store.shelf(p).catch(() => [])).some((i) => i.publication === id)) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest", { kept }) };
+      return { p, copy: null, sealed: await store.blob(p, id, "manifest") };
     }
   }
   // An earlier publication of a shelf book, kept whole here (`keptCopy`).
   for (const p of all) {
     const key = (await store.offlineMarks(p).catch(() => new Map())).get(id);
     if (key) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest", { kept }), kept: key };
+      return { p, copy: null, sealed: await store.blob(p, id, "manifest"), kept: key };
     }
   }
   // A link of a book not on the shelf yet: the hub answers only the library's members.
@@ -2489,28 +2594,29 @@ async function readerPage(id) {
     const params = new URLSearchParams(location.search);
     const share = params.has("progress") ? Number(params.get("progress")) : NaN;
     if (!(Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE) && !params.has("part") && !params.has("find") && !location.hash) {
-      // Opened from the shelf: where the reader left off, here or elsewhere (a pull
-      // first, unless the hub is slow to answer).
-      await Promise.race([
-        store.pull(p).catch((e) => {
-          if (e instanceof store.Unpaired) {
-            throw e;
-          }
-        }),
-        new Promise((resolve) => setTimeout(resolve, 3000)),
-      ]);
-      const position = await store.get(p, "position", await c.positionId(p.mac, c.unbase64url(item.content_key)));
-      const part = position && Number.isInteger(position.block) ? reader.partOf(`b${position.block}`) : undefined;
-      if (part !== undefined) {
-        // The line in the block (reader.js scrolls to it and drops `o`).
-        const offset = Number.isInteger(position.offset) && position.offset > 0 ? position.offset : 0;
-        history.replaceState(null, "", `?part=${part + 1}${offset ? `&o=${offset}` : ""}#b${position.block}`);
+      // Opened from the shelf: where the reader left off on this device, at once; a
+      // newer place from another device comes with the pull in the background
+      // (`opening`).
+      opening = { base: await store.get(p, "position", await c.positionId(p.mac, c.unbase64url(item.content_key))), touched: false, skip: false, pulled: null };
+      opening.pulled = store.pull(p).catch((e) => {
+        if (e instanceof store.Unpaired) {
+          dropAccount(p);
+        } else if (!unreachable(e) && !(e instanceof store.HubFull)) {
+          console.error(e);
+        }
+      });
+      const address = positionAddress(reader, opening.base);
+      if (address) {
+        history.replaceState(null, "", address);
       }
     }
     view = { book, item, p, index: -1, controller: null };
     prepareReader(book, item, p);
     linkBookCard(p, item);
     await renderPart(view);
+    if (opening) {
+      watchOpening(view);
+    }
   } catch (e) {
     if (e instanceof store.Unpaired) {
       const p = await store.current();

@@ -384,3 +384,39 @@
   text-indent: 0;
   overflow-wrap: anywhere;
 }
+
+/* The offer to go on where the book was read on another device (hub.js
+   `continueNotice`): at the bottom over the text, as reader.js's toast. */
+.hub-continue {
+  position: fixed;
+  bottom: 1.5rem;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100vw - 2rem);
+  padding: 0.5rem 0.6rem 0.5rem 1rem;
+  color: var(--bg);
+  background: var(--fg);
+  border-radius: var(--radius);
+  transform: translateX(-50%);
+}
+
+.hub-continue button {
+  flex: none;
+  padding: 0.25rem 0.8rem;
+  color: var(--on-accent);
+  background: var(--accent);
+  border: 0;
+  border-radius: var(--radius);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hub-continue .hub-continue-close {
+  padding: 0.25rem 0.5rem;
+  color: var(--bg);
+  background: transparent;
+}

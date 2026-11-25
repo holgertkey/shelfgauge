@@ -2052,18 +2052,30 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
     for (base, prefix) in [("/", ""), ("/hub", "/hub")] {
         let hub = TestHub::new(|c| c.server.base_path = base.into());
         let sw = String::from_utf8(hub.get(&format!("{prefix}/sw.js"), None).await.body).unwrap();
+        // A kept manifest is served at once, the hub asked in the background; only
+        // its takedown (`410`) deletes the copies (and tells the open pages), a `404`
+        // or a hub out of reach keep them.
         assert!(
-            sw.contains("if (response && response.status === 410) {"),
+            sw.contains(
+                "    event.waitUntil(revalidate(request.clone(), cache, key));\n    return cached;"
+            ),
+            "{sw}"
+        );
+        assert!(
+            sw.contains(
+                "  } else if (response.status === 410) {\n    await dropPublication(cache, key);"
+            ),
+            "{sw}"
+        );
+        assert!(
+            sw.contains(r#"client.postMessage({ type: "taken-down", publication });"#),
             "{sw}"
         );
         assert!(
             !sw.contains("response.status === 404 || response.status === 410"),
             "{sw}"
         );
-        assert!(
-            sw.contains("if (cached && (!response || response.status >= 500 || response.status === 404 || response.ok)) {"),
-            "{sw}"
-        );
+        assert!(!sw.contains("MANIFEST_WAIT_MS"), "{sw}");
         // The blob cache keeps its name: a new one would drop every copy on every device.
         assert!(sw.contains(r#"const BLOBS = "shelfgauge-blobs";"#), "{sw}");
     }
@@ -2073,6 +2085,12 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
         reader.contains("await downloadBook(book)"),
         "the download step"
     );
+    // Opened from the shelf, the book does not wait for the pull (Phase 41.1); a
+    // position saved meanwhile waits for it, so the place opened at does not win over
+    // a newer one read on another device.
+    assert!(!reader.contains("new Promise((resolve) => setTimeout(resolve, 3000))"));
+    assert!(reader.contains("await Promise.race([o.pulled, after(OPENING_PULL_WAIT_MS)]);"));
+    assert!(reader.contains("const OPENING_PULL_WAIT_MS = 10000;"));
     assert!(
         !reader.contains("saveOffline"),
         "no second pass over the blobs"
@@ -2998,7 +3016,7 @@ async fn the_reader_does_not_take_a_proxy_page_for_the_hub() {
     );
     assert_eq!(
         sw.matches("isBlob(").count(),
-        4,
+        5,
         "kept, served and checked: {sw}"
     );
     // The blobs the worker checks are served with that type.
