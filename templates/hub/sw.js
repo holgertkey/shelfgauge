@@ -7,7 +7,8 @@
 //   new version takes over only when the shelf page asks (no open book switches);
 // - the app's files: precached per version, served from the cache;
 // - the reading fonts (`/assets/fonts/`): not precached (installing the app would
-//   download them all); a font file is kept in FONTS once the reader draws it, and
+//   download them all); a font file is kept in FONTS once the reader draws it, or when
+//   the page's books ahead are in (`keep-fonts`, hub.js), and
 //   served from there, across app versions; a copy of a version this worker does not
 //   list is dropped when it takes over;
 // - publication blobs: parts and images never change (a changed book is a new
@@ -61,8 +62,30 @@ self.addEventListener("install", (event) => {
 self.addEventListener("message", (event) => {
   if (event.data === "activate") {
     self.skipWaiting();
+  } else if (event.data && event.data.type === "keep-fonts") {
+    // The page's books ahead are in (hub.js): every reading font not kept yet.
+    event.waitUntil(keepFonts());
   }
 });
+
+/** Fetches and keeps every reading font of this version not kept yet. */
+async function keepFonts() {
+  const cache = await caches.open(FONTS);
+  for (const [path, version] of FONT_VERSIONS) {
+    const key = `${path}?v=${version}`;
+    if (await cache.match(key)) {
+      continue;
+    }
+    try {
+      const response = await fetch(path);
+      if (response.ok && (response.headers.get("Content-Type") || "").startsWith("font/")) {
+        await keep(cache, key, response);
+      }
+    } catch (e) {
+      return; // Out of reach: the rest when the reader draws them.
+    }
+  }
+}
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {

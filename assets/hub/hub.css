@@ -420,3 +420,42 @@
   color: var(--bg);
   background: transparent;
 }
+
+/* Marks and places saved here wait for the internet (hub.js `Sync`): a small mark at
+   the start of the status line, before the track. */
+.status-line .bar {
+  position: relative;
+}
+
+.status-line .status-unsent {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--muted);
+}
+
+.status-line .status-unsent[hidden] {
+  display: none;
+}
+
+.status-line .status-unsent .icon {
+  width: 1em;
+  height: 1em;
+}
+
+/* With the page numbers (centered, reader.css) the mark is out of the line, at its
+   left edge, so the numbers stay in the middle. */
+:root.topbar-peek .status-line.has-pages .status-unsent,
+:root.page-fits .status-line.has-pages .status-unsent {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+:root:has(.topbar :focus-visible) .status-line.has-pages .status-unsent {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}

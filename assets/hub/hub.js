@@ -132,6 +132,11 @@ function show(...nodes) {
 
 // ---- Pairing -------------------------------------------------------------------
 
+/** Why pairing failed, in words (the hub out of reach: the link is needed again). */
+function pairingFailure(e) {
+  return unreachable(e) ? "The hub cannot be reached; open the pairing link again with a connection." : e.message;
+}
+
 async function pairPage() {
   // The fragment holds the account key: out of the address bar and the history at
   // once, before anything else can see it.
@@ -146,7 +151,7 @@ async function pairPage() {
   try {
     await store.pair(code);
   } catch (e) {
-    show(el("h1", {}, "This device was not paired"), el("p", { class: "error" }, e.message));
+    show(el("h1", {}, "This device was not paired"), el("p", { class: "error" }, pairingFailure(e)));
     return;
   }
   if (navigator.storage && navigator.storage.persist) {
@@ -596,6 +601,9 @@ async function shelfPage() {
   }
   await dropUnshelved(all);
   await redraw();
+  if (!status) {
+    startAhead();
+  }
 }
 
 // ---- Book files ----------------------------------------------------------------
@@ -967,13 +975,24 @@ async function devicePage() {
   const fileBooks = el("span");
   const used = el("span");
   const kept = el("span");
+  const aheadSelect = el("select", { class: "hub-ahead-setting", "aria-label": "Download books ahead" },
+    el("option", { value: "all" }, "All on the shelf"),
+    el("option", { value: "reading" }, "Currently reading"),
+    el("option", { value: "off" }, "Off"));
+  aheadSelect.value = aheadSetting();
+  const aheadStatus = el("p", { class: "muted hub-ahead-status", role: "status" });
+  const unsent = el("p", { class: "muted hub-unsent" });
   const refreshLocal = async () => {
     let offline = 0;
     let files = 0;
+    let waiting = 0;
     for (const a of all) {
       offline += (await store.offline(a).catch(() => new Set())).size;
       files += (await store.copies(a).catch(() => [])).length;
+      waiting += await store.waiting(a).catch(() => 0);
     }
+    unsent.textContent = waiting ? "Marks and places saved on this device are sent when online." : "";
+    unsent.hidden = !waiting;
     offlineBooks.textContent = String(offline);
     fileBooks.textContent = String(files);
     const storage = await store.storageInfo();
@@ -985,8 +1004,23 @@ async function devicePage() {
   };
   const removeDownloads = el("button", { type: "button", class: "hub-device-remove" }, "Remove downloaded books");
   const localStatus = el("p", { class: "muted hub-device-local-status", role: "status" });
+  ahead.onChange = () => {
+    aheadStatus.textContent = aheadLine();
+    aheadStatus.hidden = !aheadStatus.textContent;
+    if (ahead.state === "downloading" || ahead.state === "done") {
+      refreshLocal().catch((e) => console.error(e));
+    }
+  };
+  ahead.onChange();
+  aheadSelect.addEventListener("change", () => {
+    keepLocal(AHEAD_SETTING, aheadSelect.value);
+    if (aheadSelect.value !== "off") {
+      startAhead();
+    }
+  });
   removeDownloads.addEventListener("click", async () => {
-    if (!confirm("Remove the books downloaded to this device? Books the hub still has download again when you open them (with a connection); a book the hub no longer has comes back only when your library sends it again. Books opened from book files stay.")) {
+    const again = aheadSetting() === "off" ? "" : " With Download books ahead on, they download again at the next sync: set it to Off first to keep them off this device.";
+    if (!confirm(`Remove the books downloaded to this device? Books the hub still has download again when you open them (with a connection); a book the hub no longer has comes back only when your library sends it again. Books opened from book files stay.${again}`)) {
       return;
     }
     await store.removeDownloads();
@@ -1021,14 +1055,21 @@ async function devicePage() {
       facts([
         ["Books readable offline", offlineBooks],
         ["Opened from book files", fileBooks],
+        ["Download books ahead", aheadSelect],
         ["Space used", used],
         ["Kept by the browser", kept],
       ]),
+      el("p", { class: "hint" }, `New books of the shelf come to this device before you open them, while the reader is open; up to ${formatBytes(AHEAD_MAX_USAGE)} in all, a book over ${formatBytes(AHEAD_MAX_BOOK)} only when you open it, none with Data Saver on.`),
+      aheadStatus,
+      unsent,
       el("div", { class: "hub-device-actions" }, removeDownloads),
       localStatus),
     hubSection(info),
   );
   await refreshLocal();
+  if (all.length && aheadSetting() !== "off") {
+    startAhead();
+  }
 }
 
 /** Where the browser runs inside a messenger (its storage is not the browser's own). */
@@ -1177,6 +1218,31 @@ function readerMessage(title, ...lines) {
   const text = document.querySelector("article.reader .text");
   text.replaceChildren(el("h1", {}, title), ...lines.map((line) => el("p", {}, line)));
   text.append(el("p", {}, el("a", { href: `${base}/` }, "Bookshelf")));
+}
+
+/**
+ * The hub out of reach and publication `id` not on this device: it comes by itself
+ * with the books ahead, or (with them off or the books being read only) once asked
+ * for with "Download when online".
+ */
+function notOnDevice(id) {
+  readerMessage("The book could not be opened", "The hub cannot be reached, and this book is not saved on this device yet.");
+  const text = document.querySelector("article.reader .text");
+  const later = el("p", {}, "It downloads by itself next time this device is online.");
+  const wanted = localSet(AHEAD_WANTED);
+  if (aheadSetting() === "all" || wanted.has(id)) {
+    text.querySelector("p").after(later);
+    return;
+  }
+  const ask = el("button", { type: "button", class: "primary" }, "Download when online");
+  const line = el("p", {}, ask);
+  ask.addEventListener("click", () => {
+    const set = localSet(AHEAD_WANTED);
+    set.add(id);
+    keepSet(AHEAD_WANTED, set);
+    line.replaceWith(later);
+  });
+  text.querySelector("p").after(line);
 }
 
 /** Resolves with `value` after `ms`. */
@@ -1369,6 +1435,65 @@ async function askLibrary(p, item) {
 }
 
 /**
+ * Fetches the blobs `todo` of publication `id` through the Service Worker (which keeps
+ * them), four at a time. `onBlob` after each one kept; `idle`: each fetch waits for
+ * the page to be idle (an open book reads on undisturbed); `maxBytes`: stops once the
+ * blobs fetched pass it; `stop()`: stops when it says so. Resolves with
+ * `{ failure, bytes }`: failure null, "gone" (the hub's copy went), "space" (the
+ * worker could not keep a blob: the storage is full), "large" (past `maxBytes`),
+ * "stopped", or the error (the hub out of reach, `store.Unpaired`).
+ */
+async function fetchBlobs(p, id, todo, { onBlob = () => {}, idle = false, maxBytes = Infinity, stop = () => false } = {}) {
+  let failure = null;
+  let bytes = 0;
+  let next = 0;
+  const fetchSome = async () => {
+    while (!failure && next < todo.length) {
+      if (idle) {
+        await idleMoment();
+      }
+      if (stop()) {
+        failure = failure || "stopped";
+        return;
+      }
+      const path = todo[next++];
+      let sealed;
+      try {
+        sealed = await store.blob(p, id, path);
+      } catch (e) {
+        failure = failure || e;
+        return;
+      }
+      if (!sealed) {
+        failure = failure || "gone";
+      } else if (!(await store.cached(id, path))) {
+        // The worker serves what it could not keep: the storage is full.
+        failure = failure || "space";
+      } else {
+        bytes += sealed.length;
+        if (bytes > maxBytes) {
+          failure = failure || "large";
+        }
+        onBlob();
+      }
+    }
+  };
+  await Promise.all([fetchSome(), fetchSome(), fetchSome(), fetchSome()]);
+  return { failure, bytes };
+}
+
+/** Resolves when the page is idle (soon, where the browser cannot say). */
+function idleMoment() {
+  return new Promise((resolve) => {
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => resolve(), { timeout: 2000 });
+    } else {
+      setTimeout(resolve, 50);
+    }
+  });
+}
+
+/**
  * Puts the whole of `book` (a hub publication) on this device before it opens: every
  * blob not in the cache yet, four at a time through the Service Worker, with a
  * download view in place of the text (progress, Cancel, Try again). Blobs already
@@ -1414,31 +1539,13 @@ async function downloadBook(book) {
         count,
         el("p", {}, el("a", { class: "button", href: `${base}/` }, "Cancel"))),
     );
-    let failure = null;
-    let next = 0;
-    const fetchSome = async () => {
-      while (!failure && next < todo.length) {
-        const path = todo[next++];
-        let sealed;
-        try {
-          sealed = await store.blob(book.p, book.id, path);
-        } catch (e) {
-          failure = failure || e;
-          return;
-        }
-        if (!sealed) {
-          failure = failure || "gone";
-        } else if (!(await store.cached(book.id, path))) {
-          // The worker serves what it could not keep: the storage is full.
-          failure = failure || "space";
-        } else {
-          done++;
-          bar.value = done;
-          count.textContent = `${done} of ${total}`;
-        }
-      }
-    };
-    await Promise.all([fetchSome(), fetchSome(), fetchSome(), fetchSome()]);
+    const { failure } = await fetchBlobs(book.p, book.id, todo, {
+      onBlob: () => {
+        done++;
+        bar.value = done;
+        count.textContent = `${done} of ${total}`;
+      },
+    });
     if (!failure) {
       continue;
     }
@@ -1467,6 +1574,250 @@ async function downloadBook(book) {
       el("p", {}, again, " ", el("a", { class: "button", href: `${base}/` }, "Cancel"))));
     again.focus();
     await new Promise((resolve) => again.addEventListener("click", resolve, { once: true }));
+  }
+}
+
+// ---- Books ahead ----
+//
+// The books of the shelf come to this device before they are opened (Phase 41.2):
+// after a successful sync, while the app is open and visible, one book at a time,
+// newest first, through `fetchBlobs` (so into the worker's cache as at an opening;
+// the manifest's fetch counts as an opening on the hub). "Download books ahead" (per
+// browser): all on the shelf (the default), the books being read, or off; a book
+// asked for with "Download when online" goes too. Not with Data Saver on, not past
+// AHEAD_MAX_USAGE of the app's storage or with less than AHEAD_MIN_FREE left, never a
+// book past AHEAD_MAX_BOOK (it downloads when it is opened); in an open book each blob
+// waits for an idle moment. The hub out of reach stops the queue until the next
+// successful sync. Then the reading fonts not kept yet, once.
+
+const AHEAD_SETTING = "sg-ahead";
+const AHEAD_MAX_USAGE = 1e9;
+const AHEAD_MAX_BOOK = 50e6;
+const AHEAD_MIN_FREE = 200e6;
+// Publications past AHEAD_MAX_BOOK (they download when opened), and those asked for
+// with "Download when online", as JSON lists of ids in this browser.
+const AHEAD_LARGE = "sg-ahead-large";
+const AHEAD_WANTED = "sg-ahead-wanted";
+
+/** AHEAD_MAX_BOOK, which a debug build's check may lower (hub_offline_smoke.mjs). */
+function aheadMaxBook() {
+  const test = window.sgLog ? Number(localValue("sg-ahead-max-book")) : 0;
+  return test > 0 ? test : AHEAD_MAX_BOOK;
+}
+
+/** "all", "reading" or "off". */
+function aheadSetting() {
+  const value = localValue(AHEAD_SETTING);
+  return value === "reading" || value === "off" ? value : "all";
+}
+
+function localSet(key) {
+  try {
+    const list = JSON.parse(localValue(key) || "[]");
+    return new Set(Array.isArray(list) ? list : []);
+  } catch (e) {
+    return new Set();
+  }
+}
+
+function keepSet(key, set) {
+  keepLocal(key, JSON.stringify([...set]));
+}
+
+/** Whether the browser asks to save data (Data Saver; Chromium only). */
+function savingData() {
+  return Boolean(navigator.connection && navigator.connection.saveData);
+}
+
+/**
+ * The queue: `state` "" (nothing to do), "downloading" (`done` of `total`), "data"
+ * (Data Saver), "full" (AHEAD_MAX_USAGE), "space" (the device short of space),
+ * "stopped" (the hub out of reach), "done"; `onChange` for My account.
+ */
+const ahead = { running: null, state: "", done: 0, total: 0, onChange: null, skip: new Set(), fontsAsked: false };
+
+function aheadState(state) {
+  ahead.state = state;
+  if (ahead.onChange) {
+    ahead.onChange();
+  }
+}
+
+/** Starts the queue unless it runs; `idle` in an open book. */
+function startAhead({ idle = false } = {}) {
+  if (!ahead.running) {
+    ahead.running = runAhead(idle).catch((e) => {
+      if (e instanceof store.Unpaired) {
+        return;
+      }
+      if (!unreachable(e)) {
+        console.error(e);
+      }
+      aheadState("stopped");
+    }).finally(() => {
+      ahead.running = null;
+    });
+  }
+  return ahead.running;
+}
+
+/** The shelf books to download ahead now, newest first: `[{ p, item }]`. */
+async function aheadBooks(all) {
+  const setting = aheadSetting();
+  const wanted = localSet(AHEAD_WANTED);
+  const large = localSet(AHEAD_LARGE);
+  const list = [];
+  for (const p of all) {
+    const offline = await store.offline(p).catch(() => new Set());
+    const copies = await store.copies(p).catch(() => []);
+    for (const item of await store.shelf(p).catch(() => [])) {
+      const id = item.publication;
+      if (item.kind === "file" || offline.has(id) || large.has(id) || ahead.skip.has(id)) {
+        continue;
+      }
+      // A book file's copy, or an earlier publication kept whole, opens instead.
+      if (copies.some((x) => x.content_key === item.content_key) || await keptCopy(p, item)) {
+        continue;
+      }
+      if (wanted.has(id) || setting === "all" || (setting === "reading" && item.position)) {
+        list.push({ p, item });
+      }
+    }
+  }
+  list.sort((a, b) => (Number(b.item.updated_at) || 0) - (Number(a.item.updated_at) || 0));
+  return list;
+}
+
+/** Why no more is downloaded ahead ("full", "space"), or null. */
+async function aheadRoom() {
+  const storage = await store.storageInfo();
+  if (storage.usage !== null && storage.usage >= AHEAD_MAX_USAGE) {
+    return "full";
+  }
+  if (storage.usage !== null && storage.quota !== null && storage.quota - storage.usage < AHEAD_MIN_FREE) {
+    return "space";
+  }
+  return null;
+}
+
+let wasmReady = null;
+/** The WASM module, loaded once. */
+function wasmModule() {
+  if (!wasmReady) {
+    wasmReady = import("./pkg/shelfgauge.js").then(async (wasm) => {
+      await wasm.default();
+      return wasm;
+    });
+    wasmReady.catch(() => {
+      wasmReady = null;
+    });
+  }
+  return wasmReady;
+}
+
+/** Downloads shelf book `item` of `p` whole: null, or `fetchBlobs`'s failure. */
+async function aheadOne(p, item, idle) {
+  const id = item.publication;
+  const sealed = await store.blob(p, id, "manifest");
+  if (!sealed) {
+    return "gone";
+  }
+  const opened = await bookKey(p, id, sealed);
+  if (opened.message) {
+    return "gone";
+  }
+  const wasm = await wasmModule();
+  const book = new Book(opened.p, id, opened.key, new wasm.Reader(await c.openBlob(opened.key, c.unhex(id), "manifest", sealed)));
+  if (book.summary.content_key !== item.content_key) {
+    return "gone";
+  }
+  const todo = await store.missing(id, book.paths());
+  const { failure } = await fetchBlobs(opened.p, id, todo, { idle, maxBytes: aheadMaxBook(), stop: () => document.hidden });
+  if (!failure) {
+    await store.markOffline(opened.p, id, book.summary.content_key);
+  }
+  return failure;
+}
+
+async function runAhead(idle) {
+  if (!(await controlled())) {
+    return;
+  }
+  const all = await store.accounts();
+  for (;;) {
+    if (savingData()) {
+      aheadState("data");
+      return;
+    }
+    await visible();
+    const list = await aheadBooks(all);
+    if (!list.length) {
+      break;
+    }
+    const room = await aheadRoom();
+    if (room) {
+      aheadState(room);
+      return;
+    }
+    ahead.total = ahead.done + list.length;
+    aheadState("downloading");
+    const { p, item } = list[0];
+    const failure = await aheadOne(p, item, idle);
+    const id = item.publication;
+    if (failure === null) {
+      ahead.done++;
+      const wanted = localSet(AHEAD_WANTED);
+      if (wanted.delete(id)) {
+        keepSet(AHEAD_WANTED, wanted);
+      }
+    } else if (failure === "stopped") {
+      // Hidden: on once it is shown.
+    } else if (failure === "large") {
+      const large = localSet(AHEAD_LARGE);
+      large.add(id);
+      keepSet(AHEAD_LARGE, large);
+      await store.dropBlobs((x) => x === id);
+    } else if (failure === "space") {
+      aheadState("space");
+      return;
+    } else if (failure === "gone") {
+      // Asked for again when it is opened (`askLibrary`).
+      ahead.skip.add(id);
+    } else if (failure instanceof store.Unpaired) {
+      throw failure;
+    } else {
+      if (!unreachable(failure)) {
+        console.error(failure);
+      }
+      aheadState("stopped");
+      return;
+    }
+  }
+  // The reading fonts not kept yet, once (the worker keeps them, sw.js).
+  if (!ahead.fontsAsked && !(await aheadRoom()) && navigator.serviceWorker.controller) {
+    ahead.fontsAsked = true;
+    navigator.serviceWorker.controller.postMessage({ type: "keep-fonts" });
+  }
+  aheadState(ahead.done ? "done" : "");
+}
+
+/** The queue's state for My account, or "". */
+function aheadLine() {
+  switch (ahead.state) {
+    case "downloading":
+      return `Downloading ${Math.min(ahead.done + 1, ahead.total)} of ${ahead.total} books`;
+    case "data":
+      return "Paused: Data Saver is on";
+    case "full":
+      return `Stopped: books downloaded ahead may take ${formatBytes(AHEAD_MAX_USAGE)}, which is used; books still download when opened`;
+    case "space":
+      return "Stopped: this device is short of space";
+    case "stopped":
+      return "Stopped: the hub is out of reach; goes on with the next sync";
+    case "done":
+      return "Every book of the shelf is on this device";
+    default:
+      return "";
   }
 }
 
@@ -1735,6 +2086,10 @@ class Sync {
     this.onChange = onChange;
     this.timer = null;
     this.running = null;
+    // After a pull that reached the hub.
+    this.onSynced = null;
+    // Whether the last push failed (the status line's mark, `unsent`).
+    this.unpushed = false;
     addEventListener("online", () => this.now());
     setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -1760,8 +2115,22 @@ class Sync {
     clearTimeout(this.timer);
     try {
       await store.push(this.p, options);
+      this.pushed(true);
     } catch (e) {
+      this.pushed(false);
       this.failed(e);
+    }
+  }
+
+  /**
+   * The status line's mark (`.status-unsent`): shown while records wait here after a
+   * push failed, not in the moments before a push.
+   */
+  async pushed(ok) {
+    this.unpushed = !ok;
+    const mark = document.querySelector(".status-unsent");
+    if (mark) {
+      mark.hidden = ok || !(await store.waiting(this.p).catch(() => 0));
     }
   }
 
@@ -1770,9 +2139,18 @@ class Sync {
     if (!this.running) {
       this.running = (async () => {
         try {
-          await store.push(this.p);
+          try {
+            await store.push(this.p);
+            this.pushed(true);
+          } catch (e) {
+            this.pushed(false);
+            throw e;
+          }
           if ((await store.pull(this.p)) > 0) {
             this.onChange();
+          }
+          if (this.onSynced) {
+            this.onSynced();
           }
         } catch (e) {
           this.failed(e);
@@ -1985,6 +2363,8 @@ async function showFind(book, raw, hit) {
  */
 function prepareReader(book, item, p) {
   const sync = new Sync(p, () => document.dispatchEvent(new Event("shelfgauge:lists")));
+  // Books ahead while reading, in the reader's idle moments.
+  sync.onSynced = () => startAhead({ idle: true });
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
   // reader.js waits for `renderPart` (once per part shown in this page).
   window.shelfgaugeReaderManual = true;
@@ -2489,7 +2869,7 @@ async function readerPage(id) {
       try {
         await store.pair(pairing);
       } catch (e) {
-        readerMessage("This device was not paired", e.message);
+        readerMessage("This device was not paired", pairingFailure(e));
         return;
       }
       const p = await store.current();
@@ -2628,7 +3008,11 @@ async function readerPage(id) {
     if (!unreachable(e)) {
       console.error(e);
     }
-    readerMessage("The book could not be opened", unreachable(e) ? "The hub cannot be reached, and this book is not saved on this device yet." : String(e.message || e));
+    if (unreachable(e)) {
+      notOnDevice(id);
+    } else {
+      readerMessage("The book could not be opened", String(e.message || e));
+    }
   }
 }
 

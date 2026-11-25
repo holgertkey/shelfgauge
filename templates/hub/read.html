@@ -102,6 +102,9 @@
   <span class="running-title"></span>
 </div></div>
 <div class="status-line" aria-hidden="true"><div class="bar">
+  {#- Shown while marks and places wait here for the internet (hub.js `Sync`): at the
+      start of the line, out of the way of the track and the page numbers (hub.css). #}
+  <span class="status-unsent" title="Saved on this device; sent when online" hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"></use></svg></span>
   <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
   <div class="track" hidden></div>
   <span class="status-progress"></span>

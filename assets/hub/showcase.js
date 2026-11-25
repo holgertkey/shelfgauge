@@ -140,7 +140,7 @@ async function localCatalog(account) {
       // Checked by its bytes when it was fetched: by its hash now.
       cat.setKeptChunk(n, chunk.plain, chunk.hash);
     }
-    return { cat, generation: index.generation, entries: summary.entries, key: null };
+    return { cat, generation: index.generation, entries: summary.entries, key: null, keptAt: Number(index.kept_at) || null };
   } catch (e) {
     console.error(e);
     cat.free();
@@ -190,7 +190,9 @@ async function hubCatalog(account, lowest) {
     cat.free();
     return { older: true };
   }
-  const put = [["index", { generation: summary.generation, plain }]];
+  // `kept_at`: when the hub last gave it (the offline line names the day).
+  const keptAt = Date.now();
+  const put = [["index", { generation: summary.generation, plain, kept_at: keptAt }]];
   for (let n = 0; n < summary.chunks.length; n++) {
     const hash = summary.chunks[n];
     const local = await store.catalogGet(account, `c/${n}`);
@@ -219,7 +221,7 @@ async function hubCatalog(account, lowest) {
   const drop = (await store.catalogKeys(account))
     .filter((k) => k.startsWith("c/") && Number(k.slice(2)) >= summary.chunks.length);
   await store.catalogWrite(account, put, drop);
-  return { catalog: { cat, generation: summary.generation, entries: summary.entries, key } };
+  return { catalog: { cat, generation: summary.generation, entries: summary.entries, key, keptAt } };
 }
 
 /** Brings the catalog shown up to date with the hub; sets `status`. */
@@ -250,7 +252,9 @@ async function refreshCatalog() {
     if (!ui.unreachable(e)) {
       console.error(e);
     }
-    status = shown ? "Offline: showing the catalog as of the last update." : "offline";
+    status = !shown ? "offline"
+      : shown.keptAt ? `Offline: showing the catalog as of ${new Date(shown.keptAt).toLocaleDateString()}.`
+      : "Offline: showing the catalog as of the last update.";
   }
 }
 

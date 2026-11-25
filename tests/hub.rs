@@ -2091,6 +2091,18 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
     assert!(!reader.contains("new Promise((resolve) => setTimeout(resolve, 3000))"));
     assert!(reader.contains("await Promise.race([o.pulled, after(OPENING_PULL_WAIT_MS)]);"));
     assert!(reader.contains("const OPENING_PULL_WAIT_MS = 10000;"));
+    // Books ahead (Phase 41.2): the limits, Data Saver, never while hidden, and the
+    // fonts after the books.
+    for part in [
+        "const AHEAD_MAX_USAGE = 1e9;",
+        "const AHEAD_MAX_BOOK = 50e6;",
+        "const AHEAD_MIN_FREE = 200e6;",
+        "navigator.connection && navigator.connection.saveData",
+        "stop: () => document.hidden",
+        r#"postMessage({ type: "keep-fonts" })"#,
+    ] {
+        assert!(reader.contains(part), "{part} missing in hub.js");
+    }
     assert!(
         !reader.contains("saveOffline"),
         "no second pass over the blobs"

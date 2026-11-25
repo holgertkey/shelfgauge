@@ -1356,6 +1356,31 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   library: dropped at the device's next sync), by **Remove downloaded books**, by
   signing out, or at once on an operator's takedown (`410`); a `404` (expiry, or a
   deletion whose tombstone the device has not pulled yet) keeps it.
+- **Books ahead** (Phase 41.2): the shelf's books come to the device before they are
+  opened. After a successful sync (the shelf page, the reader's `Sync`, My account)
+  `startAhead` downloads them one at a time, newest first, through `fetchBlobs` (the
+  fetching of `downloadBook`, without its view): the manifest (its fetch counts as an
+  opening on the hub), the book key, the WASM reader for the list of blobs, then the
+  missing blobs; flagged `offline:` as at an opening. "Download books ahead" on
+  My account → On this device (`localStorage` `sg-ahead`): **All on the shelf** (the
+  default), **Currently reading** (books with a position), **Off**; a book asked for
+  offline with **Download when online** (`sg-ahead-wanted`) goes whatever the
+  setting. Limits of the app's own, not settings: none with Data Saver on
+  (`navigator.connection.saveData`, Chromium only), none past 1 GB of the app's
+  storage (`estimate().usage`) or with less than 200 MB of the quota left, never a
+  book past 50 MB (counted while it downloads, since the manifest has no sizes: its
+  blobs are deleted and it is listed in `sg-ahead-large`, to download when opened); a
+  download at opening is never limited. It runs only while the page is visible
+  (paused when hidden), in an open book one blob per idle moment
+  (`requestIdleCallback`); the hub out of reach stops it until the next successful
+  sync. Then the worker is asked once to keep every reading font not kept yet
+  (`keep-fonts`). My account shows the queue's state ("Downloading 2 of 5 books",
+  "Paused: Data Saver is on", …) and whether marks wait to be sent; the reader's
+  status line shows `i-cloud-off` while records wait after a failed push (`Sync`), gone
+  after a push that went through. Offline, a book not on the device says it comes by
+  itself (All on the shelf) or offers **Download when online**; Explore names the
+  day of the kept catalog (`kept_at` of its index). No Background Fetch or
+  (Periodic) Background Sync: Chromium only and experimental (MDN, 2026-11-25).
 - **The hub as a mailbox** (Phase 31.6): a short `publication_expiry_days` (a hub
   setting, default 0 = never; `/api/info` names it) keeps books on the hub only for
   a few days; nothing else on the hub changes. A shelf book whose copy is gone, with

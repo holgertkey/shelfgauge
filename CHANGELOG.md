@@ -28,6 +28,15 @@ Build numbers (`+NNN`) do not get their own sections.
 - New `hub.toml` settings: `[libraries] max_members`, `[limits] max_held_calls` and
   `max_held_calls_per_token`, and `[watch]` thresholds and `status_file`, which
   `shelfgauge-hub-watch` now checks.
+- The hub's reader puts the books of your shelf on the device before you open them,
+  so a book sent by your library reads on a train or a flight. **My account → On this
+  device → Download books ahead**: all on the shelf (the default), only the books you
+  are reading, or off. Up to 1 GB in all; a book over 50 MB downloads when you open
+  it; nothing with Data Saver on. The reading fonts come along.
+- A small cloud in the reader's status line says that marks and places are saved on
+  the device and wait for the internet.
+- Offline, a book not on the device yet says it comes by itself, or offers
+  **Download when online**; Explore says from which day its catalog is.
 
 ### Changed
 
