@@ -758,7 +758,10 @@ function setupKeys() {
           } catch (e) {
             // Not remembered: the next part counts as a jump.
           }
-          window.location.href = link.href;
+          // The hub's reader app shows it in this page (hub.js).
+          if (!(window.shelfgaugeGo && window.shelfgaugeGo(link.href, { sequential: true }))) {
+            window.location.href = link.href;
+          }
         }
         break;
       }

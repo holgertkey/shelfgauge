@@ -1672,12 +1672,12 @@ function fillPage(book, index, html) {
   const toc = book.reader.renderToc(index);
   const tocTab = document.querySelector('.reader-tabs a[data-tab="toc"]');
   const tocPanel = document.getElementById("tab-toc");
-  if (toc) {
+  if (toc && tocTab && tocPanel) {
     tocPanel.innerHTML = toc;
     tocTab.hidden = false;
-  } else {
-    tocTab.remove();
-    tocPanel.remove();
+  } else if (!toc) {
+    tocTab?.remove();
+    tocPanel?.remove();
   }
 
   document.querySelector(".running-title").textContent =
@@ -1971,7 +1971,11 @@ async function showFind(book, raw, hit) {
   document.querySelector(".find-input").value = raw;
 }
 
-function startReader(book, item, p) {
+/**
+ * Once per page: the reader's data (`window.shelfgaugeSource`), the sync and the
+ * images of nodes added later; reader.js is loaded by the first `renderPart`.
+ */
+function prepareReader(book, item, p) {
   try {
     sessionStorage.setItem(OPENED_KEY, book.id);
   } catch (e) {
@@ -1979,6 +1983,10 @@ function startReader(book, item, p) {
   }
   const sync = new Sync(p, () => document.dispatchEvent(new Event("shelfgauge:lists")));
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
+  // reader.js waits for `renderPart` (once per part shown in this page).
+  window.shelfgaugeReaderManual = true;
+  guardListeners();
+  window.shelfgaugeGo = goPart;
   // Images in note panels and anything else added later.
   new MutationObserver((changes) => {
     for (const change of changes) {
@@ -1989,14 +1997,251 @@ function startReader(book, item, p) {
       }
     }
   }).observe(document.body, { childList: true, subtree: true });
-  const script = document.createElement("script");
-  script.src = `${base}/assets/reader.js`;
-  script.addEventListener("load", () => {
-    // The lists need the whole book: they appear once it is in.
-    book.text().then(() => document.dispatchEvent(new Event("shelfgauge:lists")), (e) => console.error(e));
-    sync.now();
+  view.started = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `${base}/assets/reader.js`;
+    script.addEventListener("load", () => {
+      // The lists need the whole book: they appear once it is in.
+      book.text().then(() => document.dispatchEvent(new Event("shelfgauge:lists")), (e) => console.error(e));
+      sync.now();
+      resolve();
+    });
+    script.addEventListener("error", reject);
+    view.loadScript = () => document.head.append(script);
   });
-  document.head.append(script);
+  addEventListener("click", partLink);
+  addEventListener("popstate", partBack);
+}
+
+// ---- Parts in the page ----
+//
+// The book open in this page shows its other parts here, without a new page load:
+// reader.js stops (the `AbortSignal` of its start; the position of the part left is
+// saved then) and starts again on the new part; the book, its parts and text in WASM,
+// the sync and the sidebar's lists stay. A jump (the contents, a note, a search hit,
+// the track, a list's place) is a new history entry; reading on into the next or the
+// previous part replaces the entry, so Back returns from a jump and leaves the book
+// after reading through it in one step. A swap that fails loads the page anew.
+
+/** The book open in this page: `{ book, item, p, index, controller }`, or null. */
+let view = null;
+/** The swaps in turn. */
+let swapping = Promise.resolve();
+
+/** The 0-based part the address shows. */
+function partOfAddress(book) {
+  const params = new URLSearchParams(location.search);
+  const count = book.summary.parts.length;
+  const share = params.has("progress") ? Number(params.get("progress")) : NaN;
+  if (Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE) {
+    return partAtShare(book.summary.parts, share);
+  }
+  return Math.min(Math.max(Number(params.get("part")) || 1, 1), Math.max(count, 1)) - 1;
+}
+
+/**
+ * Shows the part of the address (`?part=`, `?progress=`, `?find=`, `#block`) and
+ * starts reader.js on it; `y`: the window's scroll to put back (an entry of the
+ * history), else the address's block, else the top.
+ */
+async function renderPart(v, { y = null } = {}) {
+  const book = v.book;
+  const params = new URLSearchParams(location.search);
+  const count = book.summary.parts.length;
+  const share = params.has("progress") ? Number(params.get("progress")) : NaN;
+  const index = partOfAddress(book);
+  let html = "<p class=\"empty\">This book has no text.</p>";
+  if (count) {
+    await book.part(index);
+    html = book.reader.renderPart(index);
+  }
+  // A swap that came after this one stopped the reader again: it is shown, not this.
+  if (v.controller) {
+    v.controller.abort();
+  }
+  fillPage(book, index, html);
+  v.index = index;
+  document.querySelector(".find-form").dataset.part = index + 1;
+  if (Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE && count) {
+    // The track's jump into another part: the block at that share, as a fragment.
+    const block = blockAtShare(document.querySelector("article.reader .text"), book.summary.parts[index].progress || { start: 0, end: 0 }, share);
+    history.replaceState(history.state, "", `?part=${index + 1}${block ? `#${block.id}` : ""}`);
+  }
+  const raw = params.get("find");
+  if (raw && raw.trim() && count) {
+    await showFind(book, raw, Number(params.get("hit")));
+  }
+  // The saved place, which reader.js does not save again (just opening the book
+  // here must not overwrite a newer position from another device).
+  const saved = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(book.summary.content_key)));
+  if (saved && Number.isInteger(saved.block)) {
+    document.querySelector("article.reader").dataset.savedPosition = `b${saved.block}:${Number.isInteger(saved.offset) ? saved.offset : 0}`;
+  }
+  const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+  if (y === null && !target) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  v.controller = new AbortController();
+  if (v.loadScript) {
+    const load = v.loadScript;
+    v.loadScript = null;
+    load();
+  }
+  await v.started;
+  window.shelfgaugeReader.start(v.controller.signal);
+  if (y !== null) {
+    window.scrollTo({ top: y, behavior: "instant" });
+  } else if (target) {
+    target.scrollIntoView();
+  }
+}
+
+/**
+ * Puts back what a part's view changed outside the text, as a new page has it: the
+ * way back, the search of another address, the data of the part, the phone's sidebar.
+ */
+function resetPart() {
+  for (const link of document.querySelectorAll(".back-to-text")) {
+    link.hidden = true;
+    link.removeAttribute("href");
+  }
+  const article = document.querySelector("article.reader");
+  delete article.dataset.savedPosition;
+  delete article.dataset.progressStart;
+  delete article.dataset.progressEnd;
+  document.querySelector(".status-line .track").hidden = true;
+  if (!new URLSearchParams(location.search).get("find")) {
+    document.querySelector(".find-input").value = "";
+    const tab = document.querySelector('.reader-tabs a[data-tab="find"]');
+    const panel = document.getElementById("tab-find");
+    tab.hidden = true;
+    panel.hidden = true;
+    tab.classList.remove("active");
+    panel.classList.remove("active");
+    tab.querySelector(".tab-count").textContent = "";
+    const results = panel.querySelector(".find-results");
+    if (results) {
+      results.replaceWith(el("div", { class: "find-results", "data-tab-count": "", "data-tab-title": "Search results" }));
+    }
+  }
+  // A phone's sidebar lies over the text: closed, so the part is seen.
+  if (window.matchMedia("(max-width: 48rem)").matches && document.body.classList.contains("sidebar-shown")) {
+    document.body.classList.remove("sidebar-shown");
+    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
+  }
+}
+
+/**
+ * After a swap, as on a new page: the focus back at the page's start (a link clicked
+ * may have it), and the part said to a screen reader.
+ */
+function announcePart() {
+  if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+    document.activeElement.blur();
+  }
+  let status = document.querySelector(".part-status");
+  if (!status) {
+    status = el("p", { class: "visually-hidden part-status", role: "status", lang: "en" });
+    document.querySelector("article.reader").prepend(status);
+  }
+  const parts = view.book.summary.parts;
+  const part = parts[view.index];
+  status.textContent = `Part ${view.index + 1} of ${parts.length}${part && part.title ? `: ${part.title}` : ""}`;
+}
+
+/**
+ * Debug builds (`window.sgLog`): reader.js's listeners on `window` and `document`
+ * counted while they are registered, and one without a `signal` logged (it would
+ * outlive its part). `window.sgListeners()` gives the count (hub_parts_smoke.mjs).
+ */
+function guardListeners() {
+  if (!window.sgLog) {
+    return;
+  }
+  let count = 0;
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function guarded(type, listener, options) {
+    if ((this === window || this === document) && /\/reader\.js/.test(new Error().stack || "")) {
+      const signal = options && typeof options === "object" ? options.signal : undefined;
+      if (signal) {
+        count++;
+        add.call(signal, "abort", () => count--, { once: true });
+      } else {
+        window.sgLog("reader.js listener without a signal", type);
+      }
+    }
+    return add.call(this, type, listener, options);
+  };
+  window.sgListeners = () => count;
+}
+
+/** Shows the address's part in turn after the swaps before; a failure loads it anew. */
+function swap(options = {}) {
+  swapping = swapping.then(async () => {
+    try {
+      resetPart();
+      await renderPart(view, options);
+      announcePart();
+    } catch (e) {
+      console.error(e);
+      location.reload();
+    }
+  });
+}
+
+/**
+ * reader.js's and app.js's navigations (`window.shelfgaugeGo`) and the links of
+ * this book: another part, or this one at another address (a list's place, a search
+ * hit), is shown in the page. False for anything else (another page, or only another
+ * block of this address, which the browser scrolls to).
+ */
+function goPart(href, { sequential = false } = {}) {
+  if (!view || !view.controller) {
+    return false;
+  }
+  const url = new URL(href, location.href);
+  if (url.origin !== location.origin || url.pathname !== location.pathname || url.search === location.search) {
+    return false;
+  }
+  // The scroll of the entry left, for Back.
+  history.replaceState(Object.assign({}, history.state, { sgY: window.scrollY }), "");
+  // Stopped at the part left, its address and text still there: the position saved.
+  view.controller.abort();
+  if (sequential) {
+    history.replaceState(null, "", url.href);
+  } else {
+    history.pushState(null, "", url.href);
+  }
+  swap();
+  return true;
+}
+
+/** A link of this book clicked (after reader.js's own handlers, which may take it). */
+function partLink(event) {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  const a = event.target instanceof Element && event.target.closest("a[href]");
+  if (!a || (a.target && a.target !== "_self") || a.hasAttribute("download")) {
+    return;
+  }
+  if (goPart(a.href, { sequential: a.matches(".reader-nav a[rel='next'], .reader-nav a[rel='prev']") })) {
+    event.preventDefault();
+  }
+}
+
+/** Back or Forward to an entry of another part (one of this part the browser scrolls). */
+function partBack() {
+  if (!view || !view.controller) {
+    return;
+  }
+  if (partOfAddress(view.book) === view.index && !new URLSearchParams(location.search).has("progress")) {
+    return;
+  }
+  // The address is the new one already; the text is still the part left.
+  view.controller.abort();
+  const y = history.state && Number.isFinite(history.state.sgY) ? history.state.sgY : null;
+  swap({ y });
 }
 
 // The publication last opened in this tab (its manifest came from the hub then): its
@@ -2242,14 +2487,8 @@ async function readerPage(id) {
       return;
     }
     const params = new URLSearchParams(location.search);
-    const count = book.summary.parts.length;
     const share = params.has("progress") ? Number(params.get("progress")) : NaN;
-    let index;
-    let resumeAt = null;
-    let resumeOffset = 0;
-    if (Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE) {
-      index = partAtShare(book.summary.parts, share);
-    } else if (!params.has("part") && !params.has("find") && !location.hash) {
+    if (!(Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE) && !params.has("part") && !params.has("find") && !location.hash) {
       // Opened from the shelf: where the reader left off, here or elsewhere (a pull
       // first, unless the hub is slow to answer).
       await Promise.race([
@@ -2262,47 +2501,16 @@ async function readerPage(id) {
       ]);
       const position = await store.get(p, "position", await c.positionId(p.mac, c.unbase64url(item.content_key)));
       const part = position && Number.isInteger(position.block) ? reader.partOf(`b${position.block}`) : undefined;
-      index = part === undefined ? 0 : part;
-      resumeAt = part === undefined ? null : `b${position.block}`;
-      // The line in the block (reader.js scrolls to it and drops `o`).
-      if (resumeAt && Number.isInteger(position.offset) && position.offset > 0) {
-        resumeOffset = position.offset;
+      if (part !== undefined) {
+        // The line in the block (reader.js scrolls to it and drops `o`).
+        const offset = Number.isInteger(position.offset) && position.offset > 0 ? position.offset : 0;
+        history.replaceState(null, "", `?part=${part + 1}${offset ? `&o=${offset}` : ""}#b${position.block}`);
       }
-    } else {
-      index = Math.min(Math.max(Number(params.get("part")) || 1, 1), Math.max(count, 1)) - 1;
     }
-    let html = "<p class=\"empty\">This book has no text.</p>";
-    if (count) {
-      await book.part(index);
-      html = book.reader.renderPart(index);
-    }
-    fillPage(book, index, html);
+    view = { book, item, p, index: -1, controller: null };
+    prepareReader(book, item, p);
     linkBookCard(p, item);
-    document.querySelector(".find-form").dataset.part = index + 1;
-    if (Number.isFinite(share) && count) {
-      // The track's jump into another part: the block at that share, as a fragment.
-      const block = blockAtShare(document.querySelector("article.reader .text"), book.summary.parts[index].progress || { start: 0, end: 0 }, share);
-      history.replaceState(null, "", `?part=${index + 1}${block ? `#${block.id}` : ""}`);
-    } else if (resumeAt) {
-      history.replaceState(null, "", `?part=${index + 1}${resumeOffset ? `&o=${resumeOffset}` : ""}#${resumeAt}`);
-    }
-    const raw = params.get("find");
-    if (raw && raw.trim() && count) {
-      await showFind(book, raw, Number(params.get("hit")));
-    }
-    // The saved place, which reader.js does not save again (just opening the book
-    // here must not overwrite a newer position from another device).
-    const saved = await store.get(p, "position", await c.positionId(p.mac, c.unbase64url(book.summary.content_key)));
-    if (saved && Number.isInteger(saved.block)) {
-      document.querySelector("article.reader").dataset.savedPosition = `b${saved.block}:${Number.isInteger(saved.offset) ? saved.offset : 0}`;
-    }
-    startReader(book, item, p);
-    if (location.hash) {
-      const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
-      if (target) {
-        target.scrollIntoView();
-      }
-    }
+    await renderPart(view);
   } catch (e) {
     if (e instanceof store.Unpaired) {
       const p = await store.current();

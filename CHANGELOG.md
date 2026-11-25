@@ -56,6 +56,12 @@ Build numbers (`+NNN`) do not get their own sections.
 - `GET /api/info` names the hub's `protocol`; a library refuses a hub of another
   protocol (an older hub, or one that left this library's behind) with a plain
   message, and the hub reader asks to be reloaded.
+- The hub's reader goes to another part of the book without loading the page again:
+  the next part, a page turn at a part's edge, the contents, a note, a search result
+  or the track show the part at once, twice as fast for a long part, without
+  "Opening the book…" and the same without the internet. Back returns from a jump
+  (the contents, a note, a search result) and leaves the book after reading through
+  its parts.
 
 ### Fixed
 

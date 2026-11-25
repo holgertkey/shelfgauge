@@ -1061,7 +1061,7 @@ async fn the_cut_line_is_found_across_the_column() {
     );
     for part in [
         "hideCut();\n      // Always armed",
-        "window.addEventListener(\"scrollend\", atRest);",
+        "window.addEventListener(\"scrollend\", atRest, { signal });",
         "\"touchend\", \"touchcancel\"",
         "if (!touching) {\n        coverCut();",
         "new ResizeObserver(later)",
@@ -1155,7 +1155,7 @@ async fn selecting_text_holds_the_reader_still() {
         "{place_bar}"
     );
     assert!(!place_bar.contains("style.top"), "{place_bar}");
-    assert!(setup.contains("visualViewport?.addEventListener(\"resize\", placeBar)"));
+    assert!(setup.contains("visualViewport?.addEventListener(\"resize\", placeBar, { signal })"));
     // The reader holds still: the cut cover, the top bar on a scroll and at the top edge.
     assert!(section("coverCut").contains("selecting()"));
     assert!(reader_js.contains("if (Date.now() < pageTurnUntil || selecting()) {"));
@@ -1668,4 +1668,69 @@ async fn the_sidebar_ends_at_the_visible_screen_edge() {
     assert!(style_css.contains("    bottom: 0;\n    left: 0;\n    z-index: 10;"));
     let reader_css = server.ok("/assets/reader.css").await.body;
     assert!(reader_css.contains("max-height: calc(100dvh - var(--topbar-height) - 1rem);"));
+}
+
+/// The hub's reader app shows another part in the same page by restarting reader.js
+/// (Phase 41.1): every listener goes with the start's `signal`, so that none of a part
+/// left keeps running (a listener of an earlier part would save its place into the new
+/// part, or answer a key twice), and every navigation of its own goes through `go`,
+/// which the hub's reader takes within the book.
+#[tokio::test]
+async fn reader_js_restarts_cleanly() {
+    let lib = TestLibrary::new();
+    let server = lib.server("/", whole());
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
+    let mut calls = 0;
+    for (at, _) in reader_js.match_indices(".addEventListener(") {
+        let line_start = reader_js[..at].rfind('\n').map_or(0, |i| i + 1);
+        if reader_js[line_start..at].trim_end().ends_with("signal") {
+            continue; // The abort itself, and fetch's own signals.
+        }
+        calls += 1;
+        // The end of the call: its closing parenthesis at depth zero.
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in reader_js[at + ".addEventListener".len()..].char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + ".addEventListener".len() + i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let call = &reader_js[at..=end];
+        let tail = &call[call.rfind('}').unwrap_or(0)..];
+        assert!(
+            call.contains("signal }") || call.contains("signal, ") || tail.contains("signal"),
+            "a listener without the start's signal: {}",
+            &call[..call.len().min(120)]
+        );
+    }
+    assert!(calls > 90, "{calls} listeners found");
+    // Navigations: only `go`'s own fallback sets the address.
+    assert_eq!(
+        reader_js.matches("window.location.href =").count(),
+        1,
+        "a navigation outside go"
+    );
+    assert!(reader_js.contains("window.location.href = href;\n    }\n  }\n"));
+    // The instance starts it once; the hub's reader app itself.
+    assert!(reader_js.contains("if (!window.shelfgaugeReaderManual) {"));
+    // The abort's cleanup is not a listener of the signal (those go before it fires).
+    assert!(
+        reader_js
+            .contains("signal.addEventListener(\"abort\", () => {\n    for (const fn of cleanups)")
+    );
+    assert!(reader_js.contains("}, { once: true });\n  // The timers"));
+    // The position is saved when a part is left within the page.
+    assert!(reader_js.contains("onAbort(leave);"));
 }

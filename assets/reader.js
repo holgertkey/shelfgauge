@@ -5,9 +5,64 @@
 // Anchors count Unicode code points into a block's text (the `textContent` of the
 // element `id="b<n>"`); JavaScript strings count UTF-16 units, so offsets are
 // converted at the edges. The server derives the quote from the anchor itself.
+//
+// One start per view of a part (`shelfgaugeReaderStart`). The instance's pages start
+// it once. The hub's reader app (assets/hub/hub.js) shows another part of the book in
+// the same page: it aborts the start's `signal` and starts again on the new part. The
+// abort takes every listener with it (all are registered with `signal`), stops the
+// timers, frames and observers and runs `onAbort`'s cleanups (the position saved,
+// what the reader added to the page outside the text removed). Every navigation the
+// reader makes itself goes through `go`, which the hub's reader takes within the book.
 "use strict";
 
-(() => {
+function shelfgaugeReaderStart(signal) {
+  // Cleanups on abort, in order. Not listeners registered with `signal`: those are
+  // removed before the abort event fires.
+  const cleanups = [];
+  function onAbort(fn) {
+    cleanups.push(fn);
+  }
+  signal.addEventListener("abort", () => {
+    for (const fn of cleanups) {
+      try {
+        fn();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }, { once: true });
+  // The timers, frames and observers of an aborted start do nothing.
+  const setTimeout = (fn, ms, ...args) => window.setTimeout(() => {
+    if (!signal.aborted) {
+      fn(...args);
+    }
+  }, ms);
+  const requestAnimationFrame = (fn) => window.requestAnimationFrame((time) => {
+    if (!signal.aborted) {
+      fn(time);
+    }
+  });
+  const stopped = (Base) => Base && class extends Base {
+    constructor(fn) {
+      super((...args) => {
+        if (!signal.aborted) {
+          fn(...args);
+        }
+      });
+      onAbort(() => this.disconnect());
+    }
+  };
+  const ResizeObserver = stopped(window.ResizeObserver);
+  const MutationObserver = stopped(window.MutationObserver);
+  // A navigation of the reader's own: the hub's reader app shows a part of this book
+  // in the page (`shelfgaugeGo` returns true then); `sequential`: the next or the
+  // previous part (reading on, not a jump).
+  function go(href, { sequential = false } = {}) {
+    if (!(window.shelfgaugeGo && window.shelfgaugeGo(href, { sequential }))) {
+      window.location.href = href;
+    }
+  }
+
   const TAB_KEY = "shelfgauge-reader-tab";
   // Reading position: save after scrolling has stopped for this long...
   const SCROLL_IDLE_MS = 2500;
@@ -393,9 +448,9 @@
         const page = Math.max(sidebar.clientHeight - row - 40, 40);
         sidebar.scrollBy({ top: Number(button.dataset.page) * page, behavior: "smooth" });
       }
-    });
-    sidebar.addEventListener("scroll", syncPager, { passive: true });
-    window.addEventListener("resize", syncPager);
+    }, { signal });
+    sidebar.addEventListener("scroll", syncPager, { passive: true, signal });
+    window.addEventListener("resize", syncPager, { signal });
     syncPager();
   }
 
@@ -502,12 +557,12 @@
         summary.focus();
         event.stopPropagation();
       }
-    }, true);
+    }, { capture: true, signal });
     document.addEventListener("click", (event) => {
       if (more.open && (!more.contains(event.target) || event.target.closest(".menu button"))) {
         more.open = false;
       }
-    });
+    }, { signal });
     more.addEventListener("toggle", () => {
       if (more.open) {
         const first = more.querySelector(".menu button:not([hidden]):not(:disabled)");
@@ -515,7 +570,7 @@
           first.focus();
         }
       }
-    });
+    }, { signal });
   }
 
   // Several checked quotes put together as `unlinked` in
@@ -715,7 +770,7 @@
       if (mark) {
         markJump(mark.href);
       }
-    });
+    }, { signal });
     sidebar.addEventListener("change", (event) => {
       if (event.target.matches(".select-all")) {
         const panel = activeListPanel();
@@ -726,7 +781,7 @@
       } else if (event.target.matches(".item-select")) {
         syncListActions();
       }
-    });
+    }, { signal });
     sidebar.addEventListener("submit", async (event) => {
       const noteForm = event.target.closest(".note-form");
       if (noteForm) {
@@ -760,7 +815,7 @@
       } catch (e) {
         toast(`Could not delete: ${e.message}`);
       }
-    });
+    }, { signal });
   }
 
   // ---------- Highlights ----------
@@ -1066,9 +1121,9 @@
     button.textContent = label;
     button.title = title;
     for (const type of ["pointerdown", "mousedown"]) {
-      button.addEventListener(type, (e) => e.preventDefault());
+      button.addEventListener(type, (e) => e.preventDefault(), { signal });
     }
-    button.addEventListener("click", onClick);
+    button.addEventListener("click", onClick, { signal });
     return button;
   }
 
@@ -1188,7 +1243,7 @@
     const cancel = document.createElement("button");
     cancel.type = "button";
     cancel.textContent = "Cancel";
-    cancel.addEventListener("click", cancelForm);
+    cancel.addEventListener("click", cancelForm, { signal });
     actions.append(saveButton, cancel);
     form.append(info, note, actions);
     popup.append(form);
@@ -1198,7 +1253,7 @@
       } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         form.requestSubmit();
       }
-    });
+    }, { signal });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (cpLength(note.value) > maxNote) {
@@ -1206,7 +1261,7 @@
         return;
       }
       save(note.value, info);
-    });
+    }, { signal });
     return note;
   }
 
@@ -1355,7 +1410,7 @@
         !target.closest("button, input, textarea, select, summary, label, .mark-popup")
         ? { x: event.touches[0].clientX, y: event.touches[0].clientY, t: Date.now() }
         : null;
-    }, { passive: true });
+    }, { passive: true, signal });
     document.addEventListener("touchend", (event) => {
       const start = tap;
       tap = null;
@@ -1372,7 +1427,7 @@
       }
       event.preventDefault();
       keepSelectionUntil = Date.now() + 400;
-    });
+    }, { signal });
   }
 
   function setupMarks() {
@@ -1392,7 +1447,7 @@
       marksChanged();
       clearTimeout(timer);
       timer = setTimeout(onSelection, 250);
-    });
+    }, { signal });
     document.addEventListener("mousedown", (event) => {
       if (event.button === 0 && !(popup && popup.contains(event.target))) {
         mouseDown = true;
@@ -1401,17 +1456,17 @@
         held = null;
         hidePopup();
       }
-    });
+    }, { signal });
     document.addEventListener("mouseup", () => {
       if (mouseDown) {
         mouseDown = false;
         clearTimeout(timer);
         timer = setTimeout(onSelection, 0);
       }
-    });
-    window.visualViewport?.addEventListener("resize", placeBar);
-    window.visualViewport?.addEventListener("scroll", placeBar);
-    window.addEventListener("resize", placeBar);
+    }, { signal });
+    window.visualViewport?.addEventListener("resize", placeBar, { signal });
+    window.visualViewport?.addEventListener("scroll", placeBar, { signal });
+    window.addEventListener("resize", placeBar, { signal });
     if (coarse.matches) {
       setupSelectingTaps();
     }
@@ -1441,14 +1496,14 @@
     const button = document.querySelector(".bookmark-button");
     if (button && createUrl) {
       button.hidden = false;
-      button.addEventListener("click", addBookmark);
+      button.addEventListener("click", addBookmark, { signal });
     }
     const noteButton = document.querySelector(".note-button");
     if (noteButton && createUrl) {
       noteButton.hidden = false;
       // A press would end a selection or move the focus: the form takes it.
-      noteButton.addEventListener("mousedown", (e) => e.preventDefault());
-      noteButton.addEventListener("click", showPlaceNoteForm);
+      noteButton.addEventListener("mousedown", (e) => e.preventDefault(), { signal });
+      noteButton.addEventListener("click", showPlaceNoteForm, { signal });
     }
     document.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey || (event.key !== "b" && event.key !== "w")) {
@@ -1468,7 +1523,7 @@
           showPlaceNoteForm();
         }
       }
-    });
+    }, { signal });
   }
 
   // ---------- Contents ----------
@@ -1516,8 +1571,8 @@
         frame = requestAnimationFrame(update);
       }
     };
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { passive: true, signal });
+    window.addEventListener("resize", schedule, { signal });
     update();
   }
 
@@ -1770,7 +1825,7 @@
       if (link) {
         markSequential(link.href);
       }
-    });
+    }, { signal });
     if (!positionUrl) {
       return;
     }
@@ -1817,7 +1872,7 @@
           timer = setTimeout(() => settle(false), SCROLL_IDLE_MS);
         }
       },
-      { passive: true },
+      { passive: true, signal },
     );
     // A turned phone or a narrower window: the same line stays at the top (browsers
     // keep the place on their own only roughly, some not at all). Put again after
@@ -1830,7 +1885,7 @@
     for (const type of ["wheel", "touchstart", "keydown", "mousedown"]) {
       window.addEventListener(type, () => {
         resizeMoved = true;
-      }, { passive: true });
+      }, { passive: true, signal });
     }
     window.addEventListener("resize", () => {
       if (window.innerWidth === width) {
@@ -1852,7 +1907,7 @@
           scrollToPlace(place.block, place.offset);
         }
       }, delay));
-    });
+    }, { signal });
     // Leaving through a link (to the book card, the library, the shelf): the place
     // is saved first, so the page that opens shows it.
     document.addEventListener("click", (event) => {
@@ -1877,18 +1932,20 @@
       const saving = settle(true);
       if (saving) {
         event.preventDefault();
-        Promise.race([saving, new Promise((resolve) => setTimeout(resolve, LEAVE_WAIT_MS))]).then(() => {
-          window.location.href = a.href;
+        Promise.race([saving, new Promise((resolve) => window.setTimeout(resolve, LEAVE_WAIT_MS))]).then(() => {
+          go(a.href, { sequential: a.matches(".reader-nav a[rel='next'], .reader-nav a[rel='prev']") });
         });
       }
-    });
+    }, { signal });
     const leave = () => settle(true);
-    window.addEventListener("pagehide", leave);
+    // Another part shown in this page (the hub's reader): as when the page is left.
+    onAbort(leave);
+    window.addEventListener("pagehide", leave, { signal });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         leave();
       }
-    });
+    }, { signal });
   }
 
   // Late images or fonts above the target block shift the layout: scroll to the block
@@ -1905,7 +1962,7 @@
       moved = true;
     };
     for (const type of ["wheel", "touchstart", "keydown", "mousedown"]) {
-      window.addEventListener(type, stop, { once: true, passive: true });
+      window.addEventListener(type, stop, { once: true, passive: true, signal });
     }
     const again = () => {
       if (moved) {
@@ -1919,14 +1976,14 @@
       }
     };
     // The browser may put the fragment again as the page completes.
-    window.addEventListener("load", again, { once: true });
+    window.addEventListener("load", again, { once: true, signal });
     for (const img of text.querySelectorAll("img")) {
       if (!img.complete) {
-        img.addEventListener("load", again);
+        img.addEventListener("load", again, { signal });
       }
     }
     // A bundled reading font arrives after the first layout (`font-display: swap`).
-    document.fonts?.addEventListener("loadingdone", again);
+    document.fonts?.addEventListener("loadingdone", again, { signal });
   }
 
   // ---------- Reading fonts ----------
@@ -2196,8 +2253,8 @@
       duration: long ? TURN_LINE_LONG_MS : TURN_LINE_MS,
       easing: "ease-in",
     });
-    fade.addEventListener("finish", () => mark.remove());
-    fade.addEventListener("cancel", () => mark.remove());
+    fade.addEventListener("finish", () => mark.remove(), { signal });
+    fade.addEventListener("cancel", () => mark.remove(), { signal });
   }
 
   function turnPage(forward) {
@@ -2210,7 +2267,7 @@
       const next = partLink("next");
       if (next) {
         markSequential(next.href);
-        window.location.href = next.href;
+        go(next.href, { sequential: true });
       } else {
         toast("The end of the book.");
       }
@@ -2220,7 +2277,7 @@
       const prev = partLink("prev");
       if (prev) {
         markSequential(prev.href);
-        window.location.href = `${prev.href.split("#")[0]}#end`;
+        go(`${prev.href.split("#")[0]}#end`, { sequential: true });
       }
       return;
     }
@@ -2303,7 +2360,7 @@
         [{ transform: `translateX(${-shift}px)`, opacity: 0 }, { transform: "none", opacity: 1 }],
         { duration: TURN_IN_MS, easing: "ease-out" },
       );
-    });
+    }, { signal });
   }
 
   // ---------- Whole lines at the bottom ----------
@@ -2412,8 +2469,8 @@
       // Always armed: `scrollend` only comes sooner, and not after every scroll (one
       // made by a script, or where the browser lacks it).
       later();
-    }, { passive: true });
-    window.addEventListener("scrollend", atRest);
+    }, { passive: true, signal });
+    window.addEventListener("scrollend", atRest, { signal });
     // Gone at once when a selection starts, back once it ends and the page is at rest.
     marksChanged = () => {
       if (selecting()) {
@@ -2424,7 +2481,7 @@
     };
     window.addEventListener("touchstart", (event) => {
       touching = event.touches.length > 0;
-    }, { passive: true });
+    }, { passive: true, signal });
     for (const type of ["touchend", "touchcancel"]) {
       window.addEventListener(type, (event) => {
         touching = event.touches.length > 0;
@@ -2433,11 +2490,11 @@
         if (!touching) {
           later();
         }
-      }, { passive: true });
+      }, { passive: true, signal });
     }
     // Another window height (also a browser toolbar sliding in or out) moves the edge.
-    window.addEventListener("resize", later);
-    window.visualViewport?.addEventListener("resize", later);
+    window.addEventListener("resize", later, { signal });
+    window.visualViewport?.addEventListener("resize", later, { signal });
     // The text or the status line changes without a scroll: fonts or images arrive,
     // the status line shows page numbers instead of the track.
     if ("ResizeObserver" in window) {
@@ -2519,12 +2576,12 @@
           edge: touch.clientX < EDGE || touch.clientX > window.innerWidth - EDGE,
         }
         : null;
-    }, { passive: true });
+    }, { passive: true, signal });
     document.addEventListener("touchmove", (event) => {
       if (event.touches.length > 1) {
         start = null;
       }
-    }, { passive: true });
+    }, { passive: true, signal });
     document.addEventListener("touchend", (event) => {
       if (!start || event.touches.length > 0) {
         return;
@@ -2562,14 +2619,14 @@
       } else {
         toggleBar();
       }
-    });
+    }, { signal });
     // A selection the browser makes of quick taps all the same.
     document.addEventListener("selectionchange", () => {
       const selection = window.getSelection();
       if (Date.now() < tapSelectionUntil && selection && !selection.isCollapsed) {
         selection.removeAllRanges();
       }
-    });
+    }, { signal });
   }
 
   // ---------- Notes: the preview and the way back ----------
@@ -2764,7 +2821,7 @@
       open.className = "note-open";
       open.href = url.href;
       open.textContent = "Open in notes";
-      open.addEventListener("click", () => rememberReturn(url));
+      open.addEventListener("click", () => rememberReturn(url), { signal });
       head.append(open);
     }
     const close = document.createElement("button");
@@ -2773,7 +2830,7 @@
     close.setAttribute("aria-label", "Close");
     close.title = "Close (Esc)";
     close.textContent = "×";
-    close.addEventListener("click", closeNote);
+    close.addEventListener("click", closeNote, { signal });
     head.append(close);
     const body = document.createElement("div");
     body.className = "note-body";
@@ -2804,7 +2861,7 @@
           document.body.classList.remove("sidebar-shown");
           document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
         }
-      });
+      }, { signal });
       panel.querySelector(".note-close").before(go);
     }
     const p = document.createElement("p");
@@ -2826,7 +2883,7 @@
       // Not found here: go there, with the way back.
       closeNote();
       rememberReturn(url);
-      window.location.href = url.href;
+      go(url.href);
       return;
     }
     body.textContent = "";
@@ -2856,7 +2913,7 @@
           hideReturn();
         }
       }
-    });
+    }, { signal });
     for (const link of document.querySelectorAll(".back-to-text")) {
       link.addEventListener("click", (event) => {
         const back = readReturn();
@@ -2874,7 +2931,7 @@
             history.back();
           }
         }
-      });
+      }, { signal });
     }
     text.addEventListener("click", (event) => {
       const a = event.target.closest("a[href]");
@@ -2895,13 +2952,13 @@
         // A jump within this part: the browser scrolls, the way back shows now.
         setTimeout(() => showReturn(readReturn()), 0);
       }
-    });
+    }, { signal });
     document.addEventListener("click", (event) => {
       const quoteNote = event.target instanceof Element && event.target.closest(".mark-note-open");
       if (quoteNote) {
         openQuoteNote(quoteNote);
       }
-    });
+    }, { signal });
     // A click elsewhere closes the panel; in the capture phase, so that a tap on the
     // dimmed page beside a phone's sidebar (which app.js stops there) closes it too.
     document.addEventListener("click", (event) => {
@@ -2912,15 +2969,15 @@
       ) {
         closeNote();
       }
-    }, true);
-    window.addEventListener("resize", alignNote);
+    }, { capture: true, signal });
+    window.addEventListener("resize", alignNote, { signal });
     document.addEventListener("keydown", (event) => {
       if (notePanel && event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
         closeNote();
       }
-    }, true);
+    }, { capture: true, signal });
   }
 
   // ---------- Search in the book ----------
@@ -3302,7 +3359,7 @@
         toast(delta > 0 ? "No more matches." : "This is the first match.");
         return true;
       }
-      window.location.href = target.querySelector("a").href;
+      go(target.querySelector("a").href);
       return true;
     };
 
@@ -3315,18 +3372,18 @@
       if (narrow.matches) {
         findInput.blur();
       }
-    });
+    }, { signal });
     const close = findForm.querySelector(".find-close");
     if (close) {
       close.hidden = false;
       // A press would take the focus from the field, and the closed field the button.
       for (const type of ["pointerdown", "mousedown"]) {
-        close.addEventListener(type, (e) => e.preventDefault());
+        close.addEventListener(type, (e) => e.preventDefault(), { signal });
       }
       close.addEventListener("click", () => {
         clearFind();
         findInput.blur();
-      });
+      }, { signal });
     }
     findInput.addEventListener("input", () => {
       clearTimeout(timer);
@@ -3336,14 +3393,14 @@
       } else {
         timer = setTimeout(() => search(raw), FIND_DEBOUNCE_MS);
       }
-    });
+    }, { signal });
     // Esc in the field only leaves it (app.js blurs it), so that `n` works next; a
     // second Esc clears the search. Chrome would clear a search field instead.
     findInput.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
       }
-    });
+    }, { signal });
     document.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) {
         return;
@@ -3369,7 +3426,7 @@
           event.preventDefault();
         }
       }
-    });
+    }, { signal });
 
     const raw = opened.get("find") || "";
     if (raw.trim()) {
@@ -3382,7 +3439,7 @@
           const offset = item.getBoundingClientRect().top - sidebar.getBoundingClientRect().top;
           sidebar.scrollTop += offset - sidebar.clientHeight / 3;
         }
-      });
+      }, { signal });
     }
   }
 
@@ -3485,6 +3542,15 @@
     // Custom in the Day and Night menus: taken out of the menu of the other scheme
     // (`hidden` on an option is ignored by iOS Safari), put back when it fits.
     const customOptions = {};
+    // A restart takes the menus as the page has them: Custom back in (the last one).
+    onAbort(() => {
+      for (const [name, custom] of Object.entries(customOptions)) {
+        const select = form.querySelector(`select[name="${name}"]`);
+        if (custom && !custom.parentNode && select) {
+          select.append(custom);
+        }
+      }
+    });
 
     // The theme's extra rows (theme.js): Auto's day and night themes while Auto is
     // chosen, Custom's two colors while Custom is shown (chosen, or Auto's side); the
@@ -3650,7 +3716,7 @@
     };
     if (focusButton) {
       focusButton.hidden = false;
-      focusButton.addEventListener("click", () => setFocus(!focused()));
+      focusButton.addEventListener("click", () => setFocus(!focused()), { signal });
     }
     // The panel needs the Popover API; without it (the panel would show inline) only
     // the keys work.
@@ -3658,7 +3724,7 @@
       panel.remove();
     } else if (form && settingsButton) {
       settingsButton.hidden = false;
-      form.addEventListener("submit", (event) => event.preventDefault());
+      form.addEventListener("submit", (event) => event.preventDefault(), { signal });
       form.addEventListener("change", (event) => {
         const input = event.target;
         if (input.name === "theme") {
@@ -3692,14 +3758,14 @@
         } else if (input.name in settings.OPTIONS) {
           update(input.name, input.value);
         }
-      });
+      }, { signal });
       // A color picker applies while it is moved; theme.js saves after a pause.
       form.addEventListener("input", (event) => {
         if (event.target.type === "color") {
           settings.setColors({ [event.target.name]: event.target.value });
           syncTheme();
         }
-      });
+      }, { signal });
       form.addEventListener("click", (event) => {
         const button = event.target.closest("[data-step]");
         if (button) {
@@ -3710,7 +3776,7 @@
           sync();
           updateStatus();
         }
-      });
+      }, { signal });
       panel.addEventListener("toggle", (event) => {
         if (event.newState === "open") {
           sync();
@@ -3719,13 +3785,13 @@
         }
         // Keep the top bar (and the button the panel hangs from) in focus mode.
         peek(event.newState === "open");
-      });
-      document.addEventListener("shelfgauge:theme", sync);
+      }, { signal });
+      document.addEventListener("shelfgauge:theme", sync, { signal });
     }
     sync();
     // Late images, another text size or a turned phone change whether the page fits.
     updateFits();
-    window.addEventListener("resize", updateFits);
+    window.addEventListener("resize", updateFits, { signal });
     if ("ResizeObserver" in window) {
       new ResizeObserver(updateFits).observe(article);
     }
@@ -3736,7 +3802,7 @@
       peek(panelOpen());
       sync();
       updateStatus();
-    });
+    }, { signal });
 
     // On a wide screen the sidebar toggle leaves focus mode; it goes on to show the
     // sidebar only when the sidebar is hidden (app.js handles that click). On a phone
@@ -3750,7 +3816,7 @@
       if (toggle.getAttribute("aria-expanded") === "true") {
         event.stopPropagation();
       }
-    }, true);
+    }, { capture: true, signal });
 
     // On a phone a jump from the open sidebar (contents, bookmarks, quotes, search
     // results) closes it, so the text is seen at once. Runs after the handlers of the
@@ -3770,7 +3836,7 @@
       if (toggle) {
         toggle.setAttribute("aria-expanded", "false");
       }
-    });
+    }, { signal });
 
     // Focus mode: the top bar comes back on scroll up and at the top edge.
     let lastY = window.scrollY;
@@ -3787,7 +3853,7 @@
       }
       lastY = y;
       peek(delta < 0 || y <= 0);
-    }, { passive: true });
+    }, { passive: true, signal });
     document.addEventListener("mousemove", (event) => {
       if (!focused() || panelOpen() || selecting()) {
         return;
@@ -3801,7 +3867,7 @@
           peek(false);
         }
       }
-    });
+    }, { signal });
 
     document.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -3849,7 +3915,7 @@
           break;
         default:
       }
-    });
+    }, { signal });
   }
 
   // ---------- Status line ----------
@@ -3978,6 +4044,7 @@
     const pagesLine = document.createElement("span");
     pagesLine.className = "status-pages";
     line.querySelector(".bar").append(pagesLine);
+    onAbort(() => pagesLine.remove());
     const ticks = track
       ? Array.from(track.querySelectorAll(".tick.chapter"), (tick) => ({
         at: Number(tick.dataset.at),
@@ -4256,7 +4323,7 @@
       const here = hasProgress && end > start && share >= start && (share < end || end === SCALE);
       const block = here && blockAt(share);
       if (!block) {
-        window.location.href = `${track.dataset.href}?progress=${share}`;
+        go(`${track.dataset.href}?progress=${share}`);
       } else if (window.location.hash === `#${block.id}`) {
         block.scrollIntoView();
       } else {
@@ -4324,17 +4391,17 @@
       let armed = null;
       track.addEventListener("pointerdown", (event) => {
         pointerType = event.pointerType;
-      });
+      }, { signal });
       track.addEventListener("pointermove", (event) => {
         if (event.pointerType === "mouse") {
           show(shareAt(event));
         }
-      });
+      }, { signal });
       track.addEventListener("pointerleave", (event) => {
         if (event.pointerType === "mouse") {
           hide();
         }
-      });
+      }, { signal });
       track.addEventListener("click", (event) => {
         let share = shareAt(event);
         if (pointerType !== "mouse") {
@@ -4349,13 +4416,13 @@
         armed = null;
         hide();
         jump(share);
-      });
+      }, { signal });
       document.addEventListener("pointerdown", (event) => {
         if (armed !== null && !track.contains(event.target)) {
           armed = null;
           hide();
         }
-      });
+      }, { signal });
     }
 
     if (track) {
@@ -4367,8 +4434,8 @@
         frame = requestAnimationFrame(render);
       }
     };
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, { passive: true, signal });
+    window.addEventListener("resize", schedule, { signal });
     render();
   }
 
@@ -4433,7 +4500,7 @@
             if (lock === sentinel) {
               lock = null;
             }
-          });
+          }, { signal });
         },
         () => {
           // Refused (a battery saver, say): tried again on the next activity.
@@ -4461,21 +4528,22 @@
     }
 
     const onActivity = () => active(false);
-    window.addEventListener("scroll", onActivity, { passive: true });
-    window.addEventListener("pointerdown", onActivity, { passive: true });
-    window.addEventListener("keydown", onActivity);
+    window.addEventListener("scroll", onActivity, { passive: true, signal });
+    window.addEventListener("pointerdown", onActivity, { passive: true, signal });
+    window.addEventListener("keydown", onActivity, { signal });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         active(true);
       } else {
         release();
       }
-    });
+    }, { signal });
     // Another value in the panel, or its Defaults.
     new MutationObserver(() => active(true)).observe(root, {
       attributes: true,
       attributeFilter: ["data-rawake"],
     });
+    onAbort(release);
     // Opening the book counts as activity.
     active(true);
   }
@@ -4493,8 +4561,29 @@
   setupNotes();
   setupWakeLock();
   highlight();
+  // A restart: what this start added to the page outside the text goes.
+  onAbort(() => {
+    hidePopup();
+    noteRef = null;
+    closeNote();
+    for (const added of document.querySelectorAll(".reader-toast, .turn-line, .page-cut")) {
+      added.remove();
+    }
+    if (canHighlight) {
+      for (const name of ["sg-mark", "sg-pending", "sg-find", "sg-find-current"]) {
+        CSS.highlights.delete(name);
+      }
+    }
+    document.documentElement.classList.remove("topbar-peek");
+  });
   // The hub's reader app has new lists (marks synced from another device).
   document.addEventListener("shelfgauge:lists", () => {
     refreshLists().catch((e) => console.error(e));
-  });
-})();
+  }, { signal });
+}
+
+window.shelfgaugeReader = { start: shelfgaugeReaderStart };
+// The hub's reader app starts it itself, once per part (`shelfgaugeReaderManual`).
+if (!window.shelfgaugeReaderManual) {
+  shelfgaugeReaderStart(new AbortController().signal);
+}

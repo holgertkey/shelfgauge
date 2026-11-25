@@ -1315,7 +1315,23 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   manifest and the part are fetched, opened (`crypto.js`) and rendered by the WASM
   module, and the page — the instance's `read.html` markup — is filled in (title,
   part navigation, contents, running head, progress, chapter ticks); then `reader.js`
-  is loaded and runs unchanged. Pages of other parts (notes in a panel) come from
+  is loaded and started (`shelfgaugeReaderStart`, which the instance's pages run once
+  by themselves). **Other parts in the same page** (Phase 41.1): every navigation of
+  `reader.js` goes through its `go`, and `app.js`'s arrows and the links of the book
+  through `window.shelfgaugeGo` (`goPart` in `hub.js`); another part, or this one at
+  another address, is shown in the page: the start's `AbortSignal` is aborted (every
+  listener of `reader.js` is registered with it, its timers, frames and observers do
+  nothing after it, and its `onAbort` cleanups save the position and remove what it
+  added outside the text), the address changes, the page puts back what a part changed
+  outside the text (`resetPart`: the way back, the search of another address, the
+  phone's sidebar), the part is rendered (`renderPart`) and `reader.js` starts again.
+  The book, its parts and text in WASM, the sync and the sidebar's lists stay. Reading
+  on into the next or the previous part replaces the history entry, a jump (the
+  contents, a note, a search hit, the track, a list's place) adds one; `popstate`
+  shows the entry's part with its scroll (`sgY` in `history.state`), so Back returns
+  from a jump and "Back to text"'s `history.back()` stays in the page. A swap that
+  fails loads the page anew. A debug build counts `reader.js`'s listeners on `window`
+  and `document` (`window.sgListeners()`) and logs one without a signal. Pages of other parts (notes in a panel) come from
   `window.shelfgaugeSource.page`, rendered on the device; images are fetched,
   opened and shown through `blob:` URLs when an `<img data-image>` appears (also in
   note panels). The track's `?progress=` picks the part by the manifest's progress
