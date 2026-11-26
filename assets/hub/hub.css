@@ -421,21 +421,21 @@
   background: transparent;
 }
 
-/* Marks and places saved here wait for the internet (hub.js `Sync`): a small mark at
-   the start of the status line, before the track. */
+/* Marks and places saved here wait for the internet (hub.js `Sync`): a small mark
+   shown only with the page numbers (reader.css), at the line's left edge so the
+   numbers stay in the middle; the track keeps the whole line. */
 .status-line .bar {
   position: relative;
 }
 
 .status-line .status-unsent {
-  display: inline-flex;
-  flex: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: none;
   align-items: center;
   color: var(--muted);
-}
-
-.status-line .status-unsent[hidden] {
-  display: none;
 }
 
 .status-line .status-unsent .icon {
@@ -443,19 +443,11 @@
   height: 1em;
 }
 
-/* With the page numbers (centered, reader.css) the mark is out of the line, at its
-   left edge, so the numbers stay in the middle. */
-:root.topbar-peek .status-line.has-pages .status-unsent,
-:root.page-fits .status-line.has-pages .status-unsent {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+:root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),
+:root.page-fits .status-line.has-pages:not(.returning) .status-unsent:not([hidden]) {
+  display: inline-flex;
 }
 
-:root:has(.topbar :focus-visible) .status-line.has-pages .status-unsent {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
+:root:has(.topbar :focus-visible) .status-line.has-pages:not(.returning) .status-unsent:not([hidden]) {
+  display: inline-flex;
 }

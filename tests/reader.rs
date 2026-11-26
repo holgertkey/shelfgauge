@@ -1339,6 +1339,45 @@ async fn read_pages_carry_the_running_head_and_progress() {
     )));
 }
 
+/// The way back from a link in the book comes with an x that stays here, above the
+/// text and in the status line; there the pair takes the place of the track and the
+/// figure, and the page numbers keep away while it is shown.
+#[tokio::test]
+async fn the_way_back_has_an_x_and_replaces_the_track() {
+    let lib = TestLibrary::new();
+    let id = lib.id_of("full.fb2");
+    let server = lib.server("/", ReaderConfig::default());
+    let page = server.ok(&format!("/book/{id}/read")).await.body;
+    assert!(page.contains(
+        "<a class=\"back-to-text\" lang=\"en\" hidden>&nbsp;Back to text</a><button type=\"button\" class=\"icon-button return-close\" lang=\"en\" title=\"Stay here\" aria-label=\"Stay here\" hidden>×</button>"
+    ));
+    assert!(page.contains(
+        "<a class=\"back-to-text\" lang=\"en\" tabindex=\"-1\" hidden>&nbsp;Back to text</a>\n  <button type=\"button\" class=\"icon-button return-close\" lang=\"en\" tabindex=\"-1\" title=\"Stay here\" hidden>×</button>"
+    ));
+    let reader_css = server.ok("/assets/reader.css").await.body;
+    assert!(reader_css.contains(
+        ".status-line.returning :is(.track, .status-progress, .status-pages) {\n  display: none;"
+    ));
+    assert!(
+        reader_css
+            .contains(":root.topbar-peek .status-line.has-pages:not(.returning) .status-pages,")
+    );
+    // A hidden x stays hidden on touch screens, where a later rule gives it a display.
+    assert!(
+        reader_css
+            .contains(".status-line .return-close[hidden],\n.reader-head .return-close[hidden] {")
+    );
+    // The figure sits close to the track's end: a narrow gap, room for "NN %" only.
+    assert!(reader_css.contains(".status-line .bar {\n  gap: 0.5rem;"));
+    assert!(reader_css.contains(".status-progress {\n  flex: none;\n  min-width: 4.2ch;"));
+    let reader_js = server.ok("/assets/reader.js").await.body;
+    assert!(reader_js.contains("line.classList.toggle(\"returning\", on);"));
+    // The x forgets the way back, so the position is saved again.
+    assert!(reader_js.contains(
+        "close.addEventListener(\"click\", () => {\n        writeReturn(null);\n        hideReturn();"
+    ));
+}
+
 /// All values of attribute `name`, in document order.
 fn attributes(body: &str, name: &str) -> Vec<String> {
     body.split(&format!(" {name}=\""))

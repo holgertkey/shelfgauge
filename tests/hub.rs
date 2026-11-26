@@ -2941,6 +2941,18 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     let css = hub.get("/assets/hub.css", None).await;
     assert_eq!(css.status, StatusCode::OK);
     assert_eq!(css.headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    // The waiting mark shows with the page numbers only, never beside the track.
+    let hub_css = String::from_utf8_lossy(&css.body);
+    assert!(hub_css.contains(".status-line .status-unsent {\n  position: absolute;"));
+    assert!(hub_css.contains(
+        ":root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),"
+    ));
+    // A part opened without reloading drops the way back with its x, so the status line
+    // shows the track again.
+    let hub_js = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
+    assert!(
+        hub_js.contains(r#"document.querySelector(".status-line").classList.remove("returning");"#)
+    );
     // The reader module: WebAssembly needs its own type to compile while streaming.
     let wasm = hub.get("/assets/pkg/shelfgauge_bg.wasm", None).await;
     assert_eq!(wasm.status, StatusCode::OK);

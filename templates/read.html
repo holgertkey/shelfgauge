@@ -108,7 +108,7 @@
     <a class="book-link" href="{{ card_href }}">{{ book_title }}</a>
     {%- if !part_title.is_empty() %} <span class="muted">· {{ part_title }}</span>{% endif %}
     {#- reader.js: after a link from the text, the way back to where the reader was. #}
-    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a>
+    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a><button type="button" class="icon-button return-close" lang="en" title="Stay here" aria-label="Stay here" hidden>×</button>
   </header>
   {% include "partials/reader_nav.html" %}
   <div class="text">{{ html|safe }}</div>
@@ -123,9 +123,11 @@
   </span>
 </div></div>
 <div class="status-line" aria-hidden="true"><div class="bar">
-  {#- The way back again (reader.js), before the track; the one above the text is the
-      one for screen readers. #}
+  {#- The way back again (reader.js), with its x that stays here: while shown, they
+      take the place of the track and the figure (reader.css); the pair above the
+      text is the one for screen readers. #}
   <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
+  <button type="button" class="icon-button return-close" lang="en" tabindex="-1" title="Stay here" hidden>×</button>
   {#- The track: chapter ticks from the server; reader.js places them and adds the
       bookmarks, the read part and the current position, and handles clicks. #}
   <div class="track" data-href="{{ read_href }}" hidden>

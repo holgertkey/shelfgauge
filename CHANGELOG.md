@@ -33,8 +33,9 @@ Build numbers (`+NNN`) do not get their own sections.
   device → Download books ahead**: all on the shelf (the default), only the books you
   are reading, or off. Up to 1 GB in all; a book over 50 MB downloads when you open
   it; nothing with Data Saver on. The reading fonts come along.
-- A small cloud in the reader's status line says that marks and places are saved on
-  the device and wait for the internet.
+- A small cloud beside the page numbers in the reader's status line (shown with the
+  top bar) says that marks and places are saved on the device and wait for the
+  internet; the progress line keeps the whole width.
 - Offline, a book not on the device yet says it comes by itself, or offers
   **Download when online**; Explore says from which day its catalog is.
 - **Page turn** in the reader's settings on a touch screen: Shutter (the default) or
@@ -46,6 +47,10 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **Back to text** after a link in a book takes the whole status line, with a **×**
+  at its end, instead of squeezing the progress line: the × means you stay where
+  the link led, the reading place is saved from there again and the progress line
+  comes back. Above the text, the way back has its × as well.
 - With the Auto theme, a second tap on **Auto** in the reader's settings shows the
   other side's theme for now (the night's by day, the day's at night), on this device
   only; it follows the system again when the system switches, after 12 hours, or on a

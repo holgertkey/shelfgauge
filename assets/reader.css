@@ -1245,7 +1245,9 @@ mark.sg-pending {
 
 /* Stronger than the display rules below (touch screens). */
 .status-line .back-to-text[hidden],
-.reader-head .back-to-text[hidden] {
+.reader-head .back-to-text[hidden],
+.status-line .return-close[hidden],
+.reader-head .return-close[hidden] {
   display: none;
 }
 
@@ -1254,11 +1256,33 @@ mark.sg-pending {
   white-space: nowrap;
 }
 
-/* In the status line it goes before the track while the reader is in the notes. */
+/* Its x stays here: it forgets the way back (reader.js). */
+.reader-head .return-close {
+  margin-left: 0.25rem;
+  padding: 0 0.35rem;
+  font-size: 1rem;
+  line-height: inherit;
+}
+
+/* In the status line the way back and its x take the place of the track and the
+   figure (`returning`, reader.js): the link at the start, the x at the end. */
 .status-line .back-to-text {
   flex: 0 0 auto;
   color: var(--accent);
   pointer-events: auto;
+}
+
+.status-line .return-close {
+  flex: none;
+  padding: 0 0.35rem;
+  margin-right: -0.35rem;
+  font-size: 1rem;
+  line-height: inherit;
+  pointer-events: auto;
+}
+
+.status-line.returning :is(.track, .status-progress, .status-pages) {
+  display: none;
 }
 
 /* The note, at the bottom: above the status line in focus mode. */
@@ -1415,16 +1439,23 @@ mark.sg-pending {
   display: none;
 }
 
-/* Room for "100 %": the track keeps its length as the figure grows. */
+/* The figure close to the track's end: a narrow gap, and room for "NN %" only (4.1ch
+   in the usual UI fonts), so the track keeps its length from 10 % on and the figure
+   leaves no blank before it; only "100 %" takes a little more. */
+.status-line .bar {
+  gap: 0.5rem;
+}
+
 .status-progress {
   flex: none;
-  min-width: 5.5ch;
+  min-width: 4.2ch;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 /* Page numbers (reader.js): instead of the track and the figure while the top bar is
-   shown. Kept apart for the `:has` rule: a browser without it would drop the list. */
+   shown, not while the way back is (`returning`). Kept apart for the `:has` rule: a
+   browser without it would drop the list. */
 .status-pages {
   display: none;
   flex: none;
@@ -1437,8 +1468,8 @@ mark.sg-pending {
   display: none;
 }
 
-:root.topbar-peek .status-line.has-pages .status-pages,
-:root.page-fits .status-line.has-pages .status-pages {
+:root.topbar-peek .status-line.has-pages:not(.returning) .status-pages,
+:root.page-fits .status-line.has-pages:not(.returning) .status-pages {
   display: inline;
 }
 
@@ -1446,7 +1477,7 @@ mark.sg-pending {
   display: none;
 }
 
-:root:has(.topbar :focus-visible) .status-line.has-pages .status-pages {
+:root:has(.topbar :focus-visible) .status-line.has-pages:not(.returning) .status-pages {
   display: inline;
 }
 
@@ -1906,12 +1937,20 @@ mark.sg-pending {
     touch-action: pan-y pinch-zoom;
   }
 
-  /* The way back in the status line: a taller hit area, the line keeps its height. */
+  /* The way back and its x in the status line: taller hit areas, the line keeps its
+     height; the x stays at the end of the text column. */
   .status-line .back-to-text {
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
     margin: -0.5rem 0;
+  }
+
+  .status-line .return-close {
+    justify-content: flex-end;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    margin: -0.5rem -0.35rem -0.5rem 0;
   }
 
   .note-open {
@@ -1922,6 +1961,7 @@ mark.sg-pending {
 
   .reader-nav a,
   .reader-head .back-to-text,
+  .reader-head .return-close,
   .reader-head .book-link {
     display: inline-flex;
     align-items: center;

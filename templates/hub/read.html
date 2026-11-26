@@ -92,7 +92,7 @@
 <article class="reader" data-annotations="device" data-position="device" data-max-text="{{ max_text }}" data-max-note="{{ max_note }}">
   <header class="reader-head">
     <a class="book-link" href="{{ base }}/"></a><span class="muted part-title"></span>
-    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a>
+    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a><button type="button" class="icon-button return-close" lang="en" title="Stay here" aria-label="Stay here" hidden>×</button>
   </header>
   <nav class="reader-nav" aria-label="Parts"></nav>
   <div class="text"><p class="hub-status" role="status">Opening the book…</p></div>
@@ -102,10 +102,11 @@
   <span class="running-title"></span>
 </div></div>
 <div class="status-line" aria-hidden="true"><div class="bar">
-  {#- Shown while marks and places wait here for the internet (hub.js `Sync`): at the
-      start of the line, out of the way of the track and the page numbers (hub.css). #}
+  {#- Shown while marks and places wait here for the internet (hub.js `Sync`): only
+      with the page numbers, at the line's left edge; the track stays clean (hub.css). #}
   <span class="status-unsent" title="Saved on this device; sent when online" hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"></use></svg></span>
   <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
+  <button type="button" class="icon-button return-close" lang="en" tabindex="-1" title="Stay here" hidden>×</button>
   <div class="track" hidden></div>
   <span class="status-progress"></span>
 </div></div>

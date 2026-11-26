@@ -2606,6 +2606,11 @@ function resetPart() {
     link.hidden = true;
     link.removeAttribute("href");
   }
+  // Its x, and the status line shows the track again (reader.js `markReturn`).
+  for (const close of document.querySelectorAll(".return-close")) {
+    close.hidden = true;
+  }
+  document.querySelector(".status-line").classList.remove("returning");
   const article = document.querySelector("article.reader");
   delete article.dataset.savedPosition;
   delete article.dataset.progressStart;

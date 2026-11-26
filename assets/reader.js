@@ -3168,8 +3168,9 @@ function shelfgaugeReaderStart(signal) {
   // notes" in the panel, and any other link in the text to a place in the book,
   // remember where the reader was: the page they lead to shows "Back to text" in the
   // status line (and above the text when the status line is hidden), which returns
-  // there. Until then the reading position is not saved; reading on past the link's
-  // target until a position is saved drops the way back (`leftReturn`).
+  // there, and an x beside it that stays here. Until one of them is used the reading
+  // position is not saved; reading on past the link's target until a position is
+  // saved drops the way back as well (`leftReturn`).
   // Ctrl/Cmd/Shift-clicks stay plain links.
   // Into another part, the way back is the browser's Back when the page left is the
   // entry before this one (its `returnToken` in `history.state`): the browser shows that
@@ -3251,17 +3252,31 @@ function shelfgaugeReaderStart(signal) {
     return true;
   }
 
+  // The way back is shown with its x ("Stay here"); in the status line the pair
+  // takes the place of the track and the figure (`returning`, reader.css).
   function showReturn(state) {
     const href = state.from + (state.block ? `#${state.block}` : "");
     for (const link of document.querySelectorAll(".back-to-text")) {
       link.href = href;
       link.hidden = false;
     }
+    markReturn(true);
   }
 
   function hideReturn() {
     for (const link of document.querySelectorAll(".back-to-text")) {
       link.hidden = true;
+    }
+    markReturn(false);
+  }
+
+  function markReturn(on) {
+    for (const close of document.querySelectorAll(".return-close")) {
+      close.hidden = !on;
+    }
+    const line = document.querySelector(".status-line");
+    if (line) {
+      line.classList.toggle("returning", on);
     }
   }
 
@@ -3446,6 +3461,14 @@ function shelfgaugeReaderStart(signal) {
         }
       }
     }, { signal });
+    // The x: the reader stays here. The way back is forgotten, so the position is
+    // saved again from here on (`leftReturn`), and the status line shows the track.
+    for (const close of document.querySelectorAll(".return-close")) {
+      close.addEventListener("click", () => {
+        writeReturn(null);
+        hideReturn();
+      }, { signal });
+    }
     for (const link of document.querySelectorAll(".back-to-text")) {
       link.addEventListener("click", (event) => {
         const back = readReturn();

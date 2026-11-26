@@ -1538,6 +1538,7 @@ async fn the_hub_reading_view_has_what_reader_js_needs() {
         r#"class="book-link""#,
         r#"<a class="back-to-text" lang="en" hidden>"#,
         r#"<a class="back-to-text" lang="en" tabindex="-1" hidden>"#,
+        r#"class="icon-button return-close""#,
         r#"<nav class="reader-nav" aria-label="Parts">"#,
         r#"<div class="text">"#,
         r#"<div class="running-head" aria-hidden="true">"#,

@@ -497,7 +497,9 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   bookmark ticks that jumps on click; while the top bar is shown, page numbers
   instead: of the book and of the chapter of the ticks, a page being a turn of the
   current layout, counted in the open part and estimated elsewhere from the page
-  counts of the parts read before, kept per book and layout in `localStorage`) are
+  counts of the parts read before, kept per book and layout in `localStorage`, with
+  the hub reader's waiting mark beside them; while "Back to text" is shown it takes
+  the whole line, with an × that stays where the link led) are
   purely client-side; the server only adds the
   title in effect at the part start (the running head before the reader updates it)
   and positions as shares of the main text in ten-thousandths (`BookText::share_before`: the part's bounds, chapter
