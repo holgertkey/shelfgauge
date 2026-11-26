@@ -542,15 +542,16 @@ pub(crate) async fn save(
         },
         ("pair", Some(library)) if owner => {
             let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
+            let slots = owner_slots(&state, &key).await?;
             let token = library.token.clone();
             match call(&state, library.hub_url.clone(), move |c| {
-                c.create_pairing(&token)
+                c.create_pairing(&token, &slots)
             })
             .await?
             {
                 Ok(pairing) => {
                     tracing::info!(profile = id.0, "hub pairing link shown");
-                    let link = library.hub_url.pair_link(&pairing.secret, &key);
+                    let link = library.hub_url.pair_link(&pairing);
                     return pair_page(
                         &state,
                         &current,
@@ -607,7 +608,12 @@ pub(crate) async fn save(
         }
         ("password", Some(library)) if owner => {
             let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
-            set_owner_password(&library, &key, &form.password, &form.repeat).await?
+            let fresh = keys::PersonalKey::generate().map_err(random_error)?;
+            let personal = super::profiles::user(&state, move |_, conn| {
+                Ok(store::owner_personal_key(conn, &fresh)?)
+            })
+            .await?;
+            set_owner_password(&library, &key, personal, &form.password, &form.repeat).await?
         }
         ("rotate", Some(_)) if admin => {
             let key = AccountKey::generate().map_err(random_error)?;
@@ -751,12 +757,28 @@ async fn create_library(
     Ok(Outcome::Done("created"))
 }
 
+/// The owner's key slots for a pairing: the account key `key` and the owner's
+/// personal key (made now if the library has none yet).
+pub(crate) async fn owner_slots(
+    state: &AppState,
+    key: &AccountKey,
+) -> Result<shelfgauge_core::keys::KeySlots, AppError> {
+    let fresh = keys::PersonalKey::generate().map_err(random_error)?;
+    let personal = super::profiles::user(state, move |_, conn| {
+        Ok(store::owner_personal_key(conn, &fresh)?)
+    })
+    .await?;
+    Ok(keys::slots(key, personal.as_ref()))
+}
+
 /// Sets the owner account's hub password: derived here with the hub's parameters
-/// (never weaker than the built-in minimum), the account key sealed under the
-/// wrapping key; the library never keeps the password.
+/// (never weaker than the built-in minimum), the key slots (the account key and the
+/// owner's personal key) sealed under the wrapping key; the library never keeps the
+/// password.
 async fn set_owner_password(
     library: &HubLibrary,
     key: &AccountKey,
+    personal: Option<keys::PersonalKey>,
     password: &str,
     repeat: &str,
 ) -> Result<Outcome, AppError> {
@@ -791,8 +813,13 @@ async fn set_owner_password(
     let result = blocking(move || {
         let keys = password::derive(&password, &salt, memory_kib, iterations)
             .map_err(|e| AppError::Internal(e.to_string()))?;
-        let bundle =
-            keys::seal_bundle(&AccountKey::new(keys.wrapping_key), &key).map_err(random_error)?;
+        let slots = keys::slots(&key, personal.as_ref());
+        let bundle = keys::seal_slots(
+            &AccountKey::new(keys.wrapping_key),
+            keys::BUNDLE_KIND,
+            &slots,
+        )
+        .map_err(random_error)?;
         let upload = PasswordUpload {
             login_key: &keys.login_key,
             salt: &salt,

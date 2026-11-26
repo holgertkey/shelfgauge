@@ -138,8 +138,8 @@ function pairingFailure(e) {
 }
 
 async function pairPage() {
-  // The fragment holds the account key: out of the address bar and the history at
-  // once, before anything else can see it.
+  // The fragment holds the one-time key that opens the account's keys: out of the
+  // address bar and the history at once, before anything else can see it.
   const code = location.hash.slice(1);
   history.replaceState(null, "", location.pathname);
   if (!code) {
@@ -149,7 +149,7 @@ async function pairPage() {
   }
   show(el("h1", {}, "Pairing this device…"));
   try {
-    await store.pair(code);
+    await pairWithLimit(() => store.pair(code));
   } catch (e) {
     show(el("h1", {}, "This device was not paired"), el("p", { class: "error" }, pairingFailure(e)));
     return;
@@ -159,6 +159,29 @@ async function pairPage() {
     navigator.storage.persist().catch(() => {});
   }
   location.replace(`${base}/`);
+}
+
+/**
+ * Runs `pairing` (a `store.pair` call); at the device limit lists the account's
+ * devices to remove one, and pairs again. Resolves when paired, rejects otherwise.
+ */
+function pairWithLimit(pairing) {
+  return pairing().catch((e) => {
+    if (!(e instanceof store.PairingLimit)) {
+      throw e;
+    }
+    return new Promise((resolve, reject) => {
+      const list = el("ul", { class: "devices" });
+      for (const d of e.devices) {
+        const remove = el("button", { type: "button" }, "Remove");
+        remove.addEventListener("click", () => {
+          e.retry(d.id).then(resolve, (again) => (again instanceof store.PairingLimit ? reject(new Error(again.message)) : reject(again)));
+        });
+        list.append(el("li", {}, el("span", {}, d.name || "A device"), " ", remove));
+      }
+      show(el("h1", {}, "Remove a device first"), el("p", {}, e.message), list);
+    });
+  });
 }
 
 // ---- Shelf ---------------------------------------------------------------------
@@ -185,7 +208,7 @@ function finishedAt(position) {
  */
 async function setFinished(item, finished) {
   const p = item.account;
-  const id = await c.positionId(p.mac, c.unbase64url(item.content_key));
+  const id = c.contentId(c.unbase64url(item.content_key));
   const position = await store.get(p, "position", id);
   if (!position) {
     return;
@@ -197,9 +220,10 @@ async function setFinished(item, finished) {
 }
 
 /**
- * Removes the book of shelf `item` from the Bookshelf: its shelf item is deleted (on
- * every device of the account at their next sync; the library takes its copy off the
- * hub), this device's book file copy goes at once. Asks first.
+ * Removes the book of shelf `item` from the Bookshelf: a delivered book is released, an
+ * own shelf entry deleted (on every device of the account at their next sync; the
+ * library takes its copy off the hub), this device's book file copy goes at once.
+ * Asks first.
  */
 async function removeFromShelf(item) {
   const title = item.title || "Untitled";
@@ -207,8 +231,7 @@ async function removeFromShelf(item) {
     return false;
   }
   const p = item.account;
-  const contentKey = c.unbase64url(item.content_key);
-  await store.remove(p, "shelf_item", await c.shelfId(p.mac, contentKey));
+  await store.takeOff(p, c.unbase64url(item.content_key));
   await store.dropCopies(p, (copy) => copy.content_key === item.content_key).catch((e) => console.error(e));
   return true;
 }
@@ -875,6 +898,36 @@ async function appearanceForm(p) {
   });
 }
 
+/**
+ * Add a device (V3 Phase 42): asks the password, then shows a QR code and a link that
+ * hand this device's keys to a new one for 10 minutes, once. The code is made here:
+ * the link's fragment never reaches the hub.
+ */
+async function addDeviceForm(p) {
+  const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const hasPassword = !info || info.has_password !== false;
+  const pw = passwordField("Your password");
+  const shown = el("div", { class: "hub-pairing" });
+  const fields = hasPassword ? [pw] : [];
+  const form = smallForm("Add a device", fields, "Show the code", async () => {
+    const { link, expires_at: expires } = await account.addDevice(p, hasPassword ? pw.input.value : null);
+    pw.input.value = "";
+    const wasm = await account.wasm();
+    const qr = wasm.qrSvg(link, "QR code that adds a device");
+    const code = el("div", { class: "qr-code" });
+    // The SVG made by the core from the link alone (no markup of the hub's).
+    code.innerHTML = qr || "";
+    const until = new Date(expires * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    shown.replaceChildren(
+      code,
+      el("p", {}, "Scan it with the new device’s camera, or open this link there:"),
+      el("p", { class: "hub-pairing-link" }, el("code", {}, link)),
+      el("p", { class: "muted" }, `It works once, until ${until}. The new device gets your keys and your notes without your password; keep the code to yourself.`));
+    return "Open it on the new device.";
+  }, { username: `${fullAddress(p.name, p.handle)}` });
+  return el("div", { class: "hub-add-device" }, form, shown);
+}
+
 /** My account for account `p`: the address, devices, name, password, leaving. */
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
@@ -886,9 +939,13 @@ async function accountSection(p) {
       ? "The hub's operator suspended this library: you can read and export your data, but new marks and positions stay on this device for now."
       : "The hub's operator suspended your account: you can read and export your data, but new marks and positions stay on this device for now.", { error: true }));
   }
+  if (!store.hasPersonal(p)) {
+    section.append(notice("This device does not hold your personal key (your password was reset): your notes, quotes, bookmarks and places are kept on your other devices, and this one cannot make new ones for now."));
+  }
   const list = el("ul", { class: "device-list hub-devices" }, el("li", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), list);
   const owner = p.role === "owner";
+  section.append(await addDeviceForm(p));
   const fill = async () => {
     try {
       const devices = await account.devices(p);
@@ -917,7 +974,7 @@ async function accountSection(p) {
     }
   };
   if (owner) {
-    section.append(el("p", { class: "muted" }, "This is the library's own account: its devices, name and password are managed on the library's computer (My profile → Phone and reading through the hub)."));
+    section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and reading through the hub), its devices there too; Add a device above adds one from here."));
   } else {
     const nameField = textField("New address", p.name, { maxlength: "32", autocomplete: "username" });
     const namePw = passwordField("Your password");
@@ -1163,7 +1220,7 @@ async function invitePage() {
     show(
       el("h1", {}, `A new password for ${fullAddress(preview.name, preview.handle)}`),
       ...[inAppNotice()].filter(Boolean),
-      el("p", {}, `${library} sent you this link to set a new password. Your address, books and marks stay.`),
+      el("p", {}, `${library} sent you this link to set a new password. Your address and books stay; your notes and places stay on the devices you are signed in on.`),
       smallForm(null, [pw, repeat], "Set password", async () => {
         check();
         const p = await account.redeemInvite(preview, { password: pw.input.value });
@@ -1191,7 +1248,7 @@ async function invitePage() {
     el("p", {}, `${library} invites you to read its books on this device and on any other you sign in on.`),
     el("ul", {},
       el("li", {}, "Every member of the library can open every book the library sends to the hub."),
-      el("li", {}, "Your notes and reading places sync between your devices. The library's admin could technically read your notes in this library and can reset your password; nobody else can."),
+      el("li", {}, "Your notes and reading places sync between your devices, sealed under a key only your devices hold. The admin can reset your password and manage your access to the books, but cannot read your notes and mail."),
       el("li", {}, "The hub stores everything encrypted and never sees your password.")),
     smallForm(null, [name, pw, repeat], "Create account", async () => {
       const normalized = await account.normalizeName(name.input.value);
@@ -2314,7 +2371,7 @@ function deviceSource(book, item, p, sync) {
       if (!position) {
         return; // In the notes: not a reading position.
       }
-      const id = await c.positionId(p.mac, c.unbase64url(contentKey));
+      const id = c.contentId(c.unbase64url(contentKey));
       // Reading a book marked finished keeps the mark (also one of before 0.23).
       const stored = await store.get(p, "position", id);
       await store.write(p, "position", id, Object.assign({
@@ -2460,7 +2517,7 @@ function watchOpening(v) {
     addEventListener(type, touch, { capture: true, passive: true, once: true });
   }
   o.pulled.then(async () => {
-    const now = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(v.item.content_key)));
+    const now = await store.get(v.p, "position", c.contentId(c.unbase64url(v.item.content_key)));
     const newer = now && Number.isInteger(now.block) && (!o.base || (Number(now.updated_at) || 0) > (Number(o.base.updated_at) || 0)) && (!o.base || now.block !== o.base.block || now.offset !== o.base.offset);
     const address = newer ? positionAddress(v.book.reader, now) : null;
     if (!address) {
@@ -2559,7 +2616,7 @@ async function renderPart(v, { y = null } = {}) {
   // between it and reader.js's start: the saved place (which reader.js does not save
   // again: just opening the book here must not overwrite a newer position from
   // another device), the search results of the address, reader.js loaded.
-  const saved = await store.get(v.p, "position", await c.positionId(v.p.mac, c.unbase64url(book.summary.content_key)));
+  const saved = await store.get(v.p, "position", c.contentId(c.unbase64url(book.summary.content_key)));
   const raw = params.get("find");
   if (raw && raw.trim() && count) {
     await showFind(book, raw, Number(params.get("hit")));
@@ -2865,7 +2922,7 @@ async function bookKey(p, id, sealed) {
 }
 
 async function readerPage(id) {
-  // `#pair=<secret>.<key>`: the owner's QR code that also pairs a new phone.
+  // `#pair=<secret>.<one-time key>`: the owner's QR code that also pairs a new phone.
   const pairing = location.hash.startsWith("#pair=") ? location.hash.slice(6) : null;
   if (pairing) {
     history.replaceState(null, "", location.pathname + location.search);
@@ -2875,7 +2932,7 @@ async function readerPage(id) {
     if (!found && pairing) {
       readerMessage("Pairing this device…");
       try {
-        await store.pair(pairing);
+        await pairWithLimit(() => store.pair(pairing));
       } catch (e) {
         readerMessage("This device was not paired", pairingFailure(e));
         return;
@@ -2963,9 +3020,15 @@ async function readerPage(id) {
         title: book.summary.title || "",
         updated_at: Math.floor(Date.now() / 1000),
       };
-      const contentKey = c.unbase64url(item.content_key);
-      await store.write(p, "shelf_item", await c.shelfId(p.mac, contentKey), item);
-      store.push(p).catch(() => {});
+      // Its own shelf entry (personal: the library does not learn of it).
+      try {
+        await store.write(p, "shelf_item", c.contentId(c.unbase64url(item.content_key)), item);
+        store.push(p).catch(() => {});
+      } catch (e) {
+        if (!(e instanceof store.NoPersonalKey)) {
+          throw e;
+        }
+      }
     }
     if (book.summary.content_key !== item.content_key) {
       // Marks would be filed under another book.
@@ -2986,7 +3049,7 @@ async function readerPage(id) {
       // Opened from the shelf: where the reader left off on this device, at once; a
       // newer place from another device comes with the pull in the background
       // (`opening`).
-      opening = { base: await store.get(p, "position", await c.positionId(p.mac, c.unbase64url(item.content_key))), touched: false, skip: false, pulled: null };
+      opening = { base: await store.get(p, "position", c.contentId(c.unbase64url(item.content_key))), touched: false, skip: false, pulled: null };
       opening.pulled = store.pull(p).catch((e) => {
         if (e instanceof store.Unpaired) {
           dropAccount(p);

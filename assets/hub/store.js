@@ -3,10 +3,15 @@
 // A browser holds the accounts of one person, one per library (Phase 30): the
 // registry database "shelfgauge-reader" has
 // - "accounts": { account, library, library_name, handle, name, role, device, token,
-//   aes, mac, keys: { <key_id>: AES CryptoKey }, devices_seen, password_seen,
-//   added_at } — aes and mac are non-extractable CryptoKeys of the account key, keys
-//   the library key generations (from `library_key` records or an invite);
-// - "app": "current" → the account shown.
+//   aes, mac, personal: { key_id, aes, mac } | null, ring: { iv, sealed }, keys:
+//   { <key_id>: AES CryptoKey }, devices_seen, password_seen, added_at } — aes and mac
+//   are non-extractable CryptoKeys of the account key, personal those of the newest
+//   generation of the personal key (V3 Phase 42; null on a device signed in after a
+//   reset, until Phase 43), ring the account's key slots (crypto.js encodeSlots)
+//   sealed under this browser's device key, opened only to reseal them (a new
+//   password, Add a device); keys the library key generations;
+// - "app": "current" → the account shown, "device_key" → this browser's device key
+//   (a non-extractable AES-GCM CryptoKey: the raw keys never rest here in clear).
 // Each account has its own database "shelfgauge-account-<account>":
 // - "state": "seq" → the cursor of the last pull, "synced_at" → when a pull last
 //   reached the hub's newest record (ms), "password_changed" → the last password change
@@ -15,12 +20,17 @@
 //   a new publication, Phase 31.6);
 // - "records": the account's sync records, still encrypted: { kind, id, seq, data }
 //   (data a Uint8Array, null for a deleted record; a deletion made here also has
-//   deleted_at, Unix seconds); changes made here are written here first;
+//   deleted_at, Unix seconds); changes made here are written here first. A personal
+//   record (kind "p" on the hub) is kept under its inner kind and id (annotation,
+//   position, shelf_item) with hub_kind "p" and hub_id (indexed: a deletion arrives
+//   with the hub id only); one of a generation this device lacks stays under ["p",
+//   hub id];
 // - "outbox": { kind, id } of the records changed here and not pushed yet;
 // - "copies": books opened from book files (bookfile.js): { publication,
 //   content_key, title, authors, key_id, imported_at }; "files": their sealed blobs
 //   { publication, path, blob }.
-// Plaintext is never stored: records are opened when a page needs them.
+// Plaintext is never stored, only the kinds and ids of personal records: records are
+// opened when a page needs them.
 //
 // Merging follows the instance (src/hub_client/merge.rs): per record the newer
 // `updated_at` wins, on equal times the bytewise larger plaintext; a record changed
@@ -31,7 +41,9 @@ import * as c from "./crypto.js";
 
 const REGISTRY = "shelfgauge-reader";
 const REGISTRY_VERSION = 1;
-const ACCOUNT_VERSION = 2;
+const ACCOUNT_VERSION = 3;
+// The record kinds sealed under the personal key (inside hub kind "p").
+export const PERSONAL_KINDS = ["annotation", "position", "shelf_item"];
 // The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
 export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.
@@ -47,7 +59,7 @@ function openDb(name, version, upgrade) {
   if (!databases.has(name)) {
     databases.set(name, new Promise((resolve, reject) => {
       const open = indexedDB.open(name, version);
-      open.onupgradeneeded = (event) => upgrade(open.result, event.oldVersion);
+      open.onupgradeneeded = (event) => upgrade(open.result, event.oldVersion, open.transaction);
       open.onsuccess = () => {
         const d = open.result;
         // A newer version of the app (another tab) upgrades the database: this tab
@@ -80,7 +92,7 @@ function accountDbName(account) {
 }
 
 function accountDb(account) {
-  return openDb(accountDbName(account), ACCOUNT_VERSION, (d, old) => {
+  return openDb(accountDbName(account), ACCOUNT_VERSION, (d, old, upgrading) => {
     if (old < 1) {
       d.createObjectStore("state");
       d.createObjectStore("records", { keyPath: ["kind", "id"] });
@@ -91,6 +103,18 @@ function accountDb(account) {
     if (old < 2) {
       // The library's catalog (showcase.js): "index", "c/<n>" and "t/<cover id>".
       d.createObjectStore("catalog");
+    }
+    if (old < 3) {
+      // V3 Phase 42: the personal records. The records of 0.25 are gone on the hub:
+      // pulled again from the start.
+      d.deleteObjectStore("records");
+      d.deleteObjectStore("outbox");
+      d.createObjectStore("records", { keyPath: ["kind", "id"] }).createIndex("hub", "hub_id");
+      d.createObjectStore("outbox", { keyPath: ["kind", "id"] });
+      if (old >= 1) {
+        upgrading.objectStore("state").delete("seq");
+        upgrading.objectStore("state").delete("synced_at");
+      }
     }
   });
 }
@@ -126,16 +150,73 @@ function reg(stores, mode, fn) {
 
 // ---------- The accounts of this browser ----------
 
+// An account of a reader before V3 Phase 42 has no key ring: it is not shown (its
+// keys and records belong to a hub that no longer has them), and signing in again
+// replaces it.
+function current_format(a) {
+  return Boolean(a && a.ring);
+}
+
 /** Every account held here, oldest first. */
 export async function accounts() {
   const all = await reg(["accounts"], "readonly", (t) => done(t.objectStore("accounts").getAll()));
-  return all.sort((a, b) => a.added_at - b.added_at);
+  return all.filter(current_format).sort((a, b) => a.added_at - b.added_at);
 }
 
 /** The account with this public id, or null. */
 export async function account(id) {
-  return (await reg(["accounts"], "readonly", (t) => done(t.objectStore("accounts").get(id)))) || null;
+  const a = await reg(["accounts"], "readonly", (t) => done(t.objectStore("accounts").get(id)));
+  return current_format(a) ? a : null;
 }
+
+/** This browser's device key (made the first time): it seals the accounts' key rings. */
+async function deviceKey() {
+  const kept = await reg(["app"], "readonly", (t) => done(t.objectStore("app").get("device_key")));
+  if (kept) {
+    return kept;
+  }
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  // Another tab may have made one meanwhile: the first stays.
+  return reg(["app"], "readwrite", async (t) => {
+    const app = t.objectStore("app");
+    const again = await done(app.get("device_key"));
+    if (again) {
+      return again;
+    }
+    app.put(key, "device_key");
+    return key;
+  });
+}
+
+const RING_AD = new TextEncoder().encode("sg-ring");
+
+/** Key slots (bytes) sealed under the device key: `{ iv, sealed }`. */
+async function sealRing(slots) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: RING_AD }, await deviceKey(), slots);
+  return { iv, sealed: new Uint8Array(sealed) };
+}
+
+/**
+ * The key slots of account `p` as this device holds them (`[{ kind, key_id, key }]`,
+ * raw keys: zero them after use). Only to reseal them: a new password, Add a device.
+ */
+export async function ringSlots(p) {
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: p.ring.iv, additionalData: RING_AD },
+    await deviceKey(),
+    p.ring.sealed,
+  );
+  return c.decodeSlots(new Uint8Array(plain));
+}
+
+/** Whether this device holds account `p`'s personal key. */
+export function hasPersonal(p) {
+  return Boolean(p.personal);
+}
+
+/** Thrown when a mark is made on a device that does not hold the personal key. */
+export class NoPersonalKey extends Error {}
 
 /** The account shown (the last chosen, else the oldest), or null without one. */
 export async function current() {
@@ -257,26 +338,50 @@ export function deviceName() {
 }
 
 /**
- * Registers a token just issued for an account whose raw key is `raw` (32 bytes,
- * zeroed here): its account and library from `GET /api/account`, the key as
- * non-extractable CryptoKeys, `keys` ({ key_id: raw key }) as the first library key
- * generations, and this device's sealed name. The account is shown from now on.
+ * Registers a token just issued for an account whose key slots are `slots`
+ * (`[{ kind, key_id, key }]`, raw keys zeroed here): its account and library from
+ * `GET /api/account`, the keys as non-extractable CryptoKeys and sealed under the
+ * device key, `keys` ({ key_id: raw key }) as the first library key generations, and
+ * this device's sealed name. A device that held the account before (a reset link
+ * redeemed here) keeps the personal key generations it had. The account is shown from
+ * now on.
  */
-export async function register(issued, raw, keys = {}) {
-  const aes = await c.aesKey(raw);
-  const mac = await c.macKey(raw);
-  raw.fill(0);
+export async function register(issued, slots, keys = {}) {
   const response = await api("account", {}, issued.token);
   if (!response.ok) {
     throw new Error(`The hub did not answer (${response.status}).`);
   }
   const info = await response.json();
+  const previous = await account(info.account);
+  const accountSlot = slots.find((s) => s.kind === c.ACCOUNT_SLOT);
+  if (previous) {
+    // The generations this device held stay here (never sealed into a bundle under a
+    // reset link's password: S3).
+    try {
+      for (const kept of await ringSlots(previous)) {
+        if (kept.kind === c.PERSONAL_SLOT && !slots.some((s) => s.kind === kept.kind && s.key_id === kept.key_id)) {
+          slots.push(kept);
+        }
+      }
+    } catch (e) {
+      // Sealed under a device key this browser lost: only the new slots.
+    }
+  }
+  const aes = await c.aesKey(accountSlot.key);
+  const mac = await c.macKey(accountSlot.key);
+  const newest = slots.filter((s) => s.kind === c.PERSONAL_SLOT).sort((a, b) => b.key_id - a.key_id)[0];
+  const personal = newest
+    ? { key_id: newest.key_id, aes: await c.aesKey(newest.key), mac: await c.macKey(newest.key) }
+    : null;
+  const ring = await sealRing(c.encodeSlots(slots));
+  for (const s of slots) {
+    s.key.fill(0);
+  }
   const imported = {};
   for (const [keyId, key] of Object.entries(keys)) {
     imported[keyId] = await c.aesKey(key);
     key.fill(0);
   }
-  const previous = await account(info.account);
   const p = await saveAccount({
     account: info.account,
     library: info.library,
@@ -288,6 +393,8 @@ export async function register(issued, raw, keys = {}) {
     token: issued.token,
     aes,
     mac,
+    personal,
+    ring,
     keys: Object.assign({}, previous ? previous.keys : {}, imported),
     devices_seen: previous ? previous.devices_seen : null,
     password_seen: previous ? previous.password_seen : null,
@@ -303,9 +410,21 @@ export async function register(issued, raw, keys = {}) {
   return p;
 }
 
+/** A pairing refused at the device limit: the devices (names opened) and a retry. */
+export class PairingLimit extends Error {
+  constructor(devices, retry) {
+    super("This account has as many devices as the hub allows: remove one to add this one.");
+    this.devices = devices;
+    this.retry = retry;
+  }
+}
+
 /**
- * Pairs this browser with the owner account of a library by the pairing code of a QR
- * link (`<secret>.<account key>`). Throws an Error with a message for the reader.
+ * Pairs this browser with an account by the code of a pairing link
+ * (`<secret>.<one-time key>`): the hub hands over the pairing's payload, the account's
+ * key slots sealed under the one-time key, which never left the link's fragment. At
+ * the device limit throws a PairingLimit whose `retry(removeDevice)` pairs again after
+ * removing a device. Throws an Error with a message for the reader otherwise.
  */
 export async function pair(code) {
   const dot = code.indexOf(".");
@@ -319,22 +438,53 @@ export async function pair(code) {
   if (dot < 1 || !raw || raw.length !== 32 || !/^[A-Za-z0-9_-]+$/.test(secret)) {
     throw new Error("This pairing link is incomplete. Scan the QR code again, or copy the whole link.");
   }
-  const aes = await c.aesKey(raw);
-  const name = c.base64url(await c.sealDeviceName(aes, deviceName()));
-  const response = await api("pair", json("POST", { secret, device_name: name }));
-  if (response.status === 403) {
+  const oneTime = await c.aesKey(raw);
+  raw.fill(0);
+  const attempt = async (removeDevice) => {
+    const body = { secret };
+    if (removeDevice !== undefined) {
+      body.remove_device = removeDevice;
+    }
+    const response = await api("pair", json("POST", body));
     const answer = await response.json().catch(() => ({}));
-    throw new Error(answer.error === "quota_exceeded"
-      ? "This account has as many devices as the hub allows: remove one in My profile on the library’s computer."
-      : "This pairing code has expired or was used already. Show a new one in your library.");
-  }
-  if (response.status === 429) {
-    throw new Error("Too many attempts. Wait a minute and try again.");
-  }
-  if (!response.ok) {
-    throw new Error(`The hub refused the pairing (${response.status}).`);
-  }
-  return register(await response.json(), raw);
+    const opened = async () => {
+      try {
+        return await c.openSlots(oneTime, "pairing", c.unbase64url(answer.payload));
+      } catch (e) {
+        throw new Error("This pairing code is damaged. Show a new one on your other device.");
+      }
+    };
+    if (response.status === 409 && answer.error === "device_limit") {
+      const slots = await opened();
+      const accountKey = await c.aesKey(slots[0].key);
+      slots.forEach((s) => s.key.fill(0));
+      const devices = [];
+      for (const d of answer.devices || []) {
+        let name = null;
+        try {
+          name = d.name ? await c.openDeviceName(accountKey, c.unbase64url(d.name)) : null;
+        } catch (e) {
+          // Unnamed.
+        }
+        devices.push(Object.assign({}, d, { name }));
+      }
+      throw new PairingLimit(devices, attempt);
+    }
+    if (response.status === 403) {
+      throw new Error("This pairing code has expired or was used already. Show a new one on your other device.");
+    }
+    if (response.status === 429) {
+      throw new Error("Too many attempts. Wait a minute and try again.");
+    }
+    if (!response.ok) {
+      throw new Error(`The hub refused the pairing (${response.status}).`);
+    }
+    const slots = await opened();
+    const p = await register(answer, slots);
+    // A best effort: the device's name for the account's device list.
+    return p;
+  };
+  return attempt(undefined);
 }
 
 /** The library key generation `keyId` of account `p` (an AES key), or null. */
@@ -401,15 +551,62 @@ function newer(a, b) {
   return a.bytes.length > b.bytes.length;
 }
 
-/** `(updated_at, plaintext)` of a sealed record, or null if it does not open. */
-async function stamp(key, kind, id, data) {
+/**
+ * The plaintext of record `r` as kept here (`{ kind, id, data, hub_kind?, hub_id? }`):
+ * a personal record opened with the personal key (its generation must be this
+ * device's), any other with the account key. Throws if it does not open.
+ */
+async function plainOf(p, r) {
+  if (r.hub_kind === c.PERSONAL_KIND) {
+    if (!p.personal || c.personalKeyId(r.data) !== p.personal.key_id) {
+      throw new Error("another generation of the personal key");
+    }
+    const inner = await c.openPersonal(p.personal.aes, p.personal.mac, r.hub_id, r.data);
+    if (inner.kind !== r.kind || inner.id !== r.id) {
+      throw new Error("a personal record at another place");
+    }
+    return inner.plain;
+  }
+  return c.openRecord(p.aes, r.kind, r.id, r.data);
+}
+
+/** `(updated_at, plaintext)` of a sealed record kept here, or null if it does not open. */
+async function stamp(p, r) {
   try {
-    const bytes = await c.openRecord(key, kind, id, data);
+    const bytes = await plainOf(p, r);
     const time = Number(JSON.parse(new TextDecoder().decode(bytes)).updated_at);
     return { time: Number.isFinite(time) ? time : 0, bytes };
   } catch (e) {
     return null;
   }
+}
+
+/**
+ * A record of the hub (`{ kind, id, seq, data }`) as it is kept here: a personal one
+ * under its inner kind and id (opened to learn them), its deletion found by its hub id
+ * (`byHub`: hub id → the kept record, or undefined); one of a generation this device
+ * does not hold under ["p", hub id].
+ */
+async function localOf(p, remote, byHub) {
+  if (remote.kind !== c.PERSONAL_KIND) {
+    return remote;
+  }
+  const hub = { hub_kind: c.PERSONAL_KIND, hub_id: remote.id, seq: remote.seq, data: remote.data };
+  if (!remote.data) {
+    const kept = byHub;
+    return kept ? Object.assign({ kind: kept.kind, id: kept.id }, hub) : Object.assign({ kind: c.PERSONAL_KIND, id: remote.id }, hub);
+  }
+  try {
+    if (p.personal && c.personalKeyId(remote.data) === p.personal.key_id) {
+      const inner = await c.openPersonal(p.personal.aes, p.personal.mac, remote.id, remote.data);
+      if (PERSONAL_KINDS.includes(inner.kind)) {
+        return Object.assign({ kind: inner.kind, id: inner.id }, hub);
+      }
+    }
+  } catch (e) {
+    // Not one of this device's: kept as it is.
+  }
+  return Object.assign({ kind: c.PERSONAL_KIND, id: remote.id }, hub);
 }
 
 function sameBytes(a, b) {
@@ -423,18 +620,22 @@ function sameBytes(a, b) {
 }
 
 /**
- * Whether the hub's record `remote` replaces this device's `local` copy (both
- * `{ kind, id, data }`, data sealed or null), by the instance's rule: the newer
- * `updated_at` wins, on equal times the bytewise larger plaintext (an echo of the
- * same bytes changes nothing). A record the hub deleted (`null`: its book left the
- * shelf) always wins; one that does not open with the account key never does.
- * `key` is the account's AES key.
+ * Whether the hub's record `remote` replaces this device's `local` copy (both as kept
+ * here, data sealed or null), by the instance's rule: the newer `updated_at` wins, on
+ * equal times the bytewise larger plaintext (an echo of the same bytes changes
+ * nothing). A record the hub deleted (`null`: its book left the shelf) always wins;
+ * one that does not open with this account's keys never does (unless nothing is kept
+ * at its place: then it is kept as it is, for a key this device may get later).
  */
-export async function remoteWins(key, remote, local) {
+export async function remoteWins(p, remote, local) {
   if (!remote.data) {
     return true;
   }
-  const r = await stamp(key, remote.kind, remote.id, remote.data);
+  if (remote.kind === c.PERSONAL_KIND && remote.hub_kind === c.PERSONAL_KIND) {
+    // Of another generation: kept as the hub has it.
+    return true;
+  }
+  const r = await stamp(p, remote);
   if (!r) {
     return false;
   }
@@ -443,7 +644,7 @@ export async function remoteWins(key, remote, local) {
     // shelf), not to the state it deleted.
     return !(local && Number.isFinite(local.deleted_at) && r.time <= local.deleted_at);
   }
-  const l = await stamp(key, local.kind, local.id, local.data);
+  const l = await stamp(p, local);
   return !l || newer(r, l);
 }
 
@@ -469,9 +670,18 @@ export async function pull(p, { wait = 0, signal } = {}) {
       throw new Error(`sync: ${response.status}`);
     }
     const answer = await response.json();
-    const incoming = answer.records.map((r) => ({
+    const fromHub = answer.records.map((r) => ({
       kind: r.kind, id: r.id, seq: r.seq, data: r.data === null ? null : c.unbase64url(r.data),
     }));
+    // A personal record's deletion names only its hub id.
+    const deleted = fromHub.filter((r) => r.kind === c.PERSONAL_KIND && !r.data).map((r) => r.id);
+    const byHub = await tx(p, ["records"], "readonly", (t) =>
+      Promise.all(deleted.map((id) => done(t.objectStore("records").index("hub").get(id)))));
+    const kept = new Map(deleted.map((id, i) => [id, byHub[i]]));
+    const incoming = [];
+    for (const r of fromHub) {
+      incoming.push(await localOf(p, r, kept.get(r.id)));
+    }
     // Decisions need decrypting, which cannot happen inside a transaction: decide
     // first, then write only where the local record is still what was compared.
     const keys = incoming.map((r) => [r.kind, r.id]);
@@ -483,7 +693,7 @@ export async function pull(p, { wait = 0, signal } = {}) {
     for (let i = 0; i < incoming.length; i++) {
       const remote = incoming[i];
       const local = locals[i];
-      if (!(await remoteWins(p.aes, remote, local))) {
+      if (!(await remoteWins(p, remote, local))) {
         continue;
       }
       take.push({ remote, local: local ? local.data : undefined, pending: Boolean(pending[i]) });
@@ -561,9 +771,14 @@ export async function push(p, { keepalive = false } = {}) {
     if (!records.length) {
       continue;
     }
-    // A record without data is a deletion (`null`, as the hub takes it).
+    // A record without data is a deletion (`null`, as the hub takes it); a personal
+    // one goes under its hub kind and id.
     const body = JSON.stringify({
-      records: records.map((r) => ({ kind: r.kind, id: r.id, data: r.data ? c.base64url(r.data) : null })),
+      records: records.map((r) => ({
+        kind: r.hub_kind || r.kind,
+        id: r.hub_id || r.id,
+        data: r.data ? c.base64url(r.data) : null,
+      })),
     });
     const response = await api("sync", {
       method: "POST",
@@ -649,27 +864,72 @@ export function canonical(value) {
   return JSON.stringify(sorted);
 }
 
-/** Writes record `id` of `kind` changed here (sealed), to be pushed. */
+/** A record of `kind` with inner `id` sealed for the hub: `{ kind, id, data, ... }`. */
+async function sealed(p, kind, id, plain) {
+  if (!PERSONAL_KINDS.includes(kind)) {
+    return { kind, id, data: await c.sealRecord(p.aes, kind, id, plain) };
+  }
+  if (!p.personal) {
+    throw new NoPersonalKey("Your notes and places are kept on your other devices; this one cannot make new ones until it has your personal key.");
+  }
+  const hubId = await c.personalId(p.personal.mac, kind, id);
+  const data = await c.sealPersonal(p.personal.aes, p.personal.key_id, hubId, kind, id, plain);
+  return { kind, id, hub_kind: c.PERSONAL_KIND, hub_id: hubId, data };
+}
+
+/**
+ * Writes record `id` of `kind` changed here (sealed: an annotation, position or own
+ * shelf entry under the personal key, anything else under the account key), to be
+ * pushed. Throws a NoPersonalKey on a device without the personal key (a position is
+ * then not kept, silently).
+ */
 export async function write(p, kind, id, value) {
   const plain = new TextEncoder().encode(canonical(value));
-  const data = await c.sealRecord(p.aes, kind, id, plain);
+  if (kind === "position" && !p.personal) {
+    // The place is not kept on such a device: no error at every page turn.
+    return;
+  }
+  const record = Object.assign({ seq: null }, await sealed(p, kind, id, plain));
   await tx(p, ["records", "outbox"], "readwrite", (t) => {
-    t.objectStore("records").put({ kind, id, seq: null, data });
+    t.objectStore("records").put(record);
     t.objectStore("outbox").put({ kind, id });
   });
 }
 
 /**
  * Deletes record `id` of `kind` here (a tombstone, `data` null) and queues the
- * deletion for the hub. Used for a shelf item: the book leaves the Bookshelf on every
- * device of the account, and the library completes the removal.
+ * deletion for the hub. Used for an own shelf entry (a book file's book): it leaves
+ * the Bookshelf on every device of the account, and the library completes the removal.
  */
 export async function remove(p, kind, id) {
   const deletedAt = Math.floor(Date.now() / 1000);
+  const hub = PERSONAL_KINDS.includes(kind) && p.personal
+    ? { hub_kind: c.PERSONAL_KIND, hub_id: await c.personalId(p.personal.mac, kind, id) }
+    : {};
   await tx(p, ["records", "outbox"], "readwrite", (t) => {
-    t.objectStore("records").put({ kind, id, seq: null, data: null, deleted_at: deletedAt });
+    t.objectStore("records").put(Object.assign({ kind, id, seq: null, data: null, deleted_at: deletedAt }, hub));
     t.objectStore("outbox").put({ kind, id });
   });
+}
+
+/**
+ * Takes the book with `contentKey` off account `p`'s Bookshelf: a book the library
+ * delivered gets a `shelf_release` (the library takes it down and deletes its
+ * delivery), an own shelf entry is deleted.
+ */
+export async function takeOff(p, contentKey) {
+  const deliveryId = await c.shelfId(p.mac, contentKey);
+  if (await get(p, "delivery", deliveryId)) {
+    await write(p, "shelf_release", deliveryId, {
+      content_key: c.base64url(contentKey),
+      released_at: Math.floor(Date.now() / 1000),
+      updated_at: Math.floor(Date.now() / 1000),
+    });
+  }
+  const own = c.contentId(contentKey);
+  if (await get(p, "shelf_item", own)) {
+    await remove(p, "shelf_item", own);
+  }
 }
 
 /** The opened record `id` of `kind`, or null. */
@@ -679,7 +939,7 @@ export async function get(p, kind, id) {
     return null;
   }
   try {
-    return JSON.parse(new TextDecoder().decode(await c.openRecord(p.aes, kind, id, r.data)));
+    return JSON.parse(new TextDecoder().decode(await plainOf(p, r)));
   } catch (e) {
     return null;
   }
@@ -695,8 +955,7 @@ export async function records(p, kind) {
       continue;
     }
     try {
-      const plain = await c.openRecord(p.aes, r.kind, r.id, r.data);
-      out.push({ id: r.id, value: JSON.parse(new TextDecoder().decode(plain)) });
+      out.push({ id: r.id, value: JSON.parse(new TextDecoder().decode(await plainOf(p, r))) });
     } catch (e) {
       // Not sealed for this account at this place: ignored, as the instance does.
     }
@@ -705,25 +964,49 @@ export async function records(p, kind) {
 }
 
 /**
- * The shelf: the account's shelf items whose record id matches their content key,
- * each with its position (if any).
+ * The shelf: the books the library delivered (their `delivery` records, unless this
+ * account released them since) and the person's own shelf entries (books opened from
+ * a link or a book file), one per book (the newer one when both are there), each with
+ * its position (if any).
  */
 export async function shelf(p) {
-  const items = [];
+  const byBook = new Map();
   const positions = new Map((await records(p, "position")).map((r) => [r.id, r.value]));
-  for (const { id, value } of await records(p, "shelf_item")) {
+  const released = new Map((await records(p, "shelf_release")).map((r) => [r.id, r.value]));
+  const add = (value) => {
+    const book = value.content_key;
+    const earlier = byBook.get(book);
+    if (!earlier || Number(value.updated_at) > Number(earlier.updated_at)) {
+      byBook.set(book, value);
+    }
+  };
+  for (const { id, value } of await records(p, "delivery")) {
     try {
       const contentKey = c.unbase64url(value.content_key);
       if ((await c.shelfId(p.mac, contentKey)) !== id || typeof value.publication !== "string") {
         continue;
       }
-      const position = positions.get(await c.positionId(p.mac, contentKey));
-      items.push(Object.assign({}, value, { position: position || null }));
+      const release = released.get(id);
+      if (release && Number(release.released_at) >= Number(value.updated_at)) {
+        continue;
+      }
+      add(value);
     } catch (e) {
       // A broken item: left out.
     }
   }
-  return items;
+  for (const { id, value } of await records(p, "shelf_item")) {
+    try {
+      if (c.contentId(c.unbase64url(value.content_key)) !== id || typeof value.publication !== "string") {
+        continue;
+      }
+      add(value);
+    } catch (e) {
+      // A broken item: left out.
+    }
+  }
+  return Array.from(byBook.values(), (value) =>
+    Object.assign({}, value, { position: positions.get(value.content_key) || null }));
 }
 
 // The Service Worker's cache of publication blobs (sw.js).
@@ -892,11 +1175,26 @@ export async function blob(p, id, path) {
 }
 
 /**
- * Merges the sealed records of a book file's snapshot (`{ kind, id, data }`) into the
- * records store, by the pull rule; they are the library's own records, so they are
- * not pushed. A record this device knows as deleted (its book left the shelf) is not
- * brought back, unless `revive` (the book goes back on the shelf with the file): then
- * it replaces the deletion and is pushed.
+ * A book file's snapshot (`{ kind, id, data }` as pushed: a `delivery`, personal
+ * records `p`) as kept here; personal records this device cannot open are left out.
+ */
+export async function snapshotRecords(p, snapshot) {
+  const out = [];
+  for (const r of snapshot) {
+    const kept = await localOf(p, Object.assign({ seq: null }, r), undefined);
+    if (kept.kind !== c.PERSONAL_KIND && r.data) {
+      out.push(kept);
+    }
+  }
+  return out;
+}
+
+/**
+ * Merges the sealed records of a book file's snapshot (as kept here, see
+ * `snapshotRecords`) into the records store, by the pull rule; they are the library's
+ * own records, so they are not pushed. A record this device knows as deleted (its book
+ * left the shelf) is not brought back, unless `revive` (the book goes back on the
+ * shelf with the file): then it replaces the deletion and is pushed.
  */
 export async function mergeSnapshot(p, incoming, { revive }) {
   const keys = incoming.map((r) => [r.kind, r.id]);
@@ -907,12 +1205,12 @@ export async function mergeSnapshot(p, incoming, { revive }) {
     const remote = incoming[i];
     const local = locals[i];
     if (local && !local.data) {
-      if (revive && await stamp(p.aes, remote.kind, remote.id, remote.data)) {
+      if (revive && await stamp(p, remote)) {
         take.push({ remote, local: null, push: true });
       }
       continue;
     }
-    if (await remoteWins(p.aes, remote, local)) {
+    if (await remoteWins(p, remote, local)) {
       take.push({ remote, local: local ? local.data : undefined, push: false });
     }
   }
@@ -924,7 +1222,7 @@ export async function mergeSnapshot(p, incoming, { revive }) {
       if (!sameBytes(current, local)) {
         return; // Changed meanwhile.
       }
-      records.put({ kind: remote.kind, id: remote.id, seq: null, data: remote.data });
+      records.put(Object.assign({}, remote, { seq: null }));
       if (push) {
         t.objectStore("outbox").put({ kind: remote.kind, id: remote.id });
       }
@@ -1013,30 +1311,28 @@ export function catalogWrite(p, put, drop = []) {
 
 /**
  * This person's records of the book with `contentKey` as they are pushed, for a book
- * file's snapshot (as the library's `book_file::snapshot`): its shelf item, its
- * annotations and its position, `{ kind, id, data }` with the data base64url; deleted
- * and too large ones left out.
+ * file's snapshot (as the library's `book_file::snapshot`): the library's delivery,
+ * the own shelf entry, the annotations and the position (personal records under their
+ * hub kind and id), `{ kind, id, data }` with the data base64url; deleted and too
+ * large ones left out.
  */
 export async function bookRecords(p, contentKey) {
-  const shelfId = await c.shelfId(p.mac, contentKey);
-  const positionId = await c.positionId(p.mac, contentKey);
-  const key = c.base64url(contentKey);
+  const deliveryId = await c.shelfId(p.mac, contentKey);
+  const own = c.contentId(contentKey);
   const raw = await tx(p, ["records"], "readonly", (t) => done(t.objectStore("records").getAll()));
   const out = [];
   const add = (r) => {
-    if (r.data && r.data.length <= MAX_RECORD_BYTES) {
-      out.push({ kind: r.kind, id: r.id, data: c.base64url(r.data) });
+    if (r && r.data && r.data.length <= MAX_RECORD_BYTES) {
+      out.push({ kind: r.hub_kind || r.kind, id: r.hub_id || r.id, data: c.base64url(r.data) });
     }
   };
-  const item = raw.find((r) => r.kind === "shelf_item" && r.id === shelfId);
-  if (item) {
-    add(item);
-  }
+  add(raw.find((r) => r.kind === "delivery" && r.id === deliveryId));
+  add(raw.find((r) => r.kind === "shelf_item" && r.id === own));
   const notes = [];
   for (const r of raw.filter((r) => r.kind === "annotation" && r.data)) {
     try {
-      const value = JSON.parse(new TextDecoder().decode(await c.openRecord(p.aes, r.kind, r.id, r.data)));
-      if (value.content_key === key) {
+      const value = JSON.parse(new TextDecoder().decode(await plainOf(p, r)));
+      if (value.content_key === own) {
         notes.push(r);
       }
     } catch (e) {
@@ -1045,9 +1341,6 @@ export async function bookRecords(p, contentKey) {
   }
   notes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   notes.forEach(add);
-  const position = raw.find((r) => r.kind === "position" && r.id === positionId);
-  if (position) {
-    add(position);
-  }
+  add(raw.find((r) => r.kind === "position" && r.id === own));
   return out;
 }

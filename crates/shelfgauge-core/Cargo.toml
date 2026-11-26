@@ -13,6 +13,12 @@ categories = ["text-processing", "wasm"]
 # Hub passwords (`password`): no `getrandom` (salts come from the caller), so the crate
 # still builds for `wasm32-unknown-unknown`.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+# Records, personal records and key slots (`keys`): no `getrandom` either (keys and
+# nonces come from the caller).
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.23.1"
+# QR codes as SVG (`qr`): the library's pairing pages and the reader's Add a device.
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 hmac = "0.13.0"
 sha2 = "0.11.0"
 unicode-normalization = "0.1.26"

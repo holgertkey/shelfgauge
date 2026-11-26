@@ -16,7 +16,7 @@ use shelfgauge::container::ReadLimits;
 use shelfgauge::format::Registry;
 use shelfgauge::hub::config::HubConfig;
 use shelfgauge::hub::{Hub, HubState};
-use shelfgauge::hub_client::keys::AccountKey;
+use shelfgauge::hub_client::keys::{self, AccountKey, PersonalKey};
 use shelfgauge::hub_client::store as hub_store;
 use shelfgauge::library::Library;
 use shelfgauge::profiles::ProfileId;
@@ -412,30 +412,13 @@ impl Lib {
         assert_eq!(reply.location(), "/profile/hub?done=created");
     }
 
-    /// Pairs the owner's phone: its device token and the account key it got.
+    /// Pairs the owner's phone: its device token and the keys of the pairing's payload
+    /// (opened with the one-time key of the link's fragment).
     pub async fn phone(&self, hub: &TestHub) -> Phone {
         let reply = self.post("/profile/hub", &[("action", "pair")]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-        let (secret, key) = pairing_link(&reply.body, &hub.url);
-        let (status, body) = hub
-            .api(
-                Method::POST,
-                "pair",
-                None,
-                Some(serde_json::json!({ "secret": secret })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        Phone {
-            token: body["token"].as_str().unwrap().to_owned(),
-            device: body["device"].as_i64().unwrap(),
-            key: AccountKey::new(
-                base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, key)
-                    .unwrap()
-                    .try_into()
-                    .unwrap(),
-            ),
-        }
+        let (secret, one_time) = pairing_link(&reply.body, &hub.url);
+        pair_with(hub, &secret, &one_time).await
     }
 
     /// Invites profile `id` (`invite`) or resets its password (`reset`): the link's
@@ -585,21 +568,55 @@ impl Lib {
     }
 }
 
-/// The owner's phone as the hub reader holds it.
+/// Redeems pairing `secret` and opens its payload with `one_time` (base64url), as the
+/// hub reader's `/pair` page does.
+pub async fn pair_with(hub: &TestHub, secret: &str, one_time: &str) -> Phone {
+    use base64::Engine as _;
+    let (status, body) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": secret })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let one_time = AccountKey::new(b64.decode(one_time).unwrap().try_into().unwrap());
+    let payload = b64.decode(body["payload"].as_str().unwrap()).unwrap();
+    let slots =
+        keys::open_slots(&one_time, keys::PAIRING_KIND, &payload).expect("the payload opens");
+    Phone {
+        token: body["token"].as_str().unwrap().to_owned(),
+        device: body["device"].as_i64().unwrap(),
+        key: AccountKey::new(*slots.account()),
+        personal: slots.newest_personal().map(|(key_id, key)| PersonalKey {
+            key_id,
+            key: AccountKey::new(*key),
+        }),
+    }
+}
+
+/// The record kinds a device seals under the personal key (inside kind `p`).
+pub const PERSONAL_KINDS: [&str; 3] = ["annotation", "position", "shelf_item"];
+
+/// A device as the hub reader holds it: its token and the account's keys.
 pub struct Phone {
     pub token: String,
     pub device: i64,
     pub key: AccountKey,
+    pub personal: Option<PersonalKey>,
 }
 
 impl Phone {
-    /// Every record of the account, opened with its key: `(kind, id, plaintext)`
-    /// (`None` for a deletion).
+    /// Every record of the account as the device reads it: `(kind, id, plaintext)`,
+    /// a personal record under its inner kind and id (`None` for a deletion).
     pub async fn pull(&self, hub: &TestHub) -> Vec<(String, String, Option<serde_json::Value>)> {
-        pull_records(hub, &self.token, &self.key).await
+        device_records(hub, &self.token, &self.key, self.personal.as_ref()).await
     }
 
-    /// Pushes one record sealed with the account key (`None` deletes it).
+    /// Pushes one record (`None` deletes it): an annotation, position or own shelf
+    /// entry under the personal key, any other kind under the account key.
     pub async fn push(
         &self,
         hub: &TestHub,
@@ -607,7 +624,17 @@ impl Phone {
         id: &str,
         plain: Option<serde_json::Value>,
     ) {
-        push_record(hub, &self.token, &self.key, kind, id, plain).await;
+        match &self.personal {
+            Some(personal) if PERSONAL_KINDS.contains(&kind) => {
+                push_personal(hub, &self.token, personal, kind, id, plain).await;
+            }
+            _ => push_record(hub, &self.token, &self.key, kind, id, plain).await,
+        }
+    }
+
+    /// Takes the delivered book with `content` off the shelf, as the reader does.
+    pub async fn release(&self, hub: &TestHub, content: &[u8]) {
+        release(hub, &self.token, &self.key, content).await;
     }
 
     /// The plaintext of record `id` of `kind`.
@@ -621,23 +648,91 @@ impl Phone {
     }
 }
 
-/// Every record of a device's account, opened with `key`.
+/// Every record of a device's account under the account key, opened with `key`
+/// (personal records left out).
 pub async fn pull_records(
     hub: &TestHub,
     token: &str,
     key: &AccountKey,
 ) -> Vec<(String, String, Option<serde_json::Value>)> {
+    device_records(hub, token, key, None).await
+}
+
+/// Every record of a device's account: under the account key opened with `key`, the
+/// personal ones with `personal` under their inner kind and id (left out without it;
+/// a deleted one under its hub id with kind `p`).
+pub async fn device_records(
+    hub: &TestHub,
+    token: &str,
+    key: &AccountKey,
+    personal: Option<&PersonalKey>,
+) -> Vec<(String, String, Option<serde_json::Value>)> {
+    let json = |bytes: &[u8]| serde_json::from_slice(bytes).unwrap();
     hub.records(token)
         .await
         .into_iter()
-        .map(|(kind, id, data)| {
-            let plain = data.map(|d| {
-                let bytes = shelfgauge::hub_client::keys::open_record(key, &kind, &id, &d).unwrap();
-                serde_json::from_slice(&bytes).unwrap()
-            });
-            (kind, id, plain)
+        .filter_map(|(kind, id, data)| match (kind.as_str(), personal, data) {
+            (keys::PERSONAL_KIND, None, _) => None,
+            (keys::PERSONAL_KIND, Some(personal), Some(d)) => {
+                let inner = personal.open(&id, &d).unwrap();
+                Some((inner.kind, inner.id, Some(json(&inner.plain))))
+            }
+            (keys::PERSONAL_KIND, Some(_), None) => Some((kind, id, None)),
+            (_, _, data) => {
+                let plain = data.map(|d| json(&keys::open_record(key, &kind, &id, &d).unwrap()));
+                Some((kind, id, plain))
+            }
         })
         .collect()
+}
+
+/// Pushes one personal record of `kind` with inner id `id` (`None` deletes it).
+pub async fn push_personal(
+    hub: &TestHub,
+    token: &str,
+    personal: &PersonalKey,
+    kind: &str,
+    id: &str,
+    plain: Option<serde_json::Value>,
+) {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let (hub_id, data) = match plain {
+        Some(p) => {
+            let (hub_id, sealed) = personal
+                .seal(kind, id, &serde_json::to_vec(&p).unwrap())
+                .unwrap();
+            (hub_id, Some(b64.encode(sealed)))
+        }
+        None => (personal.record_id(kind, id), None),
+    };
+    let (status, body) = hub
+        .api(
+            Method::POST,
+            "sync",
+            Some(token),
+            Some(serde_json::json!({ "records": [{ "kind": "p", "id": hub_id, "data": data }] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Takes the delivered book with `content` off a device's shelf: its `shelf_release`.
+pub async fn release(hub: &TestHub, token: &str, key: &AccountKey, content: &[u8]) {
+    use base64::Engine as _;
+    let content_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(content);
+    push_record(
+        hub,
+        token,
+        key,
+        keys::SHELF_RELEASE_KIND,
+        &keys::shelf_id(key, content),
+        Some(serde_json::json!({
+            "content_key": content_key,
+            "released_at": shelfgauge::annotations::now(),
+        })),
+    )
+    .await;
 }
 
 /// Pushes one record of a device's account sealed with `key` (`None` deletes it).
@@ -676,9 +771,12 @@ pub async fn push_record(
 pub fn password_body(byte: u8, account_key: &AccountKey) -> serde_json::Value {
     use base64::Engine as _;
     let b64 = |d: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(d);
-    let bundle =
-        shelfgauge::hub_client::keys::seal_bundle(&AccountKey::new([byte; 32]), account_key)
-            .unwrap();
+    let bundle = keys::seal_slots(
+        &AccountKey::new([byte; 32]),
+        keys::BUNDLE_KIND,
+        &keys::slots(account_key, None),
+    )
+    .unwrap();
     serde_json::json!({
         "login_key": b64(&[byte; 32]),
         "salt": b64(&[byte; 16]),
@@ -687,11 +785,13 @@ pub fn password_body(byte: u8, account_key: &AccountKey) -> serde_json::Value {
     })
 }
 
-/// What a member's device has after redeeming an invite: its token and the payload.
+/// What a member's device has after redeeming an invite: its token, the payload and
+/// the personal key it made (generation 1).
 pub struct Member {
     pub token: String,
     pub account: String,
     pub payload: shelfgauge::hub_client::keys::InvitePayload,
+    pub personal: PersonalKey,
 }
 
 impl TestHub {
@@ -736,6 +836,7 @@ impl TestHub {
             token: body["token"].as_str().unwrap().to_owned(),
             account: body["account"].as_str().unwrap().to_owned(),
             payload,
+            personal: PersonalKey::generate().unwrap(),
         }
     }
 }
@@ -744,7 +845,7 @@ pub fn urlencode(text: &str) -> String {
     percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
-/// The pairing link on its page: `(secret, account key text)`.
+/// The pairing link on its page: `(secret, one-time key text)`.
 pub fn pairing_link(body: &str, hub_url: &str) -> (String, String) {
     let prefix = format!("{hub_url}/pair#");
     let start = body.find(&prefix).expect("the page shows the link") + prefix.len();

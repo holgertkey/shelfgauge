@@ -45,6 +45,19 @@ Build numbers (`+NNN`) do not get their own sections.
   lights up the boundary of what you read for a moment, as a page turn does: the
   last line you saw at the bottom when scrolling down, the first one at the top when
   scrolling up. Not for a jump.
+- Your notes, quotes, bookmarks, reading places, finished marks and the books you
+  opened from a link or a book file are sealed under a personal key that only your
+  devices hold: the library's admin can reset your password and manage your access to
+  the books, but cannot read them. The key is made on your first device when you
+  accept an invite, and comes with signing in on another one; the library keeps an
+  opaque copy of them, which `shelfgauge profiles restore-backup <name>` puts back if
+  the hub loses them. For the library's own account nothing changes: its computer is
+  one of its devices.
+- **My account → Add a device**: after your password, a QR code and a link that add a
+  new phone or tablet to your account in 10 minutes, once, with your notes and without
+  typing the password there; for the library's own account on its phone too, without
+  the library's computer. At the device limit the new device lists the devices to
+  remove.
 
 ### Changed
 
@@ -99,6 +112,15 @@ Build numbers (`+NNN`) do not get their own sections.
   "Opening the book…" and the same without the internet. Back returns from a jump
   (the contents, a note, a search result) and leaves the book after reading through
   its parts.
+- What you mark in a member's profile on the library's computer stays on that
+  computer; the member's marks from their devices no longer appear there.
+- A book a member opened by a link no longer tells the library: after its copy on the
+  hub expired, asking for it sends it again only from the Showcase.
+- Book files are made in a new format (their marks sealed as above); files from
+  0.25 and older say they were made by an older shelfgauge.
+- A password reset through the admin keeps your notes on the devices you are signed
+  in on; a device signed in with the reset password reads the books but makes no
+  marks for now.
 - A book on the device opens at once, also when the hub is slow to answer: it no
   longer waits up to 4 s for the hub, nor up to 3 s for a position read on another
   device. That position, when newer, comes a moment later: the page goes there by

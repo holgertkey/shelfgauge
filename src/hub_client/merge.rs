@@ -8,12 +8,19 @@
 //! change to push back). Records of books this library does not have are stored like
 //! any others (with no book id), so they attach when the book appears (§10).
 //!
+//! Since V3 Phase 42 the person's annotations, positions and own shelf entries (books
+//! opened from a book file) are personal records (kind `p`), opened here with the
+//! owner's personal key only: a member's are never opened by this library (their
+//! sealed copy goes to the backup, `hub_client::backup`). The books this library put
+//! on a shelf are its own `delivery` records, never merged back.
+//!
 //! A deleted (`null`) annotation or position on the hub means the book left the
-//! shelf: local marks stay untouched. A deleted shelf item (another client, such as a
-//! member's phone, took the book off the Bookshelf) starts this library's removal of
-//! the book: the entry becomes `removing` and the book is queued, so the next
-//! `take_down` deletes this library's publication on the hub and pushes the marks and
-//! the position as deletions there; they stay in the library.
+//! shelf: local marks stay untouched. A `shelf_release` (a device took a delivered
+//! book off the Bookshelf), or a deleted personal shelf entry of the owner, starts
+//! this library's removal of the book: the entry becomes `removing` and the book is
+//! queued, so the next `take_down` deletes this library's publication on the hub and
+//! pushes the delivery and the marks as deletions there; the marks stay in the
+//! library.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 
 use super::InRecord;
-use super::keys::{self, AccountKey};
+use super::keys::{self, AccountKey, PersonalKey};
 use super::records;
 use super::store;
 use crate::profiles::ProfileId;
@@ -129,41 +136,55 @@ fn drop_outbox(
     Ok(())
 }
 
-/// Applies one pulled record of `profile`'s account; `book_id` finds the library's
-/// book with a content key, `instance` is this library's mark on the shelf (its id: a book file whose item
-/// carries it is this library's own).
+/// Applies one pulled record of `profile`'s account (`key` its account key,
+/// `personal` the personal key this library holds for it: the owner's, never a
+/// member's); `book_id` finds the library's book with a content key, `instance` is
+/// this library's mark on the shelf (its id: a book file whose item carries it is this
+/// library's own).
 pub fn apply(
     conn: &Connection,
     profile: ProfileId,
     key: &AccountKey,
+    personal: Option<&PersonalKey>,
     record: &InRecord,
     book_id: &dyn Fn(&[u8]) -> Option<i64>,
     instance: &str,
 ) -> Result<Applied, StorageError> {
-    let Some(data) = &record.data else {
-        return match record.kind.as_str() {
-            "shelf_item" => shelf_deleted(conn, profile, key, record),
-            _ => Ok(Applied::Kept),
-        };
-    };
-    let Ok(plain) = keys::open_record(key, &record.kind, &record.id, data) else {
-        return Ok(Applied::Kept);
-    };
-    match record.kind.as_str() {
-        "shelf_item" => match serde_json::from_slice(&plain) {
-            Ok(item) => shelf_item(conn, profile, key, record, &plain, item, instance),
-            Err(_) => Ok(Applied::Kept),
-        },
-        "annotation" => match serde_json::from_slice(&plain) {
-            Ok(a) => annotation(conn, profile, record, &plain, a, book_id),
-            Err(_) => Ok(Applied::Kept),
-        },
-        "position" => match serde_json::from_slice(&plain) {
-            Ok(p) => position(conn, profile, key, record, &plain, p, book_id),
-            Err(_) => Ok(Applied::Kept),
-        },
-        // Written by a member's device; `library_key` records are the library's own.
-        keys::PROFILE_KIND if record.id == keys::PROFILE_ID => {
+    match (record.kind.as_str(), &record.data) {
+        (keys::PERSONAL_KIND, data) => {
+            let Some(personal) = personal else {
+                return Ok(Applied::Kept);
+            };
+            let Some(data) = data else {
+                return personal_deleted(conn, profile, personal, record);
+            };
+            let Ok(inner) = personal.open(&record.id, data) else {
+                return Ok(Applied::Kept);
+            };
+            apply_personal(conn, profile, &inner, book_id, instance)
+        }
+        (keys::SHELF_RELEASE_KIND, Some(data)) => {
+            let Ok(plain) = keys::open_record(key, &record.kind, &record.id, data) else {
+                return Ok(Applied::Kept);
+            };
+            let Ok(release) = serde_json::from_slice::<ReleaseIn>(&plain) else {
+                return Ok(Applied::Kept);
+            };
+            let Some(content) = b64(&release.content_key) else {
+                return Ok(Applied::Kept);
+            };
+            if keys::shelf_id(key, &content) != record.id {
+                return Ok(Applied::Kept);
+            }
+            let entry = store::shelf_entry(conn, profile, &content)?;
+            leave_shelf(conn, profile, entry, record.updated_at)
+        }
+        // Written by a member's device; `library_key` and `delivery` records are the
+        // library's own.
+        (keys::PROFILE_KIND, Some(data)) if record.id == keys::PROFILE_ID => {
+            let Ok(plain) = keys::open_record(key, &record.kind, &record.id, data) else {
+                return Ok(Applied::Kept);
+            };
             match serde_json::from_slice(&plain) {
                 Ok(p) => profile_record(conn, profile, p),
                 Err(_) => Ok(Applied::Kept),
@@ -171,6 +192,39 @@ pub fn apply(
         }
         _ => Ok(Applied::Kept),
     }
+}
+
+/// Applies an opened personal record (its inner kind and id checked against its
+/// content, so a record cannot stand for another book).
+fn apply_personal(
+    conn: &Connection,
+    profile: ProfileId,
+    inner: &shelfgauge_core::keys::Personal,
+    book_id: &dyn Fn(&[u8]) -> Option<i64>,
+    instance: &str,
+) -> Result<Applied, StorageError> {
+    let plain = inner.plain.as_slice();
+    match inner.kind.as_str() {
+        "shelf_item" => match serde_json::from_slice(plain) {
+            Ok(item) => shelf_item(conn, profile, &inner.id, plain, item, instance),
+            Err(_) => Ok(Applied::Kept),
+        },
+        "annotation" => match serde_json::from_slice(plain) {
+            Ok(a) => annotation(conn, profile, &inner.id, plain, a, book_id),
+            Err(_) => Ok(Applied::Kept),
+        },
+        "position" => match serde_json::from_slice(plain) {
+            Ok(p) => position(conn, profile, &inner.id, plain, p, book_id),
+            Err(_) => Ok(Applied::Kept),
+        },
+        _ => Ok(Applied::Kept),
+    }
+}
+
+/// A `shelf_release`'s plaintext.
+#[derive(Deserialize)]
+struct ReleaseIn {
+    content_key: String,
 }
 
 #[derive(Deserialize)]
@@ -202,8 +256,7 @@ fn profile_record(
 fn shelf_item(
     conn: &Connection,
     profile: ProfileId,
-    key: &AccountKey,
-    record: &InRecord,
+    id: &str,
     plain: &[u8],
     item: ShelfItemIn,
     instance: &str,
@@ -211,7 +264,7 @@ fn shelf_item(
     let Some(content) = b64(&item.content_key) else {
         return Ok(Applied::Kept);
     };
-    if keys::shelf_id(key, &content) != record.id {
+    if keys::content_id(&content) != id {
         return Ok(Applied::Kept);
     }
     let publication: Option<PublicationId> = match &item.publication {
@@ -271,20 +324,31 @@ fn shelf_item(
     Ok(Applied::Shelf)
 }
 
-/// A shelf item deleted on the hub: the book left the shelf on another client, unless
-/// this library changed its entry later. Completed as this library's own removal
-/// would be (`removing`, the book queued); an entry already `removing` stays so.
-fn shelf_deleted(
+/// A deleted personal shelf entry of the owner (a book file's book taken off the
+/// Bookshelf on a device).
+fn personal_deleted(
     conn: &Connection,
     profile: ProfileId,
-    key: &AccountKey,
+    personal: &PersonalKey,
     record: &InRecord,
 ) -> Result<Applied, StorageError> {
     let found = store::shelf(conn, profile)?
         .into_iter()
-        .find(|e| keys::shelf_id(key, &e.content_key) == record.id);
-    match found {
-        Some(entry) if entry.updated_at <= record.updated_at => {
+        .find(|e| personal.record_id("shelf_item", &keys::content_id(&e.content_key)) == record.id);
+    leave_shelf(conn, profile, found, record.updated_at)
+}
+
+/// The book of `entry` left the shelf on a device at `at` (the hub's time), unless
+/// this library changed the entry later. Completed as this library's own removal
+/// would be (`removing`, the book queued); an entry already `removing` stays so.
+fn leave_shelf(
+    conn: &Connection,
+    profile: ProfileId,
+    entry: Option<store::ShelfEntry>,
+    at: i64,
+) -> Result<Applied, StorageError> {
+    match entry {
+        Some(entry) if entry.updated_at <= at => {
             store::set_state(
                 conn,
                 profile,
@@ -302,7 +366,7 @@ fn shelf_deleted(
 fn annotation(
     conn: &Connection,
     profile: ProfileId,
-    record: &InRecord,
+    id: &str,
     plain: &[u8],
     a: AnnotationIn,
     book_id: &dyn Fn(&[u8]) -> Option<i64>,
@@ -310,7 +374,7 @@ fn annotation(
     let Some(content) = b64(&a.content_key) else {
         return Ok(Applied::Kept);
     };
-    if a.id != record.id || a.start_block < 0 || a.end_block < a.start_block {
+    if a.id != id || a.start_block < 0 || a.end_block < a.start_block {
         return Ok(Applied::Kept);
     }
     // `(profile, updated_at, book id, anchor lost, removed with its book)`
@@ -403,8 +467,7 @@ fn annotation(
 fn position(
     conn: &Connection,
     profile: ProfileId,
-    key: &AccountKey,
-    record: &InRecord,
+    id: &str,
     plain: &[u8],
     p: PositionIn,
     book_id: &dyn Fn(&[u8]) -> Option<i64>,
@@ -412,7 +475,7 @@ fn position(
     let Some(content) = b64(&p.content_key) else {
         return Ok(Applied::Kept);
     };
-    if keys::position_id(key, &content) != record.id || p.block < 0 {
+    if keys::content_id(&content) != id || p.block < 0 {
         return Ok(Applied::Kept);
     }
     let local: Option<(i64, i64)> = conn
@@ -520,6 +583,19 @@ mod tests {
         .unwrap()
     }
 
+    fn personal() -> PersonalKey {
+        PersonalKey {
+            key_id: 1,
+            key: AccountKey::new([7; 32]),
+        }
+    }
+
+    /// A personal record of the owner, as a device pushes it.
+    fn sealed(kind: &str, id: &str, plain: &[u8]) -> InRecord {
+        let (hub_id, data) = personal().seal(kind, id, plain).unwrap();
+        record(keys::PERSONAL_KIND, &hub_id, Some(data))
+    }
+
     fn record(kind: &str, id: &str, data: Option<Vec<u8>>) -> InRecord {
         InRecord {
             kind: kind.into(),
@@ -534,36 +610,43 @@ mod tests {
         let (userdata, key) = setup();
         let conn = userdata.lock();
         let none = |_: &[u8]| None;
-        let apply = |r: &InRecord| apply(&conn, ProfileId::OWNER, &key, r, &none, "Home").unwrap();
+        let apply = |r: &InRecord| {
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                r,
+                &none,
+                "Home",
+            )
+            .unwrap()
+        };
 
         // Sealed with another key, or for another record id.
         let plain = annotation_json("a1", "n");
         let other = AccountKey::new([8; 32]);
-        let foreign = record(
+        let stranger = PersonalKey {
+            key_id: 1,
+            key: other.clone(),
+        };
+        let (id, data) = stranger.seal("annotation", "a1", &plain).unwrap();
+        assert_eq!(apply(&record("p", &id, Some(data))), Applied::Kept);
+        // Under the account key, as 0.25 sealed it.
+        let old = record(
             "annotation",
             "a1",
-            Some(seal_record(&other, "annotation", "a1", &plain).unwrap()),
-        );
-        assert_eq!(apply(&foreign), Applied::Kept);
-        let moved = record(
-            "annotation",
-            "a2",
             Some(seal_record(&key, "annotation", "a1", &plain).unwrap()),
         );
+        assert_eq!(apply(&old), Applied::Kept);
+        let mut moved = sealed("annotation", "a1", &plain);
+        moved.id = personal().record_id("annotation", "a2");
         assert_eq!(apply(&moved), Applied::Kept);
         // The plaintext's id must be the record's.
-        let renamed = record(
-            "annotation",
-            "a2",
-            Some(seal_record(&key, "annotation", "a2", &plain).unwrap()),
-        );
+        let renamed = sealed("annotation", "a2", &plain);
         assert_eq!(apply(&renamed), Applied::Kept);
         // Not JSON of the kind.
-        let junk = record(
-            "position",
-            "p",
-            Some(seal_record(&key, "position", "p", b"[]").unwrap()),
-        );
+        let junk = sealed("position", "p", b"[]");
         assert_eq!(apply(&junk), Applied::Kept);
         // A position under the wrong id.
         let position = serde_json::to_vec(&serde_json::json!({
@@ -571,14 +654,10 @@ mod tests {
             "book_title": "T", "book_authors": "A", "updated_at": 5,
         }))
         .unwrap();
-        let wrong = record(
-            "position",
-            "p",
-            Some(seal_record(&key, "position", "p", &position).unwrap()),
-        );
+        let wrong = sealed("position", "p", &position);
         assert_eq!(apply(&wrong), Applied::Kept);
         // Deleted annotations and positions on the hub never touch local data.
-        assert_eq!(apply(&record("annotation", "a1", None)), Applied::Kept);
+        assert_eq!(apply(&record("p", "a1", None)), Applied::Kept);
 
         let count: i64 = conn
             .query_row("SELECT (SELECT count(*) FROM annotations) + (SELECT count(*) FROM reading_positions)", [], |r| r.get(0))
@@ -586,11 +665,7 @@ mod tests {
         assert_eq!(count, 0);
 
         // A valid record is stored, once.
-        let good = record(
-            "annotation",
-            "a1",
-            Some(seal_record(&key, "annotation", "a1", &plain).unwrap()),
-        );
+        let good = sealed("annotation", "a1", &plain);
         assert_eq!(apply(&good), Applied::Annotation(vec![0, 1, 2]));
         assert_eq!(
             apply(&good),
@@ -604,17 +679,24 @@ mod tests {
         let (userdata, key) = setup();
         let conn = userdata.lock();
         let none = |_: &[u8]| None;
-        let apply = |r: &InRecord| apply(&conn, ProfileId::OWNER, &key, r, &none, "Home").unwrap();
+        let apply = |r: &InRecord| {
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                r,
+                &none,
+                "Home",
+            )
+            .unwrap()
+        };
         let mut value: serde_json::Value =
             serde_json::from_slice(&annotation_json("a1", "n")).unwrap();
         value["place_note"] = serde_json::json!(true);
         let plain = serde_json::to_vec(&value).unwrap();
-        let sealed = record(
-            "annotation",
-            "a1",
-            Some(seal_record(&key, "annotation", "a1", &plain).unwrap()),
-        );
-        assert_eq!(apply(&sealed), Applied::Annotation(vec![0, 1, 2]));
+        let r = sealed("annotation", "a1", &plain);
+        assert_eq!(apply(&r), Applied::Annotation(vec![0, 1, 2]));
         let stored: bool = conn
             .query_row(
                 "SELECT place_note FROM annotations WHERE id = 'a1'",
@@ -627,17 +709,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.plain, plain, "the record comes back byte for byte");
-        assert_eq!(apply(&sealed), Applied::Kept);
+        assert_eq!(apply(&r), Applied::Kept);
 
         // A record without the key (a bookmark with a note, or a 0.24 client) is not
         // one, and its bytes have no such key.
         let bookmark = annotation_json("a2", "named");
-        let sealed = record(
-            "annotation",
-            "a2",
-            Some(seal_record(&key, "annotation", "a2", &bookmark).unwrap()),
-        );
-        assert_eq!(apply(&sealed), Applied::Annotation(vec![0, 1, 2]));
+        let r = sealed("annotation", "a2", &bookmark);
+        assert_eq!(apply(&r), Applied::Annotation(vec![0, 1, 2]));
         let local = records::annotation(&conn, ProfileId::OWNER, "a2")
             .unwrap()
             .unwrap();
@@ -657,13 +735,18 @@ mod tests {
         )
         .unwrap();
         let plain = annotation_json("a1", "taken");
-        let r = record(
-            "annotation",
-            "a1",
-            Some(seal_record(&key, "annotation", "a1", &plain).unwrap()),
-        );
+        let r = sealed("annotation", "a1", &plain);
         assert_eq!(
-            apply(&conn, ProfileId::OWNER, &key, &r, &|_| None, "Home").unwrap(),
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                &r,
+                &|_| None,
+                "Home"
+            )
+            .unwrap(),
             Applied::Kept
         );
         let owner: i64 = conn
@@ -681,7 +764,7 @@ mod tests {
         let (userdata, key) = setup();
         let conn = userdata.lock();
         let content = [0u8, 1, 2];
-        let id = keys::position_id(&key, &content);
+        let id = keys::content_id(&content);
         let apply = |at: i64, progress: i64, finished: Option<Option<i64>>| {
             let mut json = serde_json::json!({
                 "content_key": "AAEC", "block": 1, "offset": 0, "suffix": "s",
@@ -692,12 +775,17 @@ mod tests {
                 json["finished_at"] = serde_json::json!(finished);
             }
             let plain = serde_json::to_vec(&json).unwrap();
-            let r = record(
-                "position",
-                &id,
-                Some(seal_record(&key, "position", &id, &plain).unwrap()),
-            );
-            apply(&conn, ProfileId::OWNER, &key, &r, &|_| None, "Home").unwrap()
+            let r = sealed("position", &id, &plain);
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                &r,
+                &|_| None,
+                "Home",
+            )
+            .unwrap()
         };
         let mark = |conn: &Connection| -> Option<i64> {
             conn.query_row(
@@ -739,5 +827,102 @@ mod tests {
         conn.execute("DELETE FROM reading_positions", []).unwrap();
         apply(60, 999, None);
         assert_eq!(mark(&conn), None);
+    }
+
+    #[test]
+    fn a_members_personal_records_and_the_librarys_own_are_not_merged() {
+        let (userdata, key) = setup();
+        let conn = userdata.lock();
+        let plain = annotation_json("a1", "n");
+        let note = sealed("annotation", "a1", &plain);
+        // Without the personal key (a member's account): never opened.
+        assert_eq!(
+            apply(&conn, ProfileId(2), &key, None, &note, &|_| None, "Home").unwrap(),
+            Applied::Kept
+        );
+        // A delivery is this library's own record.
+        let delivery = record(
+            keys::DELIVERY_KIND,
+            "d",
+            Some(seal_record(&key, keys::DELIVERY_KIND, "d", b"{}").unwrap()),
+        );
+        assert_eq!(
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                &delivery,
+                &|_| None,
+                "Home"
+            )
+            .unwrap(),
+            Applied::Kept
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM annotations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn a_release_takes_a_delivered_book_off_the_shelf() {
+        let (userdata, key) = setup();
+        let conn = userdata.lock();
+        let content = vec![0u8, 1, 2];
+        let entry = store::ShelfEntry {
+            content_key: content.clone(),
+            publication: Some(PublicationId::new([5; 16])),
+            book_key: Some(BookKey::new([6; 32])),
+            own: true,
+            kind: store::ShelfKind::Upload,
+            state: store::ShelfState::Uploading,
+            instance: "Home".into(),
+            title: "T".into(),
+            authors: "A".into(),
+            published_at: Some(1),
+            updated_at: 1,
+        };
+        store::begin_publish(&conn, ProfileId::OWNER, &entry).unwrap();
+        store::set_state(
+            &conn,
+            ProfileId::OWNER,
+            &content,
+            store::ShelfState::Published,
+            None,
+        )
+        .unwrap();
+        let id = keys::shelf_id(&key, &content);
+        let release = |content_key: &str, id: &str| {
+            let plain = serde_json::to_vec(&serde_json::json!({
+                "content_key": content_key, "released_at": 4,
+            }))
+            .unwrap();
+            record(
+                keys::SHELF_RELEASE_KIND,
+                id,
+                Some(seal_record(&key, keys::SHELF_RELEASE_KIND, id, &plain).unwrap()),
+            )
+        };
+        let apply = |r: &InRecord| {
+            apply(
+                &conn,
+                ProfileId::OWNER,
+                &key,
+                Some(&personal()),
+                r,
+                &|_| None,
+                "Home",
+            )
+            .unwrap()
+        };
+        // For another book than its id says: ignored.
+        assert_eq!(apply(&release("AAED", &id)), Applied::Kept);
+        assert_eq!(apply(&release("AAEC", &id)), Applied::Shelf);
+        let state = store::shelf_entry(&conn, ProfileId::OWNER, &content)
+            .unwrap()
+            .unwrap()
+            .state;
+        assert_eq!(state, store::ShelfState::Removing);
     }
 }

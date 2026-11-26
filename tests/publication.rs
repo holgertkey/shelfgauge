@@ -1336,6 +1336,86 @@ fn records_vector_is_stable() {
 }
 
 #[test]
+fn personal_vector_is_stable() {
+    // Personal records under a generation of the personal key, and the key slots of a
+    // bundle and a pairing payload (V3 Phase 42): what the reader app's WebCrypto code
+    // must reproduce.
+    use shelfgauge_core::keys::{
+        BUNDLE_KIND, KeySlots, PAIRING_KIND, Personal, encrypt_personal, open_personal,
+        personal_associated_data, personal_id,
+    };
+
+    let personal: [u8; 32] = std::array::from_fn(|i| 0xa0 + i as u8);
+    let examples = [
+        Personal {
+            kind: "annotation".into(),
+            id: "0f8fad5b-d9cb-469f-a165-70867728950e".into(),
+            plain: r#"{"text":"Глава","note":null}"#.as_bytes().to_vec(),
+        },
+        Personal {
+            kind: "position".into(),
+            id: "EBESExQVFhcYGRobHB0eHw".into(),
+            plain: br#"{"block":12}"#.to_vec(),
+        },
+        // Larger than the first bucket: padded to the next one (288 bytes).
+        Personal {
+            kind: "annotation".into(),
+            id: "7c9e6679-7425-40de-944b-e07fc1f90ae7".into(),
+            plain: format!(r#"{{"note":"{}"}}"#, "Заметка ".repeat(15)).into_bytes(),
+        },
+    ];
+    let records: Vec<serde_json::Value> = examples
+        .iter()
+        .enumerate()
+        .map(|(n, record)| {
+            let nonce: [u8; 12] = std::array::from_fn(|i| (0x50 + n * 16 + i) as u8);
+            let (id, sealed) = encrypt_personal(&personal, 1, record, nonce);
+            assert_eq!(&open_personal(&personal, &id, &sealed).unwrap(), record);
+            assert_eq!(id, personal_id(&personal, &record.kind, &record.id));
+            let padded = sealed.len() - 6 - 12 - 16;
+            serde_json::json!({
+                "inner_kind": record.kind,
+                "inner_id": record.id,
+                "plaintext_utf8": String::from_utf8(record.plain.clone()).unwrap(),
+                "id": id,
+                "key_id": 1,
+                "nonce": hex(&nonce),
+                "associated_data": hex(&personal_associated_data(&id, 1)),
+                "padded_len": padded,
+                "record": hex(&sealed),
+            })
+        })
+        .collect();
+    assert_eq!(records[2]["padded_len"], 288, "the second bucket");
+    let account: [u8; 32] = std::array::from_fn(|i| 0x80 + i as u8);
+    let mut slots = KeySlots::new(account);
+    slots.add_personal(1, personal);
+    slots.add_personal(2, [0x42; 32]);
+    let wrapping: [u8; 32] = std::array::from_fn(|i| 0x60 + i as u8);
+    let one_time: [u8; 32] = std::array::from_fn(|i| 0x20 + i as u8);
+    let bundle = slots.seal(&wrapping, BUNDLE_KIND, [0x70; 12]);
+    let pairing = slots.seal(&one_time, PAIRING_KIND, [0x71; 12]);
+    assert_eq!(
+        KeySlots::open(&wrapping, BUNDLE_KIND, &bundle).unwrap(),
+        slots
+    );
+    check_vector(
+        "personal.json",
+        &serde_json::json!({
+            "description": "Personal records: record = 2 u16 BE || key_id u32 BE || nonce || AES-256-GCM(personal key generation, padded(inner kind || 0x00 || inner id || 0x00 || JSON)) where padded = len u32 BE || data || zeros up to the publication buckets (256, then +1/8); associated data = 'sg-record' || 2 u16 BE || 'p' || 0x00 || id || 0x00 || key_id u32 BE; id = base64url (no padding) of HMAC-SHA256(personal key, 'p' || inner kind || 0x00 || inner id); the hub kind is 'p'. Key slots: 2 || count u8 || per slot (kind u8: 1 account, 2 personal; key_id u32 BE; key 32), sealed as a version 1 record of kind 'bundle' (under the wrapping key) or 'pairing' (under the link's one-time key) with an empty id",
+            "personal_key": hex(&personal),
+            "records": records,
+            "account_key": hex(&account),
+            "slots": hex(&slots.encode()),
+            "wrapping_key": hex(&wrapping),
+            "bundle": hex(&bundle),
+            "one_time_key": hex(&one_time),
+            "pairing": hex(&pairing),
+        }),
+    );
+}
+
+#[test]
 fn record_plaintexts_are_stable() {
     // The JSON the reader app parses (Phase 26): fixed rows through the record
     // builders. A renamed or added field is a change of the sync protocol.
@@ -1436,7 +1516,7 @@ fn book_file_vector_opens() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use shelfgauge::hub::AccountId;
     use shelfgauge::hub_client::book_file::{self, FileError, SgJson, SnapshotRecord};
-    use shelfgauge::hub_client::keys::{AccountKey, encrypt_record, shelf_id};
+    use shelfgauge::hub_client::keys::AccountKey;
     use shelfgauge::publication::format::container::{CONTAINER_VERSION, MIME};
 
     let publication: serde_json::Value = serde_json::from_str(
@@ -1483,12 +1563,16 @@ fn book_file_vector_opens() {
         "updated_at": 1_800_000_000,
         "format_version": FORMAT_VERSION,
     });
-    let item_id = shelf_id(&key, &content_key);
-    let item_sealed = encrypt_record(
-        &key,
-        "shelf_item",
-        &item_id,
-        &serde_json::to_vec(&item).unwrap(),
+    // The owner's own shelf entry of a book file: a personal record.
+    let personal: [u8; 32] = std::array::from_fn(|i| 0xa0 + i as u8);
+    let (item_id, item_sealed) = shelfgauge_core::keys::encrypt_personal(
+        &personal,
+        1,
+        &shelfgauge_core::keys::Personal {
+            kind: "shelf_item".into(),
+            id: shelfgauge::hub_client::keys::content_id(&content_key),
+            plain: serde_json::to_vec(&item).unwrap(),
+        },
         [0x61; 12],
     );
     let sg = SgJson {
@@ -1501,7 +1585,7 @@ fn book_file_vector_opens() {
         key_id: 3,
         account: account.to_string(),
         snapshot: vec![SnapshotRecord {
-            kind: "shelf_item".into(),
+            kind: "p".into(),
             id: item_id,
             data: URL_SAFE_NO_PAD.encode(item_sealed),
         }],
@@ -1510,11 +1594,12 @@ fn book_file_vector_opens() {
     check_vector(
         "book_file.json",
         &serde_json::json!({
-            "description": "a book file (.sgbook, container version 2) of publication.json: a stored zip of mimetype, sg.json and the sealed blobs; the book key is in the manifest's header under the library key (generation key_id); the snapshot is sealed under the account key",
+            "description": "a book file (.sgbook, container version 3) of publication.json: a stored zip of mimetype, sg.json and the sealed blobs; the book key is in the manifest's header under the library key (generation key_id); the snapshot holds the records as pushed: a delivery under the account key, personal records (kind p, see personal.json) under the personal key",
             "library_key": hex(library_key.as_bytes()),
             "library": library.to_string(),
             "key_id": 3,
             "account_key": hex(key.as_bytes()),
+            "personal_key": hex(&personal),
             "account": account.to_string(),
             "content_key": hex(&content_key),
             "file": hex(&file),

@@ -257,9 +257,10 @@ async fn pair_with_book(
             .and_then(|e| e.publication)
             .ok_or(AppError::NotFound)?
     };
+    let slots = super::hub::owner_slots(state, &account.key).await?;
     let token = library.token.clone();
     let pairing = match call(state, library.hub_url.clone(), move |c| {
-        c.create_pairing(&token)
+        c.create_pairing(&token, &slots)
     })
     .await?
     {
@@ -277,9 +278,7 @@ async fn pair_with_book(
         book_id = id,
         "hub pairing link shown"
     );
-    let link = library
-        .hub_url
-        .book_pair_link(&publication, &pairing.secret, &account.key);
+    let link = library.hub_url.book_pair_link(&publication, &pairing);
     super::hub::pair_page(
         state,
         current,
@@ -582,11 +581,25 @@ async fn export(
                 )?;
                 store::enqueue_book(&conn, profile, &info.content_key)?;
             }
-            book_file::snapshot(&conn, profile, &account.key, &info.content_key).map_err(|e| {
-                match e {
-                    book_file::SnapshotError::Storage(e) => AppError::from(e),
-                    book_file::SnapshotError::Random(e) => random(e),
+            // The owner's marks go into the file under the personal key; a member's
+            // are theirs (the library never holds their key), so their file has none.
+            let personal = match account.role {
+                store::Role::Owner => {
+                    let fresh = crate::hub_client::keys::PersonalKey::generate().map_err(random)?;
+                    store::owner_personal_key(&conn, &fresh)?
                 }
+                store::Role::Reader => None,
+            };
+            book_file::snapshot(
+                &conn,
+                profile,
+                &account.key,
+                personal.as_ref(),
+                &info.content_key,
+            )
+            .map_err(|e| match e {
+                book_file::SnapshotError::Storage(e) => AppError::from(e),
+                book_file::SnapshotError::Random(e) => random(e),
             })?
         };
         let account_id = account

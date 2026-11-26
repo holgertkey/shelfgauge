@@ -115,7 +115,7 @@ pub enum Command {
     #[command(subcommand)]
     Annotations(AnnotationsCommand),
     /// Manage the profiles of the people who read here (`profiles list`, `add`,
-    /// `remove`, `reset-pin`, `set-password`, `remove-password`).
+    /// `remove`, `reset-pin`, `set-password`, `remove-password`, `restore-backup`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// Run a hub: encrypted books and reading data for the phones and other devices of
@@ -406,6 +406,15 @@ pub enum ProfilesCommand {
         /// Library directory (default: the current directory).
         path: Option<PathBuf>,
     },
+    /// Put a member's notes, positions and shelf back on the hub from this library's
+    /// sealed backup (after the hub lost them); the hub takes them only into an account
+    /// whose devices have written nothing since.
+    RestoreBackup {
+        /// The profile's name.
+        name: String,
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
 }
 
 /// `shelfgauge annotations` subcommands.
@@ -559,6 +568,11 @@ pub enum ProfilesAction {
         /// The name.
         name: String,
     },
+    /// Restore a member's personal records on the hub from the sealed backup.
+    RestoreBackup {
+        /// The name.
+        name: String,
+    },
 }
 
 /// The resolved invocation: mode, library root and config overrides.
@@ -616,6 +630,9 @@ impl Cli {
                     }
                     ProfilesCommand::RemovePassword { name, path } => {
                         (ProfilesAction::RemovePassword { name }, path)
+                    }
+                    ProfilesCommand::RestoreBackup { name, path } => {
+                        (ProfilesAction::RestoreBackup { name }, path)
                     }
                 };
                 Invocation {

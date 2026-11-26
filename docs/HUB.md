@@ -407,6 +407,12 @@ restic dump latest /hub.tar | tar -x -C restored/
 sqlite3 restored/hub.sqlite 'PRAGMA integrity_check;'
 ```
 
+A hub restored from an older backup lacks the members' newest notes and places: the
+libraries keep a sealed copy of them (`backup.sqlite`, opaque to the library too), and
+a library's admin puts one member's back with `shelfgauge profiles restore-backup
+<name>`; the hub takes them only into an account whose devices have written nothing
+since. The devices themselves hold everything they synced and send it again.
+
 ## Checks
 
 [`shelfgauge-hub-watch`](../deploy/hub/shelfgauge-hub-watch) (every 5 minutes, as an

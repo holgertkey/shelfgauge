@@ -720,6 +720,37 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+        // Add a device (V3 Phase 42): the member's phone makes a pairing with the key
+        // slots sealed under its one-time key; the new device gets them.
+        let device_payload = b64(b"Device-Pairing-Slots-Kiwi");
+        let (status, device_pairing) = send(
+            Method::POST,
+            "/api/pairings".into(),
+            Some(phone.clone()),
+            json(serde_json::json!({ "payload": device_payload, "login_key": login_key })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let device_pairing = device_pairing.unwrap()["secret"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (status, _) = send(
+            Method::POST,
+            "/api/pair".into(),
+            None,
+            json(serde_json::json!({ "secret": device_pairing })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (_, read) = send(
+            Method::GET,
+            "/api/bundle".into(),
+            Some(phone.clone()),
+            Body::empty(),
+        )
+        .await;
+        let rev = read.unwrap()["rev"].clone();
         let new_bundle = b64(b"New-Bundle-Ciphertext-Emu");
         let (status, _) = send(
             Method::POST,
@@ -733,22 +764,17 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
                     "kdf": { "memory_kib": 19456, "iterations": 2 },
                     "bundle": new_bundle,
                 },
+                "rev": rev,
             })),
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        send(
-            Method::GET,
-            "/api/bundle".into(),
-            Some(phone.clone()),
-            Body::empty(),
-        )
-        .await;
+        let owner_payload = b64(b"Owner-Pairing-Slots-Takahe");
         let (_, pairing) = send(
             Method::POST,
             "/api/pairings".into(),
             Some(library.clone()),
-            Body::empty(),
+            json(serde_json::json!({ "payload": owner_payload })),
         )
         .await;
         let pairing = pairing.unwrap()["secret"].as_str().unwrap().to_owned();
@@ -782,15 +808,28 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
         )
         .await;
         let record = b64(b"Record-Ciphertext");
-        send(
+        let (status, _) = send(
             Method::POST,
             "/api/sync".into(),
             Some(owner_phone.clone()),
             json(serde_json::json!({
-                "records": [{ "kind": "annotation", "id": "Record-Id-Okapi", "data": record }]
+                "records": [{ "kind": "p", "id": "Record-Id-Okapi", "data": record }]
             })),
         )
         .await;
+        assert_eq!(status, StatusCode::OK);
+        // The restore of the library's sealed backup into the member's account.
+        let restored = b64(b"Restored-Personal-Record-Weka");
+        let (status, _) = send(
+            Method::POST,
+            format!("/api/library/accounts/{account}/restore"),
+            Some(library.clone()),
+            json(serde_json::json!({
+                "records": [{ "id": "Restored-Id-Kakapo", "data": restored }]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
         let app = app.clone();
         let synced = app
             .oneshot(
@@ -943,6 +982,11 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             salt.as_str(),
             bundle.as_str(),
             new_bundle.as_str(),
+            device_payload.as_str(),
+            device_pairing.as_str(),
+            owner_payload.as_str(),
+            restored.as_str(),
+            "Restored-Id-Kakapo",
             "wombat-hall",
             "quokka-admin",
             "okapi-member",
@@ -1217,6 +1261,18 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
             )
             .unwrap();
         let book_id = shelfgauge_core::catalog::BookId::from_content_key(&content).to_string();
+        // The member's device writes a personal note: the library keeps it sealed in
+        // its backup.
+        common::hub::push_personal(
+            &hub,
+            &redeemed.token,
+            &redeemed.personal,
+            "annotation",
+            "Member-Note-Id-Tuatara",
+            Some(serde_json::json!({ "note": "Member-Note-Text-Tuatara" })),
+        )
+        .await;
+        home.sync().await;
         // The member asks for the book; the library serves the request.
         let member_key = shelfgauge::hub_client::keys::AccountKey::new(
             URL_SAFE_NO_PAD
@@ -1260,11 +1316,23 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
         }
         let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
         let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let personal = owner.personal.clone().expect("made at the first sync");
+        let backup = {
+            let account: shelfgauge::hub::AccountId = redeemed.account.parse().unwrap();
+            shelfgauge::hub_client::backup::records(&home.userdata.lock(), &account).unwrap()
+        };
+        assert_eq!(backup.len(), 1, "the member's note is in the backup");
         let mut secrets = vec![
             library.token.as_str().to_owned(),
             library.library_id.to_string(),
             owner.account.unwrap().to_string(),
             b64(owner.key.as_bytes()),
+            b64(personal.key.as_bytes()),
+            hex(personal.key.as_bytes()),
+            backup[0].0.clone(),
+            b64(&backup[0].1),
+            b64(redeemed.personal.key.as_bytes()),
+            "Member-Note-Text-Tuatara".to_owned(),
             key.clone(),
             pairing.clone(),
             invite.clone(),

@@ -11,15 +11,17 @@
 //! - `publication` (hex), `library` (hex; to find the device's account of that library,
 //!   or to say "not signed in to this library" before anything is decrypted),
 //!   `key_scope` and `key_id` (which key sealed the book key);
-//! - `account` (hex) and `snapshot`: the exporting person's `shelf_item`,
-//!   `annotation` and `position` records of the book, sealed under their account key
-//!   exactly as they are pushed (`{kind, id, data}`, data base64url), so that person's
+//! - `account` (hex) and `snapshot`: the exporting person's records of the book exactly
+//!   as they are pushed (`{kind, id, data}`, data base64url): the `delivery` under
+//!   their account key, and for the owner the personal records (`p`: their own shelf
+//!   entry, annotations, position) under the owner's personal key, so that person's
 //!   devices show the book and their marks before the first sync; other members'
 //!   devices skip it.
 //!
 //! [`open`] is the reference for the reader app's import: the checks run in the same
 //! order, and nothing is decrypted before the library and key generation match. A
-//! file of container version 1 (0.19–0.20) is refused as made by an older shelfgauge.
+//! file of an older container version (1 of 0.19–0.20, 2 of 0.21–0.25) is refused as
+//! made by an older shelfgauge.
 
 use std::io::{Cursor, Write};
 
@@ -30,8 +32,9 @@ use serde::{Deserialize, Serialize};
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
-use super::keys::{self, AccountKey};
+use super::keys::{self, AccountKey, PersonalKey};
 use super::records;
+use super::store;
 use crate::hub::AccountId;
 use crate::profiles::ProfileId;
 use crate::publication::BookKey;
@@ -46,7 +49,7 @@ use crate::storage::StorageError;
 /// A sealed record in a file's snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRecord {
-    /// `shelf_item`, `annotation` or `position`.
+    /// `delivery` or `p`.
     pub kind: String,
     /// The record id.
     pub id: String,
@@ -130,18 +133,43 @@ pub fn write(sg: &SgJson, blobs: &[(BlobPath, Vec<u8>)]) -> Vec<u8> {
         .into_inner()
 }
 
-/// The snapshot of the book with `content_key`: its shelf item, annotations (also
-/// deletions by the person) and position, sealed as they are pushed. Records larger
+/// The snapshot of the book with `content_key`, sealed as the records are pushed: a
+/// book this library put on the shelf as its `delivery` (under the account key `key`);
+/// with the owner's `personal` key also the owner's own shelf entry, annotations (also
+/// deletions by the person) and position as personal records. A member's file carries
+/// no marks: they are sealed under a key this library never holds. Records larger
 /// than the hub takes are left out, as in a push.
 pub fn snapshot(
     conn: &Connection,
     profile: ProfileId,
     key: &AccountKey,
+    personal: Option<&PersonalKey>,
     content_key: &[u8],
 ) -> Result<Vec<SnapshotRecord>, SnapshotError> {
+    let mut out = Vec::new();
+    let mut push = |kind: &str, id: String, data: Vec<u8>| {
+        if data.len() <= super::sync::MAX_RECORD {
+            out.push(SnapshotRecord {
+                kind: kind.to_owned(),
+                id,
+                data: URL_SAFE_NO_PAD.encode(data),
+            });
+        }
+    };
+    let item = records::shelf_item(conn, profile, content_key)?;
+    let upload = store::shelf_entry(conn, profile, content_key)?
+        .is_some_and(|e| e.kind == store::ShelfKind::Upload);
+    if let (Some(item), true) = (&item, upload) {
+        let id = keys::shelf_id(key, content_key);
+        let data = keys::seal_record(key, keys::DELIVERY_KIND, &id, item)?;
+        push(keys::DELIVERY_KIND, id, data);
+    }
+    let Some(personal) = personal else {
+        return Ok(out);
+    };
     let mut plain = Vec::new();
-    if let Some(item) = records::shelf_item(conn, profile, content_key)? {
-        plain.push(("shelf_item", keys::shelf_id(key, content_key), item));
+    if let (Some(item), false) = (item, upload) {
+        plain.push(("shelf_item", keys::content_id(content_key), item));
     }
     let mut stmt = conn.prepare(
         "SELECT id FROM annotations
@@ -157,18 +185,11 @@ pub fn snapshot(
         }
     }
     if let Some(position) = records::position(conn, profile, content_key)? {
-        plain.push(("position", keys::position_id(key, content_key), position));
+        plain.push(("position", keys::content_id(content_key), position));
     }
-    let mut out = Vec::with_capacity(plain.len());
     for (kind, id, plain) in plain {
-        let data = keys::seal_record(key, kind, &id, &plain)?;
-        if data.len() <= super::sync::MAX_RECORD {
-            out.push(SnapshotRecord {
-                kind: kind.to_owned(),
-                id,
-                data: URL_SAFE_NO_PAD.encode(data),
-            });
-        }
+        let (id, data) = personal.seal(kind, &id, &plain)?;
+        push(keys::PERSONAL_KIND, id, data);
     }
     Ok(out)
 }
@@ -244,7 +265,7 @@ pub fn open<'a>(
     }
     let format: Format =
         serde_json::from_slice(entries[1].1).map_err(|e| FileError::SgJson(e.to_string()))?;
-    if format.format == OLD_CONTAINER_VERSION {
+    if format.format <= OLD_CONTAINER_VERSION {
         return Err(FileError::Old);
     }
     if format.format != CONTAINER_VERSION {

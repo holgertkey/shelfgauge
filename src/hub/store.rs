@@ -19,7 +19,7 @@ use crate::storage::migrations;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -276,6 +276,36 @@ CREATE TABLE hub_notice (
     text   TEXT    NOT NULL,
     set_at INTEGER NOT NULL
 );
+"#;
+
+/// Version 3 of V3 (Phase 42): the personal key.
+///
+/// - `accounts.bundle_rev` counts the writes of the key bundle (now a list of key
+///   slots: the account key and the personal key's generations); a device's password
+///   change names the revision it read, so two devices never drop each other's slots.
+/// - `accounts.restore_seq`: the account's `seq` after the last batch the library
+///   restored from its sealed backup; a restore goes on only while no personal record
+///   came after it.
+/// - `pairings.payload`: the key slots, sealed by the device or the library under the
+///   pairing link's one-time key; a pairing of any account, not the owner's only.
+/// - The record kinds `shelf_item`, `annotation` and `position` of 0.25's development
+///   builds are gone (personal records are kind `p`, a library's books on a member's
+///   shelf `delivery`); no V3 release had them.
+const V3: &str = r#"
+ALTER TABLE accounts ADD COLUMN bundle_rev INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE accounts ADD COLUMN restore_seq INTEGER;
+
+DROP TABLE pairings;
+
+CREATE TABLE pairings (
+    secret_hash BLOB    PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    payload     BLOB    NOT NULL,
+    expires_at  INTEGER NOT NULL
+);
+
+DELETE FROM records WHERE kind IN ('shelf_item', 'annotation', 'position');
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
@@ -1117,7 +1147,7 @@ fn write_password(
     let at = via.map(|_| now);
     conn.execute(
         "UPDATE accounts SET login_hash = ?2, salt = ?3, kdf_memory = ?4, kdf_iterations = ?5,
-           bundle = ?6,
+           bundle = ?6, bundle_rev = bundle_rev + 1,
            password_changed_at = coalesce(?7, password_changed_at),
            password_changed_via = coalesce(?8, password_changed_via),
            password_changed_device = CASE WHEN ?7 IS NULL THEN password_changed_device
@@ -1302,40 +1332,65 @@ pub fn check_password(conn: &Connection, account: i64, login_key: &[u8]) -> Resu
     }
 }
 
+/// A stored key bundle: sealed under the password's wrapping key, with the revision
+/// a change must name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bundle {
+    /// The sealed key slots.
+    pub sealed: Vec<u8>,
+    /// How many times it was written.
+    pub rev: i64,
+}
+
 /// The salt, parameters and sealed bundle of `account` (`NotFound` without a
 /// password).
-pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Vec<u8>), HubError> {
-    let found: Option<(Vec<u8>, u32, u32, Vec<u8>)> = conn
-        .query_row(
-            "SELECT salt, kdf_memory, kdf_iterations, bundle FROM accounts
-             WHERE id = ?1 AND login_hash IS NOT NULL",
-            [account],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let (salt, memory_kib, iterations, bundle) = found.ok_or(HubError::NotFound)?;
-    Ok((
-        Prelogin {
-            salt,
-            kdf: Kdf {
-                memory_kib,
-                iterations,
-            },
+pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Bundle), HubError> {
+    conn.query_row(
+        "SELECT salt, kdf_memory, kdf_iterations, bundle, bundle_rev FROM accounts
+         WHERE id = ?1 AND login_hash IS NOT NULL",
+        [account],
+        |r| {
+            Ok((
+                Prelogin {
+                    salt: r.get(0)?,
+                    kdf: Kdf {
+                        memory_kib: r.get(1)?,
+                        iterations: r.get(2)?,
+                    },
+                },
+                Bundle {
+                    sealed: r.get(3)?,
+                    rev: r.get(4)?,
+                },
+            ))
         },
-        bundle,
-    ))
+    )
+    .optional()?
+    .ok_or(HubError::NotFound)
 }
 
 /// Replaces the password of `account`; `via` and `device` are told to its devices
-/// (see [`PasswordChange`]).
+/// (see [`PasswordChange`]). With `rev`, only if the bundle is still at that revision
+/// (`BundleChanged` otherwise: another device wrote it since this one read it).
 pub fn set_password(
     conn: &Connection,
     account: i64,
     password: &Password,
     via: &str,
     device: Option<i64>,
+    rev: Option<i64>,
     now: i64,
 ) -> Result<(), HubError> {
+    if let Some(rev) = rev {
+        let current: i64 = conn.query_row(
+            "SELECT bundle_rev FROM accounts WHERE id = ?1",
+            [account],
+            |r| r.get(0),
+        )?;
+        if current != rev {
+            return Err(HubError::BundleChanged);
+        }
+    }
     write_password(conn, account, password, Some((via, device)), now)
 }
 
@@ -1435,38 +1490,58 @@ pub fn add_device(
     insert_device(conn, account, name, now)
 }
 
-/// Stores a new pairing secret of the owner account `account`, valid for
-/// [`PAIRING_TTL`].
-pub fn create_pairing(conn: &Connection, account: i64, now: i64) -> Result<Secret, HubError> {
+/// Stores a new pairing secret of `account` with its sealed `payload` (the key slots
+/// under the link's one-time key), valid for [`PAIRING_TTL`]. Earlier pairings of the
+/// account stay valid until they expire or are used.
+pub fn create_pairing(
+    conn: &Connection,
+    account: i64,
+    payload: &[u8],
+    now: i64,
+) -> Result<Secret, HubError> {
     let secret = Secret::generate()?;
     conn.execute("DELETE FROM pairings WHERE expires_at <= ?1", [now])?;
     conn.execute(
-        "INSERT INTO pairings (secret_hash, account_id, expires_at) VALUES (?1, ?2, ?3)",
-        params![secret.hash(), account, now + PAIRING_TTL],
+        "INSERT INTO pairings (secret_hash, account_id, payload, expires_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![secret.hash(), account, payload, now + PAIRING_TTL],
     )?;
     Ok(secret)
 }
 
-/// Uses up a pairing secret and issues a device token of its account; at
-/// `max_devices` it is `Quota("devices")` (the device list is managed on the library's
-/// computer).
+/// A pairing refused at the device limit: the account's devices (for the person to
+/// choose one to remove) and the sealed payload (so the new device can open their
+/// names); the pairing stays unspent.
+#[derive(Debug)]
+pub struct PairingLimit {
+    /// The account's devices.
+    pub devices: Vec<DeviceInfo>,
+    /// The pairing's sealed payload.
+    pub payload: Vec<u8>,
+}
+
+/// Uses up a pairing secret and issues a device token of its account with the
+/// pairing's sealed payload, first removing the account's device `remove` if given.
+/// At `max_devices` the answer is `Ok(Err(..))` and the secret stays unspent.
 pub fn pair(
     conn: &mut Connection,
     secret: &Secret,
     max_devices: u64,
     name: Option<&[u8]>,
+    remove: Option<i64>,
     now: i64,
-) -> Result<NewDevice, HubError> {
+) -> Result<Result<(NewDevice, Vec<u8>), PairingLimit>, HubError> {
     let tx = conn.transaction()?;
-    let account: Option<(i64, i64)> = tx
+    let found: Option<(i64, Vec<u8>, i64)> = tx
         .query_row(
-            "DELETE FROM pairings WHERE secret_hash = ?1 RETURNING account_id, expires_at",
+            "DELETE FROM pairings WHERE secret_hash = ?1
+             RETURNING account_id, payload, expires_at",
             [secret.hash()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let account = match account {
-        Some((account, expires_at)) if expires_at > now => account,
+    let (account, payload) = match found {
+        Some((account, payload, expires_at)) if expires_at > now => (account, payload),
         Some(_) => {
             // The expired secret is gone either way.
             tx.commit()?;
@@ -1474,12 +1549,15 @@ pub fn pair(
         }
         None => return Err(HubError::InvalidSecret),
     };
-    let device = match add_device(&tx, account, max_devices, name, None, now) {
-        Err(HubError::DeviceLimit(_)) => return Err(HubError::Quota("devices")),
+    let device = match add_device(&tx, account, max_devices, name, remove, now) {
+        // Rolled back: the secret stays.
+        Err(HubError::DeviceLimit(devices)) => {
+            return Ok(Err(PairingLimit { devices, payload }));
+        }
         other => other?,
     };
     tx.commit()?;
-    Ok(device)
+    Ok(Ok((device, payload)))
 }
 
 /// The devices of `account`, oldest first.
@@ -2133,6 +2211,53 @@ pub fn push_records(
     Ok(seqs)
 }
 
+/// Restores personal records (kind `kind`) of `account` from a library's backup:
+/// only while the account holds none but those of earlier batches of a restore
+/// (`NotEmpty` otherwise: a device wrote or deleted one since), so a restore never
+/// overwrites the person's own writes.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_records(
+    conn: &mut Connection,
+    library: i64,
+    account: i64,
+    kind: &str,
+    changes: &[RecordChange],
+    defaults: &QuotasConfig,
+    max_total_bytes: u64,
+    now: i64,
+) -> Result<(), HubError> {
+    let after: i64 = conn.query_row(
+        "SELECT coalesce(restore_seq, 0) FROM accounts WHERE id = ?1",
+        [account],
+        |r| r.get(0),
+    )?;
+    let newer = conn
+        .query_row(
+            "SELECT 1 FROM records WHERE account_id = ?1 AND kind = ?2 AND seq > ?3 LIMIT 1",
+            params![account, kind, after],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if newer {
+        return Err(HubError::NotEmpty);
+    }
+    push_records(
+        conn,
+        library,
+        account,
+        changes,
+        defaults,
+        max_total_bytes,
+        now,
+    )?;
+    conn.execute(
+        "UPDATE accounts SET restore_seq = seq WHERE id = ?1",
+        [account],
+    )?;
+    Ok(())
+}
+
 /// The records of `account` changed after `since`, in sequence order, at most
 /// `limit`; and whether more follow.
 pub fn pull_records(
@@ -2574,21 +2699,146 @@ mod tests {
     fn pairing_adds_devices_to_the_owner_within_the_limit() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let secret = create_pairing(&conn, lib.owner, 0).unwrap();
-        let phone = pair(&mut conn, &secret, 1, None, 0).unwrap();
+        let secret = create_pairing(&conn, lib.owner, b"slots", 0).unwrap();
+        let (phone, payload) = pair(&mut conn, &secret, 1, None, None, 0).unwrap().unwrap();
         assert_eq!(phone.account, lib.owner);
+        assert_eq!(payload, b"slots");
         assert!(matches!(
-            pair(&mut conn, &secret, 1, None, 0),
+            pair(&mut conn, &secret, 1, None, None, 0),
             Err(HubError::InvalidSecret)
         ));
-        let second = create_pairing(&conn, lib.owner, 0).unwrap();
-        let err = pair(&mut conn, &second, 1, None, 0).unwrap_err();
-        assert!(matches!(err, HubError::Quota("devices")), "{err}");
-        let late = create_pairing(&conn, lib.owner, 0).unwrap();
+        // At the limit: the devices and the payload, the secret kept.
+        let second = create_pairing(&conn, lib.owner, b"more", 0).unwrap();
+        let limit = pair(&mut conn, &second, 1, None, None, 0)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(limit.devices.len(), 1);
+        assert_eq!(limit.payload, b"more");
+        let (tablet, _) = pair(&mut conn, &second, 1, None, Some(phone.device), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(devices(&conn, lib.owner).unwrap()[0].id, tablet.device);
+        let late = create_pairing(&conn, lib.owner, b"x", 0).unwrap();
         assert!(matches!(
-            pair(&mut conn, &late, 5, None, PAIRING_TTL),
+            pair(&mut conn, &late, 5, None, None, PAIRING_TTL),
             Err(HubError::InvalidSecret)
         ));
+    }
+
+    #[test]
+    fn version_3_migrates_a_hub_with_data() {
+        // A hub of Phase 41 (V3 schema 2) with an owner password, a pairing and records
+        // of the old kinds and of the new.
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..2]).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        let lib = library(&mut conn, "smiths");
+        conn.execute(
+            "UPDATE accounts SET login_hash = x'01', salt = x'02', kdf_memory = 19456,
+                 kdf_iterations = 2, bundle = x'0303' WHERE id = ?1",
+            [lib.owner],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO pairings (secret_hash, account_id, expires_at) VALUES (x'aa', ?1, 9)",
+            [lib.owner],
+        )
+        .unwrap();
+        for (n, kind) in ["shelf_item", "annotation", "position", "library_key"]
+            .iter()
+            .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO records (account_id, kind, record_id, seq, data, updated_at)
+                 VALUES (?1, ?2, 'r', ?3, x'00112233', 1)",
+                params![lib.owner, kind, n as i64 + 1],
+            )
+            .unwrap();
+        }
+
+        migrate(&mut conn).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as u32);
+        let (rev, restore): (i64, Option<i64>) = conn
+            .query_row(
+                "SELECT bundle_rev, restore_seq FROM accounts WHERE id = ?1",
+                [lib.owner],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((rev, restore), (0, None));
+        let pairings: i64 = conn
+            .query_row("SELECT count(*) FROM pairings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pairings, 0);
+        let kinds: Vec<String> = conn
+            .prepare("SELECT kind FROM records")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(kinds, ["library_key"]);
+        // The byte count follows the deleted records.
+        let (counted, actual): (i64, i64) = conn
+            .query_row(
+                "SELECT (SELECT bytes FROM hub_bytes),
+                        (SELECT coalesce(sum(length(data)), 0) FROM records)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counted, actual);
+        // And the new pairing works.
+        let secret = create_pairing(&conn, lib.owner, b"slots", 0).unwrap();
+        assert!(pair(&mut conn, &secret, 5, None, None, 0).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_bundle_change_names_the_revision_it_read() {
+        let mut conn = open_in_memory();
+        let lib = library(&mut conn, "smiths");
+        let password = Password {
+            login_hash: login_hash(&[1; 32]),
+            salt: vec![1; SALT_LEN],
+            kdf: Kdf {
+                memory_kib: 19 * 1024,
+                iterations: 2,
+            },
+            bundle: vec![1; 40],
+        };
+        set_password(&conn, lib.owner, &password, "library", None, None, 0).unwrap();
+        let (_, bundle) = bundle(&conn, lib.owner).unwrap();
+        assert!(matches!(
+            set_password(
+                &conn,
+                lib.owner,
+                &password,
+                "device",
+                None,
+                Some(bundle.rev + 1),
+                0
+            ),
+            Err(HubError::BundleChanged)
+        ));
+        set_password(
+            &conn,
+            lib.owner,
+            &password,
+            "device",
+            None,
+            Some(bundle.rev),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            super::bundle(&conn, lib.owner).unwrap().1.rev,
+            bundle.rev + 1
+        );
     }
 
     #[test]

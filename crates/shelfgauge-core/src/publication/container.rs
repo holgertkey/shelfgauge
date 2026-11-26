@@ -42,13 +42,15 @@ pub const OPEN_EXTENSIONS: &[&str] = &["sgbook", "sgb"];
 
 /// The version of the container (`sg.json` and this layout). Version 2 (shelfgauge
 /// 0.21) names the publishing library and the generation of its key in `sg.json`
-/// instead of an account; a reader tells a version 1 file ("made by an older
+/// instead of an account; version 3 (0.26) carries the snapshot as V3's records (a
+/// `delivery` and personal records). A reader tells an older file ("made by an older
 /// shelfgauge") from a newer one.
-pub const CONTAINER_VERSION: u16 = 2;
+pub const CONTAINER_VERSION: u16 = 3;
 
-/// The container version of the book files of shelfgauge 0.19–0.20, which do not
-/// open any more (their book keys were sealed under accounts that no longer exist).
-pub const OLD_CONTAINER_VERSION: u16 = 1;
+/// The newest container version of the book files that do not open any more: 1
+/// (0.19–0.20, their book keys sealed under accounts that no longer exist) and 2
+/// (0.21–0.25, of the V2 hubs, whose libraries no longer exist).
+pub const OLD_CONTAINER_VERSION: u16 = 2;
 
 /// The name of the entry with the file's keys and metadata.
 pub const SG_JSON: &str = "sg.json";

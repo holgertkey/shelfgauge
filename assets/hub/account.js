@@ -3,9 +3,12 @@
 // link), and what My account changes with the current password.
 //
 // The password never leaves this page: the WASM module derives the login key (whose
-// SHA-256 the hub keeps) and the wrapping key (which seals the account key: the
-// bundle) with Argon2id, never weaker than the built-in minimum. The derived keys
-// stay in memory for one sign-in and are never stored.
+// SHA-256 the hub keeps) and the wrapping key (which seals the account's key slots:
+// the bundle, the account key and the personal key's generations) with Argon2id,
+// never weaker than the built-in minimum. The derived keys stay in memory for one
+// sign-in and are never stored. The personal key (V3 Phase 42) is made by the device
+// that redeems a new person's invite and sealed only under a password set on a device
+// that holds it, never under a reset link's (S3).
 import * as c from "./crypto.js";
 import * as store from "./store.js";
 
@@ -73,14 +76,14 @@ async function newKdf() {
 
 /**
  * A new password as the hub stores it: `{ body, login }` with the request body
- * (login key, salt, parameters, the account key sealed under the wrapping key) and
- * the login key for a retry. `accountRaw` is the raw account key.
+ * (login key, salt, parameters, the key slots sealed under the wrapping key) and the
+ * login key for a retry. `slots` is the slot list (`[{ kind, key_id, key }]`).
  */
-async function newPassword(password, accountRaw) {
+async function newPassword(password, slots) {
   const kdf = await newKdf();
   const salt = crypto.getRandomValues(new Uint8Array((await rules()).salt_len));
   const { login, wrapping } = await derive(password, salt, kdf);
-  const bundle = await c.sealBundle(wrapping, accountRaw);
+  const bundle = await c.sealSlots(wrapping, "bundle", c.encodeSlots(slots));
   return {
     login,
     body: {
@@ -108,6 +111,8 @@ async function refusal(response) {
     invalid_secret: "This link was used already or has expired. Ask your library’s admin for a new one.",
     name_taken: "This name is taken in the library: choose another one.",
     device_limit: "Your account has as many devices as the hub allows: remove one to sign in here.",
+    bundle_changed: "Your keys changed on another device meanwhile. Try again.",
+    suspended: "The hub’s operator suspended this account: it can only read for now.",
     rate_limited: "Too many attempts. Wait a little and try again.",
     bad_request: answer.message || "The hub refused the request.",
   }[answer.error] || `The hub refused (${response.status}).`;
@@ -154,8 +159,15 @@ export async function signIn(address, password) {
       throw new Refused(`The hub did not give the account key (${bundle.status}).`, "bad_request");
     }
     const sealed = c.unbase64url((await bundle.json()).bundle);
-    const raw = await c.openBundle(wrapping, sealed);
-    let p = await store.register(issued, raw);
+    let slots;
+    try {
+      slots = await c.openSlots(wrapping, "bundle", sealed);
+    } catch (e) {
+      throw new Refused("This account’s keys were made by an older shelfgauge. Ask your library’s admin for a new invite.", "bad_request");
+    }
+    // Without the personal key in the bundle (after a reset), this device reads the
+    // books but makes no marks until a device that holds it seals it again.
+    let p = await store.register(issued, slots);
     p = await store.updateAccount(p, { devices_seen: null });
     return p;
   };
@@ -200,7 +212,14 @@ export async function previewInvite(fragment) {
  */
 export async function redeemInvite(preview, { name, password, displayName, removeDevice }) {
   const accountRaw = c.unbase64url(preview.payload.account_key);
-  const fresh = await newPassword(password, accountRaw);
+  const slots = [{ kind: c.ACCOUNT_SLOT, key_id: 0, key: accountRaw }];
+  if (preview.kind === "new") {
+    // A new person's first device makes the personal key (generation 1).
+    slots.push({ kind: c.PERSONAL_SLOT, key_id: 1, key: crypto.getRandomValues(new Uint8Array(32)) });
+  }
+  // A reset link's password only signs in (the admin may know it): the bundle gets the
+  // account key alone, never the personal key (S3).
+  const fresh = await newPassword(password, slots);
   const body = { secret: preview.secret, password: fresh.body };
   if (preview.kind === "new") {
     body.name = name;
@@ -214,7 +233,7 @@ export async function redeemInvite(preview, { name, password, displayName, remov
   }
   const issued = await response.json();
   const keys = { [preview.payload.library_key.key_id]: c.unbase64url(preview.payload.library_key.key) };
-  let p = await store.register(issued, accountRaw, keys);
+  let p = await store.register(issued, slots, keys);
   p = await store.updateAccount(p, { library_name: preview.payload.library_name });
   if (preview.kind === "new") {
     // No colour: the library keeps the one it gave the profile.
@@ -268,28 +287,75 @@ async function confirmed(p, path, method, password, extra = {}) {
   return response;
 }
 
-/** Changes the password of account `p` (asks the current one). */
+/**
+ * Changes the password of account `p` (asks the current one): the bundle's slots
+ * sealed under the new one, with the personal key generations this device holds (a
+ * password set on a device that holds the key, S3). Based on the bundle as read: if
+ * another device wrote it meanwhile, it is read again once.
+ */
 export async function changePassword(p, current, fresh) {
-  const response = await store.api("bundle", {}, p.token);
+  for (let attempt = 0; ; attempt++) {
+    const response = await store.api("bundle", {}, p.token);
+    if (!response.ok) {
+      throw new Refused("This account has no password yet.", "bad_request");
+    }
+    const { salt, kdf, bundle, rev } = await response.json();
+    const old = await derive(current, c.unbase64url(salt), kdf);
+    let slots;
+    try {
+      slots = await c.openSlots(old.wrapping, "bundle", c.unbase64url(bundle));
+    } catch (e) {
+      throw new Refused("The current password is wrong.", "invalid_login");
+    }
+    for (const held of await store.ringSlots(p)) {
+      if (held.kind === c.PERSONAL_SLOT && !slots.some((s) => s.kind === held.kind && s.key_id === held.key_id)) {
+        slots.push(held);
+      } else {
+        held.key.fill(0);
+      }
+    }
+    const next = await newPassword(fresh, slots);
+    slots.forEach((s) => s.key.fill(0));
+    const changed = await store.api("password", store.json("POST", {
+      login_key: c.base64url(old.login), new: next.body, rev,
+    }), p.token);
+    if (!changed.ok) {
+      const e = await refusal(changed);
+      if (e.code === "bundle_changed" && attempt === 0) {
+        continue;
+      }
+      throw e;
+    }
+    // Not a change made elsewhere: no notice here.
+    return store.updateAccount(p, { password_seen: Math.floor(Date.now() / 1000) });
+  }
+}
+
+/**
+ * Add a device (V3 Phase 42): a pairing for account `p` whose payload is this
+ * device's key slots sealed under a fresh one-time key, which only the link carries.
+ * Asks the current password when the account has one (a phone left unlocked does not
+ * give the account away). Returns `{ link, expires_at }`.
+ */
+export async function addDevice(p, password) {
+  const body = {};
+  if (password !== null) {
+    body.login_key = await currentLogin(p, password);
+  }
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const oneTime = await c.aesKey(raw);
+  const slots = await store.ringSlots(p);
+  body.payload = c.base64url(await c.sealSlots(oneTime, "pairing", c.encodeSlots(slots)));
+  slots.forEach((s) => s.key.fill(0));
+  const response = await store.api("pairings", store.json("POST", body), p.token);
   if (!response.ok) {
-    throw new Refused("This account has no password yet.", "bad_request");
+    raw.fill(0);
+    throw await refusal(response);
   }
-  const { salt, kdf, bundle } = await response.json();
-  const old = await derive(current, c.unbase64url(salt), kdf);
-  let accountRaw;
-  try {
-    accountRaw = await c.openBundle(old.wrapping, c.unbase64url(bundle));
-  } catch (e) {
-    throw new Refused("The current password is wrong.", "invalid_login");
-  }
-  const next = await newPassword(fresh, accountRaw);
-  accountRaw.fill(0);
-  const changed = await store.api("password", store.json("POST", { login_key: c.base64url(old.login), new: next.body }), p.token);
-  if (!changed.ok) {
-    throw await refusal(changed);
-  }
-  // Not a change made elsewhere: no notice here.
-  return store.updateAccount(p, { password_seen: Math.floor(Date.now() / 1000) });
+  const answer = await response.json();
+  const link = `${location.origin}${store.base}/pair#${answer.secret}.${c.base64url(raw)}`;
+  raw.fill(0);
+  return { link, expires_at: answer.expires_at };
 }
 
 /** Changes the name part of account `p`'s address (asks the password). */

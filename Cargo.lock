@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge"
-version = "0.25.0+040"
+version = "0.25.0+041"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2145,7 +2145,6 @@ dependencies = [
  "mimalloc",
  "percent-encoding",
  "postcard",
- "qrcode",
  "r2d2",
  "r2d2_sqlite",
  "rayon",
@@ -2177,11 +2176,14 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-core"
-version = "0.25.0+040"
+version = "0.25.0+041"
 dependencies = [
+ "aes-gcm",
  "argon2",
+ "base64",
  "hmac",
  "postcard",
+ "qrcode",
  "serde",
  "serde_json",
  "sha2",
@@ -2192,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-wasm"
-version = "0.25.0+040"
+version = "0.25.0+041"
 dependencies = [
  "askama",
  "base64",

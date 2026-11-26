@@ -264,7 +264,11 @@ impl TestHub {
     /// Pairs a phone with the owner account of `lib`.
     async fn pair_owner(&self, lib: &Lib) -> Device {
         let secret = self
-            .post("/api/pairings", Some(&lib.token), json!({}))
+            .post(
+                "/api/pairings",
+                Some(&lib.token),
+                json!({ "payload": b64(b"slots") }),
+            )
             .await;
         assert_eq!(secret.status, StatusCode::CREATED);
         let secret = secret.json()["secret"].as_str().unwrap().to_owned();
@@ -272,6 +276,7 @@ impl TestHub {
             .post("/api/pair", None, json!({ "secret": secret }))
             .await;
         assert_eq!(paired.status, StatusCode::CREATED);
+        assert_eq!(paired.json()["payload"], b64(b"slots"));
         issued(&paired)
     }
 
@@ -460,7 +465,6 @@ async fn library_tokens_and_member_devices_keep_to_their_routes() {
     for (method, uri) in [
         (Method::GET, "/api/library/accounts"),
         (Method::POST, "/api/library/invites"),
-        (Method::POST, "/api/pairings"),
         (Method::DELETE, "/api/library"),
         (Method::GET, "/api/library/owner/devices"),
     ] {
@@ -891,7 +895,7 @@ async fn operator_actions_are_logged_and_told_to_the_library() {
 }
 
 fn records(data: u8) -> Value {
-    json!({ "records": [{ "kind": "position", "id": "p1", "data": b64(&[data; 40]) }] })
+    json!({ "records": [{ "kind": "p", "id": "p1", "data": b64(&[data; 40]) }] })
 }
 
 /// A suspended library and its accounts may read, sign in and export, and nothing
@@ -901,7 +905,7 @@ async fn a_suspended_library_only_reads() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    push_one(&hub, &olga.token, "position", "p0").await;
+    push_one(&hub, &olga.token, "p", "p0").await;
     assert_eq!(
         hub.publish(&lib, &pub_id(1), 100).await.status,
         StatusCode::CREATED
@@ -1338,17 +1342,24 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
     assert_eq!(bundle["salt"], b64(&[1; 16]));
     assert_eq!(bundle["bundle"], b64(&[1; 40]));
     assert_eq!(bundle["kdf"]["iterations"], 2);
+    let rev = bundle["rev"].as_i64().unwrap();
 
-    // A new password.
-    let change = |key: u8| {
+    // A new password, based on the bundle as read.
+    let change = |key: u8, rev: i64| {
         hub.post(
             "/api/password",
             Some(&phone.token),
-            json!({ "login_key": b64(&[key; 32]), "new": password_body(3) }),
+            json!({ "login_key": b64(&[key; 32]), "new": password_body(3), "rev": rev }),
         )
     };
-    assert_eq!(change(9).await.error(), "invalid_login");
-    assert_eq!(change(1).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(change(9, rev).await.error(), "invalid_login");
+    // A bundle written by another device since: read it again.
+    assert_eq!(change(1, rev - 1).await.error(), "bundle_changed");
+    assert_eq!(change(1, rev).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        hub.get("/api/bundle", Some(&phone.token)).await.json()["rev"],
+        rev + 1
+    );
     assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
     assert_eq!(
         hub.login("olga.smiths", 3).await.status,
@@ -1475,7 +1486,7 @@ async fn a_reset_link_sets_a_new_password_and_keeps_everything_else() {
     hub.post(
         "/api/sync",
         Some(&olga.token),
-        json!({ "records": [{ "kind": "annotation", "id": "a1", "data": b64(b"note") }] }),
+        json!({ "records": [{ "kind": "p", "id": "a1", "data": b64(b"note") }] }),
     )
     .await;
     let secret = hub.invite(&lib, Some(&olga.account)).await;
@@ -1617,7 +1628,11 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
     assert_eq!(account["has_password"], false);
 
     let secret = hub
-        .post("/api/pairings", Some(&lib.token), json!({}))
+        .post(
+            "/api/pairings",
+            Some(&lib.token),
+            json!({ "payload": b64(b"slots") }),
+        )
         .await
         .json();
     assert_eq!(secret["expires_at"], hub.now() + 600);
@@ -1630,18 +1645,49 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
     assert_eq!(reused.error(), "invalid_secret");
     // At the device limit the phone is told; there is no sixth device flow here.
     let third = hub
-        .post("/api/pairings", Some(&lib.token), json!({}))
+        .post(
+            "/api/pairings",
+            Some(&lib.token),
+            json!({ "payload": b64(b"slots") }),
+        )
         .await
         .json()["secret"]
         .as_str()
         .unwrap()
         .to_owned();
+    // At the device limit the new device is shown the devices, with the payload to
+    // open their names; the secret stays unspent until it removes one.
     let refused = hub
         .post("/api/pair", None, json!({ "secret": third }))
         .await;
-    assert_eq!(refused.error(), "quota_exceeded");
+    assert_eq!(refused.error(), "device_limit");
+    let refused = refused.json();
+    assert_eq!(refused["payload"], b64(b"slots"));
+    assert_eq!(refused["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(refused["devices"][1]["name"], b64(b"encrypted name"));
+    let replaced = hub
+        .post(
+            "/api/pair",
+            None,
+            json!({
+                "secret": third,
+                "remove_device": tablet.id,
+                "device_name": b64(b"encrypted name"),
+            }),
+        )
+        .await;
+    assert_eq!(replaced.status, StatusCode::CREATED);
+    assert_eq!(
+        hub.get("/api/account", Some(&tablet.token)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let tablet = issued(&replaced);
     let late = hub
-        .post("/api/pairings", Some(&lib.token), json!({}))
+        .post(
+            "/api/pairings",
+            Some(&lib.token),
+            json!({ "payload": b64(b"slots") }),
+        )
         .await
         .json()["secret"]
         .as_str()
@@ -1740,7 +1786,7 @@ async fn the_library_syncs_any_of_its_accounts_by_name() {
             &olga.account,
             Some(json!({ "records": [
                 { "kind": "library_key", "id": "k1", "data": b64(b"key") },
-                { "kind": "profile", "id": "p", "data": null },
+                { "kind": "delivery", "id": "d1", "data": b64(b"book") },
             ] })),
         )
         .await;
@@ -1752,7 +1798,7 @@ async fn the_library_syncs_any_of_its_accounts_by_name() {
     hub.post(
         "/api/sync",
         Some(&olga.token),
-        json!({ "records": [{ "kind": "annotation", "id": "a", "data": b64(b"mine") }] }),
+        json!({ "records": [{ "kind": "p", "id": "a", "data": b64(b"mine") }] }),
     )
     .await;
     let seen = hub.sync_as(&lib, &olga.account, None).await.json();
@@ -1874,7 +1920,7 @@ async fn a_library_never_reaches_another_librarys_data() {
     hub.post(
         "/api/sync",
         Some(&olga.token),
-        json!({ "records": [{ "kind": "annotation", "id": "a1", "data": b64(b"secret") }] }),
+        json!({ "records": [{ "kind": "p", "id": "a1", "data": b64(b"secret") }] }),
     )
     .await;
 
@@ -1963,7 +2009,7 @@ async fn quotas_limit_publications_and_bytes_per_library_and_devices_per_account
         .post(
             "/api/sync",
             Some(&olga.token),
-            json!({ "records": [{ "kind": "position", "id": "p", "data": b64(&[0; 200]) }] }),
+            json!({ "records": [{ "kind": "p", "id": "p", "data": b64(&[0; 200]) }] }),
         )
         .await;
     assert_eq!(records.error(), "quota_exceeded", "records count too");
@@ -2118,6 +2164,47 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
     ));
 }
 
+/// V3 Phase 42 in the reader app (its behaviour is checked by
+/// `.debug/TESTS/personal_key_smoke.mjs`, `add_device_smoke.mjs` and
+/// `hub_interop.mjs`): what must never change unnoticed.
+#[tokio::test]
+async fn the_reader_keeps_personal_records_under_the_personal_key() {
+    let hub = TestHub::open();
+    let text = async |name: &str| {
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body).unwrap()
+    };
+    let store = text("store.js").await;
+    for part in [
+        r#"export const PERSONAL_KINDS = ["annotation", "position", "shelf_item"];"#,
+        r#"createIndex("hub", "hub_id")"#,
+        "kind: r.hub_kind || r.kind,",
+        r#"await write(p, "shelf_release", deliveryId, {"#,
+        r#"crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"])"#,
+    ] {
+        assert!(store.contains(part), "{part} missing in store.js");
+    }
+    // The raw keys rest only sealed under the device key.
+    assert!(!store.contains("localStorage"));
+    let account = text("account.js").await;
+    // A reset link's password never seals the personal key (S3): only a new person's
+    // invite makes it.
+    assert!(account.contains(
+        r#"if (preview.kind === "new") {
+    // A new person's first device makes the personal key (generation 1)."#
+    ));
+    assert!(account.contains("login_key: c.base64url(old.login), new: next.body, rev,"));
+    assert!(account.contains(r#"const link = `${location.origin}${store.base}/pair#${answer.secret}.${c.base64url(raw)}`;"#));
+    let reader = text("hub.js").await;
+    // The QR code is made in the browser, from the link alone.
+    assert!(reader.contains(r#"wasm.qrSvg(link, "QR code that adds a device")"#));
+    assert!(reader.contains("await store.takeOff(p, c.unbase64url(item.content_key));"));
+    let crypto = text("crypto.js").await;
+    assert!(crypto.contains("export async function sealPersonal("));
+    assert!(!crypto.contains("positionId"));
+    let bookfile = text("bookfile.js").await;
+    assert!(bookfile.contains("const CONTAINER_VERSION = 3;"));
+}
+
 #[tokio::test]
 async fn expiry_is_off_by_default() {
     let hub = TestHub::open();
@@ -2160,10 +2247,10 @@ async fn sync_orders_changes_and_pages_with_since() {
             &lib,
             &lib.owner,
             Some(json!({ "records": [
-                { "kind": "shelf_item", "id": "s1", "data": b64(b"shelf") },
-                { "kind": "annotation", "id": "a1", "data": b64(b"one") },
-                { "kind": "annotation", "id": "a2", "data": b64(b"two") },
-                { "kind": "position", "id": "p1", "data": b64(b"pos") },
+                { "kind": "p", "id": "s1", "data": b64(b"shelf") },
+                { "kind": "p", "id": "a1", "data": b64(b"one") },
+                { "kind": "p", "id": "a2", "data": b64(b"two") },
+                { "kind": "p", "id": "p1", "data": b64(b"pos") },
             ] })),
         )
         .await;
@@ -2198,8 +2285,8 @@ async fn sync_orders_changes_and_pages_with_since() {
         "/api/sync",
         Some(&phone.token),
         json!({ "records": [
-            { "kind": "annotation", "id": "a1", "data": b64(b"edited") },
-            { "kind": "annotation", "id": "a2", "data": null },
+            { "kind": "p", "id": "a1", "data": b64(b"edited") },
+            { "kind": "p", "id": "a2", "data": null },
         ] }),
     )
     .await;
@@ -2211,8 +2298,8 @@ async fn sync_orders_changes_and_pages_with_since() {
     assert_eq!(
         after["records"],
         json!([
-            { "kind": "annotation", "id": "a1", "seq": 5, "data": b64(b"edited"), "updated_at": hub.now() },
-            { "kind": "annotation", "id": "a2", "seq": 6, "data": null, "updated_at": hub.now() },
+            { "kind": "p", "id": "a1", "seq": 5, "data": b64(b"edited"), "updated_at": hub.now() },
+            { "kind": "p", "id": "a2", "seq": 6, "data": null, "updated_at": hub.now() },
         ])
     );
     let all = hub.sync_as(&lib, &lib.owner, None).await.json();
@@ -2255,19 +2342,19 @@ async fn sync_rejects_malformed_records() {
             "bad_request",
         ),
         (
-            json!([{ "kind": "annotation", "id": "a/b", "data": null }]),
+            json!([{ "kind": "p", "id": "a/b", "data": null }]),
             "bad_request",
         ),
         (
-            json!([{ "kind": "annotation", "id": "", "data": null }]),
+            json!([{ "kind": "p", "id": "", "data": null }]),
             "bad_request",
         ),
         (
-            json!([{ "kind": "annotation", "id": "a", "data": "!!" }]),
+            json!([{ "kind": "p", "id": "a", "data": "!!" }]),
             "bad_request",
         ),
         (
-            json!([{ "kind": "annotation", "id": "a", "extra": 1 }]),
+            json!([{ "kind": "p", "id": "a", "extra": 1 }]),
             "bad_request",
         ),
     ] {
@@ -2275,14 +2362,14 @@ async fn sync_rejects_malformed_records() {
         assert_eq!(answer.error(), error, "{records}");
     }
     let many: Vec<Value> = (0..501)
-        .map(|i| json!({ "kind": "annotation", "id": format!("a{i}"), "data": null }))
+        .map(|i| json!({ "kind": "p", "id": format!("a{i}"), "data": null }))
         .collect();
     assert_eq!(
         push(json!(many)).await.status,
         StatusCode::PAYLOAD_TOO_LARGE
     );
     let big = b64(&vec![0; 1024 * 1024 + 1]);
-    let answer = push(json!([{ "kind": "annotation", "id": "a", "data": big }])).await;
+    let answer = push(json!([{ "kind": "p", "id": "a", "data": big }])).await;
     assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
     // Nothing of a refused batch is stored.
     let sync = hub.get("/api/sync", Some(&device.token)).await.json();
@@ -2367,7 +2454,7 @@ async fn blobs_and_pushes_have_larger_limits_than_json_routes() {
         .sync_as(
             &lib,
             &lib.owner,
-            Some(json!({ "records": [{ "kind": "annotation", "id": "a", "data": record }] })),
+            Some(json!({ "records": [{ "kind": "p", "id": "a", "data": record }] })),
         )
         .await;
     assert_eq!(pushed.status, StatusCode::OK);
@@ -2377,10 +2464,14 @@ async fn blobs_and_pushes_have_larger_limits_than_json_routes() {
             "/api/pairings",
             Some(&lib.token),
             Body::from(vec![b' '; 65 * 1024]),
-            |r| r,
+            |r| r.header(header::CONTENT_TYPE, "application/json"),
         )
         .await;
-    assert_eq!(pairing.status, StatusCode::CREATED, "pairings read no body");
+    assert_eq!(
+        pairing.status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "pairings are a JSON route"
+    );
 }
 
 #[tokio::test]
@@ -2541,7 +2632,7 @@ async fn a_full_hub_refuses_new_data_and_says_so() {
         .post(
             "/api/sync",
             Some(&olga.token),
-            json!({ "records": [{ "kind": "position", "id": "p", "data": b64(&[0; 200]) }] }),
+            json!({ "records": [{ "kind": "p", "id": "p", "data": b64(&[0; 200]) }] }),
         )
         .await;
     assert_eq!(full.status, StatusCode::INSUFFICIENT_STORAGE);
@@ -3596,7 +3687,7 @@ async fn pending_requests_report_only_request_records() {
         }
     };
     // Reading positions are not requests.
-    push(olga.token.clone(), "position", "p").await;
+    push(olga.token.clone(), "p", "p").await;
     assert_eq!(pending().await["accounts"], json!([]));
     let asked = push(olga.token.clone(), "book_request", "r1").await;
     let covers = push(ivan.token.clone(), "cover_request", "covers").await;
@@ -3608,7 +3699,7 @@ async fn pending_requests_report_only_request_records() {
         ])
     );
     // Other changes of the account do not move it; the library's answer does.
-    push(olga.token.clone(), "annotation", "a").await;
+    push(olga.token.clone(), "p", "a").await;
     assert_eq!(pending().await["accounts"][0]["seq"], asked);
     let answered = hub
         .sync_as(
@@ -3721,7 +3812,7 @@ async fn a_held_pending_check_answers_when_a_member_asks_and_not_before() {
     let pushes = async {
         pause(300).await;
         // Not a request: the call stays held.
-        push_one(&hub, &olga.token, "position", "p").await;
+        push_one(&hub, &olga.token, "p", "p").await;
         pause(500).await;
         push_one(&hub, &olga.token, "book_request", "r1").await
     };
@@ -3862,7 +3953,7 @@ async fn a_held_sync_answers_on_any_push_to_the_account() {
     let held = hub.get(&uri, Some(&olga.token));
     let other = async {
         pause(200).await;
-        push_one(&hub, &ivan.token, "position", "p").await;
+        push_one(&hub, &ivan.token, "p", "p").await;
     };
     let ((answer, took), ()) = tokio::join!(timed(held), other);
     assert!(took >= SECOND, "{took:?}");
@@ -3956,4 +4047,191 @@ async fn debug_builds_log_the_reading_views_lines() {
         assert_eq!(answer.status, StatusCode::NOT_FOUND);
         assert!(!log.contains("sel start"), "{log}");
     }
+}
+
+/// Who writes which record kind (V3 Phase 42): personal records only by the
+/// account's devices (the library's computer is one of the owner's, never a
+/// member's), deliveries and library keys only by the library, releases and the
+/// profile only by devices (the library deletes a release it handled).
+#[tokio::test]
+async fn each_record_kind_has_its_writers() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let change = |kind: &str, data: Option<&[u8]>| json!({ "records": [{ "kind": kind, "id": "r1", "data": data.map(b64) }] });
+    let by_library = async |account: &str, kind: &str, data: Option<&[u8]>| {
+        hub.sync_as(&lib, account, Some(change(kind, data)))
+            .await
+            .status
+    };
+    let by_device = async |kind: &str, data: Option<&[u8]>| {
+        hub.post("/api/sync", Some(&olga.token), change(kind, data))
+            .await
+            .status
+    };
+    let (ok, forbidden) = (StatusCode::OK, StatusCode::FORBIDDEN);
+    let data: Option<&[u8]> = Some(b"sealed");
+
+    assert_eq!(by_library(&olga.account, "p", data).await, forbidden);
+    assert_eq!(by_library(&olga.account, "p", None).await, forbidden);
+    assert_eq!(by_library(&lib.owner, "p", data).await, ok);
+    assert_eq!(by_library(&olga.account, "delivery", data).await, ok);
+    assert_eq!(by_library(&olga.account, "library_key", data).await, ok);
+    assert_eq!(by_library(&olga.account, "profile", data).await, forbidden);
+    assert_eq!(
+        by_library(&olga.account, "shelf_release", data).await,
+        forbidden
+    );
+    assert_eq!(by_library(&olga.account, "book_request", data).await, ok);
+
+    assert_eq!(by_device("p", data).await, ok);
+    assert_eq!(by_device("shelf_release", data).await, ok);
+    assert_eq!(by_device("profile", data).await, ok);
+    assert_eq!(by_device("book_request", data).await, ok);
+    assert_eq!(by_device("delivery", data).await, forbidden);
+    assert_eq!(by_device("delivery", None).await, forbidden);
+    assert_eq!(by_device("library_key", data).await, forbidden);
+    // The kinds of 0.25 are gone.
+    for kind in ["shelf_item", "annotation", "position"] {
+        assert_eq!(
+            by_device(kind, data).await,
+            StatusCode::BAD_REQUEST,
+            "{kind}"
+        );
+    }
+    // The library takes a handled release away.
+    assert_eq!(by_library(&olga.account, "shelf_release", None).await, ok);
+}
+
+/// Add a device (V3 Phase 42): a member's device makes a pairing for its own account
+/// after the password is checked; the new device gets the sealed payload, never the
+/// password; a suspended account gets no code.
+#[tokio::test]
+async fn a_members_device_adds_another_with_the_password() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let pairing = |body: Value| hub.post("/api/pairings", Some(&olga.token), body);
+    let payload = b64(b"slots under the one-time key");
+
+    assert_eq!(
+        pairing(json!({ "payload": payload })).await.error(),
+        "bad_request",
+        "the password is asked"
+    );
+    assert_eq!(
+        pairing(json!({ "payload": payload, "login_key": b64(&[9; 32]) }))
+            .await
+            .error(),
+        "invalid_login"
+    );
+    assert_eq!(
+        pairing(json!({ "payload": "", "login_key": b64(&[1; 32]) }))
+            .await
+            .error(),
+        "bad_request"
+    );
+    let made = pairing(json!({ "payload": payload, "login_key": b64(&[1; 32]) })).await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let secret = made.json()["secret"].as_str().unwrap().to_owned();
+    let paired = hub
+        .post("/api/pair", None, json!({ "secret": secret }))
+        .await;
+    assert_eq!(paired.status, StatusCode::CREATED);
+    assert_eq!(paired.json()["payload"], payload);
+    let tablet = issued(&paired);
+    assert_eq!(tablet.account, olga.account);
+    assert_eq!(
+        hub.get("/api/account", Some(&tablet.token)).await.json()["role"],
+        "reader"
+    );
+
+    let h = hub.state.hub();
+    let account = h.account("olga", "smiths").unwrap().unwrap();
+    assert!(
+        h.set_account_suspended(&account, true, "a complaint", hub.now())
+            .unwrap()
+    );
+    assert_eq!(
+        pairing(json!({ "payload": payload, "login_key": b64(&[1; 32]) }))
+            .await
+            .error(),
+        "suspended"
+    );
+}
+
+/// The restore of a library's sealed backup (V3 Phase 42): a member's personal
+/// records go back unchanged into an account that has none, in batches, and never
+/// over what a device wrote.
+#[tokio::test]
+async fn a_backup_is_restored_only_into_an_empty_account() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let path = format!("/api/library/accounts/{}/restore", olga.account);
+    let restore = |ids: &[&str]| {
+        let records: Vec<Value> = (ids.iter())
+            .map(|id| json!({ "id": id, "data": b64(id.as_bytes()) }))
+            .collect();
+        hub.post(&path, Some(&lib.token), json!({ "records": records }))
+    };
+
+    let first = restore(&["a", "b"]).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+    assert_eq!(first.json()["restored"], 2);
+    assert_eq!(restore(&["c"]).await.status, StatusCode::OK);
+    let pulled = hub.get("/api/sync", Some(&olga.token)).await.json();
+    let restored = pulled["records"].as_array().unwrap();
+    assert_eq!(restored.len(), 3);
+    assert!(restored.iter().all(|r| r["kind"] == "p"));
+    assert_eq!(restored[0]["data"], b64(b"a"));
+
+    // A device wrote since: no more restoring over it.
+    hub.post("/api/sync", Some(&olga.token), records(7)).await;
+    assert_eq!(restore(&["d"]).await.error(), "not_empty");
+    // Not by a device, nor into another library's account.
+    assert_eq!(
+        hub.post(&path, Some(&olga.token), json!({ "records": [] }))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let other = hub.library("joneses").await;
+    assert_eq!(
+        hub.post(&path, Some(&other.token), json!({ "records": [] }))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // Nor into a suspended account.
+    let anna = hub.member(&lib, "anna", 3).await;
+    let h = hub.state.hub();
+    let suspended = h.account("anna", "smiths").unwrap().unwrap();
+    assert!(
+        h.set_account_suspended(&suspended, true, "a complaint", hub.now())
+            .unwrap()
+    );
+    assert_eq!(
+        hub.post(
+            &format!("/api/library/accounts/{}/restore", anna.account),
+            Some(&lib.token),
+            json!({ "records": [{ "id": "x", "data": b64(b"x") }] }),
+        )
+        .await
+        .error(),
+        "suspended"
+    );
+    // An account with a device's records from the start is never restored into.
+    let ivan = hub.member(&lib, "ivan", 2).await;
+    hub.post("/api/sync", Some(&ivan.token), records(1)).await;
+    assert_eq!(
+        hub.post(
+            &format!("/api/library/accounts/{}/restore", ivan.account),
+            Some(&lib.token),
+            json!({ "records": [{ "id": "x", "data": b64(b"x") }] }),
+        )
+        .await
+        .error(),
+        "not_empty"
+    );
 }

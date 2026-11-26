@@ -294,6 +294,14 @@ pub fn normalize_label(text: &str) -> Option<String> {
     address::normalize_label(text)
 }
 
+/// The QR code of `text` as inline SVG with `label` as its accessible name, or
+/// `undefined` if the text is too long (the reader's Add a device: made here, so the
+/// link's fragment never reaches the hub).
+#[wasm_bindgen(js_name = qrSvg)]
+pub fn qr_svg(text: &str, label: &str) -> Option<String> {
+    shelfgauge_core::qr::svg(text, label)
+}
+
 /// The address to sign in with on the hub `hub` (the page's own, `location.host`):
 /// `name.handle` for `name.handle` or `name.handle@<hub>`, or `undefined` if the text
 /// is not a person's address on this hub.

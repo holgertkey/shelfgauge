@@ -17,9 +17,10 @@
 import * as c from "./crypto.js";
 import * as store from "./store.js";
 
-const CONTAINER_VERSION = 2;
+const CONTAINER_VERSION = 3;
 // The book files of 0.19–0.20 (their keys no longer exist).
-const OLD_CONTAINER_VERSION = 1;
+// The newest version that no longer opens: 1 (0.19–0.20), 2 (0.21–0.25, V2 hubs).
+const OLD_CONTAINER_VERSION = 2;
 const MIME = "application/vnd.shelfgauge.book";
 const END_LEN = 22;
 // No blob is larger than this (the hub's own limit is 64 MiB by default).
@@ -100,7 +101,7 @@ function checkFields(sg) {
  */
 export async function importFile(file) {
   const { entries, sg } = await layout(file);
-  if (sg && sg.format === OLD_CONTAINER_VERSION) {
+  if (sg && Number.isInteger(sg.format) && sg.format <= OLD_CONTAINER_VERSION) {
     throw new BookFileError("This book file was made by an older shelfgauge; get it again from your library.");
   }
   checkFields(sg);
@@ -194,23 +195,21 @@ export async function importFile(file) {
       }
     }
   }
-  // The marks of the person who made the file: only into their own account.
-  const kinds = new Set(["shelf_item", "annotation", "position"]);
-  const usable = sg.account === p.account ? snapshot.filter((r) => kinds.has(r.kind)) : [];
+  // The marks of the person who made the file: only into their own account (the
+  // library's delivery, the personal records this device opens).
+  const usable = sg.account === p.account
+    ? await store.snapshotRecords(p, snapshot.filter((r) => r.kind === "delivery" || r.kind === c.PERSONAL_KIND))
+    : [];
   await store.mergeSnapshot(p, usable, { revive: false });
   const shelved = (await store.shelf(p)).some((i) => i.content_key === contentKey);
-  if (!shelved) {
-    const old = usable.find((r) => r.kind === "shelf_item");
+  if (!shelved && store.hasPersonal(p)) {
+    const old = usable.find((r) => r.kind === "shelf_item" || r.kind === "delivery");
     let instance = "";
     if (old) {
-      try {
-        instance = JSON.parse(new TextDecoder().decode(await c.openRecord(p.aes, old.kind, old.id, old.data))).instance || "";
-      } catch (e) {
-        // Unknown library.
-      }
+      instance = ((await store.get(p, old.kind, old.id)) || {}).instance || "";
     }
     const contentBytes = c.unbase64url(contentKey);
-    await store.write(p, "shelf_item", await c.shelfId(p.mac, contentBytes), {
+    await store.write(p, "shelf_item", c.contentId(contentBytes), {
       authors: (summary.authors || []).join(", "),
       book_key: null,
       content_key: contentKey,
@@ -222,7 +221,7 @@ export async function importFile(file) {
       updated_at: Math.floor(Date.now() / 1000),
     });
     // Marks deleted when the book left the shelf come back with it.
-    await store.mergeSnapshot(p, usable.filter((r) => r.kind !== "shelf_item"), { revive: true });
+    await store.mergeSnapshot(p, usable.filter((r) => r.kind !== "shelf_item" && r.kind !== "delivery"), { revive: true });
   }
   return { publication: id, contentKey };
 }

@@ -102,7 +102,7 @@ async fn a_book_file_is_made_without_the_hub_and_opens_with_the_account_key() {
 
     // `sg.json`: what the device checks before decrypting, and the snapshot.
     let sg = &opened.sg;
-    assert_eq!(sg.format, 2);
+    assert_eq!(sg.format, 3);
     assert_eq!(sg.mime, MIME);
     assert_eq!(sg.format_version, manifest.format_version);
     assert_eq!(sg.publication, opened.id.to_string());
@@ -110,15 +110,18 @@ async fn a_book_file_is_made_without_the_hub_and_opens_with_the_account_key() {
     assert_eq!(sg.key_scope, "library");
     assert_eq!(sg.account, account.account.unwrap().to_string());
     assert_eq!(sg.key_id, 1);
+    // The owner's: personal records, the kinds hidden.
     let kinds: Vec<&str> = sg.snapshot.iter().map(|r| r.kind.as_str()).collect();
-    assert_eq!(kinds, ["shelf_item", "annotation", "position"]);
+    assert_eq!(kinds, ["p", "p", "p"]);
+    let personal = account.personal.clone().expect("the owner's personal key");
+    let content_id = keys::content_id(&entry.content_key);
     for record in &sg.snapshot {
         let data = URL_SAFE_NO_PAD.decode(&record.data).unwrap();
-        let plain = keys::open_record(&account.key, &record.kind, &record.id, &data).unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&plain).unwrap();
-        match record.kind.as_str() {
+        let inner = personal.open(&record.id, &data).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&inner.plain).unwrap();
+        match inner.kind.as_str() {
             "shelf_item" => {
-                assert_eq!(record.id, keys::shelf_id(&account.key, &entry.content_key));
+                assert_eq!(inner.id, content_id);
                 assert_eq!(value["kind"], "file");
                 assert_eq!(value["publication"], opened.id.to_string());
                 assert_eq!(
@@ -126,12 +129,10 @@ async fn a_book_file_is_made_without_the_hub_and_opens_with_the_account_key() {
                     URL_SAFE_NO_PAD.encode(opened.book_key.as_bytes())
                 );
             }
-            "annotation" => assert_eq!(record.id, mark),
+            "annotation" => assert_eq!(inner.id, mark),
             _ => {
-                assert_eq!(
-                    record.id,
-                    keys::position_id(&account.key, &entry.content_key)
-                );
+                assert_eq!(inner.kind, "position");
+                assert_eq!(inner.id, content_id);
                 assert_eq!(value["block"], 3);
             }
         }
@@ -216,14 +217,17 @@ async fn another_librarys_file_is_refused_before_anything_is_decrypted() {
         book_file::open(&rewrite(&file, &sg), &library, &keys).unwrap_err(),
         FileError::Decrypt
     );
-    // A file of 0.19–0.20, a newer container or blob format, an unknown key scope.
-    let mut old = sg_json(&file);
-    old.format = 1;
-    assert_eq!(
-        book_file::open(&rewrite(&file, &old), &library, &keys).unwrap_err(),
-        FileError::Old
-    );
-    for (format, version, scope) in [(3, 2, "library"), (2, 99, "library"), (2, 2, "circle")] {
+    // A file of 0.19–0.20 or of a V2 hub (0.21–0.25), a newer container or blob
+    // format, an unknown key scope.
+    for format in [1, 2] {
+        let mut old = sg_json(&file);
+        old.format = format;
+        assert_eq!(
+            book_file::open(&rewrite(&file, &old), &library, &keys).unwrap_err(),
+            FileError::Old
+        );
+    }
+    for (format, version, scope) in [(4, 2, "library"), (3, 99, "library"), (3, 2, "circle")] {
         let mut sg = sg_json(&file);
         sg.format = format;
         sg.format_version = version;
@@ -274,15 +278,16 @@ async fn an_uploaded_book_keeps_its_shelf_item_and_each_file_is_new() {
     assert!(card.body.contains("Book link and QR code"));
     assert!(card.body.contains("Download book file"));
 
-    // The snapshot's shelf item is the upload's.
+    // The snapshot's delivery is the upload's.
     let item = first
         .sg
         .snapshot
         .iter()
-        .find(|r| r.kind == "shelf_item")
+        .find(|r| r.kind == "delivery")
         .unwrap();
+    assert_eq!(item.id, keys::shelf_id(&account.key, &uploaded.content_key));
     let data = URL_SAFE_NO_PAD.decode(&item.data).unwrap();
-    let plain = keys::open_record(&account.key, "shelf_item", &item.id, &data).unwrap();
+    let plain = keys::open_record(&account.key, "delivery", &item.id, &data).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&plain).unwrap();
     assert_eq!(value["kind"], "upload");
     assert_eq!(
@@ -381,7 +386,6 @@ async fn a_book_put_back_on_the_shelf_from_its_file_stays_this_librarys() {
     let hub = TestHub::start().await;
     let lib = Lib::registered(&hub).await;
     let book = lib.book("book.txt");
-    let account = lib.account().unwrap();
     let phone = lib.phone(&hub).await;
     let file = lib.export(book).await.bytes;
     let opened = open_file(&lib, &file).unwrap();
@@ -401,15 +405,16 @@ async fn a_book_put_back_on_the_shelf_from_its_file_stays_this_librarys() {
             "title": "Book",
             "updated_at": updated_at,
         });
-        let id = keys::shelf_id(&account.key, &content_key);
-        let data = keys::seal_record(
-            &account.key,
-            "shelf_item",
-            &id,
-            &serde_json::to_vec(&item).unwrap(),
-        )
-        .unwrap();
-        serde_json::json!({ "records": [{ "kind": "shelf_item", "id": id, "data": URL_SAFE_NO_PAD.encode(data) }] })
+        // The owner's own shelf entry: a personal record.
+        let personal = phone.personal.as_ref().unwrap();
+        let (id, data) = personal
+            .seal(
+                "shelf_item",
+                &keys::content_id(&content_key),
+                &serde_json::to_vec(&item).unwrap(),
+            )
+            .unwrap();
+        serde_json::json!({ "records": [{ "kind": "p", "id": id, "data": URL_SAFE_NO_PAD.encode(data) }] })
     };
     let now = shelfgauge::annotations::now();
     // The library marks its shelf items with its id on the hub, not a name: a rename

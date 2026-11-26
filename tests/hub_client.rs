@@ -13,7 +13,7 @@ use axum::http::{Method, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::hub::{Lib, TestHub};
-use shelfgauge::hub_client::keys::{self, AccountKey};
+use shelfgauge::hub_client::keys::{self, AccountKey, PersonalKey};
 use shelfgauge::profiles::ProfileId;
 use shelfgauge::publication::format::{BlobPath, Envelope, KeyHeader, Manifest};
 
@@ -188,8 +188,21 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let sealed = URL_SAFE_NO_PAD
         .decode(bundle["bundle"].as_str().unwrap())
         .unwrap();
-    let opened = keys::open_bundle(&AccountKey::new(derived.wrapping_key), &sealed).unwrap();
-    assert_eq!(opened, lib.account().unwrap().key);
+    let opened = keys::open_slots(
+        &AccountKey::new(derived.wrapping_key),
+        keys::BUNDLE_KIND,
+        &sealed,
+    )
+    .unwrap();
+    // The account key and the owner's personal key (the library is one of the
+    // owner's devices).
+    let owner = lib.account().unwrap();
+    assert_eq!(opened.account(), owner.key.as_bytes());
+    let personal = owner.personal.expect("made for the bundle");
+    assert_eq!(
+        opened.personal(personal.key_id),
+        Some(personal.key.as_bytes())
+    );
 }
 
 #[tokio::test]
@@ -649,12 +662,6 @@ async fn redirects_are_never_followed() {
     assert_eq!(hits.load(Ordering::Relaxed), 0);
 }
 
-/// The JSON plaintext of a pushed record.
-fn opened(key: &AccountKey, kind: &str, id: &str, data: &Option<Vec<u8>>) -> serde_json::Value {
-    let data = data.as_ref().expect("a record, not a deletion");
-    serde_json::from_slice(&keys::open_record(key, kind, id, data).unwrap()).unwrap()
-}
-
 #[tokio::test]
 async fn open_on_phone_publishes_the_book_with_its_marks() {
     use shelfgauge::hub_client::store::ShelfState;
@@ -704,8 +711,7 @@ async fn open_on_phone_publishes_the_book_with_its_marks() {
     assert!(card.body.contains("Delete for everyone"));
     assert!(card.body.contains(&format!("{}/r/{id}", hub.url)));
 
-    // A device opens the manifest with the book key from the shelf item.
-    let account = lib.account().unwrap();
+    // A device opens the manifest with the book key from the delivery.
     let phone = lib.phone(&hub).await;
     let token = phone.token.as_str();
     let (status, blob) = hub.blob(token, &id.to_string(), "manifest").await;
@@ -719,13 +725,16 @@ async fn open_on_phone_publishes_the_book_with_its_marks() {
         assert_eq!(status, StatusCode::OK);
     }
 
-    let records = hub.records(token).await;
-    let kinds: Vec<&str> = records.iter().map(|(k, _, _)| k.as_str()).collect();
-    assert_eq!(kinds.len(), 3, "{kinds:?}");
-    for (kind, record_id, data) in &records {
-        let value = opened(&account.key, kind, record_id, data);
+    // The hub sees the delivery and two personal records, nothing of their kinds.
+    let mut kinds: Vec<String> = (hub.records(token).await.into_iter())
+        .map(|(k, _, _)| k)
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, ["delivery", "p", "p"]);
+    for (kind, record_id, value) in phone.pull(&hub).await {
+        let value = value.expect("a record, not a deletion");
         match kind.as_str() {
-            "shelf_item" => {
+            "delivery" => {
                 assert_eq!(value["publication"], id.to_string());
                 assert_eq!(
                     value["book_key"],
@@ -735,7 +744,7 @@ async fn open_on_phone_publishes_the_book_with_its_marks() {
                 assert_eq!(value["format_version"], 2);
             }
             "annotation" => {
-                assert_eq!(record_id, &mark);
+                assert_eq!(record_id, mark);
                 assert_eq!(value["start_block"], 2);
                 assert_eq!(value["deleted_at"], serde_json::Value::Null);
             }
@@ -781,7 +790,7 @@ async fn changes_of_shelf_books_are_queued_and_pushed() {
     assert_eq!(pushed, 1);
     assert_eq!(lib.outbox(), 0);
     let phone = lib.phone(&hub).await;
-    let records = hub.records(&phone.token).await;
+    let records = phone.pull(&hub).await;
     assert!(
         records
             .iter()
@@ -809,7 +818,13 @@ async fn removing_from_the_shelf_deletes_the_copy_and_the_records() {
     let (status, _) = hub.blob(token.as_str(), &id, "manifest").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let records = hub.records(token.as_str()).await;
-    assert_eq!(records.len(), 2, "shelf item and annotation");
+    let mut kinds: Vec<&str> = records.iter().map(|(k, _, _)| k.as_str()).collect();
+    kinds.sort();
+    assert_eq!(
+        kinds,
+        ["delivery", "p", "shelf_release"],
+        "the delivery, the annotation and a release, if a device wrote one"
+    );
     assert!(
         records.iter().all(|(_, _, data)| data.is_none()),
         "all deleted"
@@ -1061,7 +1076,7 @@ fn note(lib: &Lib, id: &str) -> (Option<String>, Option<i64>) {
 async fn the_library_and_the_owners_phone_share_the_marks() {
     let (hub, lib, phone, book, mark) = with_phone().await;
     let records = phone.pull(&hub).await;
-    assert!(records.iter().any(|(k, _, _)| k == "shelf_item"));
+    assert!(records.iter().any(|(k, _, _)| k == "delivery"));
     // The phone adds a bookmark and moves the position.
     let mut added = phone.record(&hub, "annotation", &mark).await;
     let new_id = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
@@ -1073,7 +1088,7 @@ async fn the_library_and_the_owners_phone_share_the_marks() {
     added["updated_at"] = serde_json::json!(t);
     phone.push(&hub, "annotation", new_id, Some(added)).await;
     let content = lib.shelf()[0].content_key.clone();
-    let position_id = keys::position_id(&phone.key, &content);
+    let position_id = keys::content_id(&content);
     let position = serde_json::json!({
         "content_key": URL_SAFE_NO_PAD.encode(&content), "block": 5, "offset": 0,
         "suffix": "", "progress": 100, "book_title": "T", "book_authors": "A",
@@ -1171,12 +1186,11 @@ async fn a_shelf_item_deleted_on_the_phone_takes_the_book_off_the_shelf() {
     lib.sync().await;
     let entry = lib.shelf()[0].clone();
     let publication = entry.publication.unwrap().to_string();
-    let id = keys::shelf_id(&phone.key, &entry.content_key);
-    let position_id = keys::position_id(&phone.key, &entry.content_key);
+    let position_id = keys::content_id(&entry.content_key);
     assert!(phone.record(&hub, "position", &position_id).await["block"] == 3);
 
-    // A member removes the book from the Bookshelf on the phone.
-    phone.push(&hub, "shelf_item", &id, None).await;
+    // The book is taken off the Bookshelf on the phone.
+    phone.release(&hub, &entry.content_key).await;
     lib.sync().await;
     // The library completes the removal in the same round.
     assert!(lib.shelf().is_empty());
@@ -1219,8 +1233,7 @@ async fn a_newer_shelf_entry_beats_a_members_removal() {
 
     let (hub, lib, phone, _book, _mark) = with_phone().await;
     let entry = lib.shelf()[0].clone();
-    let id = keys::shelf_id(&phone.key, &entry.content_key);
-    phone.push(&hub, "shelf_item", &id, None).await;
+    phone.release(&hub, &entry.content_key).await;
     // The library changed its entry after the phone's deletion reached the hub.
     let later = shelfgauge::annotations::now() + 3600;
     lib.sql(&format!("UPDATE hub_shelf SET updated_at = {later}"));
@@ -1249,7 +1262,9 @@ async fn a_book_file_removed_on_the_phone_leaves_the_shelf() {
     lib.sync().await;
     let entry = lib.shelf()[0].clone();
     assert_eq!(entry.kind, shelfgauge::hub_client::store::ShelfKind::File);
-    let id = keys::shelf_id(&phone.key, &entry.content_key);
+    // The owner's own shelf entry, a personal record.
+    let id = keys::content_id(&entry.content_key);
+    assert!(phone.record(&hub, "shelf_item", &id).await["kind"] == "file");
     phone.push(&hub, "shelf_item", &id, None).await;
     lib.sync().await;
     assert!(lib.shelf().is_empty());
@@ -1257,7 +1272,7 @@ async fn a_book_file_removed_on_the_phone_leaves_the_shelf() {
     assert!(
         records
             .iter()
-            .filter(|(kind, _, _)| kind == "annotation" || kind == "shelf_item")
+            .filter(|(kind, _, _)| kind == "annotation" || kind == "delivery")
             .all(|(_, _, plain)| plain.is_none()),
         "{records:?}"
     );
@@ -1268,7 +1283,7 @@ async fn a_book_file_removed_on_the_phone_leaves_the_shelf() {
 async fn the_finished_mark_travels_between_the_phone_and_the_library() {
     let (hub, lib, phone, book, _mark) = with_phone().await;
     let content = lib.shelf()[0].content_key.clone();
-    let position_id = keys::position_id(&phone.key, &content);
+    let position_id = keys::content_id(&content);
     let t = shelfgauge::annotations::now();
     // The phone marks the book finished.
     let position = |at: i64, finished: Option<serde_json::Value>| {
@@ -1334,8 +1349,9 @@ async fn records_of_a_book_this_library_lacks_are_kept_for_later() {
         "instance": "Elsewhere", "title": "Far book", "authors": "A",
         "updated_at": 1_800_000_000, "format_version": 2,
     });
-    let shelf_id = keys::shelf_id(&phone.key, &content);
-    phone.push(&hub, "shelf_item", &shelf_id, Some(item)).await;
+    phone
+        .push(&hub, "shelf_item", &keys::content_id(&content), Some(item))
+        .await;
     let mark = "0f8fad5b-d9cb-469f-a165-70867728950e";
     let annotation = serde_json::json!({
         "id": mark, "content_key": URL_SAFE_NO_PAD.encode(&content),
@@ -1406,8 +1422,11 @@ async fn marks_at_places_the_book_does_not_have_do_not_break_its_pages() {
     }
 }
 
+/// V3 Phase 42: a member's marks are sealed under their personal key; the library
+/// never opens them, keeps their bytes as they lie on the hub in its sealed backup,
+/// and its own marks of the member's profile stay on this computer.
 #[tokio::test]
-async fn a_member_and_the_owner_sync_separate_accounts() {
+async fn a_members_note_never_reaches_the_library_but_its_backup_does() {
     let hub = TestHub::start().await;
     let lib = Lib::registered(&hub).await;
     let book = lib.book("book.txt");
@@ -1415,47 +1434,59 @@ async fn a_member_and_the_owner_sync_separate_accounts() {
     assert_eq!(lib.publish(book).await, "published");
     let (anna, secret, one_time) = lib.invite_someone(&hub, "Anna").await;
     let member = hub.redeem(&secret, &one_time, "anna").await;
-    let member_key = AccountKey::new(
-        URL_SAFE_NO_PAD
-            .decode(&member.payload.account_key)
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    );
-    // Anna's device bookmarks the book in her account.
-    let mut mark = common::hub::pull_records(
-        &hub,
-        &lib.phone(&hub).await.token,
-        &lib.account().unwrap().key,
-    )
-    .await
-    .into_iter()
-    .find(|(k, id, _)| k == "annotation" && *id == owner_mark)
-    .and_then(|(_, _, p)| p)
-    .unwrap();
+    // Anna's device bookmarks the book in her account, under her personal key.
+    let owner_phone = lib.phone(&hub).await;
+    let mut mark = owner_phone.record(&hub, "annotation", &owner_mark).await;
     let anna_mark = "2c1e28ba-2fa1-11d2-883f-0016d3cca427";
     mark["id"] = serde_json::json!(anna_mark);
-    common::hub::push_record(
+    mark["note"] = serde_json::json!("Anna's own thought");
+    common::hub::push_personal(
         &hub,
         &member.token,
-        &member_key,
+        &member.personal,
         "annotation",
         anna_mark,
         Some(mark),
     )
     .await;
     lib.sync().await;
-    let profile_of = |id: &str| -> i64 {
-        lib.value(&format!(
-            "SELECT profile_id FROM annotations WHERE id = '{id}'"
-        ))
-    };
-    assert_eq!(profile_of(&owner_mark), 1);
-    assert_eq!(profile_of(anna_mark), anna);
-    // Each account on the hub holds only its own records.
-    let anna_records = common::hub::pull_records(&hub, &member.token, &member_key).await;
-    assert!(anna_records.iter().any(|(_, id, _)| id == anna_mark));
-    assert!(!anna_records.iter().any(|(_, id, _)| *id == owner_mark));
+    let count = |sql: &str| -> i64 { lib.value(sql) };
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM annotations WHERE id = '{anna_mark}'"
+        )),
+        0,
+        "never opened by the library"
+    );
+    assert_eq!(
+        count(&format!(
+            "SELECT count(*) FROM annotations WHERE profile_id = {anna}"
+        )),
+        0
+    );
+    // The backup holds exactly the bytes on the hub.
+    let on_hub: Vec<_> = (hub.records(&member.token).await.into_iter())
+        .filter(|(kind, _, _)| kind == "p")
+        .collect();
+    assert_eq!(on_hub.len(), 1);
+    let account: shelfgauge::hub::AccountId = member.account.parse().unwrap();
+    let kept = shelfgauge::hub_client::backup::records(&lib.userdata.lock(), &account).unwrap();
+    assert_eq!(kept, [(on_hub[0].1.clone(), on_hub[0].2.clone().unwrap())]);
+    assert!(lib.root().join(".shelfgauge/backup.sqlite").exists());
+    // A mark the admin makes in Anna's profile here stays here.
+    lib.sql(&format!(
+        "INSERT INTO annotations (id, profile_id, book_key, book_id, start_block,
+             start_offset, end_block, end_offset, text, prefix, suffix, book_title,
+             book_authors, created_at, updated_at)
+         SELECT 'local-mark', {anna}, book_key, book_id, 1, 0, 1, 0, '', '', '', 'T', 'A', 1, 1
+           FROM annotations WHERE id = '{owner_mark}'"
+    ));
+    assert_eq!(lib.outbox(), 0);
+    lib.sync().await;
+    let anna_records = hub.records(&member.token).await;
+    assert_eq!(anna_records.len(), on_hub.len() + 1, "and the library key");
+    // The owner's phone sees only the owner's records.
+    assert!(!(owner_phone.pull(&hub).await.iter()).any(|(_, id, _)| id == anna_mark));
 }
 
 #[tokio::test]
@@ -1696,17 +1727,13 @@ async fn the_owner_pairs_a_new_phone_with_the_book_open() {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
-    let (secret, key) = fragment.split_once('.').unwrap();
-    assert_eq!(key, lib.account().unwrap().key.to_text());
-    let (status, _) = hub
-        .api(
-            Method::POST,
-            "pair",
-            None,
-            Some(serde_json::json!({ "secret": secret })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (secret, one_time) = fragment.split_once('.').unwrap();
+    // A one-time key, never the account key, and the payload opens with it.
+    let owner = lib.account().unwrap();
+    assert_ne!(one_time, owner.key.to_text());
+    let phone = common::hub::pair_with(&hub, secret, one_time).await;
+    assert_eq!(phone.key, owner.key);
+    assert_eq!(phone.personal, lib.account().unwrap().personal);
 }
 
 #[tokio::test]
@@ -2209,7 +2236,7 @@ async fn a_request_for_a_showcase_book_lands_on_the_members_shelf() {
     );
     let shelf_item = records
         .iter()
-        .find_map(|(kind, _, data)| (kind == "shelf_item").then_some(data.clone()))
+        .find_map(|(kind, _, data)| (kind == "delivery").then_some(data.clone()))
         .flatten()
         .expect("the book on the member's shelf");
     assert_eq!(shelf_item["title"], "Beta");
@@ -2252,7 +2279,7 @@ async fn a_forged_request_for_a_closed_book_is_refused() {
             "later than the request"
         );
     }
-    assert!(!records.iter().any(|(kind, _, _)| kind == "shelf_item"));
+    assert!(!records.iter().any(|(kind, _, _)| kind == "delivery"));
     assert!(lib.shelf().is_empty());
     // A book whose folder closed after it was asked for is refused as well.
     let beta = catalog_id(&lib, "sf/inner/beta.fb2");
@@ -2339,7 +2366,7 @@ async fn an_expired_shelf_book_from_a_closed_folder_is_sent_again_on_request() {
         .pull(&hub)
         .await
         .into_iter()
-        .find_map(|(kind, _, data)| (kind == "shelf_item").then_some(data))
+        .find_map(|(kind, _, data)| (kind == "delivery").then_some(data))
         .flatten()
         .unwrap();
     assert_eq!(item["publication"], new_id.as_str());
@@ -2548,23 +2575,24 @@ fn content_key(lib: &Lib, file: &str) -> Vec<u8> {
         .unwrap()
 }
 
-/// Puts book `file` on the shelf of the member with `token`/`key` as their device
-/// does when it opens a link to `publication`.
+/// Puts book `file` on the shelf of the member with `token` as their device does when
+/// it opens a link to `publication`: a personal shelf entry, which the library never
+/// sees (V3 Phase 42).
 async fn shelve_by_link(
     hub: &TestHub,
     lib: &Lib,
     token: &str,
-    key: &AccountKey,
+    personal: &PersonalKey,
     file: &str,
     publication: &str,
 ) {
     let content = content_key(lib, file);
-    common::hub::push_record(
+    common::hub::push_personal(
         hub,
         token,
-        key,
+        personal,
         "shelf_item",
-        &keys::shelf_id(key, &content),
+        &keys::content_id(&content),
         Some(serde_json::json!({
             "authors": "", "book_key": null, "content_key": URL_SAFE_NO_PAD.encode(&content),
             "format_version": 2, "instance": "Home library", "kind": "upload",
@@ -2587,7 +2615,7 @@ async fn shelved_publication(
     common::hub::pull_records(hub, token, key)
         .await
         .into_iter()
-        .find(|(kind, i, _)| kind == "shelf_item" && i == &id)
+        .find(|(kind, i, _)| kind == "delivery" && i == &id)
         .and_then(|(_, _, data)| data)
         .expect("on the shelf")["publication"]
         .as_str()
@@ -2595,18 +2623,27 @@ async fn shelved_publication(
         .to_owned()
 }
 
-/// Phase 31.6: a member's device puts a book on their shelf by opening a link to
-/// another account's publication (an entry the library does not own). Once that copy
-/// expired, the member's request sends the book to them, from the Showcase or from a
-/// closed folder (a book this library sent to the hub, which every member could open),
-/// instead of being answered with nothing because the entry still said published.
+/// Phase 31.6, strict since V3 Phase 42: a member's device puts a book on their shelf
+/// by opening a link to another account's publication, a personal shelf entry the
+/// library does not learn of. Once that copy expired, the member's request sends the
+/// book again from the Showcase, but not from a closed folder (the library cannot tell
+/// the link was opened: *strict for now*, relax if members ask for it).
 #[tokio::test]
-async fn a_book_opened_by_a_link_is_sent_again_once_its_copy_expired() {
+async fn a_book_opened_by_a_link_is_sent_again_from_the_showcase_only() {
     let hub = TestHub::start().await;
     let lib = showcase_library(&hub).await;
-    let (token, key) = member_device(&hub, &lib, "Olga").await;
+    let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
+    let member = hub.redeem(&secret, &one_time, "olga").await;
+    let token = member.token.clone();
+    let key = AccountKey::new(
+        URL_SAFE_NO_PAD
+            .decode(&member.payload.account_key)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
     open_folder(&lib, "sf", true).await;
-    for file in ["sf/inner/beta.fb2", "closed/gamma.fb2"] {
+    for (file, served) in [("sf/inner/beta.fb2", true), ("closed/gamma.fb2", false)] {
         assert_eq!(lib.publish(lib.book(file)).await, "published");
         let owners = lib
             .shelf()
@@ -2616,46 +2653,26 @@ async fn a_book_opened_by_a_link_is_sent_again_once_its_copy_expired() {
             .publication
             .unwrap()
             .to_string();
-        shelve_by_link(&hub, &lib, &token, &key, file, &owners).await;
+        shelve_by_link(&hub, &lib, &token, &member.personal, file, &owners).await;
         lib.sync().await;
         expire_on_hub(&hub, &lib, &owners).await;
 
         let book = catalog_id(&lib, file);
         ask(&hub, &token, &key, &book, shelfgauge::annotations::now()).await;
         lib.sync().await;
-        assert_eq!(
-            request_answer(&hub, &token, &key, &book).await,
-            None,
-            "{file}: served"
-        );
-        let sent = shelved_publication(&hub, &lib, &token, &key, file).await;
-        assert_ne!(sent, owners, "{file}: a new publication");
-        let (status, _) = hub.blob(&token, &sent, "manifest").await;
-        assert_eq!(status, StatusCode::OK, "{file}: on the hub");
+        let answer = request_answer(&hub, &token, &key, &book).await;
+        if served {
+            assert_eq!(answer, None, "{file}: served");
+            let sent = shelved_publication(&hub, &lib, &token, &key, file).await;
+            assert_ne!(sent, owners, "{file}: a new publication");
+            let (status, _) = hub.blob(&token, &sent, "manifest").await;
+            assert_eq!(status, StatusCode::OK, "{file}: on the hub");
+        } else {
+            let answer = answer.unwrap();
+            assert_eq!(answer["state"], "refused", "{file}");
+            assert_eq!(answer["reason"], "closed", "{file}");
+        }
     }
-}
-
-/// Phase 31.6: a shelf item a member's device forged for a book this library never
-/// sent to the hub lets nothing out of a closed folder.
-#[tokio::test]
-async fn a_forged_shelf_item_does_not_open_a_closed_folder() {
-    let hub = TestHub::start().await;
-    let lib = showcase_library(&hub).await;
-    let (token, key) = member_device(&hub, &lib, "Olga").await;
-    let forged = "ab".repeat(16);
-    shelve_by_link(&hub, &lib, &token, &key, "closed/gamma.fb2", &forged).await;
-    lib.sync().await;
-    let book = catalog_id(&lib, "closed/gamma.fb2");
-    ask(&hub, &token, &key, &book, shelfgauge::annotations::now()).await;
-    lib.sync().await;
-    let answer = request_answer(&hub, &token, &key, &book).await.unwrap();
-    assert_eq!(answer["state"], "refused");
-    assert_eq!(answer["reason"], "closed");
-    assert_eq!(
-        shelved_publication(&hub, &lib, &token, &key, "closed/gamma.fb2").await,
-        forged,
-        "nothing sent"
-    );
 }
 
 /// An FB2 book `title` with a cover (a 1×1 PNG).
@@ -2836,8 +2853,10 @@ async fn a_request_is_served_within_seconds_of_its_push() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let records = common::hub::pull_records(&hub, &token, &key).await;
-    assert!(records.iter().any(|(kind, _, data)| kind == "shelf_item"
-        && data.as_ref().is_some_and(|d| d["title"] == "Beta")));
+    assert!(
+        records.iter().any(|(kind, _, data)| kind == "delivery"
+            && data.as_ref().is_some_and(|d| d["title"] == "Beta"))
+    );
     worker.abort();
 }
 
@@ -3182,4 +3201,80 @@ async fn a_full_quota_stops_the_thumbnails_ahead() {
         hub.catalog_blob(&token, &path.to_string()).await.0,
         StatusCode::OK
     );
+}
+
+/// V3 Phase 42: when the hub loses a member's personal records, the library puts back
+/// the bytes it kept, which the member's device opens as before; never over what a
+/// device wrote since.
+#[tokio::test]
+async fn a_members_lost_records_come_back_from_the_librarys_backup() {
+    use shelfgauge::hub_client::{HubClient, HubUrl, backup};
+
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let (anna, secret, one_time) = lib.invite_someone(&hub, "Anna").await;
+    let member = hub.redeem(&secret, &one_time, "anna").await;
+    for (id, note) in [("n1", "first"), ("n2", "second")] {
+        common::hub::push_personal(
+            &hub,
+            &member.token,
+            &member.personal,
+            "annotation",
+            id,
+            Some(serde_json::json!({ "note": note })),
+        )
+        .await;
+    }
+    lib.sync().await;
+    let sealed = |records: Vec<(String, String, Option<Vec<u8>>)>| {
+        let mut p: Vec<_> = (records.into_iter())
+            .filter(|(kind, _, data)| kind == "p" && data.is_some())
+            .map(|(_, id, data)| (id, data.unwrap()))
+            .collect();
+        p.sort();
+        p
+    };
+    let before = sealed(hub.records(&member.token).await);
+    assert_eq!(before.len(), 2);
+
+    // The hub loses them.
+    let db = rusqlite::Connection::open(hub._dir.path().join("hub.sqlite")).unwrap();
+    db.execute("DELETE FROM records WHERE kind = 'p'", [])
+        .unwrap();
+    assert!(sealed(hub.records(&member.token).await).is_empty());
+
+    let restore = || {
+        let userdata = std::sync::Arc::clone(&lib.userdata);
+        let url = HubUrl::parse(&hub.url).unwrap();
+        tokio::task::spawn_blocking(move || {
+            backup::restore(&userdata, &HubClient::new(url), ProfileId(anna))
+        })
+    };
+    assert_eq!(restore().await.unwrap().unwrap(), 2);
+    assert_eq!(sealed(hub.records(&member.token).await), before);
+    let opened = member.personal.open(&before[0].0, &before[0].1).unwrap();
+    assert_eq!(opened.kind, "annotation");
+    // The member's device writes again: no restoring over it.
+    common::hub::push_personal(
+        &hub,
+        &member.token,
+        &member.personal,
+        "annotation",
+        "n3",
+        Some(serde_json::json!({ "note": "third" })),
+    )
+    .await;
+    match restore().await.unwrap() {
+        Err(backup::RestoreError::Client(e)) => assert_eq!(e.code(), Some("not_empty")),
+        other => panic!("{other:?}"),
+    }
+    // Not for the owner, whose marks are in the library itself.
+    let userdata = std::sync::Arc::clone(&lib.userdata);
+    let url = HubUrl::parse(&hub.url).unwrap();
+    let owner = tokio::task::spawn_blocking(move || {
+        backup::restore(&userdata, &HubClient::new(url), ProfileId::OWNER)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(owner, Err(backup::RestoreError::NoAccount)));
 }

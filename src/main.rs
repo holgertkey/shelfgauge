@@ -893,6 +893,19 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
                 profile.name
             );
         }
+        ProfilesAction::RestoreBackup { name } => {
+            let profile = find_profile(&conn, &name)?;
+            let library = shelfgauge::hub_client::store::library(&conn)?
+                .ok_or_else(|| anyhow::anyhow!("this library is not on a hub"))?;
+            drop(conn);
+            let client = shelfgauge::hub_client::HubClient::new(library.hub_url.clone());
+            let restored = shelfgauge::hub_client::backup::restore(&user, &client, profile.id)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!(
+                "Put {restored} records of {} back on the hub from this library's backup.",
+                profile.name
+            );
+        }
         ProfilesAction::ResetPin { name } => {
             let profile = find_profile(&conn, &name)?;
             profile_store::set_pin_hash(&conn, profile.id, None)?;

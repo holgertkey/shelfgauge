@@ -12,6 +12,7 @@
 //! handles, public ids and publication ids (also not inside URLs: client errors never
 //! carry the request URL).
 
+pub mod backup;
 pub mod book_file;
 pub mod catalog;
 pub mod catalog_sync;
@@ -177,22 +178,28 @@ impl HubUrl {
         format!("{}/r/{id}", self.0)
     }
 
-    /// The pairing link of the owner's phone: the secret and the account key travel in
+    /// The pairing link of a device: the secret and the one-time key that opens the
+    /// pairing's payload (the account's key slots, kept sealed on the hub) travel in
     /// the fragment, which browsers never send to a server.
-    pub fn pair_link(&self, secret: &Secret, key: &AccountKey) -> String {
-        format!("{}/pair#{}.{}", self.0, secret.as_str(), key.to_text())
+    pub fn pair_link(&self, pairing: &Pairing) -> String {
+        format!(
+            "{}/pair#{}.{}",
+            self.0,
+            pairing.secret.as_str(),
+            pairing.one_time.to_text()
+        )
     }
 
     /// The link of a publication that also pairs the owner's phone: the book link
-    /// with the pairing secret and the owner's account key in the fragment
-    /// (`#pair=<secret>.<key>`); a phone already signed in to the library just opens
-    /// the book.
-    pub fn book_pair_link(&self, id: &PublicationId, secret: &Secret, key: &AccountKey) -> String {
+    /// with the pairing secret and one-time key in the fragment
+    /// (`#pair=<secret>.<one-time key>`); a phone already signed in to the library
+    /// just opens the book.
+    pub fn book_pair_link(&self, id: &PublicationId, pairing: &Pairing) -> String {
         format!(
             "{}/r/{id}#pair={}.{}",
             self.0,
-            secret.as_str(),
-            key.to_text()
+            pairing.secret.as_str(),
+            pairing.one_time.to_text()
         )
     }
 
@@ -494,6 +501,8 @@ pub struct CreatedLibrary {
 pub struct Pairing {
     /// The one-time secret.
     pub secret: Secret,
+    /// The one-time key the payload is sealed under (only in the link's fragment).
+    pub one_time: AccountKey,
     /// When it expires (Unix seconds).
     pub expires_at: i64,
 }
@@ -805,6 +814,31 @@ impl HubClient {
         }
     }
 
+    /// `POST /api/library/accounts/{id}/restore`: puts a member's personal records
+    /// (`(id, sealed bytes)`, at most 500) back from the library's sealed backup;
+    /// answers how many. Refused (`409 not_empty`) once a device wrote one.
+    pub fn restore_records(
+        &self,
+        token: &Secret,
+        id: &AccountId,
+        records: &[(String, Vec<u8>)],
+    ) -> Result<usize, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            restored: usize,
+        }
+        let records: Vec<_> = (records.iter())
+            .map(|(id, data)| json!({ "id": id, "data": URL_SAFE_NO_PAD.encode(data) }))
+            .collect();
+        let response = self
+            .agent
+            .post(self.url.api(&format!("library/accounts/{id}/restore")))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "records": records }))
+            .map_err(transport)?;
+        Ok(answer::<Body>(response)?.restored)
+    }
+
     /// `DELETE /api/library/accounts/{id}/devices`: signs every device of an account
     /// out; answers how many.
     pub fn sign_out_member(&self, token: &Secret, id: &AccountId) -> Result<u32, ClientError> {
@@ -898,22 +932,31 @@ impl HubClient {
         empty(response)
     }
 
-    /// `POST /api/pairings`: a one-time pairing secret for the owner's phone.
-    pub fn create_pairing(&self, token: &Secret) -> Result<Pairing, ClientError> {
+    /// `POST /api/pairings`: a one-time pairing secret for the owner's phone, with
+    /// `slots` (the owner's account and personal keys) sealed under a fresh one-time
+    /// key as its payload.
+    pub fn create_pairing(
+        &self,
+        token: &Secret,
+        slots: &shelfgauge_core::keys::KeySlots,
+    ) -> Result<Pairing, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             secret: String,
             expires_at: i64,
         }
+        let one_time = AccountKey::generate()?;
+        let payload = keys::seal_slots(&one_time, keys::PAIRING_KIND, slots)?;
         let response = self
             .agent
             .post(self.url.api("pairings"))
             .header("Authorization", bearer(token))
-            .send_empty()
+            .send_json(json!({ "payload": URL_SAFE_NO_PAD.encode(payload) }))
             .map_err(transport)?;
         let body: Body = answer(response)?;
         Ok(Pairing {
             secret: Secret::from_text(&body.secret),
+            one_time,
             expires_at: body.expires_at,
         })
     }
@@ -1275,7 +1318,7 @@ pub struct InRecord {
 /// A record to push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutRecord {
-    /// `shelf_item`, `annotation`, `position` or `library_key`.
+    /// `p`, `delivery`, `shelf_release`, `library_key` or a request kind.
     pub kind: &'static str,
     /// The record id.
     pub id: String,
@@ -1412,10 +1455,13 @@ mod tests {
     fn links_are_built_from_the_base() {
         let url = HubUrl::parse("https://example.org/hub").unwrap();
         assert_eq!(url.api("info"), "https://example.org/hub/api/info");
-        let secret = Secret::from_text("s3cret");
-        let key = AccountKey::new([0; 32]);
+        let pairing = Pairing {
+            secret: Secret::from_text("s3cret"),
+            one_time: AccountKey::new([0; 32]),
+            expires_at: 0,
+        };
         assert_eq!(
-            url.pair_link(&secret, &key),
+            url.pair_link(&pairing),
             format!("https://example.org/hub/pair#s3cret.{}", "A".repeat(43))
         );
     }

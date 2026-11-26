@@ -8,7 +8,7 @@
 //!   updated_at}`: `state` `pending` (the device) or `refused` (the library, with a
 //!   `reason`: `closed` (not on the Showcase now, nor on the member's shelf), `drm`, `quota`, `too-large`,
 //!   `missing` (no such book any more) or `failed`). A request served is deleted by the
-//!   library: the book is on the person's shelf (a `shelf_item`).
+//!   library: the book is on the person's shelf (a `delivery`).
 //! - `cover_request` (any id the device chooses), JSON `{covers, updated_at}`: thumbnail
 //!   ids in hex, at most [`MAX_COVERS`]; deleted by the library once it uploaded what it
 //!   could.

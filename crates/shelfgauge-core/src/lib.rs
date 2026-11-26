@@ -1,6 +1,6 @@
 //! shelfgauge core: the book model, the reader split, HTML rendering and search within
 //! a book, and what the hub's reader app shares with the library besides: account
-//! addresses, the keys derived from a hub password, and a library's catalog with its
+//! addresses, the keys derived from a hub password, the sealed records and key slots, and a library's catalog with its
 //! search.
 //!
 //! This is the part of shelfgauge that runs both on the server and on the reading
@@ -17,6 +17,8 @@ pub mod catalog;
 pub mod config;
 pub mod fold;
 pub mod format;
+pub mod keys;
 pub mod password;
 pub mod publication;
+pub mod qr;
 pub mod render;

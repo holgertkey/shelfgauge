@@ -28,7 +28,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 /// Version 1: annotations and reading positions.
 ///
@@ -527,6 +527,89 @@ const V13: &str = r#"
 ALTER TABLE hub_accounts ADD COLUMN name_sent TEXT;
 "#;
 
+/// Version 14 (V3 Phase 42): the personal key.
+///
+/// - `hub_accounts.personal_key` and `personal_key_id`: the owner's personal key and
+///   its generation (only the owner's: the library's computer is one of the owner's
+///   devices and never a member's, V3 S6); made the first time a sync, a pairing or a
+///   password needs it.
+/// - The outbox takes annotations and positions of the owner only: what a member's
+///   profile makes on this computer stays here (their personal records are sealed
+///   under a key this library never holds), and the queued ones go.
+/// - Everything on a hub shelf is queued again, with the owner's marks of those books:
+///   a V3 hub of Phase 42 deleted the records of the old kinds, so the books go back
+///   as `delivery` records and the owner's marks as personal ones.
+const V14: &str = r#"
+ALTER TABLE hub_accounts ADD COLUMN personal_key BLOB;
+ALTER TABLE hub_accounts ADD COLUMN personal_key_id INTEGER;
+
+DROP TRIGGER hub_outbox_annotation_insert;
+DROP TRIGGER hub_outbox_annotation_update;
+DROP TRIGGER hub_outbox_position_insert;
+DROP TRIGGER hub_outbox_position_update;
+
+CREATE TRIGGER hub_outbox_annotation_insert AFTER INSERT ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.role = 'owner')
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'annotation', NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_annotation_update AFTER UPDATE ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.role = 'owner')
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'annotation', NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_position_insert AFTER INSERT ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.role = 'owner')
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'position', NEW.book_key);
+END;
+
+CREATE TRIGGER hub_outbox_position_update AFTER UPDATE ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.role = 'owner')
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'position', NEW.book_key);
+END;
+
+DELETE FROM hub_outbox
+ WHERE kind IN ('annotation', 'position')
+   AND profile_id NOT IN (SELECT profile_id FROM hub_accounts WHERE role = 'owner');
+
+INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+SELECT profile_id, 'shelf_item', book_key FROM hub_shelf WHERE state <> 'removing';
+
+INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+SELECT n.profile_id, 'annotation', n.id FROM annotations n
+ WHERE n.deleted_reason IS NOT 'book_removed'
+   AND EXISTS (SELECT 1 FROM hub_accounts a WHERE a.profile_id = n.profile_id AND a.role = 'owner')
+   AND EXISTS (SELECT 1 FROM hub_shelf s
+                WHERE s.profile_id = n.profile_id AND s.book_key = n.book_key AND s.state <> 'removing');
+
+INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+SELECT r.profile_id, 'position', r.book_key FROM reading_positions r
+ WHERE r.deleted_at IS NULL
+   AND EXISTS (SELECT 1 FROM hub_accounts a WHERE a.profile_id = r.profile_id AND a.role = 'owner')
+   AND EXISTS (SELECT 1 FROM hub_shelf s
+                WHERE s.profile_id = r.profile_id AND s.book_key = r.book_key AND s.state <> 'removing');
+"#;
+
 /// The schema version this build creates and understands.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -537,7 +620,8 @@ pub struct UserData {
 }
 
 impl UserData {
-    /// Opens (creating and migrating if needed) the database at `path`, in WAL mode.
+    /// Opens (creating and migrating if needed) the database at `path`, in WAL mode,
+    /// with the members' sealed backup ([`crate::hub_client::backup`]) beside it.
     ///
     /// # Examples
     ///
@@ -552,6 +636,8 @@ impl UserData {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         let mut conn = open_wal(path)?;
         migrations::apply(&mut conn, MIGRATIONS)?;
+        let backup = path.with_file_name(crate::hub_client::backup::BACKUP_FILE);
+        crate::hub_client::backup::attach(&conn, &backup.to_string_lossy())?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -562,6 +648,7 @@ impl UserData {
         let mut conn = Connection::open_in_memory()?;
         crate::storage::configure(&conn)?;
         migrations::apply(&mut conn, MIGRATIONS)?;
+        crate::hub_client::backup::attach(&conn, ":memory:")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -1566,6 +1653,53 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!quote.place_note && !quote.is_bookmark());
+    }
+
+    #[test]
+    fn version_14_queues_the_shelf_again_and_the_owners_marks_only() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..13]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO profiles (id, name, role, created_at) VALUES (2, 'Anna', 'reader', 0);
+             INSERT INTO hub_library (id, hub_url, library_id, handle, token, created_at)
+             VALUES (1, 'https://hub.example.org', x'00', 'smiths', 't', 1);
+             INSERT INTO hub_accounts (profile_id, role, account_key, created_at)
+             VALUES (1, 'owner', x'01', 1), (2, 'reader', x'02', 1);
+             INSERT INTO hub_shelf (profile_id, book_key, state, instance, title, authors, updated_at)
+             VALUES (1, x'aa', 'published', 'Home', 'T', 'A', 1),
+                    (1, x'bb', 'removing', 'Home', 'T', 'A', 1),
+                    (2, x'aa', 'published', 'Home', 'T', 'A', 1);
+             INSERT INTO annotations (id, profile_id, book_key, book_id, start_block,
+                 start_offset, end_block, end_offset, text, prefix, suffix, book_title,
+                 book_authors, created_at, updated_at)
+             VALUES ('owners', 1, x'aa', 1, 3, 0, 3, 0, 'q', '', 's', 'T', 'A', 1, 1),
+                    ('annas', 2, x'aa', 1, 3, 0, 3, 0, 'q', '', 's', 'T', 'A', 1, 1),
+                    ('off-shelf', 1, x'bb', 1, 3, 0, 3, 0, 'q', '', 's', 'T', 'A', 1, 1);
+             INSERT INTO reading_positions (profile_id, book_key, book_id, block, suffix,
+                 progress, book_title, book_authors, updated_at)
+             VALUES (1, x'aa', 1, 3, '', 10, 'T', 'A', 1), (2, x'aa', 1, 3, '', 10, 'T', 'A', 1);
+             DELETE FROM hub_outbox;",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let queued: Vec<(i64, String, String)> = conn
+            .prepare("SELECT profile_id, kind, quote(key) FROM hub_outbox ORDER BY 1, 2, 3")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let row = |p: i64, kind: &str, key: &str| (p, kind.to_owned(), key.to_owned());
+        assert_eq!(
+            queued,
+            [
+                row(1, "annotation", "'owners'"),
+                row(1, "position", "X'AA'"),
+                row(1, "shelf_item", "X'AA'"),
+                row(2, "shelf_item", "X'AA'"),
+            ]
+        );
     }
 
     #[test]

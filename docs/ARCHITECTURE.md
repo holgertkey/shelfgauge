@@ -750,7 +750,9 @@ daemon logs to journald or the container log), no metrics endpoint.
   login keys, salts, bundles, invite secrets and payloads, the library token, library
   ids, handles and account names: addresses appear nowhere in logs; since 0.22.0 also
   catalog keys, catalog book ids, cover ids, request records and the titles of a
-  library's catalog) (`BookKey`, `PublicationId`, the hub's
+  library's catalog; since 0.26 also the personal key and its generations, key slots,
+  pairing payloads, personal records and the backup's records) (`BookKey`,
+  `PublicationId`, `PersonalKey`, `Slot`, the hub's
   `Secret` and `AccountId` have redacted `Debug` output; checked for building and
   sealing a publication since 0.17.0 and for every hub route since Phase 24: the hub
   logs route templates, accounts as `account = N`, and no bodies; nor the client
@@ -1095,6 +1097,47 @@ otherwise.
   library (what was done to it, with the reason; an account by its public id), the
   counts of refused requests per kind (in memory and in the status row, aggregated per
   hub, never per person). Reasons and notices never go to the journal.
+- **The personal key** (since 0.26, V3 Phase 42, concept 3.2, S1, S6): the account
+  key stays the library's channel to the member (`library_key`, `profile`, requests,
+  and the books it puts on the shelf as `delivery` records); a person's annotations,
+  positions (with the finished mark) and own shelf entries (books opened from a link
+  or a book file) are *personal records*, sealed under a generation of the personal
+  key that only the person's devices hold (`shelfgauge_core::keys`): hub kind `p`,
+  id = HMAC(personal key, `"p"` ‖ inner kind ‖ 0 ‖ inner id) (the library cannot
+  compute it), record version 2 `[2][key_id u32][nonce][ct]`, the plaintext
+  `kind ‖ 0 ‖ id ‖ 0 ‖ JSON` padded with the publication buckets. A device takes a
+  delivered book off the shelf with a `shelf_release` (account key); the library takes
+  it down and deletes both. The hub enforces the writers (`api::may_write`): `p` only
+  by the account's devices (the library's token for the owner, whose computer is one
+  of the owner's devices), `delivery` and `library_key` only by the library, a release
+  and the profile only by devices. The **bundle** (format 2) is a list of key slots
+  (`KeySlots`: the account key, the personal key's generations, kinds of later
+  builds kept) sealed under the password's wrapping key; writes name `bundle_rev`
+  (`409 bundle_changed`). The device that redeems a new person's invite makes
+  generation 1; a reset link's password seals the account key alone (S3: the personal
+  key only under a password set on a device that holds it; Phase 43 brings the new
+  password on such a device). The reader keeps every slot as non-extractable
+  CryptoKeys and the raw slot list sealed under a non-extractable device key
+  (`ring`), opened only for a password change and **Add a device**. **Pairings** carry
+  a payload: the slots sealed under a one-time key that only the link's fragment
+  holds (`/pair#<secret>.<one-time key>`, also the owner's from the library); any
+  device of an account makes one after the hub checked its password (not while
+  suspended); the QR code is made in the browser (`shelfgauge_core::qr` through WASM).
+  The library holds only its owner's personal key (`hub_accounts.personal_key`,
+  userdata v14) and pushes and pulls only the owner's marks (the outbox triggers are
+  the owner's); a member's personal records are kept as pulled, sealed, in
+  `backup.sqlite` (`hub_client::backup`, attached to the userdata connection), put
+  back by `shelfgauge profiles restore-backup` through `POST
+  /api/library/accounts/{id}/restore`, which the hub accepts only while no personal
+  record came after the restore's last batch (`accounts.restore_seq`). Book files are
+  container 3: the snapshot is the `delivery` and, from the owner's or a device's
+  export, the personal records.
+- **What the hub sees, Phase 42 additions:** of personal records only their number,
+  padded sizes, times, generation numbers and which device token wrote them, never
+  their kind, book or content; a `shelf_release`'s time (as before the shelf item's
+  deletion); the sealed pairing payloads for their 10 minutes. The library sees the
+  same of its members in its backup, and only its own deliveries and the members'
+  releases and requests in clear.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -1108,7 +1151,7 @@ otherwise.
   device list; `remove_device` retries), `invites/preview|redeem`, `pair`,
   `account` (GET, DELETE = leave), `bundle`, `password`, `name`, `devices` (list,
   remove, `PUT …/name` for the own device), `library` (DELETE, `handle`, `accounts`,
-  `invites`, `owner/…`), `pairings`, `pub`, `sync`.
+  `accounts/{id}/restore`, `invites`, `owner/…`), `pairings`, `pub`, `sync`.
 - **Tests**: `tests/hub.rs`, `tests/hub_client.rs` (members too), core unit
   tests and interop vectors (`tests/fixtures/publication/`, `password.json` among them);
   browser checks `.debug/TESTS/invite_smoke.mjs`, `hub_smoke.mjs`, `sgbook_smoke.mjs`,

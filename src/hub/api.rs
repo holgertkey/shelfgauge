@@ -83,14 +83,44 @@ pub const MAX_CATALOG_BLOB_BYTES: usize = 4 * 1024 * 1024;
 
 /// The record kinds.
 const KINDS: &[&str] = &[
-    "shelf_item",
-    "annotation",
-    "position",
+    PERSONAL_KIND,
+    DELIVERY_KIND,
+    SHELF_RELEASE_KIND,
     "library_key",
     "profile",
     store::REQUEST_KINDS[0],
     store::REQUEST_KINDS[1],
 ];
+
+/// The kind of a personal record (sealed under the person's personal key; its kind,
+/// book and content are hidden from the hub and the library).
+const PERSONAL_KIND: &str = shelfgauge_core::keys::PERSONAL_KIND;
+
+/// The kind of a book the library put on a member's shelf (under the account key).
+const DELIVERY_KIND: &str = "delivery";
+
+/// The kind a member's device writes when the person takes a delivered book off the
+/// shelf (under the account key): the library takes the book down.
+const SHELF_RELEASE_KIND: &str = "shelf_release";
+
+/// Whether a change of a record of `kind` may be made by the library's token
+/// (`by_library`) or a device of the account; `owner` tells that the account is the
+/// library's own, `delete` that the change deletes the record.
+///
+/// Personal records are written by the person's devices only: for the owner the
+/// library's computer is one of them (V3 S6), for a member never (its one way in is
+/// the restore of a backup, a separate route). Deliveries and library keys are the
+/// library's, a release and the profile the devices'; the library deletes a release
+/// it handled. Requests are written by both (a refusal is the library's).
+fn may_write(kind: &str, by_library: bool, owner: bool, delete: bool) -> bool {
+    match kind {
+        PERSONAL_KIND => !by_library || owner,
+        SHELF_RELEASE_KIND => !by_library || delete,
+        DELIVERY_KIND | "library_key" => by_library,
+        "profile" => !by_library,
+        _ => store::REQUEST_KINDS.contains(&kind),
+    }
+}
 
 /// The API routes.
 pub(super) fn routes(state: &HubState) -> Router<HubState> {
@@ -127,6 +157,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(
             &state.path("/api/library/accounts/{id}/devices"),
             delete(sign_out_member),
+        )
+        .route(
+            &state.path("/api/library/accounts/{id}/restore"),
+            post(restore_member),
         )
         .route(&state.path("/api/library/invites"), post(create_invite))
         .route(
@@ -211,7 +245,6 @@ const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     (Method::POST, "/api/password"),
     (Method::DELETE, "/api/devices/{id}"),
     (Method::PUT, "/api/devices/{id}/name"),
-    (Method::POST, "/api/pairings"),
     (Method::PUT, "/api/library/owner/password"),
     (Method::DELETE, "/api/library/owner/devices/{id}"),
     (Method::DELETE, "/api/library/accounts/{id}/devices"),
@@ -395,13 +428,16 @@ pub(super) fn device_list(devices: &[DeviceInfo], current: Option<i64>) -> serde
 
 /// The answer to a new device token.
 fn issued(device: NewDevice) -> Response {
-    let body = json!({
+    (StatusCode::CREATED, Json(issued_json(&device))).into_response()
+}
+
+fn issued_json(device: &NewDevice) -> serde_json::Value {
+    json!({
         "library": device.library_id.to_string(),
         "account": device.account_id.to_string(),
         "device": device.device,
         "token": device.token.as_str(),
-    });
-    (StatusCode::CREATED, Json(body)).into_response()
+    })
 }
 
 /// `GET /api/info`: what this hub supports and allows, and whether it accepts new
@@ -788,9 +824,13 @@ async fn redeem_invite(
 struct PairRequest {
     secret: String,
     device_name: Option<String>,
+    remove_device: Option<i64>,
 }
 
-/// `POST /api/pair`: a pairing secret for a device token of the owner account.
+/// `POST /api/pair`: a pairing secret for a device token of its account, with the
+/// pairing's sealed payload (the key slots). At the device limit `409 device_limit`
+/// lists the devices with the payload (to open their names) and leaves the secret
+/// unspent; the same request with `remove_device` removes one first.
 async fn pair(
     State(state): State<HubState>,
     body: Result<Json<PairRequest>, JsonRejection>,
@@ -799,10 +839,23 @@ async fn pair(
     let secret = Secret::from_text(&body.secret);
     let name = device_name(body.device_name.as_deref())?;
     let max_devices = state.config().quotas.max_devices;
+    let remove = body.remove_device;
     let now = state.now();
-    let device = state
-        .db(move |conn| store::pair(conn, &secret, max_devices, name.as_deref(), now))
+    let paired = state
+        .db(move |conn| store::pair(conn, &secret, max_devices, name.as_deref(), remove, now))
         .await?;
+    let (device, payload) = match paired {
+        Ok(paired) => paired,
+        Err(limit) => {
+            let body = json!({
+                "error": "device_limit",
+                "message": HubError::DeviceLimit(Vec::new()).to_string(),
+                "devices": device_list(&limit.devices, None),
+                "payload": encode(&limit.payload),
+            });
+            return Ok((StatusCode::CONFLICT, Json(body)).into_response());
+        }
+    };
     let span = tracing::Span::current();
     span.record("library", device.library);
     span.record("account", device.account);
@@ -811,7 +864,9 @@ async fn pair(
         device = device.device,
         "device paired"
     );
-    Ok(issued(device))
+    let mut body = issued_json(&device);
+    body["payload"] = json!(encode(&payload));
+    Ok((StatusCode::CREATED, Json(body)).into_response())
 }
 
 /// `GET /api/account`: for a device its account (address parts, role) and the
@@ -932,8 +987,8 @@ async fn leave(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/bundle`: the salt, parameters and sealed key bundle of the device's
-/// account (for a password change; `404` without a password).
+/// `GET /api/bundle`: the salt, parameters, sealed key bundle and its revision of the
+/// device's account (for a password change; `404` without a password).
 async fn bundle(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -945,7 +1000,8 @@ async fn bundle(
     Ok(Json(json!({
         "salt": encode(&prelogin.salt),
         "kdf": kdf_json(prelogin.kdf),
-        "bundle": encode(&bundle),
+        "bundle": encode(&bundle.sealed),
+        "rev": bundle.rev,
     })))
 }
 
@@ -955,10 +1011,13 @@ async fn bundle(
 struct ChangePassword {
     login_key: String,
     new: PasswordBody,
+    rev: i64,
 }
 
 /// `POST /api/password`: replaces the password of the device's account (asks the
-/// current one); the account's other devices are told on their next sync.
+/// current one) if the bundle is still at the revision `rev` the device read
+/// (`409 bundle_changed` otherwise); the account's other devices are told on their
+/// next sync.
 async fn change_password(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -969,6 +1028,7 @@ async fn change_password(
     let password = body.new.parse()?;
     confirm(&state, device, &body.login_key).await?;
     let now = state.now();
+    let rev = body.rev;
     state
         .db(move |conn| {
             store::set_password(
@@ -977,6 +1037,7 @@ async fn change_password(
                 &password,
                 "device",
                 Some(device.device),
+                Some(rev),
                 now,
             )
         })
@@ -1190,6 +1251,82 @@ async fn sign_out_member(
     Ok(Json(json!({ "removed": removed })))
 }
 
+/// The body of `POST /api/library/accounts/{id}/restore`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreBody {
+    records: Vec<RestoreRecord>,
+}
+
+/// A personal record of the library's sealed backup, as it lay on the hub.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreRecord {
+    id: String,
+    data: String,
+}
+
+/// `POST /api/library/accounts/{id}/restore`: puts a member's personal records back
+/// from the library's sealed backup, unchanged, with new sequence numbers; only while
+/// the account holds no personal record but those of the restore's earlier batches
+/// (`409 not_empty` otherwise), so it never overwrites what the person's devices
+/// wrote. At most [`MAX_SYNC_RECORDS`] records per call.
+async fn restore_member(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(id): Path<String>,
+    body: Result<Json<RestoreBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let account = member(&state, library, &id).await?;
+    if state
+        .db(move |conn| store::account_suspended(conn, account))
+        .await?
+    {
+        return Err(HubError::Suspended);
+    }
+    let body = json_body(body)?;
+    if body.records.len() > MAX_SYNC_RECORDS {
+        return Err(HubError::TooLarge);
+    }
+    let mut changes = Vec::with_capacity(body.records.len());
+    for record in body.records {
+        if !valid_record_id(&record.id) {
+            return Err(HubError::BadRequest("invalid record id"));
+        }
+        changes.push(RecordChange {
+            kind: PERSONAL_KIND.to_owned(),
+            id: record.id,
+            data: Some(decode(
+                &record.data,
+                MAX_RECORD_BYTES,
+                "invalid record data",
+            )?),
+        });
+    }
+    let quotas = state.config().quotas.clone();
+    let total = state.config().limits.max_total_bytes;
+    let now = state.now();
+    let count = changes.len();
+    state
+        .db(move |conn| {
+            store::restore_records(
+                conn,
+                library,
+                account,
+                PERSONAL_KIND,
+                &changes,
+                &quotas,
+                total,
+                now,
+            )
+        })
+        .await?;
+    state.0.held.signal(Topic::Account(account));
+    tracing::info!(library, account, count, "personal records restored");
+    Ok(Json(json!({ "restored": count })))
+}
+
 /// The body of `POST /api/library/invites`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1263,7 +1400,7 @@ async fn set_owner_password(
     state
         .db(move |conn| {
             let owner = store::owner_account(conn, library)?;
-            store::set_password(conn, owner, &password, "library", None, now)
+            store::set_password(conn, owner, &password, "library", None, None, now)
         })
         .await?;
     tracing::info!(library, "owner password set");
@@ -1325,17 +1462,64 @@ async fn remove_owner_device(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `POST /api/pairings`: a one-time pairing secret for the owner account.
+/// The body of `POST /api/pairings`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewPairing {
+    /// The key slots sealed under the link's one-time key.
+    payload: String,
+    /// The current password's login key: asked of a device whose account has a
+    /// password.
+    login_key: Option<String>,
+}
+
+/// `POST /api/pairings`: a one-time pairing secret with its sealed payload, for the
+/// owner account (the library's token) or the device's own account (**Add a device**;
+/// asks the current password when the account has one). Refused while suspended.
 async fn create_pairing(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
+    body: Result<Json<NewPairing>, JsonRejection>,
 ) -> Result<Response, HubError> {
-    let library = library_only(auth)?;
+    let body = json_body(body)?;
+    let payload = decode(&body.payload, MAX_PAYLOAD_BYTES, "invalid payload")?;
+    if payload.is_empty() {
+        return Err(HubError::BadRequest("invalid payload"));
+    }
+    let library = auth.library();
+    let account = match auth {
+        Auth::Library(_) => None,
+        Auth::Device(device) => {
+            let has_password = state
+                .db(move |conn| match store::bundle(conn, device.account) {
+                    Ok(_) => Ok(true),
+                    Err(HubError::NotFound) => Ok(false),
+                    Err(e) => Err(e),
+                })
+                .await?;
+            if has_password {
+                let login_key = (body.login_key.as_deref())
+                    .ok_or(HubError::BadRequest("the current password is asked"))?;
+                confirm(&state, device, login_key).await?;
+            }
+            Some(device.account)
+        }
+    };
     let now = state.now();
     let secret = state
-        .db(move |conn| store::create_pairing(conn, store::owner_account(conn, library)?, now))
+        .db(move |conn| {
+            let account = match account {
+                Some(account) => account,
+                None => store::owner_account(conn, library)?,
+            };
+            store::create_pairing(conn, account, &payload, now)
+        })
         .await?;
-    tracing::info!(library, "pairing secret created");
+    tracing::info!(
+        library,
+        by_device = account.is_some(),
+        "pairing secret created"
+    );
     let body = json!({ "secret": secret.as_str(), "expires_at": now + store::PAIRING_TTL });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
@@ -1807,10 +1991,19 @@ async fn push(
     if body.records.len() > MAX_SYNC_RECORDS {
         return Err(HubError::TooLarge);
     }
+    let by_library = matches!(auth, Auth::Library(_));
+    let owner = state
+        .db(move |conn| Ok(store::owner_account(conn, library)? == account))
+        .await?;
     let mut changes = Vec::with_capacity(body.records.len());
     for record in body.records {
         if !KINDS.contains(&record.kind.as_str()) {
             return Err(HubError::BadRequest("unknown record kind"));
+        }
+        if !may_write(&record.kind, by_library, owner, record.data.is_none()) {
+            return Err(HubError::Forbidden(
+                "this record kind is not written by this token",
+            ));
         }
         if !valid_record_id(&record.id) {
             return Err(HubError::BadRequest("invalid record id"));

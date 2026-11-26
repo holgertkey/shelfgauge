@@ -11,7 +11,7 @@ use std::fmt;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::HubUrl;
-use super::keys::AccountKey;
+use super::keys::{AccountKey, PersonalKey};
 use crate::hub::{AccountId, Secret};
 use crate::profiles::ProfileId;
 use crate::publication::BookKey;
@@ -124,6 +124,28 @@ pub fn save_library(
     Ok(())
 }
 
+/// The owner's personal key: `fresh` is stored as its first generation if it has none
+/// yet (the caller makes one each time; it is dropped when a key exists). `None`
+/// without an owner account.
+pub fn owner_personal_key(
+    conn: &Connection,
+    fresh: &PersonalKey,
+) -> Result<Option<PersonalKey>, StorageError> {
+    conn.execute(
+        "UPDATE hub_accounts SET personal_key = ?1, personal_key_id = ?2
+          WHERE role = 'owner' AND personal_key IS NULL",
+        params![fresh.key.as_bytes().as_slice(), fresh.key_id],
+    )?;
+    Ok(conn
+        .query_row(
+            "SELECT * FROM hub_accounts WHERE role = 'owner'",
+            [],
+            account_row,
+        )
+        .optional()?
+        .and_then(|a| a.personal))
+}
+
 /// Stores a changed handle.
 pub fn set_handle(conn: &Connection, handle: &str) -> Result<(), StorageError> {
     conn.execute("UPDATE hub_library SET handle = ?1", [handle])?;
@@ -139,6 +161,7 @@ pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
          DELETE FROM hub_library_keys; DELETE FROM hub_catalog; DELETE FROM hub_catalog_chunks;
          DELETE FROM hub_catalog_covers; DELETE FROM hub_library;",
     )?;
+    super::backup::forget_all(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -233,6 +256,9 @@ pub struct HubAccount {
     pub account: Option<AccountId>,
     /// The account key.
     pub key: AccountKey,
+    /// The personal key: the owner's only (see [`owner_personal_key`]), `None` until a
+    /// sync, pairing or password first needs it.
+    pub personal: Option<PersonalKey>,
     /// The name part of the address, once known.
     pub name: Option<String>,
     /// The pending invite, if any.
@@ -303,6 +329,16 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<HubAccount> {
             .map(|id| public_id(id, "account_id"))
             .transpose()?,
         key: key(row.get("account_key")?, "account_key")?,
+        personal: match (
+            row.get::<_, Option<Vec<u8>>>("personal_key")?,
+            row.get::<_, Option<u32>>("personal_key_id")?,
+        ) {
+            (Some(k), Some(key_id)) => Some(PersonalKey {
+                key_id,
+                key: key(k, "personal_key")?,
+            }),
+            _ => None,
+        },
         name: row.get("name")?,
         invite,
         keys_sent: row.get("keys_sent")?,
@@ -348,6 +384,7 @@ pub fn save_invite(
 ) -> Result<(), StorageError> {
     match invite.kind {
         InviteKind::New => {
+            forget_backup(conn, profile)?;
             conn.execute(
                 "DELETE FROM hub_accounts WHERE profile_id = ?1",
                 [profile.0],
@@ -498,10 +535,20 @@ pub fn set_name(conn: &Connection, profile: ProfileId, name: &str) -> Result<(),
 /// Forgets the account of `profile` on this instance, with its shelf and outbox
 /// (local annotations and positions stay); `false` when there was none.
 pub fn forget_account(conn: &Connection, profile: ProfileId) -> Result<bool, StorageError> {
+    forget_backup(conn, profile)?;
     Ok(conn.execute(
         "DELETE FROM hub_accounts WHERE profile_id = ?1",
         [profile.0],
     )? == 1)
+}
+
+/// Forgets the sealed backup of `profile`'s account (it is gone, or replaced by a new
+/// person's).
+fn forget_backup(conn: &Connection, profile: ProfileId) -> Result<(), StorageError> {
+    if let Some(id) = account(conn, profile)?.and_then(|a| a.account) {
+        super::backup::forget(conn, &id)?;
+    }
+    Ok(())
 }
 
 /// What [`queue_removal`] deletes on the hub.
@@ -1093,11 +1140,52 @@ mod tests {
             ]
         );
 
+        // A member's profile with the book on its hub shelf: what is made here for it
+        // stays here (V3 Phase 42, S6).
+        conn.execute(
+            "INSERT INTO profiles (id, name, role, created_at) VALUES (2, 'Anna', 'reader', 0)",
+            [],
+        )
+        .unwrap();
+        save_invite(
+            &conn,
+            ProfileId(2),
+            &AccountKey::new([5; 32]),
+            &PendingInvite {
+                id: AccountId::new([6; 16]),
+                kind: InviteKind::New,
+                expires_at: 9,
+            },
+            0,
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO hub_shelf (profile_id, book_key, state, instance, title, authors, updated_at)
+             VALUES (2, X'aa', 'published', 'Home', 'T', 'A', 1);
+             INSERT INTO annotations (id, profile_id, book_key, book_id, start_block,
+                 start_offset, end_block, end_offset, text, prefix, suffix, book_title,
+                 book_authors, created_at, updated_at)
+             VALUES ('annas', 2, X'aa', 1, 0, 0, 0, 1, 't', '', '', 'T', 'A', 1, 1);
+             INSERT INTO reading_positions (profile_id, book_key, book_id, block, suffix,
+                 progress, book_title, book_authors, updated_at)
+             VALUES (2, X'aa', 1, 3, '', 10, 'T', 'A', 1);",
+        )
+        .unwrap();
+        let members: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM hub_outbox WHERE profile_id = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(members, 0);
+
         // Leaving the account clears its shelf and outbox.
         forget_account(&conn, ProfileId::OWNER).unwrap();
         let left: i64 = conn
             .query_row(
-                "SELECT (SELECT count(*) FROM hub_outbox) + (SELECT count(*) FROM hub_shelf)",
+                "SELECT (SELECT count(*) FROM hub_outbox)
+                      + (SELECT count(*) FROM hub_shelf WHERE profile_id = 1)",
                 [],
                 |r| r.get(0),
             )

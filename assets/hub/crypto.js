@@ -1,15 +1,24 @@
-// The hub reader's cryptography: publication and catalog blobs and sync records, with
-// WebCrypto and DecompressionStream. The layouts are those of the instance (Rust):
-// src/publication/seal.rs, crates/shelfgauge-core/src/publication/,
-// crates/shelfgauge-core/src/catalog/, src/hub_client/catalog.rs and
-// src/hub_client/keys.rs; tests/fixtures/publication/ and tests/fixtures/catalog/ hold
-// the shared vectors.
+// The hub reader's cryptography: publication and catalog blobs, sync records, personal
+// records and key slots, with WebCrypto and DecompressionStream. The layouts are those
+// of the instance (Rust): src/publication/seal.rs, crates/shelfgauge-core/src/
+// publication/, crates/shelfgauge-core/src/catalog/, crates/shelfgauge-core/src/keys.rs
+// and src/hub_client/catalog.rs; tests/fixtures/publication/ and tests/fixtures/catalog/
+// hold the shared vectors (personal.json for the personal records and the slots).
 
 // The publication format and record versions this reader opens. Format 2 (0.21) has a
 // plaintext header in each blob: the manifest's holds the book key sealed under the
 // publishing library's key (see KeyHeader in crates/shelfgauge-core).
 export const FORMAT_VERSION = 2;
 export const RECORD_VERSION = 1;
+// Personal records (V3 Phase 42): kind "p" on the hub, sealed under a generation of
+// the person's personal key.
+export const PERSONAL_VERSION = 2;
+export const PERSONAL_KIND = "p";
+// Key slots (a bundle, a pairing payload): their version and slot kinds.
+const SLOTS_VERSION = 2;
+export const ACCOUNT_SLOT = 1;
+export const PERSONAL_SLOT = 2;
+const MAX_SLOTS = 64;
 // The key scope this reader knows; another one needs a newer shelfgauge.
 export const LIBRARY_SCOPE = "library";
 // The catalog format version this reader opens (a library's Showcase; its own
@@ -76,6 +85,14 @@ function concat(...parts) {
 
 function u16(n) {
   return new Uint8Array([n >> 8, n & 0xff]);
+}
+
+function u32(n) {
+  return new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
+}
+
+function readU32(bytes, at) {
+  return new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0);
 }
 
 /** An AES-256-GCM key from 32 raw bytes (not extractable). */
@@ -225,6 +242,26 @@ async function encrypt(key, version, ad, plain, nonce) {
   return concat(u16(version), iv, new Uint8Array(ciphertext));
 }
 
+/**
+ * The padded size for `len` bytes (the length field included): the smallest of
+ * 256, 288, 324, ... (each the previous plus an eighth, rounded down) that holds them.
+ */
+export function bucket(len) {
+  let size = 256;
+  while (size < len) {
+    size += Math.floor(size / 8);
+  }
+  return size;
+}
+
+/** `data` padded to its bucket: `[len u32 BE][data][zeros]`. */
+export function pad(data) {
+  const out = new Uint8Array(bucket(4 + data.length));
+  out.set(u32(data.length), 0);
+  out.set(data, 4);
+  return out;
+}
+
 /** The content of a padded plaintext: `[len u32 BE][data][zeros]`. */
 export function unpad(padded) {
   if (padded.length < 4) {
@@ -278,14 +315,65 @@ export async function openInvite(oneTimeKey, sealed) {
   return JSON.parse(new TextDecoder().decode(await openRecord(oneTimeKey, "invite", "", sealed)));
 }
 
-/** Seals the raw account key (32 bytes) under a password's wrapping key (the bundle). */
-export function sealBundle(wrappingKey, accountKeyRaw) {
-  return sealRecord(wrappingKey, "bundle", "", accountKeyRaw);
+/**
+ * Key slots as bytes: `[2][count]`, then per slot `[kind][key_id u32 BE][key 32]`.
+ * `slots` is `[{ kind, key_id, key }]` (key 32 raw bytes), the account key first.
+ */
+export function encodeSlots(slots) {
+  const out = new Uint8Array(2 + slots.length * 37);
+  out[0] = SLOTS_VERSION;
+  out[1] = slots.length;
+  slots.forEach((s, i) => {
+    out[2 + i * 37] = s.kind;
+    out.set(u32(s.key_id), 3 + i * 37);
+    out.set(s.key, 7 + i * 37);
+  });
+  return out;
 }
 
-/** Opens a bundle with the wrapping key: the raw account key. */
-export function openBundle(wrappingKey, sealed) {
-  return openRecord(wrappingKey, "bundle", "", sealed);
+/**
+ * Key slots from bytes, checked as the core does: the version, exactly the length,
+ * one account key with key_id 0, no slot twice, personal generations from 1. Slots
+ * of kinds a newer shelfgauge added are kept as they are.
+ */
+export function decodeSlots(bytes) {
+  if (bytes.length < 2) {
+    throw new Error("truncated");
+  }
+  if (bytes[0] !== SLOTS_VERSION) {
+    throw new Error(`unsupported key slots version ${bytes[0]}; ${bytes[0] < SLOTS_VERSION ? "made by an older shelfgauge" : "a newer shelfgauge may be needed"}`);
+  }
+  const count = bytes[1];
+  if (count > MAX_SLOTS || bytes.length !== 2 + count * 37) {
+    throw new Error("malformed key slots");
+  }
+  const slots = [];
+  for (let i = 0; i < count; i++) {
+    const at = 2 + i * 37;
+    const slot = { kind: bytes[at], key_id: readU32(bytes, at + 1), key: bytes.slice(at + 5, at + 37) };
+    const badId = (slot.kind === ACCOUNT_SLOT && slot.key_id !== 0) || (slot.kind === PERSONAL_SLOT && slot.key_id === 0);
+    if (badId || slots.some((s) => s.kind === slot.kind && s.key_id === slot.key_id)) {
+      throw new Error("malformed key slots");
+    }
+    slots.push(slot);
+  }
+  if (slots.filter((s) => s.kind === ACCOUNT_SLOT).length !== 1) {
+    throw new Error("malformed key slots");
+  }
+  return slots.filter((s) => s.kind === ACCOUNT_SLOT).concat(slots.filter((s) => s.kind !== ACCOUNT_SLOT));
+}
+
+/**
+ * Seals key slots (bytes of `encodeSlots`) as a record of `kind` ("bundle" under a
+ * password's wrapping key, "pairing" under a pairing link's one-time key), empty id.
+ */
+export function sealSlots(key, kind, bytes, nonce) {
+  return sealRecord(key, kind, "", bytes, nonce);
+}
+
+/** Opens key slots sealed by `sealSlots`: the slot list. */
+export async function openSlots(key, kind, sealed) {
+  return decodeSlots(await openRecord(key, kind, "", sealed));
 }
 
 /** Opens record `id` of `kind` with the account key (an AES key). */
@@ -316,12 +404,88 @@ async function mac(key, label, contentKey) {
   return base64url(new Uint8Array(sig));
 }
 
-/** The record id of a book's position: HMAC(account key, "position" ‖ content key). */
-export function positionId(macKey, contentKey) {
-  return mac(macKey, "position", contentKey);
-}
-
-/** The record id of a book's shelf item: HMAC(account key, "shelf" ‖ content key). */
+/**
+ * The record id of a book this library delivered (its `delivery` and a device's
+ * `shelf_release`): HMAC(account key, "shelf" ‖ content key).
+ */
 export function shelfId(macKey, contentKey) {
   return mac(macKey, "shelf", contentKey);
+}
+
+/**
+ * The inner id of a book's personal position and shelf entry: its content key in
+ * base64url (one record of each per book).
+ */
+export function contentId(contentKey) {
+  return base64url(contentKey);
+}
+
+/**
+ * The hub id of the personal record with `kind` and inner `id`: HMAC(personal key,
+ * "p" ‖ kind ‖ 0 ‖ id). `macKey` is the generation's HMAC key.
+ */
+export function personalId(macKey, kind, id) {
+  return mac(macKey, "p", concat(encoder.encode(kind), new Uint8Array([0]), encoder.encode(id)));
+}
+
+/** The associated data of personal record `hubId` under generation `keyId`. */
+export function personalAssociatedData(hubId, keyId) {
+  return concat(recordAssociatedData(PERSONAL_VERSION, PERSONAL_KIND, hubId), new Uint8Array([0]), u32(keyId));
+}
+
+/** The generation a personal record is sealed under (its header; no key needed). */
+export function personalKeyId(data) {
+  if (data.length < 2) {
+    throw new Error("truncated");
+  }
+  const version = (data[0] << 8) | data[1];
+  if (version !== PERSONAL_VERSION) {
+    throw new Error(`unsupported version ${version}`);
+  }
+  if (data.length < 6 + NONCE_LEN + TAG_LEN) {
+    throw new Error("truncated");
+  }
+  return readU32(data, 2);
+}
+
+/**
+ * Seals a personal record (plaintext bytes `plain` of `kind` with inner `id`) under
+ * generation `keyId` (its AES key `aesKey`) as hub record `hubId` (`personalId`).
+ * `nonce` only for fixed test vectors.
+ */
+export async function sealPersonal(aesKey, keyId, hubId, kind, id, plain, nonce) {
+  const iv = nonce || crypto.getRandomValues(new Uint8Array(NONCE_LEN));
+  const inner = pad(concat(encoder.encode(kind), new Uint8Array([0]), encoder.encode(id), new Uint8Array([0]), plain));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: personalAssociatedData(hubId, keyId) },
+    aesKey,
+    inner,
+  );
+  return concat(u16(PERSONAL_VERSION), u32(keyId), iv, new Uint8Array(ciphertext));
+}
+
+/**
+ * Opens personal record `hubId` with its generation's AES and HMAC keys:
+ * `{ kind, id, plain }`, the inner kind and id checked against `hubId`.
+ */
+export async function openPersonal(aesKey, macKeyOf, hubId, data) {
+  const keyId = personalKeyId(data);
+  const padded = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: data.subarray(6, 6 + NONCE_LEN), additionalData: personalAssociatedData(hubId, keyId) },
+    aesKey,
+    data.subarray(6 + NONCE_LEN),
+  );
+  const inner = unpad(new Uint8Array(padded));
+  const first = inner.indexOf(0);
+  const second = first < 0 ? -1 : inner.indexOf(0, first + 1);
+  if (first < 1 || second < first + 2) {
+    throw new Error("malformed personal record");
+  }
+  const strict = new TextDecoder("utf-8", { fatal: true });
+  const kind = strict.decode(inner.subarray(0, first));
+  const id = strict.decode(inner.subarray(first + 1, second));
+  if ((await personalId(macKeyOf, kind, id)) !== hubId) {
+    throw new Error("malformed personal record");
+  }
+  return { kind, id, plain: inner.slice(second + 1) };
 }

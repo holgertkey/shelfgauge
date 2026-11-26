@@ -2,7 +2,8 @@
 //! ids under an account key; book keys under a library key; invite payloads under a
 //! one-time key; the account key under a password's wrapping key.
 //!
-//! Records are AES-256-GCM sealed under the account key as
+//! The formats are those of [`shelfgauge_core::keys`]; records are AES-256-GCM sealed
+//! under the account key as
 //! `[record version u16 BE][nonce 12][ciphertext + tag]`; the associated data binds
 //! the version, the record's kind and its id, so the hub cannot move a ciphertext to
 //! another record. The reader app (Phase 26) opens them with WebCrypto; the interop
@@ -10,19 +11,16 @@
 
 use std::fmt;
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use shelfgauge_core::keys as core;
+pub use shelfgauge_core::keys::{
+    BUNDLE_KIND, PAIRING_KIND, PERSONAL_KIND, RECORD_VERSION, RecordError, record_associated_data,
+};
 
 use crate::hub::AccountId;
 use crate::publication::BookKey;
 use crate::publication::format::{KeyHeader, LIBRARY_SCOPE, NONCE_LEN, PublicationId};
-
-/// The version of the record layout (and of its associated data).
-pub const RECORD_VERSION: u16 = 1;
 
 /// The kind under which device names are sealed (not a record kind of the hub).
 pub const DEVICE_NAME_KIND: &str = "device";
@@ -65,16 +63,8 @@ impl AccountKey {
         URL_SAFE_NO_PAD.encode(self.0)
     }
 
-    fn cipher(&self) -> Aes256Gcm {
-        Aes256Gcm::new(&Key::<Aes256Gcm>::from(self.0))
-    }
-
     fn mac(&self, label: &[u8], data: &[u8]) -> String {
-        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&self.0)
-            .expect("HMAC takes keys of any length");
-        mac.update(label);
-        mac.update(data);
-        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        core::mac_id(&self.0, label, data)
     }
 }
 
@@ -98,32 +88,6 @@ pub fn shelf_id(key: &AccountKey, content_key: &[u8]) -> String {
     key.mac(b"shelf", content_key)
 }
 
-/// The associated data of a record: `"sg-record"`, the version (u16 BE), the kind, a
-/// zero byte and the record id.
-pub fn record_associated_data(version: u16, kind: &str, id: &str) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(9 + 2 + kind.len() + 1 + id.len());
-    ad.extend_from_slice(b"sg-record");
-    ad.extend_from_slice(&version.to_be_bytes());
-    ad.extend_from_slice(kind.as_bytes());
-    ad.push(0);
-    ad.extend_from_slice(id.as_bytes());
-    ad
-}
-
-/// Why a record could not be opened.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RecordError {
-    /// Shorter than its header and tag.
-    #[error("the record is truncated")]
-    Truncated,
-    /// A record version this build does not know.
-    #[error("unsupported record version {0}")]
-    UnsupportedVersion(u16),
-    /// Another key, kind or id, or altered data.
-    #[error("the record does not decrypt with this key at this place")]
-    Decrypt,
-}
-
 /// Encrypts a record with the given nonce. Only for fixed test vectors: [`seal_record`]
 /// picks a fresh nonce, and a nonce must never be used twice with one key.
 pub fn encrypt_record(
@@ -133,22 +97,7 @@ pub fn encrypt_record(
     plain: &[u8],
     nonce: [u8; NONCE_LEN],
 ) -> Vec<u8> {
-    let ad = record_associated_data(RECORD_VERSION, kind, id);
-    let ciphertext = key
-        .cipher()
-        .encrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: plain,
-                aad: &ad,
-            },
-        )
-        .expect("AES-GCM encrypts any record below 64 GiB");
-    let mut out = Vec::with_capacity(2 + NONCE_LEN + ciphertext.len());
-    out.extend_from_slice(&RECORD_VERSION.to_be_bytes());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ciphertext);
-    out
+    core::encrypt_record(key.as_bytes(), kind, id, plain, nonce)
 }
 
 /// Seals the plaintext of record `id` of `kind` under the account key, with a fresh
@@ -182,24 +131,105 @@ pub fn open_record(
     id: &str,
     data: &[u8],
 ) -> Result<Vec<u8>, RecordError> {
-    if data.len() < 2 + NONCE_LEN + 16 {
-        return Err(RecordError::Truncated);
+    core::open_record(key.as_bytes(), kind, id, data)
+}
+
+/// A generation of a person's personal key (V3 Phase 42): their annotations,
+/// positions and own shelf entries are sealed under it as kind
+/// [`PERSONAL_KIND`]. This library holds only its owner's. `Debug` hides the key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PersonalKey {
+    /// The generation, from 1.
+    pub key_id: u32,
+    /// The key.
+    pub key: AccountKey,
+}
+
+impl PersonalKey {
+    /// A fresh first generation.
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        Ok(Self {
+            key_id: 1,
+            key: AccountKey::generate()?,
+        })
     }
-    let version = u16::from_be_bytes([data[0], data[1]]);
-    if version != RECORD_VERSION {
-        return Err(RecordError::UnsupportedVersion(version));
+
+    /// The hub id of the personal record of `kind` with inner id `id`.
+    pub fn record_id(&self, kind: &str, id: &str) -> String {
+        core::personal_id(self.key.as_bytes(), kind, id)
     }
-    let nonce: [u8; NONCE_LEN] = data[2..2 + NONCE_LEN].try_into().expect("checked length");
-    let ad = record_associated_data(version, kind, id);
-    key.cipher()
-        .decrypt(
-            &Nonce::from(nonce),
-            Payload {
-                msg: &data[2 + NONCE_LEN..],
-                aad: &ad,
-            },
-        )
-        .map_err(|_| RecordError::Decrypt)
+
+    /// Seals a personal record with a fresh nonce: its hub id and bytes.
+    pub fn seal(
+        &self,
+        kind: &str,
+        id: &str,
+        plain: &[u8],
+    ) -> Result<(String, Vec<u8>), getrandom::Error> {
+        let mut nonce = [0u8; NONCE_LEN];
+        getrandom::fill(&mut nonce)?;
+        let record = core::Personal {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            plain: plain.to_vec(),
+        };
+        Ok(core::encrypt_personal(
+            self.key.as_bytes(),
+            self.key_id,
+            &record,
+            nonce,
+        ))
+    }
+
+    /// Opens personal record `id` (of this generation only).
+    pub fn open(&self, id: &str, data: &[u8]) -> Result<core::Personal, RecordError> {
+        if core::personal_key_id(data)? != self.key_id {
+            return Err(RecordError::Decrypt);
+        }
+        core::open_personal(self.key.as_bytes(), id, data)
+    }
+}
+
+impl fmt::Debug for PersonalKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PersonalKey({}, ..)", self.key_id)
+    }
+}
+
+/// The inner id of a book's personal `position` and `shelf_item` records: its content
+/// key in base64url, so one book keeps one record of each.
+pub fn content_id(content_key: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(content_key)
+}
+
+/// The kind of a book this library put on an account's shelf (written and deleted
+/// by the library only, under the account key; the plaintext of a `shelf_item`).
+pub const DELIVERY_KIND: &str = "delivery";
+
+/// The kind a device writes when the person takes a delivered book off the shelf
+/// (under the account key; id the delivery's): JSON `{content_key, released_at}`.
+pub const SHELF_RELEASE_KIND: &str = "shelf_release";
+
+/// The key slots of an account as this library hands them over: the account key and,
+/// for the owner, the personal key.
+pub fn slots(account: &AccountKey, personal: Option<&PersonalKey>) -> core::KeySlots {
+    let mut slots = core::KeySlots::new(*account.as_bytes());
+    if let Some(p) = personal {
+        slots.add_personal(p.key_id, *p.key.as_bytes());
+    }
+    slots
+}
+
+/// Seals key slots as a bundle (under a wrapping key) or a pairing payload (under a
+/// one-time key): `kind` [`BUNDLE_KIND`] or [`PAIRING_KIND`].
+pub fn seal_slots(
+    key: &AccountKey,
+    kind: &str,
+    slots: &core::KeySlots,
+) -> Result<Vec<u8>, getrandom::Error> {
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut nonce)?;
+    Ok(slots.seal(key.as_bytes(), kind, nonce))
 }
 
 /// Seals a device name (kind [`DEVICE_NAME_KIND`], empty id).
@@ -231,10 +261,6 @@ pub const BOOK_KEY_KIND: &str = "book_key";
 /// The kind under which an invite's payload is sealed under its one-time key (empty
 /// id).
 pub const INVITE_KIND: &str = "invite";
-
-/// The kind under which the account key is sealed under a password's wrapping key
-/// (the bundle; empty id).
-pub const BUNDLE_KIND: &str = "bundle";
 
 /// The record id of library key generation `key_id`: `k<key_id>`.
 pub fn library_key_id(key_id: u32) -> String {
@@ -329,18 +355,10 @@ pub fn open_invite(one_time: &AccountKey, sealed: &[u8]) -> Option<InvitePayload
     serde_json::from_slice(&plain).ok()
 }
 
-/// Seals the account key under a password's wrapping key (the bundle the hub keeps).
-pub fn seal_bundle(
-    wrapping: &AccountKey,
-    account: &AccountKey,
-) -> Result<Vec<u8>, getrandom::Error> {
-    seal_record(wrapping, BUNDLE_KIND, "", account.as_bytes())
-}
-
-/// Opens a bundle with the wrapping key; `None` when it does not open.
-pub fn open_bundle(wrapping: &AccountKey, sealed: &[u8]) -> Option<AccountKey> {
-    let plain = open_record(wrapping, BUNDLE_KIND, "", sealed).ok()?;
-    Some(AccountKey::new(plain.try_into().ok()?))
+/// Opens the key slots of a bundle (or of a pairing payload with `kind`
+/// [`PAIRING_KIND`]); `None` when they do not open.
+pub fn open_slots(key: &AccountKey, kind: &str, sealed: &[u8]) -> Option<core::KeySlots> {
+    core::KeySlots::open(key.as_bytes(), kind, sealed).ok()
 }
 
 #[cfg(test)]
@@ -386,9 +404,16 @@ mod tests {
         assert_eq!(open_invite(&AccountKey::new([9; 32]), &sealed), None);
         let wrapping = AccountKey::new([4; 32]);
         let account = AccountKey::new([5; 32]);
-        let bundle = seal_bundle(&wrapping, &account).unwrap();
-        assert_eq!(open_bundle(&wrapping, &bundle), Some(account));
-        assert_eq!(open_bundle(&one_time, &bundle), None);
+        let personal = PersonalKey {
+            key_id: 1,
+            key: AccountKey::new([6; 32]),
+        };
+        let bundle = seal_slots(&wrapping, BUNDLE_KIND, &slots(&account, Some(&personal))).unwrap();
+        let opened = open_slots(&wrapping, BUNDLE_KIND, &bundle).unwrap();
+        assert_eq!(opened.account(), account.as_bytes());
+        assert_eq!(opened.personal(1), Some(personal.key.as_bytes()));
+        assert!(open_slots(&one_time, BUNDLE_KIND, &bundle).is_none());
+        assert!(open_slots(&wrapping, PAIRING_KIND, &bundle).is_none());
         let plain = library_key_plain(2, &AccountKey::new([3; 32]), 100, "Home library");
         let json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(json["key_id"], 2);
@@ -440,6 +465,28 @@ mod tests {
             a.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         );
+    }
+
+    #[test]
+    fn personal_records_open_with_their_generation_only() {
+        let personal = PersonalKey {
+            key_id: 1,
+            key: AccountKey::new([7; 32]),
+        };
+        let (id, sealed) = personal.seal("position", "AAEC", b"{}").unwrap();
+        assert_eq!(id, personal.record_id("position", "AAEC"));
+        let opened = personal.open(&id, &sealed).unwrap();
+        assert_eq!(
+            (opened.kind.as_str(), opened.id.as_str()),
+            ("position", "AAEC")
+        );
+        let later = PersonalKey {
+            key_id: 2,
+            ..personal.clone()
+        };
+        assert_eq!(later.open(&id, &sealed), Err(RecordError::Decrypt));
+        assert_eq!(format!("{personal:?}"), "PersonalKey(1, ..)");
+        assert_eq!(content_id(&[0, 1, 2]), "AAEC");
     }
 
     #[test]

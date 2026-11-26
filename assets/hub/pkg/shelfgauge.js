@@ -874,6 +874,35 @@ export function passwordRules() {
         wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
     }
 }
+
+/**
+ * The QR code of `text` as inline SVG with `label` as its accessible name, or
+ * `undefined` if the text is too long (the reader's Add a device: made here, so the
+ * link's fragment never reaches the hub).
+ * @param {string} text
+ * @param {string} label
+ * @returns {string | undefined}
+ */
+export function qrSvg(text, label) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(label, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.qrSvg(retptr, ptr0, len0, ptr1, len1);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        let v3;
+        if (r0 !== 0) {
+            v3 = getStringFromWasm0(r0, r1);
+            wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        }
+        return v3;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,

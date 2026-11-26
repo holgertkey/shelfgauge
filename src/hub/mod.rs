@@ -188,6 +188,13 @@ pub enum HubError {
     /// The account has as many devices as allowed: one of them must be removed first.
     #[error("the account has as many devices as allowed; remove one first")]
     DeviceLimit(Vec<DeviceInfo>),
+    /// The key bundle was written by another device since this one read it: read it
+    /// again.
+    #[error("the key bundle changed since it was read; read it again")]
+    BundleChanged,
+    /// A restore of a backup was refused: the account holds records already.
+    #[error("the account holds personal records already; a restore goes only into an empty one")]
+    NotEmpty,
     /// A quota of the library (or the hub's library limit) is used up.
     #[error("the quota of {0} is used up")]
     Quota(&'static str),
@@ -227,6 +234,8 @@ impl HubError {
             Self::NameTaken => (StatusCode::CONFLICT, "name_taken"),
             Self::HandleTaken => (StatusCode::CONFLICT, "handle_taken"),
             Self::DeviceLimit(_) => (StatusCode::CONFLICT, "device_limit"),
+            Self::BundleChanged => (StatusCode::CONFLICT, "bundle_changed"),
+            Self::NotEmpty => (StatusCode::CONFLICT, "not_empty"),
             Self::Quota(_) => (StatusCode::FORBIDDEN, "quota_exceeded"),
             Self::Full => (StatusCode::INSUFFICIENT_STORAGE, "hub_full"),
             Self::LibraryLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "library_limit"),

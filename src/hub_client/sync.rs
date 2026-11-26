@@ -1,5 +1,9 @@
 //! Pushing a profile's changes to the hub: the outbox (`hub_outbox`) as sealed
-//! records.
+//! records. A book on a profile's hub shelf goes as this library's `delivery` record
+//! under the account key; the owner's annotations, positions and books opened from
+//! book files go as personal records (kind `p`) under the owner's personal key (V3
+//! Phase 42). A member's marks made on this computer stay here (the outbox takes only
+//! the owner's, `userdata.sqlite` v14).
 //!
 //! The user-data lock is never held during a hub call. A pushed entry leaves the
 //! outbox only if its record still reads the same afterwards: a change made while the
@@ -7,7 +11,7 @@
 
 use rusqlite::{Connection, params};
 
-use super::keys::{self, AccountKey};
+use super::keys::{self, AccountKey, PersonalKey};
 use super::records;
 use super::store::{self, HubAccount, HubLibrary, ShelfEntry, ShelfKind, ShelfState};
 use super::{ClientError, HubClient, OutRecord};
@@ -56,15 +60,70 @@ impl rusqlite::ToSql for OutboxKey {
     }
 }
 
-/// An outbox entry with its record as it reads now.
+/// An outbox entry with the records it is pushed as, as they read now.
 #[derive(Debug, Clone)]
 struct Pending {
     kind: &'static str,
     key: OutboxKey,
+    records: Vec<Out>,
+}
+
+/// One record of an outbox entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Out {
+    /// The hub's kind: `delivery` or `p`.
+    kind: &'static str,
     /// The record id on the hub.
     id: String,
+    /// The inner kind and id of a personal record.
+    inner: Option<(&'static str, String)>,
     /// The plaintext; `None` deletes the record on the hub.
     plain: Option<Vec<u8>>,
+}
+
+impl Out {
+    fn delivery(key: &AccountKey, content: &[u8], plain: Option<Vec<u8>>) -> Self {
+        Self {
+            kind: keys::DELIVERY_KIND,
+            id: keys::shelf_id(key, content),
+            inner: None,
+            plain,
+        }
+    }
+
+    fn personal(
+        personal: &PersonalKey,
+        kind: &'static str,
+        id: String,
+        plain: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            kind: keys::PERSONAL_KIND,
+            id: personal.record_id(kind, &id),
+            inner: Some((kind, id)),
+            plain,
+        }
+    }
+
+    fn seal(
+        &self,
+        key: &AccountKey,
+        personal: Option<&PersonalKey>,
+    ) -> Result<OutRecord, ClientError> {
+        let data = match (&self.plain, &self.inner, personal) {
+            (None, ..) => None,
+            (Some(plain), Some((kind, id)), Some(personal)) => {
+                Some(personal.seal(kind, id, plain)?.1)
+            }
+            (Some(plain), None, _) => Some(keys::seal_record(key, self.kind, &self.id, plain)?),
+            (Some(_), Some(_), None) => unreachable!("personal records only with the personal key"),
+        };
+        Ok(OutRecord {
+            kind: self.kind,
+            id: self.id.clone(),
+            data,
+        })
+    }
 }
 
 fn kind(name: &str) -> Option<&'static str> {
@@ -96,24 +155,61 @@ impl<'a> Target<'a> {
     }
 }
 
-/// The record of an outbox entry as it reads now.
+/// The records of an outbox entry as they read now; `personal` is the owner's
+/// personal key (`None` for a member: their marks are never pushed from here).
 fn current(
     conn: &Connection,
     profile: ProfileId,
     key: &AccountKey,
+    personal: Option<&PersonalKey>,
     kind: &'static str,
     entry: &OutboxKey,
 ) -> Result<Option<Pending>, StorageError> {
-    let (id, plain) = match (kind, entry) {
-        ("shelf_item", OutboxKey::Blob(content)) => (
-            keys::shelf_id(key, content),
-            records::shelf_item(conn, profile, content)?,
-        ),
+    let records = match (kind, entry) {
+        ("shelf_item", OutboxKey::Blob(content)) => {
+            let plain = records::shelf_item(conn, profile, content)?;
+            let shelf_kind = store::shelf_entry(conn, profile, content)?.map(|e| e.kind);
+            match (plain, shelf_kind) {
+                (Some(plain), Some(ShelfKind::Upload)) => {
+                    vec![Out::delivery(key, content, Some(plain))]
+                }
+                // A book file's book: the owner's own shelf entry, which a member's
+                // device keeps to itself.
+                (Some(plain), _) => match personal {
+                    Some(p) => vec![Out::personal(
+                        p,
+                        "shelf_item",
+                        keys::content_id(content),
+                        Some(plain),
+                    )],
+                    None => return Ok(None),
+                },
+                // Off the shelf: what it was goes (both when the entry is gone).
+                (None, kind) => {
+                    let mut out = Vec::new();
+                    if kind != Some(ShelfKind::File) {
+                        out.push(Out::delivery(key, content, None));
+                    }
+                    if let Some(p) = personal.filter(|_| kind != Some(ShelfKind::Upload)) {
+                        out.push(Out::personal(
+                            p,
+                            "shelf_item",
+                            keys::content_id(content),
+                            None,
+                        ));
+                    }
+                    out
+                }
+            }
+        }
         // Off the shelf: a deletion. On it, a missing record (the book was removed
         // from the library, or the row purged) is no change of the person's: nothing
         // is pushed, so a rescan with a drive unmounted never deletes marks on the
         // devices.
         ("position", OutboxKey::Blob(content)) => {
+            let Some(personal) = personal else {
+                return Ok(None);
+            };
             let plain = if records::on_shelf(conn, profile, content)? {
                 match records::position(conn, profile, content)? {
                     Some(plain) => Some(plain),
@@ -122,9 +218,17 @@ fn current(
             } else {
                 None
             };
-            (keys::position_id(key, content), plain)
+            vec![Out::personal(
+                personal,
+                "position",
+                keys::content_id(content),
+                plain,
+            )]
         }
         ("annotation", OutboxKey::Text(id)) => {
+            let Some(personal) = personal else {
+                return Ok(None);
+            };
             let Some(content) = records::annotation_book(conn, profile, id)? else {
                 return Ok(None);
             };
@@ -136,15 +240,14 @@ fn current(
             } else {
                 None
             };
-            (id.clone(), plain)
+            vec![Out::personal(personal, "annotation", id.clone(), plain)]
         }
         _ => return Ok(None),
     };
     Ok(Some(Pending {
         kind,
         key: entry.clone(),
-        id,
-        plain,
+        records,
     }))
 }
 
@@ -153,6 +256,7 @@ fn pending(
     conn: &Connection,
     profile: ProfileId,
     key: &AccountKey,
+    personal: Option<&PersonalKey>,
     limit: usize,
 ) -> Result<Vec<Pending>, StorageError> {
     let mut stmt = conn.prepare(
@@ -171,7 +275,7 @@ fn pending(
             _ => continue,
         };
         match kind(&name) {
-            Some(kind) => match current(conn, profile, key, kind, &entry)? {
+            Some(kind) => match current(conn, profile, key, personal, kind, &entry)? {
                 Some(p) => out.push(p),
                 None => forget(conn, profile, kind, &entry)?,
             },
@@ -204,32 +308,27 @@ pub fn push(
     client: &HubClient,
 ) -> Result<usize, SyncError> {
     let profile = account.profile;
+    let personal = personal_key(userdata, account)?;
+    let personal = personal.as_ref();
     let mut pushed = 0;
     // Each round empties at least one entry or stops: a record changed during every
     // push would otherwise keep the loop going.
     for _ in 0..1000 {
-        let batch = pending(&userdata.lock(), profile, &account.key, BATCH)?;
+        let batch = pending(&userdata.lock(), profile, &account.key, personal, BATCH)?;
         if batch.is_empty() {
             break;
         }
         let mut out = Vec::with_capacity(batch.len());
         let mut too_large = Vec::new();
         for p in &batch {
-            let data = p
-                .plain
-                .as_deref()
-                .map(|plain| keys::seal_record(&account.key, p.kind, &p.id, plain))
-                .transpose()
-                .map_err(ClientError::from)?;
-            if data.as_ref().is_some_and(|d| d.len() > MAX_RECORD) {
+            let sealed = (p.records.iter())
+                .map(|r| r.seal(&account.key, personal))
+                .collect::<Result<Vec<_>, _>>()?;
+            if (sealed.iter()).any(|r| r.data.as_ref().is_some_and(|d| d.len() > MAX_RECORD)) {
                 too_large.push(p);
                 continue;
             }
-            out.push(OutRecord {
-                kind: p.kind,
-                id: p.id.clone(),
-                data,
-            });
+            out.extend(sealed);
         }
         if !out.is_empty() {
             client.push(target.token, Some(target.id), &out)?;
@@ -237,8 +336,8 @@ pub fn push(
         let conn = userdata.lock();
         let mut done = 0;
         for p in &batch {
-            let now = current(&conn, profile, &account.key, p.kind, &p.key)?;
-            if now.is_none_or(|n| n.plain == p.plain) {
+            let now = current(&conn, profile, &account.key, personal, p.kind, &p.key)?;
+            if now.is_none_or(|n| n.records == p.records) {
                 forget(&conn, profile, p.kind, &p.key)?;
                 done += 1;
             }
@@ -261,8 +360,25 @@ pub fn push(
     Ok(pushed)
 }
 
+/// The personal key this library holds for `account`: the owner's (made now if there
+/// is none yet), never a member's.
+pub fn personal_key(
+    userdata: &UserData,
+    account: &HubAccount,
+) -> Result<Option<PersonalKey>, SyncError> {
+    if account.role != store::Role::Owner {
+        return Ok(None);
+    }
+    if let Some(p) = &account.personal {
+        return Ok(Some(p.clone()));
+    }
+    let fresh = PersonalKey::generate().map_err(ClientError::from)?;
+    Ok(store::owner_personal_key(&userdata.lock(), &fresh)?)
+}
+
 /// Deletes the publication of a book being removed from the shelf, pushes the
-/// deletions and forgets the entry; `false` when the hub could not be reached (the
+/// deletions (the delivery, the marks, and a device's release of it) and forgets the
+/// entry; `false` when the hub could not be reached (the
 /// entry stays `removing` for the next sync). A book on the shelf as files only has
 /// no copy on the hub. Runs blocking HTTP.
 pub fn take_down(
@@ -283,6 +399,16 @@ pub fn take_down(
     }
     if let Err(e) = push(userdata, target, account, client) {
         tracing::info!(error = %e, "push after removing failed");
+        return false;
+    }
+    // The release that asked for it, if a device wrote one.
+    let release = OutRecord {
+        kind: keys::SHELF_RELEASE_KIND,
+        id: keys::shelf_id(&account.key, &entry.content_key),
+        data: None,
+    };
+    if let Err(e) = client.push(target.token, Some(target.id), &[release]) {
+        tracing::info!(error = %e, "deleting a release after removing failed");
         return false;
     }
     let conn = userdata.lock();
@@ -362,6 +488,7 @@ pub fn pull(
     report: &mut Report,
 ) -> Result<(), SyncError> {
     let profile = account.profile;
+    let personal = personal_key(userdata, account)?;
     let mut since = store::last_seq(&userdata.lock(), profile)?;
     loop {
         let page = client.pull(target.token, Some(target.id), since)?;
@@ -372,7 +499,19 @@ pub fn pull(
             report.pulled += 1;
             // Requests are kept with the cursor, so none is lost if serving fails.
             super::requests::keep_pulled(&tx, profile, &account.key, record, now)?;
-            match super::merge::apply(&tx, profile, &account.key, record, book_id, instance)? {
+            // A member's personal records: kept sealed, never opened here.
+            if personal.is_none() {
+                super::backup::keep(&tx, target.id, record)?;
+            }
+            match super::merge::apply(
+                &tx,
+                profile,
+                &account.key,
+                personal.as_ref(),
+                record,
+                book_id,
+                instance,
+            )? {
                 super::merge::Applied::Kept => {}
                 super::merge::Applied::Annotation(content) => {
                     report.merged += 1;
