@@ -38,8 +38,9 @@ Build numbers (`+NNN`) do not get their own sections.
   internet; the progress line keeps the whole width.
 - Offline, a book not on the device yet says it comes by itself, or offers
   **Download when online**; Explore says from which day its catalog is.
-- **Page turn** in the reader's settings on a touch screen: Shutter (the default) or
-  Off, which turns pages at once. Kept with the other reading settings.
+- **Page turn** in the reader's settings on a touch screen: Shutter (the default),
+  Fade (the text fades out and back in, a little to the side of the turn) or Off,
+  which turns pages at once. Kept with the other reading settings.
 - Scrolling through a book (a finger, the wheel, Space or Page Down, the arrows)
   lights up the boundary of what you read for a moment, as a page turn does: the
   last line you saw at the bottom when scrolling down, the first one at the top when

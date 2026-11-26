@@ -38,8 +38,8 @@ const shelfgaugeReader = (() => {
     status: ["on", "off"],
     // Minutes the screen stays on after the last page turn (reader.js).
     awake: ["10", "off", "5", "30"],
-    // Page turns on touch screens: the shutter, or none (reader.js).
-    turn: ["shutter", "off"],
+    // Page turns on touch screens: the shutter, the fade, or none (reader.js).
+    turn: ["shutter", "fade", "off"],
   };
   const THEMES = ["", "light", "sepia", "mist", "sage", "dark", "navy", "forest", "wine", "custom"];
   // The Custom theme's background and accent (`data-cbg`, `data-caccent`; the same

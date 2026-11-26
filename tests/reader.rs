@@ -899,14 +899,16 @@ async fn reader_settings_assets_agree_on_the_values() {
     ] {
         assert!(reader_js.contains(part), "{part} missing in reader.js");
     }
-    // Page turn: the shutter by default, Off turns at once (read by reader.js, no CSS
-    // preset); the setting is offered on touch screens only.
-    assert!(theme_js.contains("turn: [\"shutter\", \"off\"],"));
+    // Page turn: the shutter by default, Fade slides and fades, Off turns at once (read
+    // by reader.js, no CSS preset); the setting is offered on touch screens only.
+    assert!(theme_js.contains("turn: [\"shutter\", \"fade\", \"off\"],"));
     assert!(theme_js.contains("turn: \"rturn\","));
     for part in [
         "document.documentElement.dataset.rturn !== \"off\"",
         "if (!animatedTurns()) {\n      scroll();",
-        "typeof document.startViewTransition === \"function\" && animatedTurns()",
+        "document.documentElement.dataset.rturn !== \"fade\"",
+        "if (shutterTurns()) {\n      shutter(forward, scroll);",
+        "const canDrag = shutterTurns;",
         "turnField.hidden = !coarse.matches;",
     ] {
         assert!(reader_js.contains(part), "{part} missing in reader.js");

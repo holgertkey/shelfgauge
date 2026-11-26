@@ -2031,10 +2031,10 @@ function shelfgaugeReaderStart(signal) {
   // the left forward, to the right back (a view transition of 350 ms, reader.css);
   // the running head and the status line stay. A swipe leads it with the finger
   // (dragShutter): let go past a third of the width or thrown, the page turns, else it
-  // comes back. The reader settings' Page turn: Off turns at once (a swipe on letting
-  // go). Without view transitions
-  // the text slides away and back in the direction of the turn; nothing with reduced
-  // motion. At the end of a part the next part opens, at its start the
+  // comes back. The reader settings' Page turn: Fade lets the text slide a little and
+  // fade out and back in the direction of the turn (80 + 120 ms, slide), Off turns at
+  // once; with either a swipe turns on letting go. Without view transitions the
+  // shutter is that fade too; nothing with reduced motion. At the end of a part the next part opens, at its start the
   // previous one at its end (`#end`). Not on links and controls, with a selection (a tap
   // does nothing then, see Creating marks), an open note or panel (the tap closes it),
   // or in a table that scrolls sideways;
@@ -2059,6 +2059,13 @@ function shelfgaugeReaderStart(signal) {
   // setting Off (`data-rturn`).
   function animatedTurns() {
     return !reducedMotion.matches && document.documentElement.dataset.rturn !== "off";
+  }
+  // The shutter itself: animated turns, not the Page turn setting Fade, with view
+  // transitions.
+  function shutterTurns() {
+    return animatedTurns()
+      && document.documentElement.dataset.rturn !== "fade"
+      && typeof document.startViewTransition === "function";
   }
   // Set by setupSettings: the top bar in focus mode.
   let toggleBar = () => {};
@@ -2348,7 +2355,7 @@ function shelfgaugeReaderStart(signal) {
       scroll();
       return;
     }
-    if (typeof document.startViewTransition === "function") {
+    if (shutterTurns()) {
       shutter(forward, scroll);
       return;
     }
@@ -3059,7 +3066,7 @@ function shelfgaugeReaderStart(signal) {
         }
         : null;
     }, { passive: true, signal });
-    const canDrag = () => typeof document.startViewTransition === "function" && animatedTurns();
+    const canDrag = shutterTurns;
     const record = (touch) => {
       const now = performance.now();
       start.track.push({ x: touch.clientX, t: now });
