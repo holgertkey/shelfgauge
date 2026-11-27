@@ -2195,6 +2195,17 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
     assert!(account.contains("login_key: c.base64url(old.login), new: next.body, rev,"));
     assert!(account.contains(r#"const link = `${location.origin}${store.base}/pair#${answer.secret}.${c.base64url(raw)}`;"#));
     let reader = text("hub.js").await;
+    // A link's keys are used only by the hub's current app: /pair, /invite and a book
+    // link with #pair= switch to a newer version waiting first (found on staging: an
+    // older cached reader misread a pairing's one-time key;
+    // `.debug/TESTS/pair_update_smoke.mjs`).
+    assert!(reader.contains("if (code && !(await newestApp(code))) {"));
+    assert!(reader.contains("if (fragment && !(await newestApp(fragment))) {"));
+    assert!(reader.contains("if (!found && pairing && !(await newestApp(`pair=${pairing}`,"));
+    assert!(
+        reader
+            .contains("await Promise.race([registration.update().catch(() => {}), after(5000)]);")
+    );
     // The QR code is made in the browser, from the link alone.
     assert!(reader.contains(r#"wasm.qrSvg(link, "QR code that adds a device")"#));
     assert!(reader.contains("await store.takeOff(p, c.unbase64url(item.content_key));"));

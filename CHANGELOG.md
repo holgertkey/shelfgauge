@@ -129,6 +129,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- A pairing, invite or book pairing link opened on a device that still kept an older
+  version of the hub's reader first updates the reader, then uses the link (an older
+  reader could pair an unnamed device and then ask to sign in).
 - A library without a name for the devices (an empty **The library's name on the
   devices**) no longer sends its folder's name: the devices show its short address,
   `@mylib`, also on My account; taking the name away reaches the devices already set

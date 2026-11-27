@@ -137,11 +137,69 @@ function pairingFailure(e) {
   return unreachable(e) ? "The hub cannot be reached; open the pairing link again with a connection." : e.message;
 }
 
+/**
+ * Whether this page runs the hub's current app before a link's keys are used (`/pair`,
+ * `/invite`, a book link with `#pair=`): an older version kept by the Service Worker
+ * could misread them (it took a pairing's one-time key for an account key). A newer
+ * version found on the hub is switched to first, and the page reloads into it with
+ * `fragment` put back for that moment. Resolves true to go on here; false when the
+ * page reloads, or when another tab keeps the old version (said with `say(title,
+ * text)`: the page's message, the reading view's own on a book link).
+ */
+async function newestApp(fragment, say = (title, text) => show(el("h1", {}, title), ...(text ? [el("p", {}, text)] : []))) {
+  const registration = await registered;
+  const sw = navigator.serviceWorker;
+  if (!registration || !sw.controller) {
+    // Not controlled: this page and its scripts came from the hub itself.
+    return true;
+  }
+  // Offline the check fails at once and the page goes on (the link needs the hub).
+  await Promise.race([registration.update().catch(() => {}), after(5000)]);
+  const pending = registration.waiting || registration.installing;
+  if (!pending) {
+    return true;
+  }
+  if (pending.state === "installing") {
+    await Promise.race([
+      new Promise((resolve) => pending.addEventListener("statechange", () => {
+        if (pending.state !== "installing") {
+          resolve();
+        }
+      })),
+      after(30000),
+    ]);
+  }
+  if (!registration.waiting) {
+    // The new version did not install: this one is the hub's last good one.
+    return true;
+  }
+  say("Updating the reader…");
+  const switched = new Promise((resolve) => sw.addEventListener("controllerchange", () => resolve(true), { once: true }));
+  // Asked again while it waits (a busy old version may not let go at once).
+  const ask = () => {
+    if (registration.waiting) {
+      registration.waiting.postMessage("activate");
+      setTimeout(ask, 2000);
+    }
+  };
+  ask();
+  if (await Promise.race([switched, after(15000, false)])) {
+    history.replaceState(null, "", `${location.pathname}${location.search}#${fragment}`);
+    location.reload();
+    return false;
+  }
+  say("Close the other tabs of the reader", "A newer version of the reader is waiting while another tab keeps the old one. Close the other tabs and windows of the reader, then open the link again.");
+  return false;
+}
+
 async function pairPage() {
   // The fragment holds the one-time key that opens the account's keys: out of the
   // address bar and the history at once, before anything else can see it.
   const code = location.hash.slice(1);
   history.replaceState(null, "", location.pathname);
+  if (code && !(await newestApp(code))) {
+    return;
+  }
   if (!code) {
     const p = await store.current();
     show(...(p ? [el("h1", {}, "This device is signed in"), el("p", {}, el("a", { href: `${base}/` }, "Bookshelf"))] : signedOutHelp()));
@@ -1192,6 +1250,9 @@ async function invitePage() {
   const fragment = location.hash.slice(1);
   // The link is a key: out of the address bar and the history at once.
   history.replaceState(null, "", location.pathname);
+  if (fragment && !(await newestApp(fragment))) {
+    return;
+  }
   if (!fragment) {
     show(el("h1", {}, "Open the whole invite link"), el("p", {}, "The link you got ends in a long code after #. Open it again as it came."));
     return;
@@ -2929,6 +2990,9 @@ async function readerPage(id) {
   }
   try {
     let found = await findAccount(id);
+    if (!found && pairing && !(await newestApp(`pair=${pairing}`, (title, text) => readerMessage(title, ...(text ? [text] : []))))) {
+      return;
+    }
     if (!found && pairing) {
       readerMessage("Pairing this device…");
       try {
