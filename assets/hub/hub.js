@@ -993,6 +993,17 @@ async function addDeviceForm(p) {
   return el("div", { class: "hub-add-device" }, form, shown);
 }
 
+/**
+ * This device's name as the device list shows it: the one kept with account `p` from
+ * the last list (sealed on the hub, opened here), else the browser's own.
+ */
+function thisDeviceName(p) {
+  if (p.device_label === undefined || p.device_label === null) {
+    return store.deviceName();
+  }
+  return p.device_label || "A device without a name";
+}
+
 // The dates of the device list, the same on every device (the app's language).
 const DEVICE_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
@@ -1126,7 +1137,7 @@ function deviceList(p, devices, refresh) {
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
     el("h2", {}, libraryName(p)),
-    facts([["Your address", `${fullAddress(p.name, p.handle)}`], ["This device", store.deviceName()]]));
+    facts([["Your address", `${fullAddress(p.name, p.handle)}`], ["This device", thisDeviceName(p)]]));
   const suspended = await suspension(p);
   if (suspended) {
     section.append(notice(suspended === "library"
@@ -1142,7 +1153,17 @@ async function accountSection(p) {
   section.append(await addDeviceForm(p));
   const fill = async () => {
     try {
-      devicesBox.replaceChildren(deviceList(p, await account.devices(p), fill));
+      const devices = await account.devices(p);
+      devicesBox.replaceChildren(deviceList(p, devices, fill));
+      // "This device" above says what the list says, offline too next time.
+      const own = devices.find((d) => d.current);
+      if (own && (own.name || "") !== p.device_label) {
+        p = await store.updateAccount(p, { device_label: own.name || "" });
+      }
+      const fact = [...section.querySelectorAll("dt")].find((dt) => dt.textContent === "This device");
+      if (fact) {
+        fact.nextElementSibling.textContent = thisDeviceName(p);
+      }
       await account.seeDevices(p);
     } catch (e) {
       if (e instanceof store.Unpaired) {

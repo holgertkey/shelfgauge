@@ -4,7 +4,9 @@
 // registry database "shelfgauge-reader" has
 // - "accounts": { account, library, library_name, handle, name, role, device, token,
 //   aes, mac, personal: { key_id, aes, mac } | null, ring: { iv, sealed }, keys:
-//   { <key_id>: AES CryptoKey }, devices_seen, password_seen, added_at } — aes and mac
+//   { <key_id>: AES CryptoKey }, devices_seen, password_seen, device_label, added_at }
+//   — device_label this device's name from the last device list (opened; "" without
+//   one, absent before the first list); aes and mac
 //   are non-extractable CryptoKeys of the account key, personal those of the newest
 //   generation of the personal key (V3 Phase 42; null on a device signed in after a
 //   reset, until Phase 43), ring the account's key slots (crypto.js encodeSlots)
