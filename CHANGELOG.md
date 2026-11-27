@@ -58,6 +58,10 @@ Build numbers (`+NNN`) do not get their own sections.
   typing the password there; for the library's own account on its phone too, without
   the library's computer. At the device limit the new device lists the devices to
   remove.
+- **My account → Your devices** looks like the lists of quotes in the reader: a box on
+  each device and a line of actions over them, **Rename** for this device (its name is
+  sealed, the hub never sees it) and **Remove** for several devices with one password;
+  this device first, the dates in one form on every device.
 
 ### Changed
 

@@ -451,3 +451,184 @@
 :root:has(.topbar :focus-visible) .status-line.has-pages:not(.returning) .status-unsent:not([hidden]) {
   display: inline-flex;
 }
+
+/* My account → Your devices, drawn as the reading view's lists of quotes and notes
+   (reader.css, which these pages do not load: keep the values in step with its
+   `.list-actions`, `.select-all-box`, `.item-select`, `.check-mark` and
+   `.annotation-links`): a checkbox on each device, a line of actions over them. */
+.hub-devices .list-actions {
+  display: flex;
+  gap: 0.15rem;
+  align-items: center;
+  margin: 0.25rem 0;
+}
+
+.hub-devices .list-actions .icon-button {
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.7rem;
+  padding: 0;
+}
+
+.hub-devices .list-actions .icon-button .icon {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.hub-devices .list-actions .icon-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.hub-devices .select-all-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.7rem;
+  margin-right: 0.25rem;
+  cursor: pointer;
+}
+
+.hub-devices .select-all-box .check-mark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.hub-devices input.item-select,
+.hub-devices input.select-all {
+  flex: none;
+  width: 0.6875rem;
+  height: 0.6875rem;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  color: var(--muted);
+  background: none;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  appearance: none;
+  cursor: pointer;
+}
+
+.hub-devices .item-select:hover,
+.hub-devices .select-all-box:hover .select-all {
+  color: var(--fg);
+}
+
+.hub-devices .item-select:checked,
+.hub-devices .select-all:checked,
+.hub-devices .select-all:indeterminate {
+  color: var(--accent);
+}
+
+.hub-devices .select-all:indeterminate {
+  background: linear-gradient(currentColor, currentColor) center / 55% 1.5px no-repeat;
+}
+
+.hub-devices .check-mark {
+  display: none;
+  width: 0.6875rem;
+  height: 0.6875rem;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.hub-devices .item-select:checked + .check-mark,
+.hub-devices .select-all:checked + .check-mark {
+  display: block;
+}
+
+.hub-devices .device-list {
+  margin: 0 0 0.5rem;
+}
+
+.hub-devices .device-list li {
+  position: relative;
+  display: block;
+  padding: 0.45rem 0.3rem 0.45rem 1.6rem;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.hub-devices .device-list li:hover {
+  background: var(--hover);
+}
+
+.hub-devices .device-list li.selected {
+  background: var(--active-bg);
+}
+
+.hub-devices .device-list .item-select,
+.hub-devices .device-list .check-mark {
+  position: absolute;
+  top: 0.8rem;
+  left: 0.45rem;
+}
+
+.hub-devices .device-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  align-items: baseline;
+}
+
+.hub-devices .device-list .hint {
+  margin: 0.1rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.hub-devices .device-rename {
+  margin: 0.5rem 0 0;
+}
+
+.hub-devices .device-rename input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 24rem;
+}
+
+.hub-devices .device-confirm .hub-form {
+  margin-top: 0.5rem;
+}
+
+.hub-devices > div > .hint {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+/* A touch screen: as reader.css's lists, a larger box, the row's padding its target,
+   44 px targets in the line of actions. */
+@media (pointer: coarse) {
+  .hub-devices .device-list li {
+    padding-left: 1.9rem;
+  }
+
+  .hub-devices input.item-select,
+  .hub-devices input.select-all,
+  .hub-devices .check-mark {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+
+  .hub-devices .device-list .item-select,
+  .hub-devices .device-list .check-mark {
+    top: 1rem;
+    left: 0.55rem;
+  }
+
+  .hub-devices .list-actions {
+    gap: 0;
+  }
+
+  .hub-devices .list-actions .icon-button,
+  .hub-devices .select-all-box {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    margin-right: 0;
+  }
+}

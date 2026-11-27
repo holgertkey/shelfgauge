@@ -736,6 +736,13 @@ function icon(id) {
   return svg;
 }
 
+/** The check mark drawn in a checked box (the lists' `#i-check`). */
+function checkMark() {
+  const svg = icon("i-check");
+  svg.setAttribute("class", "check-mark");
+  return svg;
+}
+
 function setFileStatus(text, error = false) {
   fileStatus = text ? { text, error } : null;
   const status = document.querySelector(".hub-file-status");
@@ -986,6 +993,135 @@ async function addDeviceForm(p) {
   return el("div", { class: "hub-add-device" }, form, shown);
 }
 
+// The dates of the device list, the same on every device (the app's language).
+const DEVICE_DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+/** A day of the device list: today, yesterday, or `27 Nov 2026`. */
+function deviceDay(seconds) {
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const then = new Date(seconds * 1000);
+  const days = Math.round((day(new Date()) - day(then)) / 86400000);
+  return days === 0 ? "today" : days === 1 ? "yesterday" : DEVICE_DATE.format(then);
+}
+
+/**
+ * The list of account `p`'s `devices`, as the reading view's lists of quotes and
+ * notes: a checkbox on each, a line of actions over them (Select all, Rename,
+ * Remove) acting on the checked ones. Rename only for this device (a device names
+ * only itself), its form under it; Remove for the other devices, with one password
+ * for all (not the owner's: those are removed on the library's computer). This device
+ * first, the others by their last visit; equal names numbered. `refresh` lists them
+ * again.
+ */
+function deviceList(p, devices, refresh) {
+  const owner = p.role === "owner";
+  const sorted = devices.slice().sort((a, b) => (b.current - a.current) || (b.last_seen_at - a.last_seen_at));
+  const seen = new Map();
+  const rows = sorted.map((d) => {
+    const base = d.name || "";
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    const label = base ? (n > 1 ? `${base} (${n})` : base) : "A device without a name";
+    const box = el("input", { type: "checkbox", class: "item-select", "aria-label": `Select ${label}` });
+    const li = el("li", { "data-id": String(d.id) }, box,
+      checkMark(),
+      el("div", { class: "device-name" },
+        el("strong", { class: base ? "" : "muted" }, label),
+        d.current ? el("span", { class: "badge" }, "This device") : ""),
+      el("p", { class: "hint" }, `Added ${deviceDay(d.created_at)}; last seen ${deviceDay(d.last_seen_at)}.`));
+    return { d, li, box, label };
+  });
+  const list = el("ul", { class: "annotation-links device-list" }, ...rows.map((r) => r.li));
+  const all = el("input", { type: "checkbox", class: "select-all", "aria-label": "Select all", title: "Select all" });
+  const allBox = el("label", { class: "select-all-box" }, all, checkMark());
+  const iconButton = (name, text) => el("button", { type: "button", class: "icon-button", title: text, "aria-label": text },
+    icon(name));
+  const rename = iconButton("i-edit", "Rename this device");
+  const remove = iconButton("i-delete", "Remove");
+  const actions = el("div", { class: "list-actions" }, allBox, rename, remove);
+  const below = el("div", { class: "device-confirm" });
+  const checked = () => rows.filter((r) => r.box.checked);
+  const named = (button, text) => {
+    button.title = text;
+    button.setAttribute("aria-label", text);
+  };
+  const sync = () => {
+    const picked = checked();
+    for (const r of rows) {
+      r.li.classList.toggle("selected", r.box.checked);
+    }
+    all.checked = picked.length === rows.length;
+    all.indeterminate = picked.length > 0 && picked.length < rows.length;
+    named(all, all.checked ? "Clear the selection" : "Select all");
+    const one = picked.length === 1 ? picked[0] : null;
+    rename.disabled = !(one && one.d.current);
+    named(rename, rename.disabled ? (one ? "Only this device's name can be changed here" : "Rename this device (select it)") : "Rename this device");
+    const others = picked.filter((r) => !r.d.current);
+    remove.disabled = owner || !others.length || others.length !== picked.length;
+    named(remove, owner ? "The library's own devices are removed on the library's computer"
+      : others.length !== picked.length ? "To remove this device, sign out of this library below"
+        : others.length ? `Remove ${others.length === 1 ? "the selected device" : `${others.length} devices`}` : "Remove (select devices)");
+  };
+  list.addEventListener("change", sync);
+  // As in the reading view's lists: the row's padding at the left is the box's target.
+  list.addEventListener("click", (event) => {
+    if (event.target.matches(".device-list > li")) {
+      const box = event.target.querySelector(":scope > .item-select");
+      box.checked = !box.checked;
+      sync();
+    }
+  });
+  all.addEventListener("change", () => {
+    const on = all.checked;
+    rows.forEach((r) => {
+      r.box.checked = on;
+    });
+    sync();
+  });
+  rename.addEventListener("click", () => {
+    const row = checked()[0];
+    const field = el("input", { type: "text", value: row.d.name || "", maxlength: String(account.DEVICE_NAME_MAX), "aria-label": "Name", placeholder: store.deviceName() });
+    const status = el("p", { class: "hub-form-status", role: "status" });
+    const save = el("button", { type: "submit", class: "small primary" }, "Save");
+    const cancel = el("button", { type: "button", class: "small" }, "Cancel");
+    const form = el("form", { class: "device-rename" }, field, el("div", { class: "note-actions" }, save, cancel), status);
+    cancel.addEventListener("click", () => form.remove());
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        await account.renameDevice(p, field.value);
+        await refresh();
+      } catch (e) {
+        status.textContent = unreachable(e) ? "The hub cannot be reached; try again with a connection." : e.message;
+        status.classList.add("error");
+        save.disabled = false;
+      }
+    });
+    row.li.querySelector(".device-rename")?.remove();
+    row.li.append(form);
+    field.focus();
+  });
+  remove.addEventListener("click", () => {
+    const picked = checked();
+    const pw = passwordField("Your password");
+    const what = picked.length === 1 ? `“${picked[0].label}”` : `${picked.length} devices`;
+    const form = smallForm(`Remove ${what}?`, [pw], "Remove", async () => {
+      const n = await account.removeDevices(p, pw.input.value, picked.map((r) => r.d.id));
+      await refresh();
+      return n === 1 ? "Removed." : `${n} devices removed.`;
+    }, { danger: true, username: `${fullAddress(p.name, p.handle)}` });
+    const cancel = el("button", { type: "button", class: "small" }, "Cancel");
+    cancel.addEventListener("click", () => below.replaceChildren());
+    form.append(cancel);
+    below.replaceChildren(form);
+    pw.input.focus();
+  });
+  sync();
+  return el("div", {}, actions, list, below,
+    el("p", { class: "hint" }, "A removed device can no longer sync or fetch books; at its next connection it forgets this library’s books, marks and keys."));
+}
+
 /** My account for account `p`: the address, devices, name, password, leaving. */
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
@@ -1000,35 +1136,20 @@ async function accountSection(p) {
   if (!store.hasPersonal(p)) {
     section.append(notice("This device does not hold your personal key (your password was reset): your notes, quotes, bookmarks and places are kept on your other devices, and this one cannot make new ones for now."));
   }
-  const list = el("ul", { class: "device-list hub-devices" }, el("li", { class: "muted" }, "Asking the hub…"));
-  section.append(el("h3", {}, "Your devices"), list);
   const owner = p.role === "owner";
+  const devicesBox = el("div", { class: "hub-devices" }, el("p", { class: "muted" }, "Asking the hub…"));
+  section.append(el("h3", {}, "Your devices"), devicesBox);
   section.append(await addDeviceForm(p));
   const fill = async () => {
     try {
-      const devices = await account.devices(p);
-      list.replaceChildren(...devices.map((d) => {
-        const li = el("li", {},
-          el("strong", {}, d.name || "Unnamed device"),
-          d.current ? el("span", { class: "muted" }, " (this device)") : "",
-          el("span", { class: "muted" }, ` · added ${new Date(d.created_at * 1000).toLocaleDateString()} · last seen ${new Date(d.last_seen_at * 1000).toLocaleDateString()}`));
-        if (!d.current && !owner) {
-          const pw = passwordField("Your password");
-          li.append(smallForm(null, [pw], "Remove", async () => {
-            await account.removeDevice(p, pw.input.value, d.id);
-            await fill();
-            return "Removed.";
-          }, { username: `${fullAddress(p.name, p.handle)}` }));
-        }
-        return li;
-      }));
+      devicesBox.replaceChildren(deviceList(p, await account.devices(p), fill));
       await account.seeDevices(p);
     } catch (e) {
       if (e instanceof store.Unpaired) {
         await dropAccount(p);
         return;
       }
-      list.replaceChildren(el("li", { class: "muted" }, "Offline: the hub is not reachable."));
+      devicesBox.replaceChildren(el("p", { class: "muted" }, "Offline: the hub is not reachable."));
     }
   };
   if (owner) {

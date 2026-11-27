@@ -2206,6 +2206,14 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
         reader
             .contains("await Promise.race([registration.update().catch(() => {}), after(5000)]);")
     );
+    // Your devices as the reading view's lists: one date form everywhere, a device
+    // renames only itself, several removed with one password.
+    assert!(reader.contains(
+        r#"new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" })"#
+    ));
+    assert!(reader.contains("rename.disabled = !(one && one.d.current);"));
+    assert!(account.contains("export async function removeDevices(p, password, ids) {"));
+    assert!(account.contains("const response = await store.api(`devices/${p.device}/name`,"));
     // The QR code is made in the browser, from the link alone.
     assert!(reader.contains(r#"wasm.qrSvg(link, "QR code that adds a device")"#));
     assert!(reader.contains("await store.takeOff(p, c.unbase64url(item.content_key));"));

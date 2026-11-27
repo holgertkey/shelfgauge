@@ -390,6 +390,41 @@ export function removeDevice(p, password, id) {
   return confirmed(p, `devices/${id}`, "DELETE", password);
 }
 
+/**
+ * Removes other devices `ids` of account `p` with one password (its keys derived
+ * once); answers how many went. Stops at the first refusal (a wrong password).
+ */
+export async function removeDevices(p, password, ids) {
+  const loginKey = await currentLogin(p, password);
+  let removed = 0;
+  for (const id of ids) {
+    const response = await store.api(`devices/${id}`, store.json("DELETE", { login_key: loginKey }), p.token);
+    if (!response.ok && response.status !== 404) {
+      throw await refusal(response);
+    }
+    removed += 1;
+  }
+  return removed;
+}
+
+/** The most characters of a device's name. */
+export const DEVICE_NAME_MAX = 40;
+
+/**
+ * Names this device of account `p` (sealed under the account key: the hub never sees
+ * it); an empty name gives back the browser's own ("Chrome on Android"). A device
+ * names only itself.
+ */
+export async function renameDevice(p, name) {
+  const text = [...name.trim()].slice(0, DEVICE_NAME_MAX).join("") || store.deviceName();
+  const sealed = c.base64url(await c.sealDeviceName(p.aes, text));
+  const response = await store.api(`devices/${p.device}/name`, store.json("PUT", { name: sealed }), p.token);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return text;
+}
+
 /** Leaves the library: deletes account `p` on the hub (asks the password), then here. */
 export async function leave(p, password) {
   try {
