@@ -224,8 +224,8 @@ function shelfgaugeReaderStart(signal) {
   }
 
   // The top of the readable area: below the top bar, or below the running head while
-  // focus mode hides the bar (its box may still be sliding away); `shaded` as in
-  // readingTop.
+  // focus mode hides the bar (its box may still be sliding away); without `shaded`,
+  // right below either (see readingTop), else 4 px below the bar too.
   function topLimit(shaded = true) {
     const root = document.documentElement;
     const top = document.querySelector(".topbar");
@@ -237,7 +237,7 @@ function shelfgaugeReaderStart(signal) {
     ) {
       return readingTop(shaded);
     }
-    return Math.max(top.getBoundingClientRect().bottom, 0) + 4;
+    return Math.max(top.getBoundingClientRect().bottom, 0) + (shaded ? 4 : 0);
   }
 
   // The top of the page at rest: like topLimit, but a top bar shown for a moment in
@@ -2899,61 +2899,63 @@ function shelfgaugeReaderStart(signal) {
 
   // ---------- The reading place lit after a scroll ----------
 
-  // A scroll of the reader's own (a finger, the wheel, Space or Page Down, the arrows,
-  // the scroll bar), however short, lights up the reading place, where it is once the
-  // page is at rest, as a page turn lights its kept line: scrolling down the line
-  // reading goes on from, after the last whole line at the bottom before the scroll
-  // (that last line itself when no whole text line follows it on the page: an image or
-  // a table, the end of the part, a short scroll); scrolling up, back to what was read,
-  // the line the reader left, the first whole line at the top before the scroll.
-  // Not when that line has left the screen, after a page turn,
-  // a jump (a link, the contents, a search hit) or a reflow, nor during a selection.
-  // The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one scroll (a
-  // wheel scroll ends by that pause only: without smooth scrolling every step has its
-  // own `scrollend`). Both boundaries are measured whenever the page is at rest, so a
-  // scroll starts from them even when its input comes after the page has moved (a
+  // A scroll down of the reader's own (a finger, the wheel, Space or Page Down, the
+  // arrows, the scroll bar), however short, lights up the reading place, where it is
+  // once the page is at rest, as a page turn lights its kept line: the line reading
+  // goes on from, after the last whole line at the bottom before the scroll (that last
+  // line itself when no whole text line follows it on the page: an image or a table,
+  // the end of the part, a short scroll). Not a scroll up, back to what was read (nor
+  // does a turn back light a line), not when that line has left the screen, after a
+  // page turn, a jump (a link, the contents, a search hit) or a reflow, nor during a
+  // selection. The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one
+  // scroll (a wheel scroll ends by that pause only: without smooth scrolling every step
+  // has its own `scrollend`). The boundary is measured whenever the page is at rest, so
+  // a scroll starts from it even when its input comes after the page has moved (a
   // wheel step without smooth scrolling is scrolled before its `wheel` event).
   // Less than this (in pixels) is no scroll: the browser settling a few pixels.
   const SCROLL_LINE_MIN = 2;
   const SCROLL_LINE_IDLE_MS = 200;
   const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp"]);
 
-  // The text line in direction `dir` from the edge at `edge`: the line there when it is
-  // whole on the page, else the nearest whole one inside (a cut line, or the space
+  // The last whole text line above the bottom edge at `edge`: the line there when it is
+  // whole on the page, else the nearest whole one above (a cut line, or the space
   // between paragraphs at the edge), in document coordinates; null for an image or a
   // table at the edge.
-  function edgeLine(edge, dir) {
+  function bottomLine(edge) {
     const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
-    let line = lineAt(edge - dir);
-    if (line && (dir > 0 ? line.bottom > edge + 1 : line.top < edge - 1)) {
-      line = lineBeyond(dir > 0 ? line.top - 1 : line.bottom + 1, -dir, 2 * lineHeight);
+    let line = lineAt(edge - 1);
+    if (line && line.bottom > edge + 1) {
+      line = lineBeyond(line.top - 1, -1, 2 * lineHeight);
     } else if (!line) {
-      line = lineBeyond(edge, -dir, 2 * lineHeight);
+      line = lineBeyond(edge, -1, 2 * lineHeight);
     }
     return line && { top: line.top + window.scrollY, bottom: line.bottom + window.scrollY };
   }
 
-  // The edges of the page as the reader sees it: below the top bar, or right below the
-  // running head (a line in its fade is seen: the first line seen at the top, which a
-  // scroll up lights, is often there), above the status line and the part of its fade
-  // where a line reads poorly (a line deeper in it is covered as cut in focus mode).
+  // A line cut at the top of the page by up to TOP_SLACK of its box is seen whole: its
+  // letters start below the top of the box (the bottom edge has its slack in the fade,
+  // FADE_SLACK).
+  const TOP_SLACK = 0.25;
+  const topCut = (line) => Math.max(1, (line.bottom - line.top) * TOP_SLACK);
+
+  // The edges of the page as the reader sees it: right below the top bar, or right
+  // below the running head (a line in its fade is seen: a long scroll may leave the
+  // line to light there), above the status line and the part of its fade where a line
+  // reads poorly (a line deeper in it is covered as cut in focus mode).
   function readableEdges() {
     return { top: topLimit(false), bottom: bottomLimit() - fadeHeight() * (1 - FADE_SLACK) };
   }
 
   function setupScrollLine() {
-    // The scroll under way: where it started and both boundaries then, or null.
+    // The scroll under way: where it started and the boundary then, or null.
     let scroll = null;
     let timer = 0;
     let touching = false;
-    // The page at its last rest: where it was and both boundaries then; `restTimer`
+    // The page at its last rest: where it was and the boundary then; `restTimer`
     // while a scroll that is not the reader's (or a reflow) has not settled yet.
     let rest = null;
     let restTimer = 0;
-    const measure = () => {
-      const edges = readableEdges();
-      return { y: window.scrollY, down: edgeLine(edges.bottom, 1), up: edgeLine(edges.top, -1) };
-    };
+    const measure = () => ({ y: window.scrollY, down: bottomLine(readableEdges().bottom) });
     const takeRest = () => {
       clearTimeout(restTimer);
       restTimer = 0;
@@ -2988,29 +2990,28 @@ function shelfgaugeReaderStart(signal) {
       scroll = null;
       takeRest();
       const delta = window.scrollY - done.y;
-      if (done.spoiled || selecting() || Math.abs(delta) < SCROLL_LINE_MIN) {
+      // Down only: a scroll up goes back to what was read.
+      if (done.spoiled || selecting() || delta < SCROLL_LINE_MIN) {
         return;
       }
-      const seen = delta > 0 ? done.down : done.up;
+      const seen = done.down;
       if (!seen) {
         return;
       }
       const edges = readableEdges();
       const readable = (line) =>
         line &&
-        line.top - window.scrollY >= edges.top - 1 &&
+        line.top - window.scrollY >= edges.top - topCut(line) &&
         line.bottom - window.scrollY <= edges.bottom + 1;
+      // The line reading goes on from: the next one below the boundary, now on the
+      // page; the boundary itself when there is none (an image or a table below it,
+      // the end of the part) or it is not whole on the page yet.
       let line = seen;
-      if (delta > 0) {
-        // The line reading goes on from: the next one below the boundary, now on the
-        // page; the boundary itself when there is none (an image or a table below it,
-        // the end of the part) or it is not whole on the page yet.
-        const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
-        const found = lineBeyond(seen.bottom - window.scrollY + 1, 1, 3 * lineHeight);
-        const next = found && { top: found.top + window.scrollY, bottom: found.bottom + window.scrollY };
-        if (readable(next)) {
-          line = next;
-        }
+      const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
+      const found = lineBeyond(seen.bottom - window.scrollY + 1, 1, 3 * lineHeight);
+      const next = found && { top: found.top + window.scrollY, bottom: found.bottom + window.scrollY };
+      if (readable(next)) {
+        line = next;
       }
       if (readable(line)) {
         lightLine(line.top, line.bottom, false);

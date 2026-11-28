@@ -571,15 +571,16 @@ bottom edge, so it is that page's cut line (the top of the page may cut a line).
 no line, and the cut line is covered as after any turn. A scroll of
 the reader's own (all pointers: touch, the wheel, Space/Page Down/arrows, the scroll bar;
 started by that input, ended at `scrollend` or 200 ms without scrolling; a wheel's
-scroll only by the pause, so its steps are one scroll; both boundaries are measured at
+scroll only by the pause, so its steps are one scroll; the boundary is measured at
 every rest, so a wheel step scrolled before its `wheel` event, as without smooth
-scrolling, still starts from them), however short (from 2 px), lights up the reading place
-with the same `.turn-line`, where it is at rest: down the line reading goes on from, the
-text line after the last whole readable line at the bottom before the scroll (`lineBeyond`
-from it; that last line itself when no whole text line follows it: an image or a table,
-the end of the part, a short scroll), up, back to what was read, the line the reader left,
-the first whole line at the top before the scroll (counted from right below the running
-head: a line in its fade is seen); not when the line has left the screen, and not for a scroll during a page turn or a reflow
+scrolling, still starts from it), however short (from 2 px), if down lights up the reading
+place with the same `.turn-line`, where it is at rest: the line reading goes on from, the
+text line after the last whole readable line at the bottom before the scroll (`bottomLine`,
+then `lineBeyond` from it; that last line itself when no whole text line follows it: an
+image or a table, the end of the part, a short scroll), if it is seen on the page (from
+right below the running head or the top bar: a line in the head's fade, or cut by up to a
+quarter of its box, `TOP_SLACK`, is seen). A scroll up, back to what was read, lights no
+line, as a turn back does not; nor a scroll when the line has left the screen, during a page turn or a reflow
 (`pageTurnUntil`, `layoutScrollUntil`), after a link or button click or a `hashchange`,
 during a pinch or a selection (`setupScrollLine`). In focus mode (all
 pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend`, else
