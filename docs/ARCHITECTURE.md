@@ -560,7 +560,15 @@ it is lit, after a turn and after a scroll alike: 1.2 s by default, else 2 or 4 
 fade always the last 720 ms; Off lights no line but the last page's). With the edge in the space between two
 lines or paragraphs, the first line past it opens the next page (without one near, the
 page starts right after the last whole line); a line shown whole at the edge is not
-repeated. Only an image or a table at the edge turns a page less one line. A scroll of
+repeated. Only an image or a table at the edge turns a page less one line. A turn back
+goes to exactly the page a turn forward came from: each turn forward keeps where it
+started and ended (`scrollY`) with the layout then (`turnLayout`: the text's width, font,
+size, line spacing and the document's height), and a turn back from where the last one
+ended goes to where it started (`turnBack`; turns that do not lead to the page shown, a
+swipe let go, a scroll, a jump or another layout, are dropped then). Without one it goes
+to the page a turn forward would come from: the line at the top is placed at the readable
+bottom edge, so it is that page's cut line (the top of the page may cut a line). It lights
+no line, and the cut line is covered as after any turn. A scroll of
 the reader's own (all pointers: touch, the wheel, Space/Page Down/arrows, the scroll bar;
 started by that input, ended at `scrollend` or 200 ms without scrolling; a wheel's
 scroll only by the pause, so its steps are one scroll; both boundaries are measured at

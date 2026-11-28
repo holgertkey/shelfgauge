@@ -2029,7 +2029,9 @@ function shelfgaugeReaderStart(signal) {
   // forward, to the right back. Scrolling stays as it is. A page ends at the start of
   // the line cut by the bottom edge (or of the last line), which opens the next page,
   // so no line is cut at the top and the last line stays in view; that line is lit up
-  // briefly. The page left is frozen and slides off like a shutter over the new one, to
+  // briefly. A turn back goes to exactly the page a turn forward came from (the
+  // pages turned are remembered), else to the page a turn forward would come from (the
+  // line at the top now cut by its bottom edge); it lights no line. The page left is frozen and slides off like a shutter over the new one, to
   // the left forward, to the right back (a view transition of 350 ms, reader.css);
   // the running head and the status line stay. A swipe leads it with the finger
   // (dragShutter): let go past a third of the width or thrown, the page turns, else it
@@ -2405,6 +2407,30 @@ function shelfgaugeReaderStart(signal) {
     }
   }
 
+  // The turns forward, to turn back to exactly the page left: where each started and
+  // ended (`scrollY`) and the layout then (turnLayout). A turn back from where the last
+  // one ended goes to where it started; the turns that do not lead to the page shown
+  // (undone by a swipe let go, left by a scroll or a jump, of another layout) are
+  // dropped then. Within a part: a restart starts afresh.
+  const turnsMade = [];
+  const TURNS_KEPT = 500;
+  // How far (in pixels) the page may have settled after a turn and still be its end.
+  const TURN_SETTLE = 4;
+  // Undoes what the last turn did to turnsMade (a swipe let go scrolls back).
+  let undoTurnMade = null;
+  // The layout the positions hold for: another width, font, size, line spacing or a
+  // late image moves the text.
+  function turnLayout() {
+    const style = getComputedStyle(text);
+    return [
+      text.offsetWidth,
+      style.fontSize,
+      style.lineHeight,
+      style.fontFamily,
+      document.documentElement.scrollHeight,
+    ].join(" ");
+  }
+
   // The scroll of a turn within the part, measured now: the function that makes it.
   // With `later`, the kept line is not lit yet: the scroll returns the function that
   // lights it (a drag lights it once the turn is done).
@@ -2413,15 +2439,18 @@ function shelfgaugeReaderStart(signal) {
     const bottom = bottomLimit();
     const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
     const height = bottom - top;
-    // Forward: the line cut at the bottom edge goes to the top (a line shown whole is
-    // not repeated). Back: the line at the top edge goes to the bottom. With the edge
-    // in the space between two lines (the margin between paragraphs), the first line
-    // past the edge does; without one near, the page ends (starts) right after
-    // (before) the last whole line before the edge. Else (an image or a table there,
-    // or a turn that would hardly move) a page less one line.
-    const dir = forward ? 1 : -1;
-    let edge = forward ? bottom : top;
-    let line = forward ? cutLine() : lineAt(top + 1);
+    const key = turnLayout();
+    if (!forward) {
+      return turnBack(top, bottom, lineHeight, key);
+    }
+    // The line cut at the bottom edge goes to the top (a line shown whole is not
+    // repeated). With the edge in the space between two lines (the margin between
+    // paragraphs), the first line past the edge does; without one near, the page
+    // ends right after the last whole line before the edge. Else (an image or a table
+    // there, or a turn that would hardly move) a page less one line.
+    const dir = 1;
+    let edge = bottom;
+    let line = cutLine();
     let whole = null;
     if (forward && !line) {
       // Found within LINE_SLOP of the bottom edge, a line not cut by it is whole on
@@ -2438,17 +2467,17 @@ function shelfgaugeReaderStart(signal) {
       line = lineBeyond(edge, dir, 2 * lineHeight);
       whole = line ? null : whole || lineBeyond(edge, -dir, lineHeight);
     }
-    let delta = forward ? height - lineHeight : -(height - lineHeight);
-    let band = forward ? [top, top + lineHeight] : [bottom - lineHeight, bottom];
+    let delta = height - lineHeight;
+    let band = [top, top + lineHeight];
     if (line) {
-      const aligned = forward ? line.top - top : line.bottom - bottom;
+      const aligned = line.top - top;
       if (Math.abs(aligned) >= height / 2) {
         delta = aligned;
         band = [line.top - delta, line.bottom - delta];
       }
     } else if (whole) {
       // Nothing kept to light up.
-      delta = forward ? whole.bottom + 1 - top : whole.top - 1 - bottom;
+      delta = whole.bottom + 1 - top;
       band = null;
     }
     return (later = false) => {
@@ -2461,20 +2490,79 @@ function shelfgaugeReaderStart(signal) {
       const at = window.scrollY + delta;
       // The last page of the part: less than the turn left to scroll forward.
       const room = document.documentElement.scrollHeight - window.innerHeight - window.scrollY;
-      const last = forward && room < delta - 1;
+      const last = room < delta - 1;
+      const from = window.scrollY;
       window.scrollBy({ top: delta, behavior: "instant" });
+      const made = { from, to: window.scrollY, key };
+      turnsMade.push(made);
+      if (turnsMade.length > TURNS_KEPT) {
+        turnsMade.shift();
+      }
+      undoTurnMade = () => {
+        const i = turnsMade.lastIndexOf(made);
+        if (i >= 0) {
+          turnsMade.splice(i, 1);
+        }
+      };
       const light = () => {
         if (band) {
           lightLine(band[0] + at, band[1] + at, last);
         }
       };
-      // Turning back, the kept line ends the page: no cover until the reader moves on.
-      cutPaused = !forward;
       coverCut();
       if (later) {
         return light;
       }
       light();
+      return null;
+    };
+  }
+
+  // The scroll of a turn back (see turnScroll): to where the turn forward that led to
+  // the page shown started, else so that the line at the top now (the first line below
+  // the top edge) is the line cut by the bottom edge, as a turn forward from there
+  // takes it; else (an image or a table at the top) a page less one line. The top of
+  // that page may cut a line: turning forward again comes back here exactly. No line
+  // is lit; the cover covers the cut line as after any turn.
+  function turnBack(top, bottom, lineHeight, key) {
+    const height = bottom - top;
+    let back = null;
+    while (turnsMade.length > 0) {
+      const made = turnsMade[turnsMade.length - 1];
+      if (made.key === key && Math.abs(made.to - window.scrollY) <= TURN_SETTLE) {
+        back = made;
+        break;
+      }
+      turnsMade.pop();
+    }
+    let delta = -(height - lineHeight);
+    if (back) {
+      delta = back.from - window.scrollY;
+    } else {
+      const first = lineAt(top + 1) || lineBeyond(top, 1, 2 * lineHeight);
+      if (first) {
+        const readable = bottom - fadeHeight() * (1 - FADE_SLACK);
+        const aligned = first.top - readable;
+        if (Math.abs(aligned) >= height / 2) {
+          delta = aligned;
+        }
+      }
+    }
+    return () => {
+      pageTurnUntil = Date.now() + 400;
+      window.scrollBy({ top: delta, behavior: "instant" });
+      if (back) {
+        const i = turnsMade.lastIndexOf(back);
+        if (i >= 0) {
+          turnsMade.splice(i, 1);
+        }
+        undoTurnMade = () => {
+          turnsMade.push(back);
+        };
+      } else {
+        undoTurnMade = null;
+      }
+      coverCut();
       return null;
     };
   }
@@ -2564,7 +2652,8 @@ function shelfgaugeReaderStart(signal) {
     const scrollBack = () => {
       pageTurnUntil = Date.now() + 400;
       window.scrollTo({ top: before, behavior: "instant" });
-      cutPaused = false;
+      undoTurnMade?.();
+      undoTurnMade = null;
       coverCut();
     };
     // The turn's outcome made at once: by the next turn, a restart, or the end.
@@ -2675,17 +2764,13 @@ function shelfgaugeReaderStart(signal) {
   // status line so far that it reads poorly, is covered with the background
   // (`.page-cut`, placed in the document down to the screen bottom, so it stays on that
   // line if a browser toolbar still moves the screen); after a turn that line opens the
-  // next page. Not while scrolling, not after a turn back (until the reader scrolls or
-  // turns forward), and not for an image or a table at the edge.
+  // next page. Not while scrolling, and not for an image or a table at the edge.
   const CUT_IDLE_MS = 150;
   // How deep a line may reach into the status line's fade and still count as whole:
   // a share of the fade's height (the glyph box ends below the baseline, so only the
   // descenders fade that far).
   const FADE_SLACK = 0.25;
   let cutCover = null;
-  // Set by a page turn back, cleared by a turn forward or a scroll of the reader's own:
-  // reading back, a cover only gets in the way.
-  let cutPaused = false;
 
   // The height of the fade above the status line, over the bottom of the text (0
   // without the status line).
@@ -2722,7 +2807,7 @@ function shelfgaugeReaderStart(signal) {
 
   function coverCut() {
     // A selection being made: the cover would hide its end on the cut line.
-    if (cutPaused || selecting() || !document.documentElement.classList.contains("reading-focus")) {
+    if (selecting() || !document.documentElement.classList.contains("reading-focus")) {
       hideCut();
       return;
     }
@@ -2769,7 +2854,6 @@ function shelfgaugeReaderStart(signal) {
       if (Date.now() < pageTurnUntil) {
         return;
       }
-      cutPaused = false;
       hideCut();
       // Always armed: `scrollend` only comes sooner, and not after every scroll (one
       // made by a script, or where the browser lacks it).

@@ -71,6 +71,11 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- Turning a page back returns to exactly the page you turned from, with the line at
+  its bottom covered as before; several turns back retrace the turns forward. Without
+  a turn to retrace (after a scroll or a jump), the page before is the one a turn
+  forward would come from, so turning forward again comes back to the same page. A
+  turn back lights no line.
 - **Back to text** after a link in a book takes the whole status line, with a **×**
   at its end, instead of squeezing the progress line: the × means you stay where
   the link led, the reading place is saved from there again and the progress line

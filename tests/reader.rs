@@ -1065,7 +1065,7 @@ async fn the_cut_line_is_found_across_the_column() {
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("turnScroll in reader.js");
-    assert!(turn_page.contains("let line = forward ? cutLine() : lineAt(top + 1);"));
+    assert!(turn_page.contains("let line = cutLine();"));
     // A line found within LINE_SLOP of the bottom edge but whole on the page is not
     // repeated: the next page starts after it.
     assert!(turn_page.contains("const at = lineAt(bottom - 1);"));
@@ -1129,12 +1129,12 @@ async fn the_cut_line_is_found_across_the_column() {
     // kept line, wherever the scroll ends.
     assert!(reader_js.contains("const at = window.scrollY + delta;\n"));
     assert!(reader_js.contains(
-        "window.scrollBy({ top: delta, behavior: \"instant\" });\n      const light = () => {\n        if (band) {\n          lightLine(band[0] + at, band[1] + at, last);"
+        "const light = () => {\n        if (band) {\n          lightLine(band[0] + at, band[1] + at, last);"
     ));
     // There, turning forward with less than the turn left to scroll, the line stays
     // lit until the reader's next action (keepLit), put out at once by another width;
     // a band still lit goes out.
-    assert!(reader_js.contains("const last = forward && room < delta - 1;"));
+    assert!(reader_js.contains("const last = room < delta - 1;"));
     assert!(reader_js.contains("if (stay) {\n      keepLit(mark);"));
     assert!(
         reader_js.contains(
@@ -1152,12 +1152,54 @@ async fn the_cut_line_is_found_across_the_column() {
         .body
         .replace("\r\n", "\n");
     assert!(reader_css.contains(".turn-line {\n  position: absolute;"));
-    // No cover after a turn back, until a scroll of the reader's own or a turn forward.
-    assert!(reader_js.contains("cutPaused = !forward;\n      coverCut();"));
+    // A turn back covers the cut line as any turn does (no pause of the cover).
+    assert!(!reader_js.contains("cutPaused"));
+    assert!(reader_js.contains("if (selecting() || !document.documentElement.classList"));
+    // A turn back goes to exactly the page a turn forward came from: the turns made
+    // are kept with the layout and matched by where the page is now.
     assert!(
-        reader_js.contains("if (cutPaused || selecting() || !document.documentElement.classList")
+        turn_page.contains("if (!forward) {\n      return turnBack(top, bottom, lineHeight, key);")
     );
-    assert!(setup_cut.contains("cutPaused = false;\n      hideCut();"));
+    let turn_back = reader_js
+        .split("function turnBack(top, bottom, lineHeight, key) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("turnBack in reader.js");
+    for part in [
+        "if (made.key === key && Math.abs(made.to - window.scrollY) <= TURN_SETTLE) {",
+        "turnsMade.pop();",
+        "delta = back.from - window.scrollY;",
+        // Without one, the line at the top now is the line cut at the bottom of the
+        // page before, as a turn forward from there takes it.
+        "const first = lineAt(top + 1) || lineBeyond(top, 1, 2 * lineHeight);",
+        "const readable = bottom - fade * (1 - FADE_SLACK);"
+            .replace("fade *", "fadeHeight() *")
+            .as_str(),
+        "const aligned = first.top - readable;",
+        "undoTurnMade = () => {\n          turnsMade.push(back);",
+    ] {
+        assert!(turn_back.contains(part), "{part} missing in turnBack");
+    }
+    // No line lit turning back.
+    assert!(!turn_back.contains("lightLine"));
+    assert!(
+        reader_js.contains(
+            "const made = { from, to: window.scrollY, key };\n      turnsMade.push(made);"
+        )
+    );
+    // A swipe let go scrolls back and undoes what the turn did to the turns made.
+    assert!(reader_js.contains(
+        "window.scrollTo({ top: before, behavior: \"instant\" });\n      undoTurnMade?.();"
+    ));
+    for part in [
+        "text.offsetWidth,",
+        "style.fontSize,",
+        "style.lineHeight,",
+        "style.fontFamily,",
+        "document.documentElement.scrollHeight,",
+    ] {
+        assert!(reader_js.contains(part), "{part} missing in turnLayout");
+    }
     // A text replaced since (the hub's reader app) builds the leaf list again.
     assert!(reader_js.contains("!leafCache[0].isConnected"));
 }
