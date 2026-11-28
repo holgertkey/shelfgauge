@@ -752,6 +752,12 @@ async fn reader_settings_panel_is_on_read_pages_only() {
         assert!(read.body.contains(&radio), "{radio} missing");
     }
     assert!(read.body.contains("<fieldset class=\"setting awake\">"));
+    // Line highlight, offered everywhere (not hidden as Page turn is).
+    for value in ["off", "1", "2", "4"] {
+        let radio = format!("name=\"highlight\" value=\"{value}\"");
+        assert!(read.body.contains(&radio), "{radio} missing");
+    }
+    assert!(read.body.contains("<fieldset class=\"setting highlight\">"));
     assert!(read.body.contains("<p class=\"setting-note\" hidden>"));
     for theme in THEMES {
         let radio = format!("name=\"theme\" value=\"{theme}\"");
@@ -903,6 +909,17 @@ async fn reader_settings_assets_agree_on_the_values() {
     // by reader.js, no CSS preset); the setting is offered on touch screens only.
     assert!(theme_js.contains("turn: [\"shutter\", \"fade\", \"off\"],"));
     assert!(theme_js.contains("turn: \"rturn\","));
+    // Line highlight: 1 s by default, Off lights no line but the last page's kept one.
+    assert!(theme_js.contains("highlight: [\"1\", \"off\", \"2\", \"4\"],"));
+    assert!(theme_js.contains("highlight: \"rhighlight\","));
+    for part in [
+        "const value = document.documentElement.dataset.rhighlight;",
+        "return seconds > 1 ? seconds * 1000 : TURN_LINE_MS;",
+        "const duration = lineLitMs();\n    if (!stay && duration === 0) {\n      return;",
+        "const hold = 1 - TURN_LINE_FADE_MS / duration;",
+    ] {
+        assert!(reader_js.contains(part), "{part} missing in reader.js");
+    }
     for part in [
         "document.documentElement.dataset.rturn !== \"off\"",
         "if (!animatedTurns()) {\n      scroll();",

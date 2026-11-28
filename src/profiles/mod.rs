@@ -219,6 +219,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("status", &["on", "off"]),
     ("awake", &["10", "off", "5", "30"]),
     ("turn", &["shutter", "fade", "off"]),
+    ("highlight", &["1", "off", "2", "4"]),
 ];
 
 /// The values of earlier versions that were replaced: name, old value, the value now.
@@ -459,6 +460,17 @@ mod tests {
         for value in ["off", "5", "30"] {
             let s = ProfileSettings::parse(&format!(r#"{{"awake":"{value}"}}"#));
             assert_eq!(s.get("awake"), Some(value));
+        }
+    }
+
+    #[test]
+    fn line_highlight_seconds() {
+        // 1 s is the default; Off, 2 and 4 s are kept, unknown values dropped.
+        assert!(ProfileSettings::parse(r#"{"highlight":"1"}"#).is_empty());
+        assert!(ProfileSettings::parse(r#"{"highlight":"3"}"#).is_empty());
+        for value in ["off", "2", "4"] {
+            let s = ProfileSettings::parse(&format!(r#"{{"highlight":"{value}"}}"#));
+            assert_eq!(s.get("highlight"), Some(value));
         }
     }
 

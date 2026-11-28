@@ -554,7 +554,10 @@ the head; `readingTop`). A page ends at the start of the text line at the
 bottom edge (found from the text boxes across the column), so that line opens the next
 page uncut; it is lit up briefly (`.turn-line`; on the last page of a part, where the
 turn moves less than a page and the line stays down the page, until the next touch,
-wheel, key or mouse press, and put out at once by another width). With the edge in the space between two
+wheel, key or mouse press, and put out at once by another width; the reader setting
+**Line highlight**, `highlight`: `1`, `off`, `2` or `4`, `data-rhighlight`, sets how long
+it is lit, after a turn and after a scroll alike: 1.2 s by default, else 2 or 4 s, the
+fade always the last 720 ms; Off lights no line but the last page's). With the edge in the space between two
 lines or paragraphs, the first line past it opens the next page (without one near, the
 page starts right after the last whole line); a line shown whole at the edge is not
 repeated. Only an image or a table at the edge turns a page less one line. A scroll of

@@ -10,5 +10,6 @@
   "align": ["left", "justify"],
   "status": ["on", "off"],
   "awake": ["10", "off", "5", "30"],
-  "turn": ["shutter", "fade", "off"]
+  "turn": ["shutter", "fade", "off"],
+  "highlight": ["1", "off", "2", "4"]
 }

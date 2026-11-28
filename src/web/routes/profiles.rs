@@ -600,6 +600,11 @@ fn reader_summary(settings: &ProfileSettings) -> String {
             } else {
                 "page turns without the shutter".to_owned()
             }),
+            "highlight" => Some(if value == "off" {
+                "no line highlight".to_owned()
+            } else {
+                format!("line highlight for {value} s")
+            }),
             _ => None,
         })
         .collect();
@@ -1787,5 +1792,13 @@ mod tests {
         );
         let settings = ProfileSettings::parse(r#"{"leading":"7","width":"7"}"#);
         assert_eq!(reader_summary(&settings), "line spacing 2, full text width");
+    }
+
+    #[test]
+    fn the_summary_names_the_line_highlight() {
+        let settings = ProfileSettings::parse(r#"{"highlight":"4"}"#);
+        assert_eq!(reader_summary(&settings), "line highlight for 4 s");
+        let settings = ProfileSettings::parse(r#"{"highlight":"off"}"#);
+        assert_eq!(reader_summary(&settings), "no line highlight");
     }
 }

@@ -501,6 +501,32 @@ async fn keep_screen_on_is_stored_and_rendered_on_html() {
 }
 
 #[tokio::test]
+async fn line_highlight_is_stored_and_rendered_on_html() {
+    let lib = Lib::new();
+    for (value, attr) in [
+        ("off", Some("off")),
+        ("2", Some("2")),
+        ("4", Some("4")),
+        ("1", None),
+        ("3", None),
+    ] {
+        let body = format!(r#"{{"highlight":"{value}"}}"#);
+        let reply = lib.json("/profile/settings", None, &body).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+        let home = lib.get("/", None).await.body;
+        let tag = html_tag(&home);
+        match attr {
+            Some(attr) => assert!(
+                tag.contains(&format!(r#"data-rhighlight="{attr}""#)),
+                "{tag}"
+            ),
+            // The default (1 s) and unknown values: no attribute.
+            None => assert!(!tag.contains("data-rhighlight"), "{value}: {tag}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn page_turn_is_stored_and_rendered_on_html() {
     let lib = Lib::new();
     for (value, attr) in [

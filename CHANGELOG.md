@@ -47,6 +47,10 @@ Build numbers (`+NNN`) do not get their own sections.
   bottom (that line itself when a picture or a table follows it, at the end of a
   chapter or after a very short scroll); scrolling up, back to what you read, the line
   you left, the first one at the top. Not for a jump.
+- **Line highlight** in the reader's settings: how long that line stays lit after a
+  page turn or a scroll, 1 s (the default), 2 s or 4 s, or Off. With Off the line
+  kept on the last page of a chapter is still lit until you touch the screen. Kept
+  with the other reading settings.
 - Your notes, quotes, bookmarks, reading places, finished marks and the books you
   opened from a link or a book file are sealed under a personal key that only your
   devices hold: the library's admin can reset your password and manage your access to

@@ -2266,10 +2266,23 @@ function shelfgaugeReaderStart(signal) {
   // page and the line is somewhere down the page, not at the top: it stays lit there
   // until the reader's next action (a touch, the wheel, a key, a press of the mouse),
   // then fades in TURN_LINE_OUT_MS; a change of the width (a reflow) puts it out at
-  // once. A tab left and come back to keeps it.
+  // once. A tab left and come back to keeps it. The reader settings' Line highlight
+  // (`data-rhighlight`) sets how long a line is lit: 1 s (the default, TURN_LINE_MS),
+  // 2 s or 4 s, all the longer of it fully lit, the fade always TURN_LINE_FADE_MS;
+  // Off lights no line, but the kept line of the last page, lit until the next action.
   const TURN_LINE_MS = 1200;
-  const TURN_LINE_HOLD = 0.4;
+  const TURN_LINE_FADE_MS = 720;
   const TURN_LINE_OUT_MS = 250;
+
+  // How long a line is lit, in milliseconds (0 for none).
+  function lineLitMs() {
+    const value = document.documentElement.dataset.rhighlight;
+    if (value === "off") {
+      return 0;
+    }
+    const seconds = Number(value);
+    return seconds > 1 ? seconds * 1000 : TURN_LINE_MS;
+  }
   // The listeners of a band kept lit, stopped when it goes.
   let turnLineStay = null;
 
@@ -2281,6 +2294,10 @@ function shelfgaugeReaderStart(signal) {
     turnLineStay = null;
     for (const old of document.querySelectorAll(".turn-line")) {
       old.remove();
+    }
+    const duration = lineLitMs();
+    if (!stay && duration === 0) {
+      return;
     }
     const rect = text.getBoundingClientRect();
     const mark = document.createElement("div");
@@ -2296,8 +2313,9 @@ function shelfgaugeReaderStart(signal) {
       keepLit(mark);
       return;
     }
-    const fade = mark.animate([{ opacity: 1 }, { opacity: 1, offset: TURN_LINE_HOLD }, { opacity: 0 }], {
-      duration: TURN_LINE_MS,
+    const hold = 1 - TURN_LINE_FADE_MS / duration;
+    const fade = mark.animate([{ opacity: 1 }, { opacity: 1, offset: hold }, { opacity: 0 }], {
+      duration,
       easing: "ease-in",
     });
     fade.addEventListener("finish", () => mark.remove(), { signal });
