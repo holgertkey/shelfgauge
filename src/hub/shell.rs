@@ -141,6 +141,8 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         // Signing in with an address and a password, and redeeming an invite (Phase 30).
         .route(&state.path("/signin"), get(page))
         .route(&state.path("/invite"), get(page))
+        // The recovery code's page: a new password without the old one (V3 Phase 43).
+        .route(&state.path("/recover"), get(page))
         .route(&state.path("/terms"), get(terms))
         .route(&state.path("/assets/{*path}"), get(asset))
         .route(&state.path("/sw.js"), get(service_worker))

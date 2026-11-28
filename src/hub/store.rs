@@ -19,7 +19,7 @@ use crate::storage::migrations;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -308,6 +308,32 @@ CREATE TABLE pairings (
 DELETE FROM records WHERE kind IN ('shelf_item', 'annotation', 'position');
 "#;
 
+/// Version 4 of V3 (Phase 43): recovery and the account's end.
+///
+/// - `accounts.bundle_generations`: the personal key generations the bundle's slots
+///   hold, as the writing client says (`1,2`; empty for none), in clear beside it, so
+///   a device holding a generation the bundle lacks can offer to seal it.
+/// - `accounts.recovery`: the key slots sealed under the recovery code's wrapping key
+///   (V3 Phase 43), `recovery_hash` the SHA-256 of the code's recovery login,
+///   `recovery_generations` the generations it holds, `recovery_rev` its writes.
+/// - `accounts.delete_at`: the admin deleted the account; it goes at this time and is
+///   read only until then (sign-in, reading and Export stay).
+const V4: &str = r#"
+ALTER TABLE accounts ADD COLUMN bundle_generations TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE accounts ADD COLUMN recovery BLOB;
+
+ALTER TABLE accounts ADD COLUMN recovery_hash BLOB;
+
+ALTER TABLE accounts ADD COLUMN recovery_generations TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE accounts ADD COLUMN recovery_rev INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE accounts ADD COLUMN delete_at INTEGER;
+
+CREATE INDEX accounts_delete_at ON accounts (delete_at) WHERE delete_at IS NOT NULL;
+"#;
+
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
 const SEEN_INTERVAL: i64 = 3600;
 
@@ -322,7 +348,7 @@ pub const MAX_LIBRARY_ACCOUNTS: u64 = 16;
 pub const SALT_LEN: usize = shelfgauge_core::password::SALT_LEN;
 
 /// Seconds per day.
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
 /// Opens (creating and migrating if needed) the hub database at `path`; refuses a
 /// database with data that is not a V3 hub's ([`HubError::OtherDatabase`]: a V2 hub
@@ -495,6 +521,33 @@ pub struct Password {
     pub kdf: Kdf,
     /// The account's key bundle sealed under the wrapping key.
     pub bundle: Vec<u8>,
+    /// The personal key generations the bundle holds, as the client says.
+    pub generations: Vec<u32>,
+}
+
+/// The most generations a bundle or a recovery copy names (the slot list's limit).
+pub const MAX_GENERATIONS: usize = shelfgauge_core::keys::MAX_SLOTS;
+
+/// Generations as stored: `1,2`, empty for none.
+fn generations_text(generations: &[u32]) -> String {
+    let list: Vec<String> = generations.iter().map(u32::to_string).collect();
+    list.join(",")
+}
+
+/// Generations as stored, read back (unreadable parts are left out).
+fn parse_generations(text: &str) -> Vec<u32> {
+    text.split(',').filter_map(|g| g.parse().ok()).collect()
+}
+
+/// The hub's copy of an account's key slots under its recovery code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    /// The SHA-256 of the code's recovery login.
+    pub login_hash: [u8; 32],
+    /// The key slots sealed under the code's wrapping key.
+    pub sealed: Vec<u8>,
+    /// The personal key generations it holds, as the client says.
+    pub generations: Vec<u32>,
 }
 
 /// What `prelogin` answers: the salt and parameters to derive the login key with.
@@ -636,6 +689,10 @@ pub struct MemberInfo {
     pub created_at: i64,
     /// The member invite that created it.
     pub invite_id: Option<AccountId>,
+    /// When any of its devices last made a request (what expiry counts).
+    pub active_at: i64,
+    /// When the admin's deletion takes effect, if it is pending.
+    pub delete_at: Option<i64>,
 }
 
 /// What a member invite shows before it is spent.
@@ -775,6 +832,10 @@ pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), H
     Ok(())
 }
 
+/// A device token's row in [`authenticate`]: device, account, its last call, library,
+/// role, the account's last call, read only (suspended), being deleted.
+type DeviceRow = (i64, i64, i64, i64, String, i64, bool, bool);
+
 /// What a bearer token authenticates, if anything: a device (its account and library
 /// seen) or a library (its token seen), at most hourly.
 pub fn authenticate(
@@ -783,10 +844,10 @@ pub fn authenticate(
     now: i64,
 ) -> Result<Option<Authenticated>, HubError> {
     let hash = token.hash();
-    let device: Option<(i64, i64, i64, i64, String, i64, bool)> = conn
+    let device: Option<DeviceRow> = conn
         .query_row(
             "SELECT d.id, d.account_id, d.last_seen_at, a.library_id, a.role, a.last_seen_at,
-                    a.state <> 'active' OR l.state <> 'active'
+                    a.state <> 'active' OR l.state <> 'active', a.delete_at IS NOT NULL
              FROM devices d JOIN accounts a ON a.id = d.account_id
                             JOIN libraries l ON l.id = a.library_id
              WHERE d.token_hash = ?1",
@@ -800,11 +861,13 @@ pub fn authenticate(
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((device, account, seen, library, role, account_seen, read_only)) = device {
+    if let Some((device, account, seen, library, role, account_seen, read_only, deleting)) = device
+    {
         if now - seen >= SEEN_INTERVAL {
             conn.execute(
                 "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
@@ -825,6 +888,7 @@ pub fn authenticate(
                 role: Role::parse(&role),
             }),
             read_only,
+            deleting,
         }));
     }
     let library: Option<(i64, i64, bool)> = conn
@@ -846,6 +910,7 @@ pub fn authenticate(
     Ok(Some(Authenticated {
         auth: Auth::Library(library),
         read_only,
+        deleting: false,
     }))
 }
 
@@ -857,6 +922,9 @@ pub struct Authenticated {
     /// Whether its library (or a device's account) is suspended: only reading, signing
     /// in and looking after its devices and password are allowed.
     pub read_only: bool,
+    /// Whether the admin deleted a device's account and the deletion is pending: read
+    /// only as when suspended, and leaving the library is allowed too.
+    pub deleting: bool,
 }
 
 /// Whether the account `account` is suspended (or its library is).
@@ -1006,7 +1074,7 @@ pub fn members(conn: &Connection, library: i64) -> Result<Vec<MemberInfo>, HubEr
         "SELECT a.public_id, a.name, a.role, a.login_hash IS NOT NULL,
                 (SELECT count(*) FROM devices WHERE account_id = a.id),
                 (SELECT max(last_seen_at) FROM devices WHERE account_id = a.id),
-                a.created_at, a.invite_id
+                a.created_at, a.invite_id, a.last_seen_at, a.delete_at
          FROM accounts a WHERE a.library_id = ?1
          ORDER BY a.role = 'reader', a.id",
     )?;
@@ -1020,6 +1088,8 @@ pub fn members(conn: &Connection, library: i64) -> Result<Vec<MemberInfo>, HubEr
             last_seen_at: r.get(5)?,
             created_at: r.get(6)?,
             invite_id: r.get::<_, Option<[u8; 16]>>(7)?.map(AccountId::new),
+            active_at: r.get(8)?,
+            delete_at: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1147,7 +1217,7 @@ fn write_password(
     let at = via.map(|_| now);
     conn.execute(
         "UPDATE accounts SET login_hash = ?2, salt = ?3, kdf_memory = ?4, kdf_iterations = ?5,
-           bundle = ?6, bundle_rev = bundle_rev + 1,
+           bundle = ?6, bundle_rev = bundle_rev + 1, bundle_generations = ?10,
            password_changed_at = coalesce(?7, password_changed_at),
            password_changed_via = coalesce(?8, password_changed_via),
            password_changed_device = CASE WHEN ?7 IS NULL THEN password_changed_device
@@ -1162,7 +1232,8 @@ fn write_password(
             password.bundle,
             at,
             via,
-            device.flatten()
+            device.flatten(),
+            generations_text(&password.generations)
         ],
     )?;
     Ok(())
@@ -1340,13 +1411,20 @@ pub struct Bundle {
     pub sealed: Vec<u8>,
     /// How many times it was written.
     pub rev: i64,
+    /// The personal key generations it holds, as its writer said.
+    pub generations: Vec<u32>,
+    /// The generations of the hub's copy under the recovery code, `None` without one.
+    pub recovery_generations: Option<Vec<u32>>,
+    /// How many times the recovery copy was written.
+    pub recovery_rev: i64,
 }
 
 /// The salt, parameters and sealed bundle of `account` (`NotFound` without a
 /// password).
 pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Bundle), HubError> {
     conn.query_row(
-        "SELECT salt, kdf_memory, kdf_iterations, bundle, bundle_rev FROM accounts
+        "SELECT salt, kdf_memory, kdf_iterations, bundle, bundle_rev, bundle_generations,
+                recovery IS NOT NULL, recovery_generations, recovery_rev FROM accounts
          WHERE id = ?1 AND login_hash IS NOT NULL",
         [account],
         |r| {
@@ -1361,6 +1439,12 @@ pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Bundle), Hub
                 Bundle {
                     sealed: r.get(3)?,
                     rev: r.get(4)?,
+                    generations: parse_generations(&r.get::<_, String>(5)?),
+                    recovery_generations: r
+                        .get::<_, bool>(6)?
+                        .then(|| r.get::<_, String>(7).map(|t| parse_generations(&t)))
+                        .transpose()?,
+                    recovery_rev: r.get(8)?,
                 },
             ))
         },
@@ -1408,6 +1492,175 @@ pub fn password_change(
     Ok(at
         .zip(via)
         .map(|(at, via)| PasswordChange { at, via, device }))
+}
+
+/// Sets the password of `account` from one of its devices without the current one,
+/// after a reset (V3 Phase 43, S3): only while the last change is a `reset` and only
+/// from a device made before it (not the one that redeemed the link), once (the change
+/// is then the device's), and with `rev` as [`set_password`]. `Forbidden` otherwise.
+pub fn set_password_after_reset(
+    conn: &Connection,
+    account: i64,
+    device: i64,
+    password: &Password,
+    rev: i64,
+    now: i64,
+) -> Result<(), HubError> {
+    let change = password_change(conn, account)?;
+    let created: i64 = conn.query_row(
+        "SELECT created_at FROM devices WHERE id = ?1 AND account_id = ?2",
+        params![device, account],
+        |r| r.get(0),
+    )?;
+    match change {
+        Some(c) if c.via == "reset" && created < c.at => {}
+        _ => {
+            return Err(HubError::Forbidden(
+                "only a device signed in before a reset sets a password without the current one",
+            ));
+        }
+    }
+    set_password(
+        conn,
+        account,
+        password,
+        "device",
+        Some(device),
+        Some(rev),
+        now,
+    )
+}
+
+/// Replaces (or with `None` removes) the hub's copy of `account`'s key slots under its
+/// recovery code, if the copy is still at revision `rev` (`BundleChanged` otherwise).
+pub fn set_recovery(
+    conn: &Connection,
+    account: i64,
+    recovery: Option<&Recovery>,
+    rev: i64,
+) -> Result<(), HubError> {
+    let changed = conn.execute(
+        "UPDATE accounts SET recovery = ?2, recovery_hash = ?3, recovery_generations = ?4,
+           recovery_rev = recovery_rev + 1
+         WHERE id = ?1 AND recovery_rev = ?5",
+        params![
+            account,
+            recovery.map(|r| r.sealed.as_slice()),
+            recovery.map(|r| r.login_hash),
+            recovery.map_or_else(String::new, |r| generations_text(&r.generations)),
+            rev
+        ],
+    )?;
+    if changed == 0 {
+        return Err(HubError::BundleChanged);
+    }
+    Ok(())
+}
+
+/// The account `name.handle` (normalized) whose recovery copy opens with the recovery
+/// login `login_key`, with the copy; `InvalidLogin` for an unknown address, an account
+/// without a copy and a wrong code alike.
+pub fn recovery_copy(
+    conn: &Connection,
+    name: &str,
+    handle: &str,
+    login_key: &[u8],
+) -> Result<(i64, Vec<u8>), HubError> {
+    let found: Option<(i64, Vec<u8>, Vec<u8>)> = conn
+        .query_row(
+            "SELECT a.id, a.recovery_hash, a.recovery
+             FROM accounts a JOIN libraries l ON l.id = a.library_id
+             WHERE l.handle = ?1 AND a.name = ?2 AND a.recovery IS NOT NULL",
+            params![handle, name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    match found {
+        Some((account, stored, sealed)) if same_hash(&stored, &login_hash(login_key)) => {
+            Ok((account, sealed))
+        }
+        _ => Err(HubError::InvalidLogin),
+    }
+}
+
+/// Recovers `name.handle` with its recovery code's login: sets the new `password`
+/// (told to the other devices as `recovery`; they stay signed in, S2) and adds the
+/// device (see [`add_device`]). `InvalidLogin` as [`recovery_copy`].
+#[allow(clippy::too_many_arguments)]
+pub fn recover(
+    conn: &mut Connection,
+    name: &str,
+    handle: &str,
+    login_key: &[u8],
+    password: &Password,
+    device_name: Option<&[u8]>,
+    remove_device: Option<i64>,
+    max_devices: u64,
+    now: i64,
+) -> Result<NewDevice, HubError> {
+    let tx = conn.transaction()?;
+    let (account, _) = recovery_copy(&tx, name, handle, login_key)?;
+    let device = add_device(&tx, account, max_devices, device_name, remove_device, now)?;
+    write_password(
+        &tx,
+        account,
+        password,
+        Some(("recovery", Some(device.device))),
+        now,
+    )?;
+    tx.commit()?;
+    Ok(device)
+}
+
+/// Marks the reader account `account` for deletion at `delete_at` (an earlier pending
+/// date stays); it is read only until then. The owner account ends only with its
+/// library.
+pub fn mark_for_deletion(conn: &Connection, account: i64, delete_at: i64) -> Result<i64, HubError> {
+    let (_, _, role) = account_ids(conn, account)?;
+    if role == Role::Owner {
+        return Err(HubError::Forbidden(
+            "the owner account ends only with its library",
+        ));
+    }
+    Ok(conn.query_row(
+        "UPDATE accounts SET delete_at = min(coalesce(delete_at, ?2), ?2) WHERE id = ?1
+         RETURNING delete_at",
+        params![account, delete_at],
+        |r| r.get(0),
+    )?)
+}
+
+/// Cancels a pending deletion of `account`; returns whether one was pending.
+pub fn cancel_deletion(conn: &Connection, account: i64) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "UPDATE accounts SET delete_at = NULL WHERE id = ?1 AND delete_at IS NOT NULL",
+        [account],
+    )? > 0)
+}
+
+/// When the admin's deletion of `account` takes effect, if one is pending.
+pub fn delete_at(conn: &Connection, account: i64) -> Result<Option<i64>, HubError> {
+    Ok(conn.query_row(
+        "SELECT delete_at FROM accounts WHERE id = ?1",
+        [account],
+        |r| r.get(0),
+    )?)
+}
+
+/// Deletes, at most `limit`, the accounts whose pending deletion is due; returns their
+/// internal ids.
+pub fn delete_due_accounts(
+    conn: &Connection,
+    now: i64,
+    limit: usize,
+) -> Result<Vec<i64>, HubError> {
+    let mut stmt = conn.prepare(
+        "DELETE FROM accounts WHERE id IN (
+           SELECT id FROM accounts WHERE delete_at <= ?1 AND role = 'reader' LIMIT ?2)
+         RETURNING id",
+    )?;
+    let rows = stmt.query_map(params![now, limit as i64], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Changes the name of `account` (normalized) within its library; the old one is
@@ -2353,6 +2606,7 @@ mod tests {
             salt: vec![byte; SALT_LEN],
             kdf: Kdf::from(&PasswordsConfig::default()),
             bundle: vec![byte; 48],
+            generations: Vec::new(),
         }
     }
 
@@ -2810,6 +3064,7 @@ mod tests {
                 iterations: 2,
             },
             bundle: vec![1; 40],
+            generations: Vec::new(),
         };
         set_password(&conn, lib.owner, &password, "library", None, None, 0).unwrap();
         let (_, bundle) = bundle(&conn, lib.owner).unwrap();

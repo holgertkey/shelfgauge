@@ -68,8 +68,36 @@ Build numbers (`+NNN`) do not get their own sections.
   each device and a line of actions over them, **Rename** for this device (its name is
   sealed, the hub never sees it) and **Remove** for several devices with one password;
   this device first, the dates in one form on every device.
+- **A recovery code**: your first device shows it once, with **Copy** and
+  **Download**; **My account → New recovery code** makes another (the old one stops
+  working). With it, **Sign in → Forgot your password → Use your recovery code** sets
+  a new password and gives you your notes back, even with every device lost.
+  **Trust the code to the library** (off by default) lets the library's **Reset
+  password** link bring your notes back too; the reader says plainly that the admin
+  can then read them.
+- After a **Reset password** link, a device you were signed in on before asks you to
+  **Set a new password on this device**: your notes are sealed only under a password
+  you set yourself, never under the link's, which the admin may know. Your devices
+  stay signed in through a reset.
+- A device without your notes' key offers **Start my notes anew**; notes made under an
+  older key stay on the hub until a device that holds them comes back (**Keep older
+  notes**, which moves them to the current key) or you choose **Forget old data**.
+- **My account → Export personal data** saves your notes, quotes, bookmarks, places
+  and books from files as one file; **Import** adds such a file to an account, in
+  this library or another. **Leave the library** reminds you to export first.
+- New `hub.toml` settings `[libraries] deletion_delay_days` (14) and
+  `expiry_warning_days` (30).
 
 ### Changed
+
+- A library admin's **Delete** of a member's profile keeps their account on the hub
+  for 14 days (`deletion_delay_days`), read only: the person sees the date on every
+  device and can sign in and export meanwhile. The profile stays in **Settings →
+  Profiles** with the date and **Cancel deletion**, and goes when the hub deletes the
+  account; a member being deleted gets no new library key. **Leave library** is still
+  at once.
+- **Settings → Profiles** shows when a member's account expires (with
+  `expiry_days` set on the hub), from 30 days ahead, unless a device of theirs is used.
 
 - Turning a page back returns to exactly the page you turned from, with the line at
   its bottom covered as before; several turns back retrace the turns forward. Without

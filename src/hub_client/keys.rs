@@ -254,6 +254,14 @@ pub const PROFILE_KIND: &str = "profile";
 /// The record id of the `profile` record.
 pub const PROFILE_ID: &str = "profile";
 
+/// The kind of the record in which a member trusts their recovery code to the library
+/// (V3 Phase 43; under the account key, written by their devices): `{ "code",
+/// "updated_at" }`, deleted when they take the trust back.
+pub const RECOVERY_CODE_KIND: &str = "recovery_code";
+
+/// The id of the one [`RECOVERY_CODE_KIND`] record of an account.
+pub const RECOVERY_CODE_ID: &str = "code";
+
 /// The kind under which a book key is sealed in a manifest header (not a record kind
 /// of the hub; the id is the publication id in hex).
 pub const BOOK_KEY_KIND: &str = "book_key";
@@ -329,6 +337,10 @@ pub struct InvitePayload {
     pub account_key: String,
     /// The current library key generation.
     pub library_key: InviteLibraryKey,
+    /// The member's recovery code, if they trusted it to the library (a reset only):
+    /// the redeeming device opens the hub's copy of their keys with it (V3 Phase 43).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_code: Option<String>,
 }
 
 /// The library key in an [`InvitePayload`].
@@ -398,6 +410,7 @@ mod tests {
                 key_id: 1,
                 key: AccountKey::new([3; 32]).to_text(),
             },
+            recovery_code: None,
         };
         let sealed = seal_invite(&one_time, &payload).unwrap();
         assert_eq!(open_invite(&one_time, &sealed), Some(payload));

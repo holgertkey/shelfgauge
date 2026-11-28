@@ -768,7 +768,8 @@ daemon logs to journald or the container log), no metrics endpoint.
   ids, handles and account names: addresses appear nowhere in logs; since 0.22.0 also
   catalog keys, catalog book ids, cover ids, request records and the titles of a
   library's catalog; since 0.26 also the personal key and its generations, key slots,
-  pairing payloads, personal records and the backup's records) (`BookKey`,
+  pairing payloads, personal records and the backup's records; recovery codes, their
+  keys and copies, exports) (`BookKey`,
   `PublicationId`, `PersonalKey`, `Slot`, the hub's
   `Secret` and `AccountId` have redacted `Debug` output; checked for building and
   sealing a publication since 0.17.0 and for every hub route since Phase 24: the hub
@@ -1155,6 +1156,48 @@ otherwise.
   deletion); the sealed pairing payloads for their 10 minutes. The library sees the
   same of its members in its backup, and only its own deliveries and the members'
   releases and requests in clear.
+- **Recovery and the account's end** (since 0.26, V3 Phase 43, concept 3.2, S2–S5,
+  S16, S20): the **recovery code** (`shelfgauge_core::recovery`) is 26 characters of
+  Crockford base32 (130 bits; parsing forgives case, spaces, dashes, `O`/`I`/`L`);
+  HKDF-SHA256 of it (no salt, no stretching: it is random) gives the recovery login
+  (the hub keeps its SHA-256 in `accounts.recovery_hash`) and the recovery wrapping
+  key, which seals the key slots as the hub's copy (`accounts.recovery`, kind
+  `recovery`, written compare-and-swap on `recovery_rev` with `PUT /api/recovery`, the
+  current password asked). It is apart from the bundle, so a reset keeps it. The first
+  device of a new person makes it and shows it once; **New recovery code** replaces
+  it. `POST /api/recover/open` gives the copy to the right login, `POST /api/recover`
+  sets a new password made on that page and adds the device (`password_changed_via =
+  recovery`); an unknown address, an account without a code and a wrong code answer
+  alike, rate limited as sign-in. **Trust the code to the library** writes the code
+  under the account key as `recovery_code` (devices write, the library reads,
+  `hub_accounts.recovery_code`, userdata v15); **Reset password** puts it into the
+  invite payload and the redeeming device opens the copy with it. After a reset a
+  device made before it may write the bundle with its token alone, once
+  (`POST /api/password/after-reset`, S3); the reset link's own device may not. Every
+  bundle write names its personal key generations (`accounts.bundle_generations`, in
+  clear, as is the copy's), so a device holding a generation the bundle lacks offers
+  **Keep older notes** (its password reseals the bundle; the device takes the bundle's
+  generations too). A device reads every generation it holds and moves older records
+  to the newest (`store.moveOlder`: sealed again, the old hub id deleted); **Start my
+  notes anew** makes generation max + 1 under a new password set there; **Forget old
+  data** deletes the records of generations it does not hold. **Export personal data**
+  (`shelfgauge_core::personal_export`, `shelfgauge-personal-export` version 1: the
+  record plaintexts with their kinds; inner ids are the annotation's id or the book's
+  content key, the same in every account) and **Import** (merged, newest wins) are
+  made on the device (WASM `writeExport`/`readExport`). **The admin's delete** of a
+  member sets `accounts.delete_at` (`[libraries] deletion_delay_days`, 0 = at once):
+  read only until then (`HubError::Deleting`, `deleting`; leaving stays possible),
+  `GET /api/account` answers `delete_at`, the daily expiry deletes the due ones,
+  `POST /api/library/accounts/{id}/keep` cancels; the library keeps the profile
+  (`hub_accounts.delete_at`, `delete_profile`) and deletes it when the account is gone
+  from the hub's list, and sends no new library key meanwhile. The account list also
+  answers `active_at`, `expires_at` and `expiry_warning_at` (`expiry_warning_days`).
+- **What the hub sees, Phase 43 additions:** whether an account has a recovery code,
+  the copy's sealed bytes and size, the generation numbers of the bundle and of the
+  copy, when the code was used (`recovery` as the password change), failed attempts
+  (counted, never logged with an address), a pending deletion's date. The library sees
+  a member's recovery code only if they trusted it to it. Never logged: the code, its
+  login and wrapping key, the copy, exports.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,

@@ -91,8 +91,14 @@ async function newPassword(password, slots) {
       salt: c.base64url(salt),
       kdf,
       bundle: c.base64url(bundle),
+      generations: personalGenerations(slots),
     },
   };
+}
+
+/** The personal key generations of a slot list (what the hub keeps in clear). */
+function personalGenerations(slots) {
+  return slots.filter((s) => s.kind === c.PERSONAL_SLOT).map((s) => s.key_id).sort((a, b) => a - b);
 }
 
 /** A refusal of the hub as a message for the person. */
@@ -114,6 +120,7 @@ async function refusal(response) {
     bundle_changed: "Your keys changed on another device meanwhile. Try again.",
     suspended: "The hub’s operator suspended this account: it can only read for now.",
     rate_limited: "Too many attempts. Wait a little and try again.",
+    deleting: "Your library deletes your account soon: it can only read until then. Export your data in My account.",
     bad_request: answer.message || "The hub refused the request.",
   }[answer.error] || `The hub refused (${response.status}).`;
   const wait = response.headers.get("Retry-After");
@@ -218,7 +225,28 @@ export async function redeemInvite(preview, { name, password, displayName, remov
     slots.push({ kind: c.PERSONAL_SLOT, key_id: 1, key: crypto.getRandomValues(new Uint8Array(32)) });
   }
   // A reset link's password only signs in (the admin may know it): the bundle gets the
-  // account key alone, never the personal key (S3).
+  // account key alone, never the personal key (S3) — unless the person trusted their
+  // recovery code to the library, which hands it over with the link: then the keys come
+  // from the hub's copy (the admin could read them anyway, and the reader said so).
+  if (preview.kind === "reset" && preview.payload.recovery_code) {
+    const keys = await recoveryKeys(preview.payload.recovery_code);
+    const address = `${preview.name}.${preview.handle}`;
+    const opened = keys && await store.api("recover/open", store.json("POST", { address, login_key: c.base64url(keys.login) }));
+    if (opened && opened.ok) {
+      try {
+        const copy = await c.openSlots(keys.wrapping, "recovery", c.unbase64url((await opened.json()).recovery));
+        for (const s of copy) {
+          if (s.kind === c.PERSONAL_SLOT) {
+            slots.push(s);
+          } else {
+            s.key.fill(0);
+          }
+        }
+      } catch (e) {
+        // The copy is of another code: the account key alone, as without one.
+      }
+    }
+  }
   const fresh = await newPassword(password, slots);
   const body = { secret: preview.secret, password: fresh.body };
   if (preview.kind === "new") {
@@ -293,7 +321,7 @@ async function confirmed(p, path, method, password, extra = {}) {
  * password set on a device that holds the key, S3). Based on the bundle as read: if
  * another device wrote it meanwhile, it is read again once.
  */
-export async function changePassword(p, current, fresh) {
+export async function changePassword(p, current, fresh, { extra = null } = {}) {
   for (let attempt = 0; ; attempt++) {
     const response = await store.api("bundle", {}, p.token);
     if (!response.ok) {
@@ -314,21 +342,260 @@ export async function changePassword(p, current, fresh) {
         held.key.fill(0);
       }
     }
+    // A generation made here for this change (Start anew), kept only once the hub
+    // took the bundle that holds it.
+    if (extra && !slots.some((s) => s.kind === extra.kind && s.key_id === extra.key_id)) {
+      slots.push({ kind: extra.kind, key_id: extra.key_id, key: extra.key.slice() });
+    }
     const next = await newPassword(fresh, slots);
+    // Copies for this device: the slots themselves are zeroed now.
+    const keep = slots.map((s) => ({ kind: s.kind, key_id: s.key_id, key: s.key.slice() }));
     slots.forEach((s) => s.key.fill(0));
     const changed = await store.api("password", store.json("POST", {
       login_key: c.base64url(old.login), new: next.body, rev,
     }), p.token);
     if (!changed.ok) {
+      keep.forEach((s) => s.key.fill(0));
       const e = await refusal(changed);
       if (e.code === "bundle_changed" && attempt === 0) {
         continue;
       }
       throw e;
     }
+    // This device now holds every generation the bundle had (S4: older notes of
+    // another device become readable here and move to the newest).
+    p = await store.adoptSlots(p, keep);
     // Not a change made elsewhere: no notice here.
     return store.updateAccount(p, { password_seen: Math.floor(Date.now() / 1000) });
   }
+}
+
+/**
+ * Seals this device's generations into the bundle of account `p` again under the
+ * same password and takes the bundle's into this device (**Keep older notes** and
+ * **Get my notes here**, S4): a device holding a generation the bundle lacks, or
+ * lacking one the bundle holds (a new password set on another device after a reset,
+ * a generation started elsewhere).
+ */
+export function keepOlder(p, password) {
+  return changePassword(p, password, password);
+}
+
+/**
+ * **Set a new password on this device** after a reset (S3): the bundle sealed under
+ * `fresh` with the keys this device holds, without the current password (the reset
+ * link's, which the admin may know). Only a device signed in before the reset may.
+ */
+export async function setPasswordAfterReset(p, fresh) {
+  for (let attempt = 0; ; attempt++) {
+    const response = await store.api("bundle", {}, p.token);
+    if (!response.ok) {
+      throw new Refused("This account has no password yet.", "bad_request");
+    }
+    const { rev } = await response.json();
+    const slots = await store.ringSlots(p);
+    const next = await newPassword(fresh, slots);
+    slots.forEach((s) => s.key.fill(0));
+    const changed = await store.api("password/after-reset", store.json("POST", { new: next.body, rev }), p.token);
+    if (!changed.ok) {
+      const e = await refusal(changed);
+      if (e.code === "bundle_changed" && attempt === 0) {
+        continue;
+      }
+      if (e.code === "forbidden") {
+        throw new Refused("Only a device signed in before the reset can do this; here, change your password with the one from the link.", "forbidden");
+      }
+      throw e;
+    }
+    return store.updateAccount(p, { password_seen: Math.floor(Date.now() / 1000) });
+  }
+}
+
+/**
+ * Starts the personal key anew on account `p` (S4: no other device and no code hold
+ * it): a new generation, numbered after every one seen, sealed into the bundle under
+ * a new password set here (`fresh`; `current` is the password now). The older notes
+ * stay on the hub until a device that holds them comes back or **Forget old data**.
+ */
+export async function startAnew(p, current, fresh) {
+  const { newest } = await store.olderData(p);
+  const info = await store.api("bundle", {}, p.token).then((r) => (r.ok ? r.json() : {}));
+  const seen = Math.max(newest, ...(info.generations || [0]), ...store.generations(p));
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    return await changePassword(p, current, fresh, { extra: { kind: c.PERSONAL_SLOT, key_id: seen + 1, key } });
+  } finally {
+    key.fill(0);
+  }
+}
+
+// ---- The recovery code (V3 Phase 43) ----
+
+/** The recovery login and wrapping key of a typed code, or null if it is not one. */
+async function recoveryKeys(code) {
+  const module = await wasm();
+  const grouped = module.parseRecoveryCode(code);
+  if (!grouped) {
+    return null;
+  }
+  const keys = module.recoveryKeys(grouped);
+  const login = keys.slice(0, 32);
+  const wrapping = await c.aesKey(keys.subarray(32));
+  keys.fill(0);
+  return { grouped, login, wrapping };
+}
+
+/** A typed recovery code in its shown form, or null if it is not one. */
+export async function parseRecoveryCode(text) {
+  return (await wasm()).parseRecoveryCode(text) || null;
+}
+
+/** What the hub says of account `p`'s bundle and recovery copy (`GET /api/bundle`). */
+export async function keyState(p) {
+  const response = await store.api("bundle", {}, p.token);
+  if (!response.ok) {
+    return null;
+  }
+  return response.json();
+}
+
+/**
+ * **New recovery code** for account `p`: a fresh code, the keys this device holds
+ * sealed under it as the hub's copy (the old code opens nothing any more); asks the
+ * current password (`null` for an account without one). With `trust` the code is also
+ * given to the library (its admin can then read the personal data); without it any
+ * copy the library kept is taken back. Returns the code, shown once.
+ */
+export async function newRecoveryCode(p, password, { trust = false } = {}) {
+  const state = await keyState(p);
+  const loginKey = password === null ? null : await currentLogin(p, password);
+  const random = crypto.getRandomValues(new Uint8Array(17));
+  const code = (await wasm()).recoveryCode(random);
+  random.fill(0);
+  const keys = await recoveryKeys(code);
+  const slots = await store.ringSlots(p);
+  const sealed = await c.sealSlots(keys.wrapping, "recovery", c.encodeSlots(slots));
+  const body = {
+    password: loginKey,
+    recovery: { login_key: c.base64url(keys.login), sealed: c.base64url(sealed), generations: personalGenerations(slots) },
+    rev: state ? state.recovery_rev : 0,
+  };
+  slots.forEach((s) => s.key.fill(0));
+  keys.login.fill(0);
+  const response = await store.api("recovery", store.json("PUT", body), p.token);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  if (trust) {
+    await store.write(p, "recovery_code", "code", { code, updated_at: Math.floor(Date.now() / 1000) });
+  } else if (await store.get(p, "recovery_code", "code")) {
+    await store.remove(p, "recovery_code", "code");
+  }
+  try {
+    await store.push(p);
+  } catch (e) {
+    // Pushed with the next sync.
+  }
+  return code;
+}
+
+/** The text file of a recovery code (**Download**). */
+export function recoveryFile(address, code) {
+  const day = new Date().toISOString().slice(0, 10);
+  return [
+    "shelfgauge recovery code",
+    "",
+    `Address: ${address}`,
+    `Code:    ${code}`,
+    `Made:    ${day}`,
+    "",
+    "With this code you set a new password on the hub's page Forgot your password,",
+    "and keep your notes, even with every device lost. Keep it where only you find it.",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The recovery page (S3): signs in to `address` with its recovery `code`, sets the
+ * new password `fresh` here and adds this browser as a device; the other devices stay
+ * signed in and are told. At the device limit throws a Refused with `devices` and a
+ * `retry(removeDevice)`. Returns the account, shown from now on.
+ */
+export async function recover(address, code, fresh) {
+  const normalized = await normalizeAddress(address);
+  if (!normalized) {
+    throw new Refused("An address looks like grandma.smiths: your name, a dot, your library.", "bad_request");
+  }
+  const keys = await recoveryKeys(code);
+  if (!keys) {
+    throw new Refused("A recovery code has 26 letters and digits, as it was shown to you.", "bad_request");
+  }
+  const opened = await store.api("recover/open", store.json("POST", { address: normalized, login_key: c.base64url(keys.login) }));
+  if (!opened.ok) {
+    const e = await refusal(opened);
+    if (e.code === "invalid_login") {
+      e.message = "The address or the recovery code is wrong.";
+    }
+    throw e;
+  }
+  let slots;
+  try {
+    slots = await c.openSlots(keys.wrapping, "recovery", c.unbase64url((await opened.json()).recovery));
+  } catch (e) {
+    throw new Refused("The hub's copy of your keys does not open with this code.", "bad_request");
+  }
+  const next = await newPassword(fresh, slots);
+  const attempt = async (removeDevice) => {
+    const body = { address: normalized, login_key: c.base64url(keys.login), password: next.body };
+    if (removeDevice !== undefined) {
+      body.remove_device = removeDevice;
+    }
+    const response = await store.api("recover", store.json("POST", body));
+    if (!response.ok) {
+      const e = await refusal(response);
+      if (e.code === "device_limit") {
+        e.retry = attempt;
+      }
+      throw e;
+    }
+    const issued = await response.json();
+    let p = await store.register(issued, slots.map((s) => ({ kind: s.kind, key_id: s.key_id, key: s.key.slice() })));
+    p = await store.updateAccount(p, { devices_seen: null, password_seen: Math.floor(Date.now() / 1000) });
+    return p;
+  };
+  return attempt(undefined);
+}
+
+// ---- Export personal data (V3 Phase 43) ----
+
+/** **Export personal data** of account `p`: the JSON file's text. */
+export async function exportData(p) {
+  const records = (await store.personalRecords(p)).map((r) => ({ kind: r.kind, record: r.value }));
+  return (await wasm()).writeExport(fullAddress(p), Math.floor(Date.now() / 1000), JSON.stringify(records));
+}
+
+function fullAddress(p) {
+  return `${p.name}.${p.handle}@${hubName()}`;
+}
+
+/**
+ * **Import** an export file's `text` into account `p` (any account: moving between
+ * libraries is an export and an import, S16). Returns `{ changed, skipped, from }`.
+ */
+export async function importData(p, text) {
+  let parsed;
+  try {
+    parsed = JSON.parse((await wasm()).readExport(text));
+  } catch (e) {
+    throw new Refused(String(e.message || e), "bad_request");
+  }
+  const changed = await store.importRecords(p, parsed.records);
+  try {
+    await store.push(p);
+  } catch (e) {
+    // Pushed with the next sync.
+  }
+  return { changed, skipped: parsed.skipped, from: parsed.address };
 }
 
 /**

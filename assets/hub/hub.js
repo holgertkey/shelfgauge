@@ -538,6 +538,10 @@ async function syncAccount(p) {
     }
   }
   await store.pull(p);
+  // Notes of an older generation of the personal key held here move to the newest.
+  if (await store.moveOlder(p).catch(() => 0)) {
+    store.push(p).catch(() => {});
+  }
   p = await store.takeLibraryKeys(p);
   const shelved = new Set((await store.shelf(p)).map((i) => i.content_key));
   await store.dropCopies(p, (copy) => !shelved.has(copy.content_key)).catch((e) => console.error(e));
@@ -606,9 +610,33 @@ async function accountNotices(p) {
       throw e;
     }
   }
+  const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (info && Number.isFinite(info.delete_at)) {
+    nodes.push(notice(`${libraryName(p)} will delete your account on ${deviceDate(info.delete_at)}: export your data before then.`, {
+      error: true,
+      action: el("a", { href: `${base}/device` }, "My account"),
+    }));
+  }
+  const keys = await account.keyState(p).catch(() => null);
   const changed = await account.passwordNotice(p);
-  if (changed) {
-    const how = changed.via === "reset" ? `with a link from ${libraryName(p)}` : changed.via === "library" ? "on the library's computer" : "on another device";
+  const afterReset = Boolean(changed && changed.via === "reset" && store.hasPersonal(p));
+  // After a reset, setting a new password here seals the generations too.
+  if (!afterReset && keys && store.hasPersonal(p) && store.generations(p).some((g) => !(keys.generations || []).includes(g))) {
+    nodes.push(notice("This device holds notes your password does not open yet: keep them in My account (Keep older notes), or they stay on this device only.", {
+      action: el("a", { href: `${base}/device` }, "My account"),
+    }));
+  } else if (!afterReset && keys && (keys.generations || []).some((g) => !store.generations(p).includes(g))) {
+    nodes.push(notice("Your password opens notes this device does not hold yet: get them in My account (Get my notes here).", {
+      action: el("a", { href: `${base}/device` }, "My account"),
+    }));
+  }
+  if (afterReset) {
+    nodes.push(notice(`Your password at ${libraryName(p)} was reset. Set a new password on this device, so that your notes are sealed under a password only you know.`, {
+      error: true,
+      action: el("a", { href: `${base}/device` }, "Set a new password"),
+    }));
+  } else if (changed) {
+    const how = changed.via === "reset" ? `with a link from ${libraryName(p)}` : changed.via === "library" ? "on the library's computer" : changed.via === "recovery" ? "with your recovery code" : "on another device";
     nodes.push(notice(`Your password at ${libraryName(p)} was changed ${how} — not you? Ask the library's admin to reset it and sign out all devices.`, {
       error: true,
       dismiss: () => account.seePasswordChange(p),
@@ -1132,6 +1160,202 @@ function deviceList(p, devices, refresh) {
     el("p", { class: "hint" }, "A removed device can no longer sync or fetch books; at its next connection it forgets this library’s books, marks and keys."));
 }
 
+/** A date as the devices list writes it (`5 Dec 2026`). */
+function deviceDate(seconds) {
+  return DEVICE_DATE.format(new Date(seconds * 1000));
+}
+
+/** Offers `text` as a file `name` to save. */
+function download(name, text, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = el("a", { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/**
+ * A recovery code shown once to the person of account `p`, with **Copy** and
+ * **Download**.
+ */
+function recoveryCodeBox(p, code) {
+  const copy = el("button", { type: "button" }, "Copy");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      copy.textContent = "Copied";
+    } catch (e) {
+      copy.textContent = "Select it and copy";
+    }
+  });
+  const save = el("button", { type: "button" }, "Download");
+  save.addEventListener("click", () => download(`shelfgauge-recovery-${p.name}.${p.handle}.txt`,
+    account.recoveryFile(fullAddress(p.name, p.handle), code)));
+  return el("div", { class: "hub-recovery-code" },
+    el("p", {}, "Your recovery code:"),
+    el("p", { class: "hub-pairing-link" }, el("code", {}, code)),
+    el("div", { class: "hub-device-actions" }, copy, save),
+    el("p", { class: "muted" }, "Keep it where only you find it: on paper, or in a password manager. With it you set a new password and keep your notes even if you forget your password and lose every device. It is shown only now."));
+}
+
+/**
+ * Your keys and data in My account (V3 Phase 43): a new password after a reset, the
+ * recovery code, older notes, starting anew, Export and Import.
+ */
+async function keysSection(p, refresh) {
+  const box = el("div", { class: "hub-keys" }, el("h3", {}, "Your notes and keys"));
+  const owner = p.role === "owner";
+  const state = await account.keyState(p).catch(() => null);
+  const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const hasPassword = !info || info.has_password !== false;
+  const min = (await account.rules()).min_chars;
+  const username = fullAddress(p.name, p.handle);
+  const newPassword = (field, repeat) => {
+    if ([...field.input.value].length < min) {
+      throw new account.Refused(`Use at least ${min} characters; a few words are easy to remember.`, "bad_request");
+    }
+    if (repeat && field.input.value !== repeat.input.value) {
+      throw new account.Refused("The two passwords differ.", "bad_request");
+    }
+  };
+  const hubInfo = await store.api("info").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const expiry = hubInfo && hubInfo.limits && hubInfo.limits.expiry_days;
+  if (!owner && Number.isFinite(expiry) && expiry > 0) {
+    box.append(el("p", { class: "hint" }, `This hub deletes an account none of whose devices is used for ${expiry} days; opening this reader online keeps yours.`));
+  }
+  if (info && Number.isFinite(info.delete_at)) {
+    box.append(notice(`${libraryName(p)} will delete your account on ${deviceDate(info.delete_at)}. Until then you can read and export your data (below); new marks stay on this device.`, { error: true }));
+  }
+  const changed = await account.passwordNotice(p);
+  const afterReset = Boolean(changed && changed.via === "reset" && store.hasPersonal(p));
+  if (afterReset) {
+    const pw = passwordField(`New password (at least ${min} characters)`, "new-password");
+    const again = passwordField("Repeat it", "new-password");
+    box.append(smallForm("Set a new password on this device", [pw, again], "Set password", async () => {
+      newPassword(pw, again);
+      p = await account.setPasswordAfterReset(p, pw.input.value);
+      await account.seePasswordChange(p);
+      return "Done: your notes are sealed under your new password; your other devices stay signed in.";
+    }, { username }),
+    el("p", { class: "hint" }, "Your password was reset with a link from the library. Its admin may know that password, so your notes are not sealed under it: set one only you know."));
+  }
+  const missing = state ? (state.generations || []).filter((g) => !store.generations(p).includes(g)) : [];
+  // One form when both apply: Keep older notes also takes the password's generations.
+  const holdsExtra = store.hasPersonal(p) && state && store.generations(p).some((g) => !(state.generations || []).includes(g));
+  if (!afterReset && missing.length && !holdsExtra) {
+    const pw = passwordField("Your password");
+    box.append(smallForm("Get my notes here", [pw], "Get them", async () => {
+      p = await account.keepOlder(p, pw.input.value);
+      await refresh();
+      return "Done: this device reads your notes.";
+    }, { username }),
+    el("p", { class: "hint" }, "Your password opens notes this device does not hold yet (a new password set on another device, or notes started anew there). Your password brings them here."));
+  }
+  if (!store.hasPersonal(p) && !missing.length) {
+    const current = passwordField("Your password now");
+    const pw = passwordField(`New password (at least ${min} characters)`, "new-password");
+    box.append(
+      el("p", {}, "This device does not hold your personal key: your notes, quotes, bookmarks and places are on your other devices. Add this device from one of them (My account → Add a device there), sign out here and in again with a password set on one of them, or use your recovery code (Sign in → Forgot your password)."),
+      smallForm("Start my notes anew", [current, pw], "Start anew", async () => {
+        newPassword(pw);
+        if (!confirm("Start anew only if no other device and no recovery code hold your notes. Your older notes stay on the hub, unread, until a device that holds them comes back or you forget them. Start anew?")) {
+          return "Nothing changed.";
+        }
+        p = await account.startAnew(p, current.input.value, pw.input.value);
+        await refresh();
+        return "Done: this device makes new notes. Make a new recovery code below.";
+      }, { danger: true, username }));
+  }
+  const extraHere = store.hasPersonal(p) && state && store.generations(p).some((g) => !(state.generations || []).includes(g));
+  if (!afterReset && extraHere) {
+    const pw = passwordField("Your password");
+    box.append(smallForm("Keep older notes", [pw], "Keep them", async () => {
+      p = await account.keepOlder(p, pw.input.value);
+      await refresh();
+      return "Kept: your password opens them on every device now.";
+    }, { username }),
+    el("p", { class: "hint" }, "This device holds notes made before your password was reset or your notes started anew. Keep them, and every device you sign in on reads them; this one moves them to your current key."));
+  }
+  const older = await store.olderData(p);
+  if (older.count) {
+    const forget = el("button", { type: "button", class: "danger" }, "Forget old data");
+    forget.addEventListener("click", async () => {
+      if (!confirm(`Delete ${older.count} older notes and places on the hub for good? No device here can read them; keep them instead if an old phone or a recovery code still has them.`)) {
+        return;
+      }
+      await store.forgetOlder(p);
+      await store.push(p).catch(() => {});
+      await refresh();
+    });
+    box.append(el("p", {}, `${older.count} of your older notes and places are kept on the hub under a key this device does not hold. They count in your library's space.`),
+      el("div", { class: "hub-device-actions" }, forget));
+  }
+  if (store.hasPersonal(p)) {
+    const code = state && state.recovery;
+    const newest = store.generations(p)[0];
+    const status = !code ? "You have no recovery code yet."
+      : !(code.generations || []).includes(newest) ? "Your recovery code does not open your newest notes: make a new one."
+        : "You have a recovery code.";
+    const pw = passwordField("Your password");
+    const trust = el("input", { type: "checkbox" });
+    // Trusted from any device: the record is there.
+    const trusted = Boolean(await store.get(p, "recovery_code", "code").catch(() => null));
+    if (trusted) {
+      trust.checked = true;
+    }
+    const trustField = {
+      input: trust,
+      node: el("label", { class: "check" }, trust, ` Trust the code to the library: the admin of ${libraryName(p)} will be able to read your personal data (for a child, or someone who would lose any paper).`),
+    };
+    const shown = el("div");
+    const fields = [...(hasPassword ? [pw] : []), ...(owner ? [] : [trustField])];
+    box.append(el("p", { class: code ? "" : "error" }, trusted ? `${status} ${libraryName(p)} keeps a copy of it.` : status),
+      smallForm("New recovery code", fields, "Make a new code", async () => {
+        const made = await account.newRecoveryCode(p, hasPassword ? pw.input.value : null, { trust: !owner && trust.checked });
+        pw.input.value = "";
+        p = await store.account(p.account);
+        shown.replaceChildren(recoveryCodeBox(p, made));
+        return "Made: your old code no longer works.";
+      }, { username }),
+      shown);
+  }
+  // Export and Import.
+  const exportButton = el("button", { type: "button" }, "Export personal data");
+  exportButton.addEventListener("click", async () => {
+    exportButton.disabled = true;
+    try {
+      const text = await account.exportData(p);
+      download(`shelfgauge-${p.name}.${p.handle}-${new Date().toISOString().slice(0, 10)}.json`, text, "application/json");
+    } finally {
+      exportButton.disabled = false;
+    }
+  });
+  const importInput = el("input", { type: "file", accept: ".json,application/json", class: "visually-hidden" });
+  const importButton = el("button", { type: "button" }, "Import…");
+  const importStatus = el("p", { class: "hub-form-status", role: "status" });
+  importButton.addEventListener("click", () => importInput.click());
+  importInput.addEventListener("change", async () => {
+    const file = importInput.files[0];
+    importInput.value = "";
+    if (!file) {
+      return;
+    }
+    importStatus.classList.remove("error");
+    try {
+      const done = await account.importData(p, await file.text());
+      importStatus.textContent = `Imported from ${done.from}: ${done.changed} ${done.changed === 1 ? "record" : "records"} added or newer here.`;
+    } catch (e) {
+      importStatus.textContent = e instanceof store.NoPersonalKey ? e.message : e.message || String(e);
+      importStatus.classList.add("error");
+    }
+  });
+  box.append(el("div", { class: "hub-device-actions" }, exportButton, ...(store.hasPersonal(p) ? [importButton, importInput] : [])),
+    importStatus,
+    el("p", { class: "hint" }, `Your notes, quotes, bookmarks, places and books from files, opened on this device, as one file${(p.older || []).length || older.count ? " (only those this device can read)" : ""}. Import adds such a file to this account, in this library or another.`));
+  return box;
+}
+
 /** My account for account `p`: the address, devices, name, password, leaving. */
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
@@ -1143,10 +1367,14 @@ async function accountSection(p) {
       ? "The hub's operator suspended this library: you can read and export your data, but new marks and positions stay on this device for now."
       : "The hub's operator suspended your account: you can read and export your data, but new marks and positions stay on this device for now.", { error: true }));
   }
-  if (!store.hasPersonal(p)) {
-    section.append(notice("This device does not hold your personal key (your password was reset): your notes, quotes, bookmarks and places are kept on your other devices, and this one cannot make new ones for now."));
-  }
   const owner = p.role === "owner";
+  const keysBox = el("div");
+  const refreshKeys = async () => {
+    p = (await store.account(p.account)) || p;
+    keysBox.replaceChildren(await keysSection(p, refreshKeys));
+  };
+  await refreshKeys();
+  section.append(keysBox);
   const devicesBox = el("div", { class: "hub-devices" }, el("p", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), devicesBox);
   section.append(await addDeviceForm(p));
@@ -1195,7 +1423,7 @@ async function accountSection(p) {
         return "Your password is changed; your other devices stay signed in and are told.";
       }, { username: `${fullAddress(p.name, p.handle)}` }),
       smallForm("Leave the library", [leavePw], "Leave library", async () => {
-        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books.`)) {
+        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Export your personal data first (above) to keep it.`)) {
           return "Not left.";
         }
         await account.leave(p, leavePw.input.value);
@@ -1382,7 +1610,61 @@ function signinPage(after = null) {
     ...[inAppNotice()].filter(Boolean),
     el("p", {}, `With the address your library's admin gave you, like grandma.smiths@${account.hubName()}, and your password.`),
     form,
-    el("p", { class: "muted" }, "Forgot your password? Ask your library's admin for a new link (Reset password)."),
+    el("p", { class: "muted" }, "Forgot your password? ", el("a", { href: `${base}/recover` }, "Use your recovery code"),
+      ", or ask your library's admin for a new link (Reset password): your notes stay on the devices you are signed in on."),
+  );
+}
+
+/** `/recover`: an address, the recovery code and a new password (S3). */
+async function recoverPage() {
+  const min = (await account.rules()).min_chars;
+  const address = textField("Your address", "", { autocomplete: "username", placeholder: `grandma.smiths@${account.hubName()}`, inputmode: "email" });
+  const code = textField("Recovery code", "", { autocomplete: "off", placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX" });
+  const pw = passwordField(`New password (at least ${min} characters)`, "new-password");
+  const repeat = passwordField("Repeat it", "new-password");
+  const choice = el("div", { class: "hub-device-choice" });
+  let retry = null;
+  const form = smallForm(null, [address, code, pw, repeat], "Set password", async () => {
+    if ([...pw.input.value].length < min) {
+      throw new account.Refused(`Use at least ${min} characters; a few words are easy to remember.`, "bad_request");
+    }
+    if (pw.input.value !== repeat.input.value) {
+      throw new account.Refused("The two passwords differ.", "bad_request");
+    }
+    let p;
+    try {
+      if (retry) {
+        const picked = choice.querySelector("input[name=remove]:checked");
+        if (!picked) {
+          throw new account.Refused("Choose a device to remove.", "bad_request");
+        }
+        p = await retry(Number(picked.value));
+      } else {
+        p = await account.recover(address.input.value, code.input.value, pw.input.value);
+      }
+    } catch (e) {
+      if (e instanceof account.Refused && e.code === "device_limit" && e.devices) {
+        retry = e.retry;
+        choice.replaceChildren(el("p", {}, "Choose a device to remove (an old phone, a browser you no longer use):"),
+          ...e.devices.map((d, n) => el("label", { class: "check" },
+            el("input", Object.assign({ type: "radio", name: "remove", value: String(d.id) }, n === 0 ? { checked: "" } : {})),
+            ` Device added ${new Date(d.created_at * 1000).toLocaleDateString()}, last seen ${new Date(d.last_seen_at * 1000).toLocaleDateString()}`)));
+      }
+      throw e;
+    }
+    code.input.value = "";
+    await syncAccount(p).catch(() => p);
+    navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {});
+    location.assign(`${base}/`);
+    return "Done.";
+  });
+  form.insertBefore(choice, form.querySelector("button"));
+  show(
+    el("h1", {}, "Forgot your password"),
+    ...[inAppNotice()].filter(Boolean),
+    el("p", {}, "With the recovery code you were shown when your account was made (or made later in My account), set a new password here. Your notes stay; your other devices stay signed in and are told."),
+    form,
+    el("p", { class: "muted" }, "No code? Ask your library's admin for a new link (Reset password); your notes then come back from a device you are still signed in on."),
   );
 }
 
@@ -1460,13 +1742,29 @@ async function invitePage() {
       check();
       // How they appear in the library: the admin's name for them, else their address
       // name; changed any time in My account.
-      const p = await account.redeemInvite(preview, {
+      let p = await account.redeemInvite(preview, {
         name: normalized,
         password: pw.input.value,
         displayName: preview.payload.profile_name || normalized,
       });
+      // The first device makes the recovery code, shown once (V3 Phase 43).
+      let code = null;
+      try {
+        code = await account.newRecoveryCode(p, pw.input.value);
+        p = (await store.account(p.account)) || p;
+      } catch (e) {
+        // Made later in My account.
+      }
       await syncAccount(p).catch(() => p);
-      location.assign(`${base}/`);
+      if (!code) {
+        location.assign(`${base}/`);
+        return "Done.";
+      }
+      const go = el("a", { class: "button primary", href: `${base}/` }, "I have kept it: to the Bookshelf");
+      show(el("h1", {}, `Welcome to ${library}`),
+        el("p", {}, "One more thing: your recovery code. If you forget your password, it gives you your notes back."),
+        recoveryCodeBox(p, code),
+        el("div", { class: "hub-device-actions" }, go));
       return "Done.";
     }),
     el("p", { class: "muted" }, "How you appear to the library (any name, a colour) can be set later in My account."),
@@ -3397,7 +3695,7 @@ async function hubMessages(info) {
   if (!version || operator.terms !== true || localValue(SEEN_TERMS) === version) {
     return;
   }
-  const signingIn = route === "/signin" || route === "/invite";
+  const signingIn = route === "/signin" || route === "/invite" || route === "/recover";
   if (!signingIn && !(await store.accounts().catch(() => [])).length) {
     return;
   }
@@ -3412,6 +3710,8 @@ async function hubMessages(info) {
 showAccountAvatar().catch((e) => console.error(e));
 if (route === "/pair") {
   pairPage();
+} else if (route === "/recover") {
+  recoverPage();
 } else if (route === "/signin") {
   signinPage();
 } else if (route === "/invite") {

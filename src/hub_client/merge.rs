@@ -190,8 +190,38 @@ pub fn apply(
                 Err(_) => Ok(Applied::Kept),
             }
         }
+        // A member's recovery code trusted to the library (V3 Phase 43), or taken back.
+        (keys::RECOVERY_CODE_KIND, data) if record.id == keys::RECOVERY_CODE_ID => {
+            if personal.is_some() {
+                // The owner's own: this computer holds their keys anyway.
+                return Ok(Applied::Kept);
+            }
+            let code = match data {
+                None => None,
+                Some(data) => {
+                    let Ok(plain) = keys::open_record(key, &record.kind, &record.id, data) else {
+                        return Ok(Applied::Kept);
+                    };
+                    let Ok(trusted) = serde_json::from_slice::<RecoveryCodeIn>(&plain) else {
+                        return Ok(Applied::Kept);
+                    };
+                    match shelfgauge_core::recovery::RecoveryCode::parse(&trusted.code) {
+                        Ok(code) => Some(code.grouped()),
+                        Err(_) => return Ok(Applied::Kept),
+                    }
+                }
+            };
+            store::set_recovery_code(conn, profile, code.as_deref())?;
+            Ok(Applied::Kept)
+        }
         _ => Ok(Applied::Kept),
     }
+}
+
+/// A trusted recovery code's plaintext.
+#[derive(Deserialize)]
+struct RecoveryCodeIn {
+    code: String,
 }
 
 /// Applies an opened personal record (its inner kind and id checked against its

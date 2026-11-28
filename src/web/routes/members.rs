@@ -35,6 +35,9 @@ pub(crate) struct HubStatus {
     pub(crate) on_hub: bool,
     /// Whether the account is gone (left or expired).
     pub(crate) gone: bool,
+    /// Whether the admin deleted the account and the hub deletes it later (**Cancel
+    /// deletion** applies).
+    pub(crate) deleting: bool,
 }
 
 /// The status of `account` (`None`: the profile has no account and no invite) of a
@@ -46,6 +49,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             can_invite: true,
             on_hub: false,
             gone: false,
+            deleting: false,
         };
     };
     let address = account
@@ -61,6 +65,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             can_invite: account.role == Role::Reader,
             on_hub: false,
             gone: true,
+            deleting: false,
         };
     }
     if let Some(invite) = &account.invite
@@ -75,6 +80,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             can_invite: true,
             on_hub: false,
             gone: false,
+            deleting: false,
         };
     }
     let devices = match account.devices {
@@ -91,11 +97,25 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             date(invite.expires_at)
         ));
     }
+    if let Some(at) = account.delete_at {
+        text.push_str(&format!(
+            " · deleted on {}: read only until then, so they can export their data",
+            date(at)
+        ));
+    } else if let (Some(at), Some(warn)) = (account.expires_at, account.expiry_warning_at)
+        && now() >= warn
+    {
+        text.push_str(&format!(
+            " · expires on {} unless a device of theirs is used",
+            date(at)
+        ));
+    }
     HubStatus {
         text,
         can_invite: false,
         on_hub: account.role == Role::Reader,
         gone: false,
+        deleting: account.delete_at.is_some(),
     }
 }
 
@@ -167,6 +187,11 @@ pub(crate) async fn invite(
         library_key: InviteLibraryKey {
             key_id,
             key: library_key.to_text(),
+        },
+        // Handed over only with a reset, and only if the person trusted it to us.
+        recovery_code: match (&account, kind) {
+            (Some(account), InviteKind::Reset) => account.recovery_code.clone(),
+            _ => None,
         },
     };
     let sealed = keys::seal_invite(&one_time, &payload).map_err(random)?;
@@ -263,6 +288,73 @@ pub(crate) async fn sign_out(
         }
         Err(e) => Ok(Err(Refusal::Hub(e.user_text()))),
     }
+}
+
+/// Deletes `profile`'s member account on the hub (V3 S5): the hub keeps it read only
+/// until the answered time, so the person can sign in and export; the profile stays
+/// here until then (shown "deleted on …", with **Cancel deletion**) and goes when the
+/// hub's account does. `Ok(None)`: the hub deleted it at once (no delay), so the
+/// caller deletes the profile now.
+pub(crate) async fn schedule_deletion(
+    state: &AppState,
+    profile: ProfileId,
+) -> Result<Result<Option<i64>, Refusal>, AppError> {
+    let Some(library) = hub_library(state).await? else {
+        return Ok(Err(Refusal::NoLibrary));
+    };
+    let Some(id) = hub_account(state, profile)
+        .await?
+        .filter(HubAccount::on_hub)
+        .and_then(|a| a.account)
+    else {
+        return Ok(Err(Refusal::NoAccount));
+    };
+    let token = library.token.clone();
+    let at = match call(state, library.hub_url.clone(), move |c| {
+        c.delete_member(&token, &id)
+    })
+    .await?
+    {
+        Ok(at) => at,
+        Err(e) => return Ok(Err(Refusal::Hub(e.user_text()))),
+    };
+    super::profiles::user(state, move |_, conn| {
+        Ok(store::set_deletion(conn, profile, at, true)?)
+    })
+    .await?;
+    tracing::info!(profile = profile.0, "hub account deletion scheduled");
+    Ok(Ok(at))
+}
+
+/// **Cancel deletion** of `profile`'s account on the hub.
+pub(crate) async fn keep(
+    state: &AppState,
+    profile: ProfileId,
+) -> Result<Result<(), Refusal>, AppError> {
+    let Some(library) = hub_library(state).await? else {
+        return Ok(Err(Refusal::NoLibrary));
+    };
+    let Some(id) = hub_account(state, profile)
+        .await?
+        .filter(HubAccount::on_hub)
+        .and_then(|a| a.account)
+    else {
+        return Ok(Err(Refusal::NoAccount));
+    };
+    let token = library.token.clone();
+    if let Err(e) = call(state, library.hub_url.clone(), move |c| {
+        c.keep_member(&token, &id)
+    })
+    .await?
+    {
+        return Ok(Err(Refusal::Hub(e.user_text())));
+    }
+    super::profiles::user(state, move |_, conn| {
+        Ok(store::set_deletion(conn, profile, None, false)?)
+    })
+    .await?;
+    tracing::info!(profile = profile.0, "hub account deletion cancelled");
+    Ok(Ok(()))
 }
 
 /// Queues the deletion on the hub of `profile`'s account and pending invite, before

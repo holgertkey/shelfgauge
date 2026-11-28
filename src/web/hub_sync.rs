@@ -69,7 +69,9 @@ pub(crate) fn refresh_library(state: &AppState, library: &HubLibrary) -> Result<
     let removals = store::removals(&state.userdata().lock())?;
     for removal in removals {
         match removal {
-            Removal::Account(id) => client.delete_member(&library.token, &id)?,
+            Removal::Account(id) => {
+                client.delete_member(&library.token, &id)?;
+            }
             Removal::Invite(id) => client.withdraw_invite(&library.token, &id)?,
         }
         store::removal_done(&state.userdata().lock(), removal)?;
@@ -82,6 +84,24 @@ pub(crate) fn refresh_library(state: &AppState, library: &HubLibrary) -> Result<
     let changed = store::apply_account_list(&mut state.userdata().lock(), &listed, now())?;
     if !changed.is_empty() {
         tracing::info!(count = changed.len(), "hub accounts joined or left");
+    }
+    // The profiles the admin deleted go once the hub deleted their accounts (V3 S5).
+    let due = store::deleted_with_hub(&state.userdata().lock())?;
+    for profile in due {
+        let user = state.userdata().lock();
+        // Never the last admin password (shelfgauge would not start without it).
+        if crate::profiles::store::holds_last_admin_password(&user, profile).unwrap_or(true) {
+            continue;
+        }
+        // Its account's row and sealed backup first, as a forgotten account's.
+        if let Err(e) = store::forget_account(&user, profile) {
+            tracing::error!(profile = profile.0, error = %e, "cannot forget the hub account");
+            continue;
+        }
+        match crate::profiles::store::delete(&user, profile) {
+            Ok(()) => tracing::info!(profile = profile.0, "profile deleted with its hub account"),
+            Err(e) => tracing::error!(profile = profile.0, error = %e, "cannot delete the profile"),
+        }
     }
     Ok(())
 }

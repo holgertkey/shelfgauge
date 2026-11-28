@@ -610,8 +610,12 @@ pub fn sync_once(
     // on, and the sync ends with the refusal (shown on the profile page).
     let mut suspended = None;
     let result = (|| {
-        let keys = send_library_keys(userdata, target, account, client, library_name);
-        report.pushed += unless_suspended(keys, &mut suspended)?;
+        // An account the admin deleted gets no new library key while it waits for the
+        // hub to delete it (V3 S5): a removal is often followed by a key change.
+        if account.delete_at.is_none() {
+            let keys = send_library_keys(userdata, target, account, client, library_name);
+            report.pushed += unless_suspended(keys, &mut suspended)?;
+        }
         let pushed = push(userdata, target, account, client);
         report.pushed += unless_suspended(pushed, &mut suspended)?;
         let removing = |userdata: &UserData| -> Result<Vec<ShelfEntry>, SyncError> {

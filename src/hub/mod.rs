@@ -218,6 +218,10 @@ pub enum HubError {
     /// and look after its devices and password, nothing else.
     #[error("the hub's operator suspended this library or account; it can only read for now")]
     Suspended,
+    /// The library's admin deleted the account; until it goes it may read, sign in,
+    /// export and leave, nothing else.
+    #[error("the library's admin deleted this account; it can only read until it goes")]
+    Deleting,
 }
 
 impl HubError {
@@ -243,6 +247,7 @@ impl HubError {
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::Suspended => (StatusCode::FORBIDDEN, "suspended"),
+            Self::Deleting => (StatusCode::FORBIDDEN, "deleting"),
             Self::NotAHub(_)
             | Self::AlreadyServing
             | Self::OtherDatabase
@@ -857,8 +862,9 @@ impl Hub {
     }
 
     /// Deletes the publications not opened for `publication_expiry_days`, and the
-    /// libraries and member accounts idle for `[libraries] expiry_days`; returns how
-    /// many publications, and libraries and accounts together.
+    /// libraries and member accounts idle for `[libraries] expiry_days`, and the member
+    /// accounts whose deletion by their admin is due; returns how many publications, and
+    /// libraries and accounts together.
     ///
     /// Works in transactions of `EXPIRY_BATCH` and lets requests in between: one
     /// transaction for 1000 idle accounts kept the hub from answering for 12 s
@@ -896,7 +902,20 @@ impl Hub {
         if accounts > 0 {
             tracing::info!(count = accounts, "idle member accounts deleted");
         }
-        Ok((publications, libraries + accounts))
+        // The admins' deletions that are due (`[libraries] deletion_delay_days`).
+        let mut deleted = 0;
+        loop {
+            let ids = store::delete_due_accounts(&self.lock(), now, EXPIRY_BATCH)?;
+            deleted += ids.len();
+            if ids.len() < EXPIRY_BATCH {
+                break;
+            }
+            std::thread::sleep(EXPIRY_PAUSE);
+        }
+        if deleted > 0 {
+            tracing::info!(count = deleted, "deleted member accounts removed");
+        }
+        Ok((publications, libraries + accounts + deleted))
     }
 
     /// Deletes the library with the internal id `library` and everything it stores;

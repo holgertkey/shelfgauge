@@ -273,6 +273,16 @@ pub struct HubAccount {
     pub last_seen_at: Option<i64>,
     /// When the account was found gone from the hub's list (left or expired).
     pub gone_at: Option<i64>,
+    /// When the account expires unless a device of theirs is used, as the list said.
+    pub expires_at: Option<i64>,
+    /// From when the admin is shown the expiry.
+    pub expiry_warning_at: Option<i64>,
+    /// When the hub deletes the account the admin deleted (read only until then).
+    pub delete_at: Option<i64>,
+    /// Whether the profile goes here too once the hub's account is gone.
+    pub delete_profile: bool,
+    /// The member's recovery code, if they trusted it to the library.
+    pub recovery_code: Option<String>,
     /// When this row was made (Unix seconds).
     pub created_at: i64,
     /// The last record `seq` pulled.
@@ -346,6 +356,11 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<HubAccount> {
         devices: row.get("devices")?,
         last_seen_at: row.get("last_seen_at")?,
         gone_at: row.get("gone_at")?,
+        expires_at: row.get("expires_at")?,
+        expiry_warning_at: row.get("expiry_warning_at")?,
+        delete_at: row.get("delete_at")?,
+        delete_profile: row.get("delete_profile")?,
+        recovery_code: row.get("recovery_code")?,
         created_at: row.get("created_at")?,
         last_seq: row.get("last_seq")?,
         synced_at: row.get("synced_at")?,
@@ -441,6 +456,12 @@ pub struct ListedAccount {
     pub last_seen_at: Option<i64>,
     /// The member invite that created it.
     pub invite: Option<AccountId>,
+    /// When it expires unless a device of theirs is used (`None`: never, or the owner).
+    pub expires_at: Option<i64>,
+    /// From when the admin is shown the expiry.
+    pub expiry_warning_at: Option<i64>,
+    /// When the hub deletes it (the admin deleted it), if pending.
+    pub delete_at: Option<i64>,
 }
 
 /// Brings the accounts up to date with the hub's account list: an account whose
@@ -476,13 +497,18 @@ pub fn apply_account_list(
             changed.push(ProfileId(profile));
         }
         tx.execute(
-            "UPDATE hub_accounts SET name = ?2, devices = ?3, last_seen_at = ?4, gone_at = NULL
+            "UPDATE hub_accounts SET name = ?2, devices = ?3, last_seen_at = ?4, gone_at = NULL,
+                 expires_at = ?5, expiry_warning_at = ?6, delete_at = ?7,
+                 delete_profile = delete_profile AND ?7 IS NOT NULL
              WHERE account_id = ?1",
             params![
                 account.id.as_bytes().as_slice(),
                 account.name,
                 account.devices,
-                account.last_seen_at
+                account.last_seen_at,
+                account.expires_at,
+                account.expiry_warning_at,
+                account.delete_at
             ],
         )?;
     }
@@ -594,6 +620,46 @@ pub fn removal_done(conn: &Connection, removal: Removal) -> Result<(), StorageEr
     conn.execute(
         "DELETE FROM hub_removals WHERE public_id = ?1",
         [id.as_bytes().as_slice()],
+    )?;
+    Ok(())
+}
+
+/// Stores the admin's deletion of `profile`'s account on the hub, due at `delete_at`
+/// (`None`: cancelled); with `delete_profile` the profile goes here too once the
+/// hub's account is gone.
+pub fn set_deletion(
+    conn: &Connection,
+    profile: ProfileId,
+    delete_at: Option<i64>,
+    delete_profile: bool,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_accounts SET delete_at = ?2, delete_profile = ?3 WHERE profile_id = ?1",
+        params![profile.0, delete_at, delete_profile && delete_at.is_some()],
+    )?;
+    Ok(())
+}
+
+/// The profiles the admin deleted whose accounts the hub deleted meanwhile: they go
+/// here too.
+pub fn deleted_with_hub(conn: &Connection) -> Result<Vec<ProfileId>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT profile_id FROM hub_accounts
+         WHERE delete_profile AND gone_at IS NOT NULL AND role = 'reader'",
+    )?;
+    let rows = stmt.query_map([], |row| Ok(ProfileId(row.get(0)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Stores (or with `None` forgets) the recovery code a member trusted to the library.
+pub fn set_recovery_code(
+    conn: &Connection,
+    profile: ProfileId,
+    code: Option<&str>,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_accounts SET recovery_code = ?2 WHERE profile_id = ?1",
+        params![profile.0, code],
     )?;
     Ok(())
 }
@@ -1019,6 +1085,9 @@ mod tests {
             devices: 2,
             last_seen_at: Some(50),
             invite: invite.map(|i| AccountId::new([i; 16])),
+            expires_at: None,
+            expiry_warning_at: None,
+            delete_at: None,
         };
         // Olga redeemed her invite; Ivan did not yet.
         let changed = apply_account_list(

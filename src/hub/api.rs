@@ -88,6 +88,7 @@ const KINDS: &[&str] = &[
     SHELF_RELEASE_KIND,
     "library_key",
     "profile",
+    RECOVERY_CODE_KIND,
     store::REQUEST_KINDS[0],
     store::REQUEST_KINDS[1],
 ];
@@ -103,6 +104,10 @@ const DELIVERY_KIND: &str = "delivery";
 /// shelf (under the account key): the library takes the book down.
 const SHELF_RELEASE_KIND: &str = "shelf_release";
 
+/// The kind under which a device keeps its recovery code for its library, if the
+/// person trusts the code to it (under the account key).
+const RECOVERY_CODE_KIND: &str = "recovery_code";
+
 /// Whether a change of a record of `kind` may be made by the library's token
 /// (`by_library`) or a device of the account; `owner` tells that the account is the
 /// library's own, `delete` that the change deletes the record.
@@ -117,7 +122,9 @@ fn may_write(kind: &str, by_library: bool, owner: bool, delete: bool) -> bool {
         PERSONAL_KIND => !by_library || owner,
         SHELF_RELEASE_KIND => !by_library || delete,
         DELIVERY_KIND | "library_key" => by_library,
-        "profile" => !by_library,
+        // The recovery code a person trusts to their library (V3 Phase 43): written by
+        // the devices, read by the library.
+        "profile" | RECOVERY_CODE_KIND => !by_library,
         _ => store::REQUEST_KINDS.contains(&kind),
     }
 }
@@ -137,12 +144,19 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/invites/preview"), post(preview_invite))
         .route(&state.path("/api/invites/redeem"), post(redeem_invite))
         .route(&state.path("/api/pair"), post(pair))
+        .route(&state.path("/api/recover/open"), post(recover_open))
+        .route(&state.path("/api/recover"), post(recover))
         .layer(small())
         .route_layer(public());
     let authenticated = Router::new()
         .route(&state.path("/api/account"), get(account).delete(leave))
         .route(&state.path("/api/bundle"), get(bundle))
         .route(&state.path("/api/password"), post(change_password))
+        .route(
+            &state.path("/api/password/after-reset"),
+            post(password_after_reset),
+        )
+        .route(&state.path("/api/recovery"), put(set_recovery))
         .route(&state.path("/api/name"), post(change_name))
         .route(&state.path("/api/devices"), get(devices))
         .route(&state.path("/api/devices/{id}"), delete(remove_device))
@@ -153,6 +167,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(
             &state.path("/api/library/accounts/{id}"),
             delete(delete_member),
+        )
+        .route(
+            &state.path("/api/library/accounts/{id}/keep"),
+            post(keep_member),
         )
         .route(
             &state.path("/api/library/accounts/{id}/devices"),
@@ -216,8 +234,8 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
     let found = state
         .db(move |conn| store::authenticate(conn, &token, now))
         .await;
-    let (auth, read_only) = match found {
-        Ok(Some(found)) => (found.auth, found.read_only),
+    let (auth, read_only, deleting) = match found {
+        Ok(Some(found)) => (found.auth, found.read_only, found.deleting),
         Ok(None) => return HubError::Unauthorized.into_response(),
         Err(e) => return e.into_response(),
     };
@@ -234,6 +252,16 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
         tracing::debug!("refused a change of a suspended library or account");
         return HubError::Suspended.into_response();
     }
+    // An account the admin deleted is read only until it goes, but may still leave.
+    let leaving = req.method() == Method::DELETE
+        && req
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|p| p.as_str() == state.path("/api/account"));
+    if deleting && !allowed_read_only(&state, &req) && !leaving {
+        tracing::debug!("refused a change of an account being deleted");
+        return HubError::Deleting.into_response();
+    }
     req.extensions_mut().insert(auth);
     next.run(req).await
 }
@@ -243,6 +271,8 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
 /// out. Every other request that is not a `GET` is refused.
 const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     (Method::POST, "/api/password"),
+    (Method::POST, "/api/password/after-reset"),
+    (Method::PUT, "/api/recovery"),
     (Method::DELETE, "/api/devices/{id}"),
     (Method::PUT, "/api/devices/{id}/name"),
     (Method::PUT, "/api/library/owner/password"),
@@ -478,6 +508,9 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "pairing_ttl_secs": store::PAIRING_TTL,
             "max_library_accounts": config.libraries.max_members,
             "member_invite_max_days": config.libraries.member_invite_max_days,
+            "expiry_days": config.libraries.expiry_days,
+            "expiry_warning_days": config.libraries.expiry_warning_days,
+            "deletion_delay_days": config.libraries.deletion_delay_days,
         },
         "quotas": {
             "max_bytes": config.quotas.max_bytes,
@@ -701,6 +734,9 @@ struct PasswordBody {
     salt: String,
     kdf: KdfBody,
     bundle: String,
+    /// The personal key generations the bundle holds (none before V3 Phase 43).
+    #[serde(default)]
+    generations: Vec<u32>,
 }
 
 /// Argon2id parameters as a client sends them.
@@ -735,8 +771,21 @@ impl PasswordBody {
                 iterations: self.kdf.iterations,
             },
             bundle,
+            generations: generations(&self.generations)?,
         })
     }
+}
+
+/// A list of personal key generations as a client sends it: at most
+/// [`store::MAX_GENERATIONS`], each from 1, sorted, no one twice.
+fn generations(list: &[u32]) -> Result<Vec<u32>, HubError> {
+    if list.len() > store::MAX_GENERATIONS || list.contains(&0) {
+        return Err(HubError::BadRequest("invalid generations"));
+    }
+    let mut list = list.to_vec();
+    list.sort_unstable();
+    list.dedup();
+    Ok(list)
 }
 
 /// The body of `POST /api/invites/preview`.
@@ -912,11 +961,17 @@ async fn account(
         },
     });
     if let Auth::Device(device) = auth {
-        let (id, name, role, has_password) = state
+        let (id, name, role, has_password, delete_at) = state
             .db(move |conn| {
                 let (id, name, role) = store::account_ids(conn, device.account)?;
                 let has_password = store::bundle(conn, device.account).is_ok();
-                Ok((id, name, role, has_password))
+                Ok((
+                    id,
+                    name,
+                    role,
+                    has_password,
+                    store::delete_at(conn, device.account)?,
+                ))
             })
             .await?;
         body["account"] = json!(id.to_string());
@@ -926,6 +981,8 @@ async fn account(
         // When the library's computer last checked in, if it lets its members know.
         body["library_online_at"] = json!(state.online_at(library));
         body["has_password"] = json!(has_password);
+        // The admin's deletion, pending until then (S5): the reader asks to export.
+        body["delete_at"] = json!(delete_at);
     }
     Ok(Json(body))
 }
@@ -1002,6 +1059,9 @@ async fn bundle(
         "kdf": kdf_json(prelogin.kdf),
         "bundle": encode(&bundle.sealed),
         "rev": bundle.rev,
+        "generations": bundle.generations,
+        "recovery": bundle.recovery_generations.map(|g| json!({ "generations": g })),
+        "recovery_rev": bundle.recovery_rev,
     })))
 }
 
@@ -1044,6 +1104,239 @@ async fn change_password(
         .await?;
     tracing::info!(account = device.account, "password changed");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The body of `POST /api/password/after-reset`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AfterReset {
+    new: PasswordBody,
+    rev: i64,
+}
+
+/// `POST /api/password/after-reset`: **Set a new password on this device** (V3 Phase
+/// 43, S3) without the current one, which the person may never have known (the admin
+/// may have used the reset link): only while the last change is a reset and from a
+/// device signed in before it, once; the account's other devices are told. Rate
+/// limited as a password check.
+async fn password_after_reset(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<AfterReset>, JsonRejection>,
+) -> Result<StatusCode, HubError> {
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    let password = body.new.parse()?;
+    let keys = [LoginKey::Account(device.account)];
+    let now = state.now();
+    state
+        .0
+        .logins
+        .check(&keys, now)
+        .map_err(HubError::RateLimited)?;
+    let rev = body.rev;
+    let result = state
+        .db(move |conn| {
+            store::set_password_after_reset(
+                conn,
+                device.account,
+                device.device,
+                &password,
+                rev,
+                now,
+            )
+        })
+        .await;
+    if let Err(HubError::Forbidden(_)) = result {
+        state.0.logins.fail(&keys, now);
+    }
+    result?;
+    tracing::info!(account = device.account, "password set after a reset");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A recovery copy as a device sends it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryBody {
+    login_key: String,
+    sealed: String,
+    generations: Vec<u32>,
+}
+
+/// The body of `PUT /api/recovery`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetRecovery {
+    /// The current password's login key (required when the account has a password).
+    password: Option<String>,
+    /// The new copy; `None` removes it.
+    recovery: Option<RecoveryBody>,
+    rev: i64,
+}
+
+/// `PUT /api/recovery`: the hub's copy of the account's key slots under a new recovery
+/// code (**New recovery code**; the old code opens nothing any more), or none. Asks the
+/// current password when the account has one; `409 bundle_changed` when another
+/// device wrote the copy since this one read `recovery_rev`.
+async fn set_recovery(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<SetRecovery>, JsonRejection>,
+) -> Result<StatusCode, HubError> {
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    let has_password = state
+        .db(move |conn| Ok(store::bundle(conn, device.account).is_ok()))
+        .await?;
+    match (&body.password, has_password) {
+        (Some(key), true) => confirm(&state, device, key).await?,
+        (None, false) => {}
+        (None, true) => return Err(HubError::BadRequest("the current password is required")),
+        (Some(_), false) => return Err(HubError::InvalidLogin),
+    }
+    let recovery = body
+        .recovery
+        .map(|r| -> Result<store::Recovery, HubError> {
+            let key = login_key(&r.login_key)?;
+            let sealed = decode(&r.sealed, MAX_BUNDLE_BYTES, "invalid recovery copy")?;
+            if sealed.is_empty() {
+                return Err(HubError::BadRequest("invalid recovery copy"));
+            }
+            Ok(store::Recovery {
+                login_hash: store::login_hash(&key),
+                sealed,
+                generations: generations(&r.generations)?,
+            })
+        })
+        .transpose()?;
+    let rev = body.rev;
+    let set = recovery.is_some();
+    state
+        .db(move |conn| store::set_recovery(conn, device.account, recovery.as_ref(), rev))
+        .await?;
+    tracing::info!(account = device.account, set, "recovery code changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The body of `POST /api/recover/open`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverOpen {
+    address: String,
+    login_key: String,
+}
+
+/// The rate-limit keys of a recovery of `name.handle` from `client`, checked first.
+fn recovery_keys(
+    state: &HubState,
+    name: &str,
+    handle: &str,
+    client: Option<std::net::IpAddr>,
+    now: i64,
+) -> Result<Vec<LoginKey>, HubError> {
+    let mut keys = vec![address_key(name, handle)];
+    keys.extend(client.map(LoginKey::Client));
+    state
+        .0
+        .logins
+        .check(&keys, now)
+        .map_err(HubError::RateLimited)?;
+    Ok(keys)
+}
+
+/// `POST /api/recover/open`: the hub's copy of an account's key slots for its
+/// recovery code's login (the recovery page opens it with the code). An unknown
+/// address, an account without a code and a wrong code are all `invalid_login`, and
+/// failures slow the address and the client down as a sign-in's do.
+async fn recover_open(
+    State(state): State<HubState>,
+    Extension(ClientKey(client)): Extension<ClientKey>,
+    body: Result<Json<RecoverOpen>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let body = json_body(body)?;
+    let (name, handle) = parse_sign_in(&body.address)
+        .ok_or(HubError::BadRequest("invalid address (name.library)"))?;
+    let key = login_key(&body.login_key)?;
+    let now = state.now();
+    let keys = recovery_keys(&state, &name, &handle, client, now)?;
+    let result = state
+        .db(move |conn| store::recovery_copy(conn, &name, &handle, &key))
+        .await;
+    match result {
+        Ok((_, sealed)) => Ok(Json(json!({ "recovery": encode(&sealed) }))),
+        Err(HubError::InvalidLogin) => {
+            state.0.logins.fail(&keys, now);
+            tracing::info!("failed recovery");
+            Err(HubError::InvalidLogin)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The body of `POST /api/recover`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverBody {
+    address: String,
+    login_key: String,
+    password: PasswordBody,
+    device_name: Option<String>,
+    remove_device: Option<i64>,
+}
+
+/// `POST /api/recover`: a new password for an account whose recovery code's login is
+/// right, set on the recovery page (S3), and this browser as a device; the other
+/// devices stay signed in and are told (S2). At the device limit as `POST /api/login`.
+async fn recover(
+    State(state): State<HubState>,
+    Extension(ClientKey(client)): Extension<ClientKey>,
+    body: Result<Json<RecoverBody>, JsonRejection>,
+) -> Result<Response, HubError> {
+    let body = json_body(body)?;
+    let (name, handle) = parse_sign_in(&body.address)
+        .ok_or(HubError::BadRequest("invalid address (name.library)"))?;
+    let key = login_key(&body.login_key)?;
+    let password = body.password.parse()?;
+    let device_name = device_name(body.device_name.as_deref())?;
+    let now = state.now();
+    let keys = recovery_keys(&state, &name, &handle, client, now)?;
+    let max_devices = state.config().quotas.max_devices;
+    let remove = body.remove_device;
+    let result = state
+        .db(move |conn| {
+            store::recover(
+                conn,
+                &name,
+                &handle,
+                &key,
+                &password,
+                device_name.as_deref(),
+                remove,
+                max_devices,
+                now,
+            )
+        })
+        .await;
+    let device = match result {
+        Ok(device) => device,
+        Err(HubError::InvalidLogin) => {
+            state.0.logins.fail(&keys, now);
+            tracing::info!("failed recovery");
+            return Err(HubError::InvalidLogin);
+        }
+        Err(e) => return Err(e),
+    };
+    state.0.logins.succeed(keys[0]);
+    let span = tracing::Span::current();
+    span.record("library", device.library);
+    span.record("account", device.account);
+    tracing::info!(
+        account = device.account,
+        device = device.device,
+        "recovered with the code"
+    );
+    Ok(issued(device))
 }
 
 /// The body of `POST /api/name`.
@@ -1194,10 +1487,20 @@ async fn members(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let list = state.db(move |conn| store::members(conn, library)).await?;
+    let days = state.config().libraries.expiry_days;
+    let warning = i64::from(state.config().libraries.expiry_warning_days) * store::DAY;
     let accounts: Vec<_> = list
         .into_iter()
         .map(|m| {
+            // The owner account lives with its library.
+            let expires_at = (m.role == Role::Reader)
+                .then(|| expires_at(m.active_at, days))
+                .flatten();
             json!({
+                "active_at": m.active_at,
+                "expires_at": expires_at,
+                "expiry_warning_at": expires_at.map(|at| at - warning),
+                "delete_at": m.delete_at,
                 "id": m.id.to_string(),
                 "name": m.name,
                 "role": m.role.as_str(),
@@ -1212,6 +1515,12 @@ async fn members(
     Ok(Json(json!({ "accounts": accounts })))
 }
 
+/// When an account last active at `active_at` expires with `[libraries] expiry_days`
+/// `days` (`None`: never).
+fn expires_at(active_at: i64, days: u32) -> Option<i64> {
+    (days > 0).then(|| active_at + i64::from(days) * store::DAY)
+}
+
 /// The account `id` (public, from the path) of the library.
 async fn member(state: &HubState, library: i64, id: &str) -> Result<i64, HubError> {
     let id = public_id(id)?;
@@ -1220,19 +1529,51 @@ async fn member(state: &HubState, library: i64, id: &str) -> Result<i64, HubErro
         .await
 }
 
-/// `DELETE /api/library/accounts/{id}`: removes a member's account with its devices
-/// and records (not the owner's).
+/// `DELETE /api/library/accounts/{id}`: deletes a member's account with its devices
+/// and records (not the owner's) after `[libraries] deletion_delay_days` (S5): until
+/// then it is read only and its devices show the date, so the person can export.
+/// Answers `{ "delete_at": <time> }`, `null` when it was deleted at once (no delay).
+/// `POST .../keep` cancels.
 async fn delete_member(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let account = member(&state, library, &id).await?;
+    let days = state.config().libraries.deletion_delay_days;
+    if days == 0 {
+        state
+            .db(move |conn| store::delete_account(conn, account))
+            .await?;
+        tracing::info!(library, account, "member removed");
+        return Ok(Json(json!({ "delete_at": null })));
+    }
+    let at = state.now() + i64::from(days) * store::DAY;
+    let delete_at = state
+        .db(move |conn| store::mark_for_deletion(conn, account, at))
+        .await?;
+    state.0.held.signal(Topic::Account(account));
+    tracing::info!(library, account, delete_at, "member marked for deletion");
+    Ok(Json(json!({ "delete_at": delete_at })))
+}
+
+/// `POST /api/library/accounts/{id}/keep`: cancels the pending deletion of a member's
+/// account (only the library's admin cancels).
+async fn keep_member(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
     let account = member(&state, library, &id).await?;
-    state
-        .db(move |conn| store::delete_account(conn, account))
+    let cancelled = state
+        .db(move |conn| store::cancel_deletion(conn, account))
         .await?;
-    tracing::info!(library, account, "member removed");
+    if cancelled {
+        state.0.held.signal(Topic::Account(account));
+        tracing::info!(library, account, "member deletion cancelled");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

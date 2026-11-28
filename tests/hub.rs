@@ -1552,11 +1552,12 @@ async fn the_library_manages_its_members() {
         hub.login("olga.smiths", 1).await.status,
         StatusCode::CREATED
     );
-    // Removing a member deletes the account; the owner is removed only with the library.
-    assert_eq!(
-        hub.delete(&account(&ivan.account), &lib.token).await.status,
-        StatusCode::NO_CONTENT
-    );
+    // Removing a member deletes the account after the delay (V3 S5, a test of its own
+    // below); with no delay at once. The owner is removed only with the library.
+    let deleted = hub.delete(&account(&ivan.account), &lib.token).await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    assert!(deleted.json()["delete_at"].is_i64());
+    hub.state.hub().expire(hub.now() + 15 * 86_400).unwrap();
     assert_eq!(
         hub.get("/api/sync", Some(&ivan.token)).await.status,
         StatusCode::UNAUTHORIZED
@@ -3391,7 +3392,7 @@ async fn book_files_open_through_the_installed_app() {
         assert!(page.contains(r#"id="hub-app""#), "{page}");
         let sw = String::from_utf8(hub.get(&format!("{prefix}/sw.js"), None).await.body).unwrap();
         assert!(
-            sw.contains("pair|open|device|signin|invite|showcase|r"),
+            sw.contains("pair|open|device|signin|invite|recover|showcase|r"),
             "{sw}"
         );
         assert!(sw.contains("`${BASE}/share`"), "{sw}");
@@ -4264,4 +4265,481 @@ fn reader_positions_are_saved_after_the_stored_one() {
     let js = include_str!("../assets/hub/hub.js");
     assert!(js.contains("updated_at: stored ? changedAt(stored) : now(),"));
     assert!(js.contains("position.updated_at = changedAt(position);"));
+}
+
+/// A password body whose bundle holds the personal key generations `generations`.
+fn password_with(byte: u8, generations: &[u32]) -> Value {
+    let mut body = password_body(byte);
+    body["generations"] = json!(generations);
+    body
+}
+
+/// The `PUT /api/recovery` body of a code whose recovery login is all `byte`.
+fn recovery_body(password: Option<u8>, byte: u8, generations: &[u32], rev: i64) -> Value {
+    json!({
+        "password": password.map(|p| b64(&[p; 32])),
+        "recovery": {
+            "login_key": b64(&[byte; 32]),
+            "sealed": b64(&[byte; 60]),
+            "generations": generations,
+        },
+        "rev": rev,
+    })
+}
+
+#[tokio::test]
+async fn the_bundle_tells_its_generations_and_the_recovery_copys() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let secret = hub.invite(&lib, None).await;
+    let olga = hub
+        .post(
+            "/api/invites/redeem",
+            None,
+            json!({ "secret": secret, "name": "olga", "password": password_with(1, &[1]) }),
+        )
+        .await;
+    let olga = issued(&olga);
+    let bundle = hub.get("/api/bundle", Some(&olga.token)).await.json();
+    assert_eq!(bundle["generations"], json!([1]));
+    assert_eq!(bundle["recovery"], Value::Null);
+    assert_eq!(bundle["recovery_rev"], 0);
+    // Generation 0 and too many generations are refused.
+    let bad = hub
+        .post(
+            "/api/password",
+            Some(&olga.token),
+            json!({ "login_key": b64(&[1; 32]), "new": password_with(2, &[0]), "rev": 1 }),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let many: Vec<u32> = (1..=65).collect();
+    let bad = hub
+        .post(
+            "/api/password",
+            Some(&olga.token),
+            json!({ "login_key": b64(&[1; 32]), "new": password_with(2, &many), "rev": 1 }),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    // A recovery copy asks the current password and names the revision it read.
+    let no_password = hub
+        .send(
+            Method::PUT,
+            "/api/recovery",
+            Some(&olga.token),
+            recovery_body(None, 7, &[1], 0),
+        )
+        .await;
+    assert_eq!(no_password.status, StatusCode::BAD_REQUEST);
+    let wrong = hub
+        .send(
+            Method::PUT,
+            "/api/recovery",
+            Some(&olga.token),
+            recovery_body(Some(9), 7, &[1], 0),
+        )
+        .await;
+    assert_eq!(wrong.error(), "invalid_login");
+    let set = hub
+        .send(
+            Method::PUT,
+            "/api/recovery",
+            Some(&olga.token),
+            recovery_body(Some(1), 7, &[2, 1, 1], 0),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT);
+    let stale = hub
+        .send(
+            Method::PUT,
+            "/api/recovery",
+            Some(&olga.token),
+            recovery_body(Some(1), 8, &[1], 0),
+        )
+        .await;
+    assert_eq!(stale.error(), "bundle_changed");
+    let bundle = hub.get("/api/bundle", Some(&olga.token)).await.json();
+    assert_eq!(bundle["recovery"], json!({ "generations": [1, 2] }));
+    assert_eq!(bundle["recovery_rev"], 1);
+    // A password change keeps the copy: it is not under the password.
+    let changed = hub
+        .post(
+            "/api/password",
+            Some(&olga.token),
+            json!({ "login_key": b64(&[1; 32]), "new": password_with(2, &[1, 2]), "rev": 1 }),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::NO_CONTENT);
+    let bundle = hub.get("/api/bundle", Some(&olga.token)).await.json();
+    assert_eq!(bundle["generations"], json!([1, 2]));
+    assert_eq!(bundle["recovery"], json!({ "generations": [1, 2] }));
+}
+
+#[tokio::test]
+async fn the_recovery_code_sets_a_new_password_and_keeps_the_devices() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let set = hub
+        .send(
+            Method::PUT,
+            "/api/recovery",
+            Some(&olga.token),
+            recovery_body(Some(1), 7, &[1], 0),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT);
+    let open =
+        |address: &str, code: u8| json!({ "address": address, "login_key": b64(&[code; 32]) });
+    // A wrong code, an unknown address and an account without a code answer alike.
+    let ivan = hub.member(&lib, "ivan", 2).await;
+    for (address, code) in [("olga.smiths", 8), ("nobody.smiths", 7), ("ivan.smiths", 7)] {
+        let answer = hub
+            .post("/api/recover/open", None, open(address, code))
+            .await;
+        assert_eq!(answer.error(), "invalid_login", "{address}");
+    }
+    let _ = ivan;
+    let opened = hub
+        .post("/api/recover/open", None, open("olga.smiths", 7))
+        .await;
+    assert_eq!(opened.status, StatusCode::OK);
+    assert_eq!(opened.json()["recovery"], b64(&[7; 60]));
+
+    hub.advance(60);
+    let mut body = open("olga.smiths", 7);
+    body["password"] = password_with(5, &[1]);
+    let recovered = hub.post("/api/recover", None, body.clone()).await;
+    assert_eq!(
+        recovered.status,
+        StatusCode::CREATED,
+        "{}",
+        recovered.json()
+    );
+    let laptop = issued(&recovered);
+    assert_eq!(laptop.account, olga.account);
+    // The old password goes, the new one signs in; the phone stays signed in (S2) and
+    // is told.
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
+    assert_eq!(
+        hub.login("olga.smiths", 5).await.status,
+        StatusCode::CREATED
+    );
+    let pulled = hub.get("/api/sync", Some(&olga.token)).await.json();
+    assert_eq!(
+        pulled["password_changed"],
+        json!({ "at": hub.now(), "via": "recovery", "device": laptop.id })
+    );
+    // The code still works (it is the person's until they make a new one).
+    let mut again = body;
+    again["password"] = password_with(6, &[1]);
+    assert_eq!(
+        hub.post("/api/recover", None, again).await.status,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn failed_recoveries_slow_down_as_sign_ins_do() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    hub.send(
+        Method::PUT,
+        "/api/recovery",
+        Some(&olga.token),
+        recovery_body(Some(1), 7, &[1], 0),
+    )
+    .await;
+    let mut limited = false;
+    for _ in 0..20 {
+        let answer = hub
+            .post(
+                "/api/recover/open",
+                None,
+                json!({ "address": "olga.smiths", "login_key": b64(&[8; 32]) }),
+            )
+            .await;
+        if answer.status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(answer.headers.contains_key(header::RETRY_AFTER));
+            limited = true;
+            break;
+        }
+        assert_eq!(answer.error(), "invalid_login");
+    }
+    assert!(limited, "failed recoveries are slowed down");
+}
+
+#[tokio::test]
+async fn after_a_reset_an_older_device_sets_the_password_without_the_current_one() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let reset_body = |byte: u8, rev: i64| json!({ "new": password_with(byte, &[1]), "rev": rev });
+    // Without a reset: refused (the current password is the way).
+    let refused = hub
+        .post(
+            "/api/password/after-reset",
+            Some(&olga.token),
+            reset_body(3, 1),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    hub.advance(60);
+    let secret = hub.invite(&lib, Some(&olga.account)).await;
+    let admins = issued(&hub.redeem(&secret, None, 5).await);
+    let rev = hub.get("/api/bundle", Some(&olga.token)).await.json()["rev"]
+        .as_i64()
+        .unwrap();
+    // The device that redeemed the link (the admin may hold it) cannot.
+    let refused = hub
+        .post(
+            "/api/password/after-reset",
+            Some(&admins.token),
+            reset_body(4, rev),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    // The phone signed in before the reset can, once.
+    hub.advance(60);
+    let set = hub
+        .post(
+            "/api/password/after-reset",
+            Some(&olga.token),
+            reset_body(3, rev),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT);
+    assert_eq!(hub.login("olga.smiths", 5).await.error(), "invalid_login");
+    assert_eq!(
+        hub.login("olga.smiths", 3).await.status,
+        StatusCode::CREATED
+    );
+    let pulled = hub.get("/api/sync", Some(&admins.token)).await.json();
+    assert_eq!(
+        pulled["password_changed"],
+        json!({ "at": hub.now(), "via": "device", "device": olga.id })
+    );
+    let again = hub
+        .post(
+            "/api/password/after-reset",
+            Some(&olga.token),
+            reset_body(6, rev + 1),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        hub.get("/api/bundle", Some(&olga.token)).await.json()["generations"],
+        json!([1])
+    );
+}
+
+#[tokio::test]
+async fn an_account_the_admin_deletes_stays_read_only_until_its_date() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let ivan = hub.member(&lib, "ivan", 2).await;
+    let account = |id: &str| format!("/api/library/accounts/{id}");
+    let deleted = hub.delete(&account(&olga.account), &lib.token).await;
+    let delete_at = hub.now() + 14 * 86_400;
+    assert_eq!(deleted.json()["delete_at"], delete_at);
+    // Deleting again keeps the first date.
+    hub.advance(86_400);
+    assert_eq!(
+        hub.delete(&account(&olga.account), &lib.token).await.json()["delete_at"],
+        delete_at
+    );
+    // The devices see the date and may read, sign in and change the password; new
+    // marks and requests are refused.
+    let me = hub.get("/api/account", Some(&olga.token)).await.json();
+    assert_eq!(me["delete_at"], delete_at);
+    assert_eq!(
+        hub.get("/api/sync", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    let push = hub
+        .post(
+            "/api/sync",
+            Some(&olga.token),
+            json!({ "records": [{ "kind": "p", "id": "a1", "data": b64(b"note") }] }),
+        )
+        .await;
+    assert_eq!(push.error(), "deleting");
+    assert_eq!(
+        hub.login("olga.smiths", 1).await.status,
+        StatusCode::CREATED
+    );
+    let members = hub
+        .get("/api/library/accounts", Some(&lib.token))
+        .await
+        .json();
+    let row = (members["accounts"].as_array().unwrap().iter())
+        .find(|a| a["id"] == olga.account.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["delete_at"], delete_at);
+    // Only the admin cancels.
+    assert_eq!(
+        hub.post(
+            &format!("{}/keep", account(&olga.account)),
+            Some(&olga.token),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    let kept = hub
+        .post(
+            &format!("{}/keep", account(&olga.account)),
+            Some(&lib.token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        hub.get("/api/account", Some(&olga.token)).await.json()["delete_at"],
+        Value::Null
+    );
+    let push = hub
+        .post(
+            "/api/sync",
+            Some(&olga.token),
+            json!({ "records": [{ "kind": "p", "id": "a1", "data": b64(b"note") }] }),
+        )
+        .await;
+    assert_eq!(push.status, StatusCode::OK);
+    // Marked again, the account goes at its date, not before.
+    hub.delete(&account(&olga.account), &lib.token).await;
+    let due = hub.now() + 14 * 86_400;
+    hub.state.hub().expire(due - 1).unwrap();
+    assert_eq!(
+        hub.get("/api/sync", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    hub.state.hub().expire(due).unwrap();
+    assert_eq!(
+        hub.get("/api/sync", Some(&olga.token)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Leaving meanwhile is at once and allowed while deleting.
+    hub.delete(&account(&ivan.account), &lib.token).await;
+    let left = hub
+        .send(
+            Method::DELETE,
+            "/api/account",
+            Some(&ivan.token),
+            json!({ "login_key": b64(&[2; 32]) }),
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT);
+    assert_eq!(hub.login("ivan.smiths", 2).await.error(), "invalid_login");
+}
+
+#[tokio::test]
+async fn without_a_delay_the_admins_delete_is_at_once() {
+    let hub = TestHub::new(|c| c.libraries.deletion_delay_days = 0);
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let deleted = hub
+        .delete(
+            &format!("/api/library/accounts/{}", olga.account),
+            &lib.token,
+        )
+        .await;
+    assert_eq!(deleted.json()["delete_at"], Value::Null);
+    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
+}
+
+#[tokio::test]
+async fn the_admin_sees_when_a_members_account_expires() {
+    let hub = TestHub::new(|c| c.libraries.expiry_days = 365);
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let _ = olga;
+    let members = hub
+        .get("/api/library/accounts", Some(&lib.token))
+        .await
+        .json();
+    let accounts = members["accounts"].as_array().unwrap();
+    assert_eq!(accounts[0]["expires_at"], Value::Null, "the owner's");
+    assert_eq!(accounts[1]["active_at"], hub.now());
+    assert_eq!(accounts[1]["expires_at"], hub.now() + 365 * 86_400);
+    assert_eq!(
+        accounts[1]["expiry_warning_at"],
+        hub.now() + (365 - 30) * 86_400
+    );
+    let info = hub.get("/api/info", None).await.json();
+    assert_eq!(info["limits"]["expiry_warning_days"], 30);
+    assert_eq!(info["limits"]["deletion_delay_days"], 14);
+}
+
+#[tokio::test]
+async fn a_trusted_recovery_code_is_written_by_devices_for_the_library() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let record =
+        json!({ "records": [{ "kind": "recovery_code", "id": "code", "data": b64(b"sealed") }] });
+    let by_library = hub.sync_as(&lib, &olga.account, Some(record.clone())).await;
+    assert_eq!(by_library.status, StatusCode::FORBIDDEN);
+    let by_device = hub.post("/api/sync", Some(&olga.token), record).await;
+    assert_eq!(by_device.status, StatusCode::OK);
+    let pulled = hub.sync_as(&lib, &olga.account, None).await.json();
+    assert!((pulled["records"].as_array().unwrap().iter()).any(|r| r["kind"] == "recovery_code"));
+}
+
+#[tokio::test]
+async fn the_reader_recovers_without_handing_the_key_to_a_reset_password() {
+    let hub = TestHub::open();
+    let text = async |name: &str| {
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body).unwrap()
+    };
+    let account = text("account.js").await;
+    // The code's keys come from the core (WASM); its copy is sealed under its own
+    // wrapping key, never under the password's, and the hub learns only its login.
+    for part in [
+        "const keys = module.recoveryKeys(grouped);",
+        r#"const sealed = await c.sealSlots(keys.wrapping, "recovery", c.encodeSlots(slots));"#,
+        r#"recovery: { login_key: c.base64url(keys.login), sealed: c.base64url(sealed), generations: personalGenerations(slots) },"#,
+        r#"const changed = await store.api("password/after-reset", store.json("POST", { new: next.body, rev }), p.token);"#,
+        r#"const response = await store.api("recover", store.json("POST", body));"#,
+        // A reset link's password seals the personal key only with a code the person
+        // trusted to the library (S3, decision 6 of Phase 43).
+        r#"if (preview.kind === "reset" && preview.payload.recovery_code) {"#,
+        r#"await store.write(p, "recovery_code", "code", { code, updated_at: Math.floor(Date.now() / 1000) });"#,
+        "generations: personalGenerations(slots),",
+        "return (await wasm()).writeExport(fullAddress(p), Math.floor(Date.now() / 1000), JSON.stringify(records));",
+    ] {
+        assert!(account.contains(part), "{part} missing in account.js");
+    }
+    let store = text("store.js").await;
+    for part in [
+        "export async function moveOlder(p) {",
+        "export async function forgetOlder(p) {",
+        // Records pulled before a generation came are opened once it does.
+        "await reopenKept(p);",
+        "const g = generation(p, c.personalKeyId(r.data));",
+        r#"if (code === "deleting") {"#,
+    ] {
+        assert!(store.contains(part), "{part} missing in store.js");
+    }
+    let reader = text("hub.js").await;
+    for part in [
+        r#"} else if (route === "/recover") {"#,
+        "Trust the code to the library: the admin of ${libraryName(p)} will be able to read your personal data",
+        r#"smallForm("Set a new password on this device", [pw, again], "Set password","#,
+        r#"smallForm("Start my notes anew", [current, pw], "Start anew","#,
+        r#"el("button", { type: "button", class: "danger" }, "Forget old data")"#,
+        r#"el("button", { type: "button" }, "Export personal data")"#,
+        "will delete your account on ${deviceDate(info.delete_at)}",
+    ] {
+        assert!(reader.contains(part), "{part} missing in hub.js");
+    }
+    // The page itself is served by the hub.
+    assert_eq!(hub.get("/recover", None).await.status, StatusCode::OK);
 }

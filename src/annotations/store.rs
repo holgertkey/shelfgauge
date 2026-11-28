@@ -28,7 +28,9 @@ use crate::storage::{StorageError, migrations, open_wal};
 
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+const MIGRATIONS: &[&str] = &[
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+];
 
 /// Version 1: annotations and reading positions.
 ///
@@ -608,6 +610,24 @@ SELECT r.profile_id, 'position', r.book_key FROM reading_positions r
    AND EXISTS (SELECT 1 FROM hub_accounts a WHERE a.profile_id = r.profile_id AND a.role = 'owner')
    AND EXISTS (SELECT 1 FROM hub_shelf s
                 WHERE s.profile_id = r.profile_id AND s.book_key = r.book_key AND s.state <> 'removing');
+"#;
+
+/// Version 15 (V3 Phase 43): recovery and the account's end.
+///
+/// - `hub_accounts.expires_at` and `expiry_warning_at`: when a member's account
+///   expires unless a device of theirs is used, and from when the admin is shown it,
+///   as the hub's account list said last.
+/// - `hub_accounts.delete_at`: the admin deleted the account and the hub deletes it
+///   then (read only until; the person exports meanwhile); `delete_profile`: the
+///   profile goes here too once the hub's account is gone.
+/// - `hub_accounts.recovery_code`: a member's recovery code they trusted to the
+///   library (off by default), handed over with **Reset password**.
+const V15: &str = r#"
+ALTER TABLE hub_accounts ADD COLUMN expires_at INTEGER;
+ALTER TABLE hub_accounts ADD COLUMN expiry_warning_at INTEGER;
+ALTER TABLE hub_accounts ADD COLUMN delete_at INTEGER;
+ALTER TABLE hub_accounts ADD COLUMN delete_profile INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_accounts ADD COLUMN recovery_code TEXT;
 "#;
 
 /// The schema version this build creates and understands.

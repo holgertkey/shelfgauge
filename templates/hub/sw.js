@@ -106,7 +106,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const BLOB = /^\/api\/pub\/[0-9a-f]{32}\/(manifest|p\/[0-9]+|i\/[0-9]+)$/;
-const PAGE = /^\/(pair|open|device|signin|invite|showcase|r\/[0-9a-f]{32})?$/;
+const PAGE = /^\/(pair|open|device|signin|invite|recover|showcase|r\/[0-9a-f]{32})?$/;
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;

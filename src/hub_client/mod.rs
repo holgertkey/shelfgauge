@@ -564,6 +564,8 @@ pub struct PasswordUpload<'a> {
     pub iterations: u32,
     /// The account key sealed under the wrapping key.
     pub bundle: &'a [u8],
+    /// The personal key generations the bundle holds (V3 Phase 43).
+    pub generations: &'a [u32],
 }
 
 #[derive(Deserialize)]
@@ -768,6 +770,12 @@ impl HubClient {
             devices: u32,
             last_seen_at: Option<i64>,
             invite: Option<String>,
+            #[serde(default)]
+            expires_at: Option<i64>,
+            #[serde(default)]
+            expiry_warning_at: Option<i64>,
+            #[serde(default)]
+            delete_at: Option<i64>,
         }
         #[derive(Deserialize)]
         struct Body {
@@ -791,6 +799,9 @@ impl HubClient {
                         devices: a.devices,
                         last_seen_at: a.last_seen_at,
                         invite: a.invite.as_deref().map(id).transpose()?,
+                        expires_at: a.expires_at,
+                        expiry_warning_at: a.expiry_warning_at,
+                        delete_at: a.delete_at,
                     },
                     owner: a.role == "owner",
                     has_password: a.has_password,
@@ -799,19 +810,41 @@ impl HubClient {
             .collect()
     }
 
-    /// `DELETE /api/library/accounts/{id}`; an account the hub no longer has counts as
-    /// deleted.
-    pub fn delete_member(&self, token: &Secret, id: &AccountId) -> Result<(), ClientError> {
+    /// `DELETE /api/library/accounts/{id}`: the hub deletes the account at the time
+    /// answered (read only until then, V3 S5), or at once (`None`); an account the hub
+    /// no longer has counts as deleted.
+    pub fn delete_member(
+        &self,
+        token: &Secret,
+        id: &AccountId,
+    ) -> Result<Option<i64>, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            delete_at: Option<i64>,
+        }
         let response = self
             .agent
             .delete(self.url.api(&format!("library/accounts/{id}")))
             .header("Authorization", bearer(token))
             .call()
             .map_err(transport)?;
-        match empty(response) {
-            Err(ClientError::Hub { status: 404, .. }) => Ok(()),
-            other => other,
+        match answer::<Body>(response) {
+            Ok(body) => Ok(body.delete_at),
+            Err(ClientError::Hub { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
         }
+    }
+
+    /// `POST /api/library/accounts/{id}/keep`: cancels the pending deletion of a
+    /// member's account.
+    pub fn keep_member(&self, token: &Secret, id: &AccountId) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .post(self.url.api(&format!("library/accounts/{id}/keep")))
+            .header("Authorization", bearer(token))
+            .send_empty()
+            .map_err(transport)?;
+        empty(response)
     }
 
     /// `POST /api/library/accounts/{id}/restore`: puts a member's personal records
@@ -916,6 +949,7 @@ impl HubClient {
                 "salt": URL_SAFE_NO_PAD.encode(password.salt),
                 "kdf": { "memory_kib": password.memory_kib, "iterations": password.iterations },
                 "bundle": URL_SAFE_NO_PAD.encode(password.bundle),
+                "generations": password.generations,
             }))
             .map_err(transport)?;
         empty(response)

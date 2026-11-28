@@ -19,7 +19,7 @@ pub mod catalog;
 use shelfgauge_core::annotations::anchor::Anchor;
 use shelfgauge_core::format::model::BlockId;
 use shelfgauge_core::publication::container;
-use shelfgauge_core::{address, password};
+use shelfgauge_core::{address, password, personal_export, recovery};
 use wasm_bindgen::prelude::*;
 
 /// An opened publication (see [`book::Book`]).
@@ -374,6 +374,69 @@ pub fn display_address(full: &str, hub: &str, library: &str) -> Option<String> {
     };
     let parsed = address::parse(full, here, address::Bare::Library).ok()?;
     Some(parsed.display_from(here))
+}
+
+/// A new recovery code made from 17 fresh random bytes (`crypto.getRandomValues`), as
+/// it is shown: groups of four joined by dashes (see
+/// [`shelfgauge_core::recovery::RecoveryCode`]). Throws for another length.
+#[wasm_bindgen(js_name = recoveryCode)]
+pub fn recovery_code(random: &[u8]) -> Result<String, JsError> {
+    let random: [u8; recovery::CODE_RANDOM_LEN] = random
+        .try_into()
+        .map_err(|_| JsError::new("a recovery code needs 17 random bytes"))?;
+    Ok(recovery::RecoveryCode::from_random(random).grouped())
+}
+
+/// The recovery code a person typed in its grouped form, or `undefined` if it is not
+/// one (case, spaces and dashes do not matter; `O` is `0`, `I` and `L` are `1`).
+#[wasm_bindgen(js_name = parseRecoveryCode)]
+pub fn parse_recovery_code(text: &str) -> Option<String> {
+    recovery::RecoveryCode::parse(text)
+        .ok()
+        .map(|c| c.grouped())
+}
+
+/// The recovery login and wrapping key of a code (64 bytes, the login first). Throws
+/// if the text is not a code.
+#[wasm_bindgen(js_name = recoveryKeys)]
+pub fn recovery_keys(code: &str) -> Result<Vec<u8>, JsError> {
+    let keys = recovery::RecoveryCode::parse(code)
+        .map_err(|e| JsError::new(&e.to_string()))?
+        .keys();
+    Ok([keys.login_key, keys.wrapping_key].concat())
+}
+
+/// An export of personal data (see [`shelfgauge_core::personal_export`]) of
+/// `address`, made at `exported_at`, of `records`: a JSON array
+/// `[{ "kind", "record" }]` of the record plaintexts. Throws for other JSON.
+#[wasm_bindgen(js_name = writeExport)]
+pub fn write_export(address: &str, exported_at: f64, records: &str) -> Result<String, JsError> {
+    let entries: Vec<personal_export::Entry> =
+        serde_json::from_str(records).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(personal_export::write(
+        address,
+        exported_at as i64,
+        entries.into_iter().map(|e| (e.kind, e.record)).collect(),
+    ))
+}
+
+/// Reads an export file: JSON `{ "address", "exported_at", "skipped", "records": [{
+/// "kind", "id", "record" }] }` (the records of known kinds, with their inner ids).
+/// Throws a message for the person if it is not an export this reader reads.
+#[wasm_bindgen(js_name = readExport)]
+pub fn read_export(text: &str) -> Result<String, JsError> {
+    let parsed = personal_export::parse(text).map_err(|e| JsError::new(&e.to_string()))?;
+    let records: Vec<serde_json::Value> = parsed
+        .records
+        .into_iter()
+        .map(|(kind, id, record)| serde_json::json!({"kind": kind, "id": id, "record": record}))
+        .collect();
+    json(&serde_json::json!({
+        "address": parsed.address,
+        "exported_at": parsed.exported_at,
+        "skipped": parsed.skipped,
+        "records": records,
+    }))
 }
 
 fn catalog_error(e: catalog::CatalogError) -> JsError {

@@ -61,6 +61,11 @@ new_libraries_per_address_per_day = 3
 # a library is deleted with everything it stores when neither it nor any device of its
 # accounts made a request for this long (0 = never).
 expiry_days = 0
+# A library admin sees a member's expiry date this many days ahead (with expiry_days).
+expiry_warning_days = 30
+# A member account the library's admin deleted stays this many days, read only, so the
+# person can sign in and export their personal data (0 = deleted at once).
+deletion_delay_days = 14
 # The longest a library admin's invite of a member is valid, in days.
 member_invite_max_days = 7
 # The most accounts of a library, its own included (pending invites of new people
@@ -241,6 +246,11 @@ pub struct LibrariesConfig {
     /// Days without a request after which a member account (by its own devices) or a
     /// library (by its token or any device of its accounts) is deleted; 0 = never.
     pub expiry_days: u32,
+    /// How many days ahead the library's admin is shown a member's expiry date.
+    pub expiry_warning_days: u32,
+    /// Days a member account the admin deleted stays, read only, before it goes (0 = at
+    /// once).
+    pub deletion_delay_days: u32,
     /// The longest a member invite is valid, in days (at least 1).
     pub member_invite_max_days: u32,
     /// The most accounts of a library, the owner's included, with the pending invites
@@ -256,6 +266,8 @@ impl Default for LibrariesConfig {
             invite_days: 7,
             new_libraries_per_address_per_day: 3,
             expiry_days: 0,
+            expiry_warning_days: 30,
+            deletion_delay_days: 14,
             member_invite_max_days: 7,
             max_members: MAX_LIBRARY_ACCOUNTS,
         }

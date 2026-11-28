@@ -1365,3 +1365,128 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
         }
     }
 }
+
+#[tokio::test]
+async fn recovery_codes_their_keys_and_copies_are_never_logged() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use common::hub::{Lib, TestHub};
+    use shelfgauge_core::recovery::RecoveryCode;
+
+    drop(Capture::default().dispatch("off", LogFormat::Text, false));
+    let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let hub = TestHub::start().await;
+        let home = Lib::new(&hub.url, "Home library");
+        let invite = hub.invite();
+        let capture = Capture::default();
+        let _log = tracing::dispatcher::set_default(&capture.dispatch("trace", format, false));
+        home.create_library(&invite).await;
+        let (member, secret, one_time) = home.invite_someone(&hub, "Grandma").await;
+        let redeemed = hub.redeem(&secret, &one_time, "grandma-numbat").await;
+        home.sync().await;
+        let account_key = shelfgauge::hub_client::keys::AccountKey::new(
+            URL_SAFE_NO_PAD
+                .decode(&redeemed.payload.account_key)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        // A recovery code: the hub's copy, then trusted to the library.
+        let code = RecoveryCode::from_random([0x5a; 17]);
+        let keys = code.keys();
+        let sealed = b64(b"Recovery-Copy-Ciphertext-Numbat");
+        let (status, body) = hub
+            .api(
+                Method::PUT,
+                "recovery",
+                Some(&redeemed.token),
+                Some(serde_json::json!({
+                    "password": b64(&[1; 32]),
+                    "recovery": { "login_key": b64(&keys.login_key), "sealed": sealed, "generations": [1] },
+                    "rev": 0,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        common::hub::push_record(
+            &hub,
+            &redeemed.token,
+            &account_key,
+            "recovery_code",
+            "code",
+            Some(serde_json::json!({ "code": code.grouped(), "updated_at": 1 })),
+        )
+        .await;
+        home.sync().await;
+        // The reset link carries the trusted code.
+        let (reset, reset_key) = home.invite_link(&hub, member, "reset").await;
+        // The recovery page: a wrong code, the copy, a new password.
+        let address = "grandma-numbat.home";
+        let wrong = RecoveryCode::from_random([0x5b; 17]).keys();
+        hub.api(
+            Method::POST,
+            "recover/open",
+            None,
+            Some(serde_json::json!({ "address": address, "login_key": b64(&wrong.login_key) })),
+        )
+        .await;
+        let (status, _) = hub
+            .api(
+                Method::POST,
+                "recover/open",
+                None,
+                Some(serde_json::json!({ "address": address, "login_key": b64(&keys.login_key) })),
+            )
+            .await;
+        let _ = status;
+        let (status, recovered) = hub
+            .api(
+                Method::POST,
+                "recover",
+                None,
+                Some(serde_json::json!({
+                    "address": address,
+                    "login_key": b64(&keys.login_key),
+                    "password": common::hub::password_body(4, &account_key),
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{recovered}");
+        // The admin deletes the member (pending): the date is logged, not the person.
+        home.post(
+            &format!("/settings/profiles/{member}/delete"),
+            &[("name", "Grandma")],
+        )
+        .await;
+        let log = capture.text();
+        for event in [
+            "recovery code changed",
+            "failed recovery",
+            "recovered with the code",
+            "member marked for deletion",
+            "hub account deletion scheduled",
+        ] {
+            assert!(log.contains(event), "{event}: {log}");
+        }
+        let secrets = [
+            code.as_str().to_owned(),
+            code.grouped(),
+            b64(&keys.login_key),
+            b64(&keys.wrapping_key),
+            b64(&wrong.login_key),
+            sealed.clone(),
+            reset.clone(),
+            b64(reset_key.as_bytes()),
+            recovered["token"].as_str().unwrap().to_owned(),
+            address.to_owned(),
+            "grandma-numbat".to_owned(),
+        ];
+        for secret in &secrets {
+            assert!(
+                !log.contains(secret.as_str()),
+                "{format:?} log contains {secret:?}:\n{log}"
+            );
+        }
+    }
+}

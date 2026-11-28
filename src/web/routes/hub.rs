@@ -814,6 +814,7 @@ async fn set_owner_password(
         let keys = password::derive(&password, &salt, memory_kib, iterations)
             .map_err(|e| AppError::Internal(e.to_string()))?;
         let slots = keys::slots(&key, personal.as_ref());
+        let generations: Vec<u32> = personal.iter().map(|p| p.key_id).collect();
         let bundle = keys::seal_slots(
             &AccountKey::new(keys.wrapping_key),
             keys::BUNDLE_KIND,
@@ -826,6 +827,7 @@ async fn set_owner_password(
             memory_kib,
             iterations,
             bundle: &bundle,
+            generations: &generations,
         };
         Ok::<_, AppError>(HubClient::new(url).set_owner_password(&token, &upload))
     })

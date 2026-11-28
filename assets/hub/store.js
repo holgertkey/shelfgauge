@@ -3,13 +3,15 @@
 // A browser holds the accounts of one person, one per library (Phase 30): the
 // registry database "shelfgauge-reader" has
 // - "accounts": { account, library, library_name, handle, name, role, device, token,
-//   aes, mac, personal: { key_id, aes, mac } | null, ring: { iv, sealed }, keys:
+//   aes, mac, personal: { key_id, aes, mac } | null, older: [{ key_id, aes, mac }],
+//   ring: { iv, sealed }, keys:
 //   { <key_id>: AES CryptoKey }, devices_seen, password_seen, device_label, added_at }
 //   — device_label this device's name from the last device list (opened; "" without
 //   one, absent before the first list); aes and mac
 //   are non-extractable CryptoKeys of the account key, personal those of the newest
 //   generation of the personal key (V3 Phase 42; null on a device signed in after a
-//   reset, until Phase 43), ring the account's key slots (crypto.js encodeSlots)
+//   reset), older the other generations this device holds (V3 Phase 43: their
+//   records are read and moved to the newest), ring the account's key slots (crypto.js encodeSlots)
 //   sealed under this browser's device key, opened only to reseal them (a new
 //   password, Add a device); keys the library key generations;
 // - "app": "current" → the account shown, "device_key" → this browser's device key
@@ -217,6 +219,81 @@ export function hasPersonal(p) {
   return Boolean(p.personal);
 }
 
+/** The keys of generation `keyId` of account `p`'s personal key held here, or null. */
+function generation(p, keyId) {
+  if (p.personal && p.personal.key_id === keyId) {
+    return p.personal;
+  }
+  return (p.older || []).find((g) => g.key_id === keyId) || null;
+}
+
+/** The generations of the personal key this device holds, newest first. */
+export function generations(p) {
+  return [p.personal, ...(p.older || [])].filter(Boolean).map((g) => g.key_id);
+}
+
+/**
+ * The personal keys of `slots` as account `p` keeps them: the newest as `personal`,
+ * the others as `older` (non-extractable CryptoKeys).
+ */
+async function personalKeys(slots) {
+  const held = slots.filter((s) => s.kind === c.PERSONAL_SLOT).sort((a, b) => b.key_id - a.key_id);
+  const keys = [];
+  for (const s of held) {
+    keys.push({ key_id: s.key_id, aes: await c.aesKey(s.key), mac: await c.macKey(s.key) });
+  }
+  return { personal: keys[0] || null, older: keys.slice(1) };
+}
+
+/**
+ * Takes the personal key generations of `slots` (raw keys, zeroed here) into account
+ * `p` beside the ones it holds (a bundle opened with the password, a recovery copy, a
+ * new generation made here); the account key stays. The account as stored now.
+ */
+export async function adoptSlots(p, slots) {
+  const ring = await ringSlots(p);
+  for (const s of slots) {
+    if (s.kind === c.PERSONAL_SLOT && !ring.some((r) => r.kind === s.kind && r.key_id === s.key_id)) {
+      ring.push({ kind: s.kind, key_id: s.key_id, key: s.key.slice() });
+    }
+    s.key.fill(0);
+  }
+  const { personal, older } = await personalKeys(ring);
+  const sealed = await sealRing(c.encodeSlots(ring));
+  ring.forEach((s) => s.key.fill(0));
+  p = await updateAccount(p, { personal, older, ring: sealed });
+  await reopenKept(p);
+  return p;
+}
+
+/**
+ * Opens the personal records of account `p` kept as the hub has them (pulled while
+ * this device lacked their generation) with the keys it holds now: each takes its
+ * place under its inner kind and id unless a newer one is there (then it stays kept,
+ * for **Forget old data**). Nothing is pushed: they are on the hub already.
+ */
+async function reopenKept(p) {
+  const kept = await tx(p, ["records"], "readonly", (t) =>
+    done(t.objectStore("records").getAll(IDBKeyRange.bound([c.PERSONAL_KIND, ""], [c.PERSONAL_KIND, "￿"]))));
+  for (const r of kept) {
+    if (!r.data) {
+      continue;
+    }
+    const local = await localOf(p, { kind: c.PERSONAL_KIND, id: r.hub_id || r.id, seq: r.seq, data: r.data }, undefined);
+    if (local.kind === c.PERSONAL_KIND) {
+      continue; // Still a generation this device lacks.
+    }
+    const here = await tx(p, ["records"], "readonly", (t) => done(t.objectStore("records").get([local.kind, local.id])));
+    if (!(await remoteWins(p, local, here))) {
+      continue;
+    }
+    await tx(p, ["records"], "readwrite", (t) => {
+      t.objectStore("records").put(local);
+      t.objectStore("records").delete([r.kind, r.id]);
+    });
+  }
+}
+
 /** Thrown when a mark is made on a device that does not hold the personal key. */
 export class NoPersonalKey extends Error {}
 
@@ -371,10 +448,7 @@ export async function register(issued, slots, keys = {}) {
   }
   const aes = await c.aesKey(accountSlot.key);
   const mac = await c.macKey(accountSlot.key);
-  const newest = slots.filter((s) => s.kind === c.PERSONAL_SLOT).sort((a, b) => b.key_id - a.key_id)[0];
-  const personal = newest
-    ? { key_id: newest.key_id, aes: await c.aesKey(newest.key), mac: await c.macKey(newest.key) }
-    : null;
+  const { personal, older } = await personalKeys(slots);
   const ring = await sealRing(c.encodeSlots(slots));
   for (const s of slots) {
     s.key.fill(0);
@@ -396,6 +470,7 @@ export async function register(issued, slots, keys = {}) {
     aes,
     mac,
     personal,
+    older,
     ring,
     keys: Object.assign({}, previous ? previous.keys : {}, imported),
     devices_seen: previous ? previous.devices_seen : null,
@@ -560,10 +635,11 @@ function newer(a, b) {
  */
 async function plainOf(p, r) {
   if (r.hub_kind === c.PERSONAL_KIND) {
-    if (!p.personal || c.personalKeyId(r.data) !== p.personal.key_id) {
+    const g = generation(p, c.personalKeyId(r.data));
+    if (!g) {
       throw new Error("another generation of the personal key");
     }
-    const inner = await c.openPersonal(p.personal.aes, p.personal.mac, r.hub_id, r.data);
+    const inner = await c.openPersonal(g.aes, g.mac, r.hub_id, r.data);
     if (inner.kind !== r.kind || inner.id !== r.id) {
       throw new Error("a personal record at another place");
     }
@@ -599,8 +675,9 @@ async function localOf(p, remote, byHub) {
     return kept ? Object.assign({ kind: kept.kind, id: kept.id }, hub) : Object.assign({ kind: c.PERSONAL_KIND, id: remote.id }, hub);
   }
   try {
-    if (p.personal && c.personalKeyId(remote.data) === p.personal.key_id) {
-      const inner = await c.openPersonal(p.personal.aes, p.personal.mac, remote.id, remote.data);
+    const g = generation(p, c.personalKeyId(remote.data));
+    if (g) {
+      const inner = await c.openPersonal(g.aes, g.mac, remote.id, remote.data);
       if (PERSONAL_KINDS.includes(inner.kind)) {
         return Object.assign({ kind: inner.kind, id: inner.id }, hub);
       }
@@ -793,6 +870,9 @@ export async function push(p, { keepalive = false } = {}) {
       if (code === "suspended") {
         throw new Suspended("The hub's operator suspended this library or account: changes stay on this device for now.");
       }
+      if (code === "deleting") {
+        throw new Suspended("Your library deletes your account soon: new changes stay on this device. Export your data in My account.");
+      }
       throw new Error(`push: ${response.status}`);
     }
     const answer = await response.json();
@@ -932,6 +1012,128 @@ export async function takeOff(p, contentKey) {
   if (await get(p, "shelf_item", own)) {
     await remove(p, "shelf_item", own);
   }
+}
+
+/**
+ * Moves account `p`'s personal records sealed under an older generation this device
+ * holds to the newest (V3 Phase 43, S4): each is sealed again under the newest (a new
+ * hub id) and its old hub id deleted, so in the end one generation holds everything.
+ * Returns how many moved.
+ */
+export async function moveOlder(p) {
+  if (!p.personal || !(p.older || []).length) {
+    return 0;
+  }
+  const all = await tx(p, ["records"], "readonly", (t) => done(t.objectStore("records").getAll()));
+  const old = all.filter((r) => r.hub_kind === c.PERSONAL_KIND && r.data && r.kind !== c.PERSONAL_KIND
+    && c.personalKeyId(r.data) !== p.personal.key_id);
+  let moved = 0;
+  const deletedAt = Math.floor(Date.now() / 1000);
+  for (const r of old) {
+    let plain;
+    try {
+      plain = await plainOf(p, r);
+    } catch (e) {
+      continue;
+    }
+    const record = Object.assign({ seq: null }, await sealed(p, r.kind, r.id, plain));
+    const gone = { kind: c.PERSONAL_KIND, id: r.hub_id, hub_kind: c.PERSONAL_KIND, hub_id: r.hub_id, seq: null, data: null, deleted_at: deletedAt };
+    await tx(p, ["records", "outbox"], "readwrite", async (t) => {
+      const records = t.objectStore("records");
+      const now = await done(records.get([r.kind, r.id]));
+      if (!now || !sameBytes(now.data, r.data)) {
+        return; // Changed meanwhile: moved at the next sync if still old.
+      }
+      records.put(record);
+      records.put(gone);
+      t.objectStore("outbox").put({ kind: r.kind, id: r.id });
+      t.objectStore("outbox").put({ kind: c.PERSONAL_KIND, id: r.hub_id });
+      moved += 1;
+    });
+  }
+  return moved;
+}
+
+/**
+ * The personal records of account `p` kept as the hub has them because this device
+ * holds no key for them (older generations, S4): `{ count, newest }`, `newest` the
+ * highest generation any personal record here was sealed under (0 without one).
+ */
+export async function olderData(p) {
+  const all = await tx(p, ["records"], "readonly", (t) => done(t.objectStore("records").getAll()));
+  let count = 0;
+  let newest = 0;
+  for (const r of all) {
+    if (r.hub_kind !== c.PERSONAL_KIND || !r.data) {
+      continue;
+    }
+    try {
+      newest = Math.max(newest, c.personalKeyId(r.data));
+    } catch (e) {
+      // Not a personal record this reader reads.
+    }
+    if (r.kind === c.PERSONAL_KIND) {
+      count += 1;
+    }
+  }
+  return { count, newest };
+}
+
+/**
+ * **Forget old data** (S4): deletes on the hub every personal record of account `p`
+ * this device holds no key for. Returns how many go (pushed with the next sync).
+ */
+export async function forgetOlder(p) {
+  const deletedAt = Math.floor(Date.now() / 1000);
+  return tx(p, ["records", "outbox"], "readwrite", async (t) => {
+    const records = t.objectStore("records");
+    const opaque = await done(records.getAll(IDBKeyRange.bound([c.PERSONAL_KIND, ""], [c.PERSONAL_KIND, "￿"])));
+    let n = 0;
+    for (const r of opaque) {
+      if (!r.data) {
+        continue;
+      }
+      records.put(Object.assign({}, r, { seq: null, data: null, deleted_at: deletedAt }));
+      t.objectStore("outbox").put({ kind: r.kind, id: r.id });
+      n += 1;
+    }
+    return n;
+  });
+}
+
+/**
+ * Every opened personal record of account `p` (`{ kind, id, value }`, the deleted
+ * ones left out): what **Export personal data** writes.
+ */
+export async function personalRecords(p) {
+  const out = [];
+  for (const kind of PERSONAL_KINDS) {
+    for (const { id, value } of await records(p, kind)) {
+      out.push({ kind, id, value });
+    }
+  }
+  return out;
+}
+
+/**
+ * **Import** (V3 Phase 43): merges records `[{ kind, id, record }]` of an export into
+ * account `p` by the rule of the sync (the newer `updated_at` wins; an equal time
+ * keeps what is here); returns how many changed here (pushed with the next sync).
+ */
+export async function importRecords(p, incoming) {
+  let changed = 0;
+  for (const r of incoming) {
+    if (!PERSONAL_KINDS.includes(r.kind)) {
+      continue;
+    }
+    const here = await get(p, r.kind, r.id);
+    if (here && Number(here.updated_at) >= Number(r.record.updated_at)) {
+      continue;
+    }
+    await write(p, r.kind, r.id, r.record);
+    changed += 1;
+  }
+  return changed;
 }
 
 /** The opened record `id` of `kind`, or null. */

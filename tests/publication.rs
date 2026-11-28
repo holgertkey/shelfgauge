@@ -1416,6 +1416,50 @@ fn personal_vector_is_stable() {
 }
 
 #[test]
+fn recovery_vector_is_stable() {
+    // The recovery code, its keys and the hub's copy of the key slots (V3 Phase 43):
+    // what the reader app (WASM for the code and keys, WebCrypto for the copy) must
+    // reproduce.
+    use shelfgauge_core::keys::KeySlots;
+    use shelfgauge_core::personal_export;
+    use shelfgauge_core::recovery::RecoveryCode;
+
+    let random: [u8; 17] = std::array::from_fn(|i| 0x31u8.wrapping_mul(i as u8 + 1));
+    let code = RecoveryCode::from_random(random);
+    let typed = code.grouped().to_lowercase().replace('0', "o");
+    assert_eq!(RecoveryCode::parse(&typed).unwrap(), code);
+    let keys = code.keys();
+    let mut slots = KeySlots::new(std::array::from_fn(|i| 0x80 + i as u8));
+    slots.add_personal(1, std::array::from_fn(|i| 0xa0 + i as u8));
+    let sealed = keys.seal(&slots, [0x72; 12]);
+    assert_eq!(keys.open(&sealed).unwrap(), slots);
+    let export = personal_export::write(
+        "olga.smiths@hub.example",
+        1_800_000_000,
+        vec![(
+            "position".into(),
+            serde_json::json!({"block": 40, "content_key": "AAECAwQFBgcICQoLDA0ODw", "updated_at": 1_800_000_004}),
+        )],
+    );
+    check_vector(
+        "recovery.json",
+        &serde_json::json!({
+            "description": "The recovery code: 26 characters of Crockford base32 (0-9 A-Z without I L O U) of the first 130 bits of 17 random bytes, shown in groups of 4 joined by '-'; parsing ignores case, spaces and dashes, reads O as 0 and I, L as 1. Its keys: PRK = HMAC-SHA256(32 zero bytes, the canonical code as ASCII); login key = HMAC-SHA256(PRK, 'shelfgauge recovery login key' || 0x01), wrapping key = HMAC-SHA256(PRK, 'shelfgauge recovery wrapping key' || 0x01); the hub keeps SHA-256 of the login key. The hub's copy: the key slots (see personal.json) sealed as a version 1 record of kind 'recovery' with an empty id under the wrapping key. The export: a JSON file of the personal records' plaintexts (format 'shelfgauge-personal-export', version 1)",
+            "random": hex(&random),
+            "code": code.as_str(),
+            "grouped": code.grouped(),
+            "typed": typed,
+            "login_key": hex(&keys.login_key),
+            "wrapping_key": hex(&keys.wrapping_key),
+            "slots": hex(&slots.encode()),
+            "nonce": hex(&[0x72; 12]),
+            "sealed": hex(&sealed),
+            "export": serde_json::from_str::<serde_json::Value>(&export).unwrap(),
+        }),
+    );
+}
+
+#[test]
 fn record_plaintexts_are_stable() {
     // The JSON the reader app parses (Phase 26): fixed rows through the record
     // builders. A renamed or added field is a change of the sync protocol.

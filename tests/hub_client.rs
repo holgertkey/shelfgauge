@@ -483,12 +483,12 @@ async fn a_new_library_key_reaches_the_members_and_old_books_still_open() {
         )
         .await;
     assert_eq!(deleted.status, StatusCode::SEE_OTHER);
-    let (status, _) = hub.api(Method::GET, "sync", Some(&anna.token), None).await;
-    assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "her account is gone from the hub"
-    );
+    assert!(deleted.location().contains("deletion-scheduled"));
+    // Her account stays read only on the hub until its date (V3 S5).
+    let (_, account) = hub
+        .api(Method::GET, "account", Some(&anna.token), None)
+        .await;
+    assert!(account["delete_at"].is_i64(), "{account}");
     // Off the shelf and on it again: a new publication under generation 2.
     assert_eq!(lib.shelf_action(book, "remove").await, "removed");
     assert_eq!(lib.publish(book).await, "published");
@@ -508,6 +508,15 @@ async fn a_new_library_key_reaches_the_members_and_old_books_still_open() {
         .map(|(_, id, _)| id)
         .collect();
     assert_eq!(ids, ["k1", "k2"]);
+    // Anna, being deleted, never got generation 2.
+    let ids: Vec<String> = hub
+        .records(&anna.token)
+        .await
+        .into_iter()
+        .filter(|(kind, _, _)| kind == "library_key")
+        .map(|(_, id, _)| id)
+        .collect();
+    assert_eq!(ids, ["k1"]);
     // A book made before the change opens with generation 1 (the hub deleted it, so
     // check the header of the publication made before: still generation 1).
     let _ = old;
@@ -3277,4 +3286,140 @@ async fn a_members_lost_records_come_back_from_the_librarys_backup() {
     .await
     .unwrap();
     assert!(matches!(owner, Err(backup::RestoreError::NoAccount)));
+}
+
+#[tokio::test]
+async fn deleting_a_member_waits_for_the_hub_and_can_be_cancelled() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let (anna, secret, one_time) = lib.invite_someone(&hub, "Anna").await;
+    let member = hub.redeem(&secret, &one_time, "anna").await;
+    common::hub::push_personal(
+        &hub,
+        &member.token,
+        &member.personal,
+        "annotation",
+        "anna-note",
+        Some(serde_json::json!({ "note": "kept sealed" })),
+    )
+    .await;
+    lib.sync().await;
+    let account_id: shelfgauge::hub::AccountId = member.account.parse().unwrap();
+    assert_eq!(
+        shelfgauge::hub_client::backup::records(&lib.userdata.lock(), &account_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    let delete_uri = format!("/settings/profiles/{anna}/delete");
+    let delete = || lib.post(&delete_uri, &[("name", "Anna")]);
+    let deleted = delete().await;
+    assert!(
+        deleted.location().contains("deletion-scheduled"),
+        "{}",
+        deleted.location()
+    );
+    // The profile stays, its row tells the date and offers Cancel deletion.
+    let profiles: i64 = lib.value(&format!("SELECT count(*) FROM profiles WHERE id = {anna}"));
+    assert_eq!(profiles, 1);
+    let page = lib.get("/settings").await.body;
+    assert!(page.contains("read only until then"), "the date is shown");
+    assert!(page.contains("Cancel deletion"));
+    let kept = lib
+        .post(&format!("/settings/profiles/{anna}/keep"), &[])
+        .await;
+    assert!(
+        kept.location().contains("deletion-cancelled"),
+        "{}",
+        kept.location()
+    );
+    let (_, account) = hub
+        .api(Method::GET, "account", Some(&member.token), None)
+        .await;
+    assert_eq!(account["delete_at"], serde_json::Value::Null);
+    assert!(lib.account_of(ProfileId(anna)).unwrap().delete_at.is_none());
+
+    // Deleted again: when the hub deletes the account, the profile goes here too.
+    delete().await;
+    lib.sync().await;
+    let profiles: i64 = lib.value(&format!("SELECT count(*) FROM profiles WHERE id = {anna}"));
+    assert_eq!(profiles, 1, "not before the hub's date");
+    hub.state
+        .hub()
+        .expire(shelfgauge::annotations::now() + 15 * 86_400)
+        .unwrap();
+    lib.sync().await;
+    let profiles: i64 = lib.value(&format!("SELECT count(*) FROM profiles WHERE id = {anna}"));
+    assert_eq!(profiles, 0);
+    // Its sealed backup goes with it.
+    let account: shelfgauge::hub::AccountId = member.account.parse().unwrap();
+    assert!(
+        shelfgauge::hub_client::backup::records(&lib.userdata.lock(), &account)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_trusted_recovery_code_goes_with_the_reset_link_only() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let (id, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
+    let olga = hub.redeem(&secret, &one_time, "olga").await;
+    let key = AccountKey::new(
+        URL_SAFE_NO_PAD
+            .decode(&olga.payload.account_key)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let code = shelfgauge_core::recovery::RecoveryCode::from_random([5; 17]);
+    common::hub::push_record(
+        &hub,
+        &olga.token,
+        &key,
+        "recovery_code",
+        "code",
+        Some(serde_json::json!({ "code": code.grouped(), "updated_at": 1 })),
+    )
+    .await;
+    lib.sync().await;
+    assert_eq!(
+        lib.account_of(ProfileId(id))
+            .unwrap()
+            .recovery_code
+            .as_deref(),
+        Some(code.grouped().as_str())
+    );
+    let payload = |secret: String, one_time: AccountKey| {
+        let hub = &hub;
+        async move {
+            let (_, preview) = hub
+                .api(
+                    Method::POST,
+                    "invites/preview",
+                    None,
+                    Some(serde_json::json!({ "secret": secret })),
+                )
+                .await;
+            keys::open_invite(
+                &one_time,
+                &URL_SAFE_NO_PAD
+                    .decode(preview["payload"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap()
+        }
+    };
+    let (secret, one_time) = lib.invite_link(&hub, id, "reset").await;
+    assert_eq!(
+        payload(secret, one_time).await.recovery_code.as_deref(),
+        Some(code.grouped().as_str())
+    );
+    // Taken back: the library forgets it, and the next reset carries none.
+    common::hub::push_record(&hub, &olga.token, &key, "recovery_code", "code", None).await;
+    lib.sync().await;
+    assert_eq!(lib.account_of(ProfileId(id)).unwrap().recovery_code, None);
+    let (secret, one_time) = lib.invite_link(&hub, id, "reset").await;
+    assert_eq!(payload(secret, one_time).await.recovery_code, None);
 }

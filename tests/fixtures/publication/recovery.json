@@ -1,0 +1,28 @@
+{
+  "code": "65H97H7N4SBRHEFA3D67VBPZ21",
+  "description": "The recovery code: 26 characters of Crockford base32 (0-9 A-Z without I L O U) of the first 130 bits of 17 random bytes, shown in groups of 4 joined by '-'; parsing ignores case, spaces and dashes, reads O as 0 and I, L as 1. Its keys: PRK = HMAC-SHA256(32 zero bytes, the canonical code as ASCII); login key = HMAC-SHA256(PRK, 'shelfgauge recovery login key' || 0x01), wrapping key = HMAC-SHA256(PRK, 'shelfgauge recovery wrapping key' || 0x01); the hub keeps SHA-256 of the login key. The hub's copy: the key slots (see personal.json) sealed as a version 1 record of kind 'recovery' with an empty id under the wrapping key. The export: a JSON file of the personal records' plaintexts (format 'shelfgauge-personal-export', version 1)",
+  "export": {
+    "address": "olga.smiths@hub.example",
+    "exported_at": 1800000000,
+    "format": "shelfgauge-personal-export",
+    "records": [
+      {
+        "kind": "position",
+        "record": {
+          "block": 40,
+          "content_key": "AAECAwQFBgcICQoLDA0ODw",
+          "updated_at": 1800000004
+        }
+      }
+    ],
+    "version": 1
+  },
+  "grouped": "65H9-7H7N-4SBR-HEFA-3D67-VBPZ-21",
+  "login_key": "e7d9f61a05299d0d96ade20eb209069cee68c9e48de9463d95ffe92320d21eb0",
+  "nonce": "727272727272727272727272",
+  "random": "316293c4f5265788b9ea1b4c7daedf1041",
+  "sealed": "0001727272727272727272727272d4938f3075b518425a5e5bcc0558acf9ed0b44b5fa3506de0b64a893b5c74aa1691a3e23ad1b2f607eff8ca4d3fc8e8399d2423faa2945154cd1d9d744c7454af4711830aa05d45c269733aefe55791678d9de2ea9706191a62be9f1",
+  "slots": "02020100000000808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f0200000001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "typed": "65h9-7h7n-4sbr-hefa-3d67-vbpz-21",
+  "wrapping_key": "4d8e5841cee6d581574f8cd650ac12837e7f621ef44b0e99502165a91442eef7"
+}

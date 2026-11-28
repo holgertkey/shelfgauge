@@ -78,6 +78,11 @@ pub(crate) struct ProfileView {
 }
 
 impl ProfileView {
+    /// Whether the admin deleted the profile's hub account and the hub deletes it later.
+    pub(crate) fn hub_deleting(&self) -> bool {
+        self.hub.as_ref().is_some_and(|h| h.deleting)
+    }
+
     pub(crate) fn new(profile: &Profile) -> Self {
         Self {
             id: profile.id.0,
@@ -1255,6 +1260,17 @@ impl ProfilesSection {
                         .to_owned(),
                 ),
                 "deleted" => ("ok", "The profile was deleted.".to_owned()),
+                "deletion-scheduled" => (
+                    "ok",
+                    "The hub deletes this person's account after a delay: until then it is \
+                     read only, so they can sign in and export their notes. The profile goes \
+                     with it; Cancel deletion keeps both."
+                        .to_owned(),
+                ),
+                "deletion-cancelled" => (
+                    "ok",
+                    "The deletion was cancelled: the account and the profile stay.".to_owned(),
+                ),
                 "duplicate" => ("error", "Another profile already has this name.".to_owned()),
                 "name" => (
                     "error",
@@ -1546,6 +1562,10 @@ pub(crate) async fn manage(
             Ok(_) => "signed-out",
             Err(refusal) => super::members::refusal_code(&refusal),
         },
+        "keep" => match super::members::keep(&state, id).await? {
+            Ok(()) => "deletion-cancelled",
+            Err(refusal) => super::members::refusal_code(&refusal),
+        },
         "rename" => {
             let old = profile.name.clone();
             let name = form.name.clone();
@@ -1641,29 +1661,49 @@ pub(crate) async fn manage(
             } else if form.name.trim().to_lowercase() != profile.name.to_lowercase() {
                 let url = format!("{}?mismatch=1", urls.manage_profile(id.0, "delete"));
                 return Ok(Redirect::to(&url).into_response());
-            } else {
-                let deleted = user(&state, move |_, conn| {
-                    if last(conn)? {
-                        return Ok(false);
-                    }
-                    super::members::queue_removal(conn, id)?;
-                    store::delete(conn, id).map_err(profile_error)?;
-                    Ok(true)
-                })
-                .await?;
-                if deleted {
-                    state.pins().success(id);
-                    tracing::info!(profile = id.0, "profile deleted");
-                    super::members::remove_now(&state).await;
-                    "deleted"
-                } else {
-                    "last-admin-password"
+            } else if user(&state, move |_, conn| last(conn)).await? {
+                "last-admin-password"
+            } else if super::hub::hub_account(&state, id)
+                .await?
+                .is_some_and(|a| a.on_hub() && a.role == crate::hub_client::store::Role::Reader)
+            {
+                // A member on the hub: the hub keeps the account for the delay so the
+                // person can export (V3 S5); the profile goes with it.
+                match super::members::schedule_deletion(&state, id).await? {
+                    Ok(Some(_)) => "deletion-scheduled",
+                    Ok(None) => delete_now(&state, id).await?,
+                    Err(refusal) => super::members::refusal_code(&refusal),
                 }
+            } else {
+                delete_now(&state, id).await?
             }
         }
         _ => return Err(AppError::NotFound),
     };
     Ok(back_to_profiles(&urls, done).into_response())
+}
+
+/// Deletes the profile `id` here now, queueing its hub account's and invite's removal;
+/// the done code.
+async fn delete_now(state: &AppState, id: ProfileId) -> Result<&'static str, AppError> {
+    let guard = password_login(state);
+    let deleted = user(state, move |_, conn| {
+        if guard && store::holds_last_admin_password(conn, id)? {
+            return Ok(false);
+        }
+        super::members::queue_removal(conn, id)?;
+        store::delete(conn, id).map_err(profile_error)?;
+        Ok(true)
+    })
+    .await?;
+    if deleted {
+        state.pins().success(id);
+        tracing::info!(profile = id.0, "profile deleted");
+        super::members::remove_now(state).await;
+        Ok("deleted")
+    } else {
+        Ok("last-admin-password")
+    }
 }
 
 #[derive(Template)]
@@ -1676,6 +1716,8 @@ struct DeletePage {
     folder: String,
     exported: Option<u64>,
     mismatch: bool,
+    /// Whether the profile has a member account on the hub (deleted after a delay).
+    on_hub: bool,
 }
 
 /// The query of the delete confirmation.
@@ -1718,7 +1760,11 @@ pub(crate) async fn confirm_delete(
         )
         .display()
         .to_string();
+    let on_hub = super::hub::hub_account(&state, id)
+        .await?
+        .is_some_and(|a| a.on_hub());
     render(&DeletePage {
+        on_hub,
         layout: Layout::new(&state, &current, "Delete a profile", sidebar),
         action: urls.manage_profile(id.0, "delete"),
         export_action: urls.manage_profile(id.0, "export"),

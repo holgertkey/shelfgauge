@@ -204,6 +204,25 @@ within those days, or opened on a new device later, comes only once its library'
 computer is on again. The reader shows the number of days (from `/api/info`). The
 default, 0, keeps books until their library deletes them.
 
+**Deleted and expiring accounts**: when a library's admin deletes a member, the hub
+keeps the account for `[libraries] deletion_delay_days` (14), read only: the person
+signs in, reads and exports their personal data, and every device of theirs shows the
+date; the admin can cancel meanwhile. The daily expiry run deletes it at its date
+(0 deletes at once). With `expiry_days` set, the admin sees a member's expiry date from
+`expiry_warning_days` (30) ahead. Leaving the library is always at once. Accounts the
+operator deletes (`hub account … delete`) do not wait.
+
+**What a person gets back** (V3, tell your users): their notes, quotes, bookmarks and
+places are sealed under a key only their devices hold, so the hub, its operator and
+the library's admin cannot restore them by themselves.
+
+| Lost | Restored from |
+|---|---|
+| the password | another signed-in device (it asks for a new password after the admin's reset link), or the recovery code (Sign in → Forgot your password) |
+| the password and every device | the recovery code: one's own, or the copy trusted to the library (its reset link then brings the notes) |
+| the data on the hub | the library's sealed backup (`shelfgauge profiles restore-backup <name>`), or the devices |
+| all of it, with no code | the notes are lost; the account and the books stay |
+
 **Updates**: replace the binary and `systemctl restart shelfgauge-hub`; the database
 migrates itself (a hub of 0.25 or older: a hub of this version starts with an empty
 data directory and refuses the old database; see the README, "Upgrading from 0.25 or

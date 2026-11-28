@@ -29,6 +29,10 @@ invite_days = 7
 new_libraries_per_address_per_day = 3
 # Accounts and libraries unused for a year are deleted (0 = never).
 expiry_days = 365
+# The library's admin sees a member's expiry date this many days ahead.
+expiry_warning_days = 30
+# A member the admin deleted stays this many days, read only, to export their data.
+deletion_delay_days = 14
 # The longest a library admin's invite of a member is valid, in days.
 member_invite_max_days = 7
 # The most accounts of a library, its own included (1 to 16, the profile limit).
