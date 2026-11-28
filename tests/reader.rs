@@ -1145,6 +1145,36 @@ async fn the_cut_line_is_found_across_the_column() {
     assert!(reader_js.contains("!leafCache[0].isConnected"));
 }
 
+/// A scroll lights the line reading goes on from, not the boundary of what was read:
+/// the line after the last whole line at the bottom when scrolling down, the line
+/// before the first whole line at the top when scrolling up; the boundary itself when
+/// no whole text line follows it (an image or a table, the end of the part, a short
+/// scroll).
+#[tokio::test]
+async fn a_scroll_lights_the_line_reading_goes_on_from() {
+    let lib = TestLibrary::new();
+    let server = lib.server("/", whole());
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
+    let setup = reader_js
+        .split("function setupScrollLine() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("setupScrollLine in reader.js");
+    for part in [
+        "const seen = dir > 0 ? done.down : done.up;",
+        "const from = (dir > 0 ? seen.bottom : seen.top) - window.scrollY + dir;",
+        "const found = lineBeyond(from, dir, 3 * lineHeight);",
+        "const line = readable(next) ? next : seen;",
+        "if (readable(line)) {\n        lightLine(line.top, line.bottom, false);",
+    ] {
+        assert!(setup.contains(part), "{part} missing in setupScrollLine");
+    }
+}
+
 /// Firefox on Android reports a bottom safe-area inset while its toolbar is shown,
 /// though the page never reaches under the navigation bar: the status line grew and
 /// jumped up. Gecko gets no inset; the status line and the note panel use the variable.

@@ -562,10 +562,12 @@ the reader's own (all pointers: touch, the wheel, Space/Page Down/arrows, the sc
 started by that input, ended at `scrollend` or 200 ms without scrolling; a wheel's
 scroll only by the pause, so its steps are one scroll; both boundaries are measured at
 every rest, so a wheel step scrolled before its `wheel` event, as without smooth
-scrolling, still starts from them), however short (from 2 px), lights up the boundary of what
-was read with the same `.turn-line`: down the last whole readable line at the bottom
-before the scroll, up the first whole line at the top, where it is at rest; not when it
-has left the screen, and not for a scroll during a page turn or a reflow
+scrolling, still starts from them), however short (from 2 px), lights up the line reading
+goes on from with the same `.turn-line`: down the text line after the last whole readable
+line at the bottom before the scroll, up the line before the first whole line at the top
+(`lineBeyond` from that boundary, where it is at rest; the boundary line itself when no
+whole text line follows it: an image or a table, the end of the part, a short scroll); not
+when the line has left the screen, and not for a scroll during a page turn or a reflow
 (`pageTurnUntil`, `layoutScrollUntil`), after a link or button click or a `hashchange`,
 during a pinch or a selection (`setupScrollLine`). In focus mode (all
 pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend`, else
