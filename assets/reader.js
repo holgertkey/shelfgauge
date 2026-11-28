@@ -212,19 +212,21 @@ function shelfgaugeReaderStart(signal) {
   // head (fixed, so the same whether the bar is shown) and its fade towards the text,
   // so that the letters of the first line, capitals and accents, are not shaded (a page
   // turn and a place put back align the top of the letters' box with it). At least 4 px
-  // below the head. Page numbers count pages of this height.
-  function readingTop() {
+  // below the head. Page numbers count pages of this height. Without `shaded`, the
+  // fade counts: right below the head, where the eye still finds a line in the fade.
+  function readingTop(shaded = true) {
     const head = document.querySelector(".running-head");
     if (!head || getComputedStyle(head).display === "none") {
       return 4;
     }
     const fade = parseFloat(getComputedStyle(head, "::after").height) || 0;
-    return Math.max(head.getBoundingClientRect().bottom, 0) + Math.max(4, fade);
+    return Math.max(head.getBoundingClientRect().bottom, 0) + (shaded ? Math.max(4, fade) : 0);
   }
 
   // The top of the readable area: below the top bar, or below the running head while
-  // focus mode hides the bar (its box may still be sliding away).
-  function topLimit() {
+  // focus mode hides the bar (its box may still be sliding away); `shaded` as in
+  // readingTop.
+  function topLimit(shaded = true) {
     const root = document.documentElement;
     const top = document.querySelector(".topbar");
     if (
@@ -233,7 +235,7 @@ function shelfgaugeReaderStart(signal) {
         !root.classList.contains("topbar-peek") &&
         !root.classList.contains("page-fits"))
     ) {
-      return readingTop();
+      return readingTop(shaded);
     }
     return Math.max(top.getBoundingClientRect().bottom, 0) + 4;
   }
@@ -2793,15 +2795,15 @@ function shelfgaugeReaderStart(signal) {
     coverCut();
   }
 
-  // ---------- The boundary lit after a scroll ----------
+  // ---------- The reading place lit after a scroll ----------
 
   // A scroll of the reader's own (a finger, the wheel, Space or Page Down, the arrows,
-  // the scroll bar), however short, lights up the boundary of what was read, where it
-  // is once the page is at rest, as a page turn lights its
-  // kept line, but on the line reading goes on from: scrolling down the line after the
-  // last whole line at the bottom before the scroll, scrolling up the line before the
-  // first whole line at the top (that boundary line itself when no whole text line
-  // follows it on the page: an image or a table, the end of the part, a short scroll).
+  // the scroll bar), however short, lights up the reading place, where it is once the
+  // page is at rest, as a page turn lights its kept line: scrolling down the line
+  // reading goes on from, after the last whole line at the bottom before the scroll
+  // (that last line itself when no whole text line follows it on the page: an image or
+  // a table, the end of the part, a short scroll); scrolling up, back to what was read,
+  // the line the reader left, the first whole line at the top before the scroll.
   // Not when that line has left the screen, after a page turn,
   // a jump (a link, the contents, a search hit) or a reflow, nor during a selection.
   // The wheel's steps with pauses shorter than SCROLL_LINE_IDLE_MS are one scroll (a
@@ -2829,10 +2831,12 @@ function shelfgaugeReaderStart(signal) {
     return line && { top: line.top + window.scrollY, bottom: line.bottom + window.scrollY };
   }
 
-  // The edges of the readable page: below the top bar, above the status line and the
-  // part of its fade where a line reads poorly.
+  // The edges of the page as the reader sees it: below the top bar, or right below the
+  // running head (a line in its fade is seen: the first line seen at the top, which a
+  // scroll up lights, is often there), above the status line and the part of its fade
+  // where a line reads poorly (a line deeper in it is covered as cut in focus mode).
   function readableEdges() {
-    return { top: topLimit(), bottom: bottomLimit() - fadeHeight() * (1 - FADE_SLACK) };
+    return { top: topLimit(false), bottom: bottomLimit() - fadeHeight() * (1 - FADE_SLACK) };
   }
 
   function setupScrollLine() {
@@ -2885,8 +2889,7 @@ function shelfgaugeReaderStart(signal) {
       if (done.spoiled || selecting() || Math.abs(delta) < SCROLL_LINE_MIN) {
         return;
       }
-      const dir = delta > 0 ? 1 : -1;
-      const seen = dir > 0 ? done.down : done.up;
+      const seen = delta > 0 ? done.down : done.up;
       if (!seen) {
         return;
       }
@@ -2895,14 +2898,18 @@ function shelfgaugeReaderStart(signal) {
         line &&
         line.top - window.scrollY >= edges.top - 1 &&
         line.bottom - window.scrollY <= edges.bottom + 1;
-      // The line reading goes on from: the next one beyond the boundary, now on the
-      // page; the boundary itself when there is none (an image or a table beyond it,
-      // the end of the part) or it is not whole on the page yet.
-      const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
-      const from = (dir > 0 ? seen.bottom : seen.top) - window.scrollY + dir;
-      const found = lineBeyond(from, dir, 3 * lineHeight);
-      const next = found && { top: found.top + window.scrollY, bottom: found.bottom + window.scrollY };
-      const line = readable(next) ? next : seen;
+      let line = seen;
+      if (delta > 0) {
+        // The line reading goes on from: the next one below the boundary, now on the
+        // page; the boundary itself when there is none (an image or a table below it,
+        // the end of the part) or it is not whole on the page yet.
+        const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
+        const found = lineBeyond(seen.bottom - window.scrollY + 1, 1, 3 * lineHeight);
+        const next = found && { top: found.top + window.scrollY, bottom: found.bottom + window.scrollY };
+        if (readable(next)) {
+          line = next;
+        }
+      }
       if (readable(line)) {
         lightLine(line.top, line.bottom, false);
       }

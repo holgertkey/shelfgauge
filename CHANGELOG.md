@@ -42,11 +42,11 @@ Build numbers (`+NNN`) do not get their own sections.
   Fade (the text fades out and back in, a little to the side of the turn) or Off,
   which turns pages at once. Kept with the other reading settings.
 - Scrolling through a book (a finger, the wheel, Space or Page Down, the arrows)
-  lights up for a moment the line you go on reading from, as a page turn lights its
-  kept line: the one after the last line you saw at the bottom when scrolling down,
-  the one before the first line at the top when scrolling up (that line itself when a
-  picture or a table follows it, at the end of a chapter or after a very short
-  scroll). Not for a jump.
+  lights up your reading place for a moment, as a page turn lights its kept line:
+  scrolling down the line you go on reading from, after the last line you saw at the
+  bottom (that line itself when a picture or a table follows it, at the end of a
+  chapter or after a very short scroll); scrolling up, back to what you read, the line
+  you left, the first one at the top. Not for a jump.
 - Your notes, quotes, bookmarks, reading places, finished marks and the books you
   opened from a link or a book file are sealed under a personal key that only your
   devices hold: the library's admin can reset your password and manage your access to

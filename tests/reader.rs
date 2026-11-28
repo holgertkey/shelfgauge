@@ -1145,13 +1145,14 @@ async fn the_cut_line_is_found_across_the_column() {
     assert!(reader_js.contains("!leafCache[0].isConnected"));
 }
 
-/// A scroll lights the line reading goes on from, not the boundary of what was read:
-/// the line after the last whole line at the bottom when scrolling down, the line
-/// before the first whole line at the top when scrolling up; the boundary itself when
-/// no whole text line follows it (an image or a table, the end of the part, a short
-/// scroll).
+/// A scroll lights the reading place: scrolling down the line reading goes on from,
+/// after the last whole line at the bottom (that line itself when no whole text line
+/// follows it: an image or a table, the end of the part, a short scroll); scrolling up,
+/// back to what was read, the line the reader left, the first whole line at the top,
+/// counted from right below the running head: a line in its fade is seen (on a phone
+/// the line one below it was lit).
 #[tokio::test]
-async fn a_scroll_lights_the_line_reading_goes_on_from() {
+async fn a_scroll_lights_the_reading_place() {
     let lib = TestLibrary::new();
     let server = lib.server("/", whole());
     let reader_js = server
@@ -1165,14 +1166,22 @@ async fn a_scroll_lights_the_line_reading_goes_on_from() {
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("setupScrollLine in reader.js");
     for part in [
-        "const seen = dir > 0 ? done.down : done.up;",
-        "const from = (dir > 0 ? seen.bottom : seen.top) - window.scrollY + dir;",
-        "const found = lineBeyond(from, dir, 3 * lineHeight);",
-        "const line = readable(next) ? next : seen;",
+        "const seen = delta > 0 ? done.down : done.up;",
+        "let line = seen;\n      if (delta > 0) {",
+        "const found = lineBeyond(seen.bottom - window.scrollY + 1, 1, 3 * lineHeight);",
+        "if (readable(next)) {\n          line = next;",
         "if (readable(line)) {\n        lightLine(line.top, line.bottom, false);",
     ] {
         assert!(setup.contains(part), "{part} missing in setupScrollLine");
     }
+    // Up, nothing is looked for beyond the first line.
+    assert!(!setup.contains("lineBeyond(seen.top"));
+    assert!(
+        reader_js
+            .contains("function readableEdges() {\n    return { top: topLimit(false), bottom:")
+    );
+    assert!(reader_js.contains("+ (shaded ? Math.max(4, fade) : 0);"));
+    assert!(reader_js.contains("return readingTop(shaded);"));
 }
 
 /// Firefox on Android reports a bottom safe-area inset while its toolbar is shown,
