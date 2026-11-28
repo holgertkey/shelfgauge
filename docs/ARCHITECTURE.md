@@ -1516,7 +1516,8 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   delete form posts to `?delete=<id>` (a tombstone with `deleted_at`). A mark is
   refused unless the manifest's content key is the shelf item's.
 - **Sync on the device** (`store.push`/`store.pull`, `hub.js` `Sync`): pushes soon
-  after a change (a position 30 s after the last one, as the instance), pulls when
+  after a change (a mark 1 s after it, a position 10 s after the last one and at once
+  when the page is hidden or left; the instance pushes its queue every 30 s), pulls when
   the page opens, when the device comes online and every five minutes while visible,
   pushes when the page is hidden. Pulled records merge by the instance's rule (newer
   `updated_at`, ties by plaintext bytes); a pending local change that loses leaves the
