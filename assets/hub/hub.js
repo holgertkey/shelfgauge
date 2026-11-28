@@ -617,7 +617,8 @@ async function accountNotices(p) {
       action: el("a", { href: `${base}/device` }, "My account"),
     }));
   }
-  const keys = await account.keyState(p).catch(() => null);
+  // Without a password (the library's own account) there is no bundle to ask about.
+  const keys = info && info.has_password !== false ? await account.keyState(p).catch(() => null) : null;
   const changed = await account.passwordNotice(p);
   const afterReset = Boolean(changed && changed.via === "reset" && store.hasPersonal(p));
   // After a reset, setting a new password here seals the generations too.
@@ -1206,9 +1207,9 @@ function recoveryCodeBox(p, code) {
 async function keysSection(p, refresh) {
   const box = el("div", { class: "hub-keys" }, el("h3", {}, "Your notes and keys"));
   const owner = p.role === "owner";
-  const state = await account.keyState(p).catch(() => null);
   const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const hasPassword = !info || info.has_password !== false;
+  const state = hasPassword ? await account.keyState(p).catch(() => null) : null;
   const min = (await account.rules()).min_chars;
   const username = fullAddress(p.name, p.handle);
   const newPassword = (field, repeat) => {
