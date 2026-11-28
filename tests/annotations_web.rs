@@ -1034,6 +1034,40 @@ async fn reading_position() {
     assert_eq!(saved.block.to_string(), last, "not saved while disabled");
 }
 
+/// A position pulled from a device whose clock runs ahead (an `updated_at` in the
+/// future) never blocks reading here: the next save replaces it, just after its time,
+/// so it also wins the sync merge on every device.
+#[tokio::test]
+async fn reading_position_wins_over_a_clock_ahead() {
+    let lib = TestLibrary::new();
+    lib.write("book.fb2", &book("The Book", "Writer", 3, false, &[]));
+    lib.scan();
+    let id = lib.id_of("book.fb2");
+    let server = lib.server(|_| {});
+    let url = format!("/book/{id}/position");
+    let p21 = server.block_of(id, &para(2, 1)).await;
+    server.json(&url, serde_json::json!({"block": p21})).await;
+    let ahead = 4_000_000_000;
+    lib.userdata
+        .lock()
+        .execute(
+            "UPDATE reading_positions SET updated_at = ?1",
+            rusqlite::params![ahead],
+        )
+        .unwrap();
+
+    let p31 = server.block_of(id, &para(3, 1)).await;
+    let reply = server.json(&url, serde_json::json!({"block": p31})).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+    let saved = store::position(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (saved.block.to_string(), saved.updated_at),
+        (p31, ahead + 1)
+    );
+}
+
 /// The reading position keeps the top line of the screen (an offset in the block):
 /// saved, clamped to the block, in the "Continue reading" link, kept through the
 /// `?at=` redirect, and given to the read page as the saved place.

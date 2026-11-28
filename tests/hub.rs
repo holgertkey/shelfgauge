@@ -4255,3 +4255,13 @@ async fn a_backup_is_restored_only_into_an_empty_account() {
         "not_empty"
     );
 }
+
+/// The hub reader saves a reading position (and a finished mark) always after the
+/// stored one (`changedAt`), as the library does, so a place read on the device wins
+/// over a position pulled from a device whose clock runs ahead.
+#[test]
+fn reader_positions_are_saved_after_the_stored_one() {
+    let js = include_str!("../assets/hub/hub.js");
+    assert!(js.contains("updated_at: stored ? changedAt(stored) : now(),"));
+    assert!(js.contains("position.updated_at = changedAt(position);"));
+}

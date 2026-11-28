@@ -1069,10 +1069,14 @@ pub struct ReadingPosition {
     pub finished_at: Option<i64>,
 }
 
-/// Saves a reading position of `profile`; the latest `updated_at` wins. A saved
-/// position puts the book back on the profile's "Currently reading" list unless it is
-/// marked finished: the finished mark is kept (reading a finished book does not
-/// unmark it), and a new row starts unfinished.
+/// Saves a reading position of `profile`; a save always replaces the stored position.
+///
+/// Its `updated_at` is `position.updated_at`, but always after the stored row's, so a
+/// position read here wins over every position this library has already seen, even one
+/// from a device whose clock runs ahead (the newest `updated_at` wins the sync merge).
+/// A saved position puts the book back on the profile's "Currently reading" list
+/// unless it is marked finished: the finished mark is kept (reading a finished book
+/// does not unmark it), and a new row starts unfinished.
 pub fn save_position(
     conn: &Connection,
     profile: ProfileId,
@@ -1087,10 +1091,8 @@ pub fn save_position(
              book_id = excluded.book_id, block = excluded.block, offset = excluded.offset,
              suffix = excluded.suffix, progress = excluded.progress,
              book_title = excluded.book_title, book_authors = excluded.book_authors,
-             updated_at = excluded.updated_at, deleted_at = NULL, deleted_reason = NULL,
-             dismissed_at = NULL
-         WHERE excluded.updated_at >= reading_positions.updated_at
-            OR reading_positions.deleted_at IS NOT NULL",
+             updated_at = max(excluded.updated_at, reading_positions.updated_at + 1),
+             deleted_at = NULL, deleted_reason = NULL, dismissed_at = NULL",
         params![
             position.book.key,
             position.book.id,
@@ -1277,7 +1279,7 @@ pub fn set_finished(
 ) -> Result<bool, StorageError> {
     let finished_at = finished.then_some(now);
     Ok(conn.execute(
-        "UPDATE reading_positions SET finished_at = ?2, updated_at = ?3
+        "UPDATE reading_positions SET finished_at = ?2, updated_at = max(?3, updated_at + 1)
           WHERE profile_id = ?4 AND book_key = ?1 AND deleted_at IS NULL",
         params![key, finished_at, now, profile],
     )? > 0)
@@ -1434,14 +1436,17 @@ mod tests {
         save_position(&conn, P, &position_at(b"k", 5, 10)).unwrap();
         save_position(&conn, P, &position_at(b"k", 9, 20)).unwrap();
         assert_eq!(position(&conn, P, b"k").unwrap().unwrap().block, b(9));
+        // A clock behind the stored position (one pulled from a device whose clock
+        // runs ahead): the save still wins, just after it.
         save_position(&conn, P, &position_at(b"k", 3, 15)).unwrap();
-        assert_eq!(
-            position(&conn, P, b"k").unwrap().unwrap().block,
-            b(9),
-            "an older write loses"
-        );
-        save_position(&conn, P, &position_at(b"k", 4, 20)).unwrap();
-        assert_eq!(position(&conn, P, b"k").unwrap().unwrap().block, b(4));
+        let behind = position(&conn, P, b"k").unwrap().unwrap();
+        assert_eq!((behind.block, behind.updated_at), (b(3), 21));
+        // The same second: after it again.
+        save_position(&conn, P, &position_at(b"k", 4, 21)).unwrap();
+        let same = position(&conn, P, b"k").unwrap().unwrap();
+        assert_eq!((same.block, same.updated_at), (b(4), 22));
+        save_position(&conn, P, &position_at(b"k", 4, 40)).unwrap();
+        assert_eq!(position(&conn, P, b"k").unwrap().unwrap().updated_at, 40);
 
         // Positions form groups and follow removal and restore.
         assert_eq!(groups(&conn).unwrap().len(), 1);
@@ -1456,7 +1461,7 @@ mod tests {
         let moved = position(&conn, P, b"new").unwrap().unwrap();
         assert_eq!(
             (moved.block, moved.progress, moved.updated_at),
-            (b(6), 300, 20)
+            (b(6), 300, 40)
         );
     }
 
@@ -1539,6 +1544,12 @@ mod tests {
         save_position(&conn, P, &position_at(b"k", 5, 10)).unwrap();
         assert!(set_finished(&conn, P, b"k", true, 20).unwrap());
         assert_eq!(listed(&conn), 0);
+        // A clock behind the position: the mark still changes after it.
+        assert!(set_finished(&conn, P, b"k", false, 15).unwrap());
+        let behind = position(&conn, P, b"k").unwrap().unwrap();
+        assert_eq!((behind.finished_at, behind.updated_at), (None, 21));
+        assert!(set_finished(&conn, P, b"k", true, 20).unwrap());
+        assert_eq!(position(&conn, P, b"k").unwrap().unwrap().updated_at, 22);
 
         // Reading on keeps the mark and only moves the position.
         save_position(&conn, P, &position_at(b"k", 8, 30)).unwrap();

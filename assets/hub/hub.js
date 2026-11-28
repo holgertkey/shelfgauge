@@ -271,9 +271,8 @@ async function setFinished(item, finished) {
   if (!position) {
     return;
   }
-  const t = now();
-  position.finished_at = finished ? t : null;
-  position.updated_at = t;
+  position.finished_at = finished ? now() : null;
+  position.updated_at = changedAt(position);
   await store.write(p, "position", id, position);
 }
 
@@ -2575,7 +2574,9 @@ function deviceSource(book, item, p, sync) {
         return; // In the notes: not a reading position.
       }
       const id = c.contentId(c.unbase64url(contentKey));
-      // Reading a book marked finished keeps the mark (also one of before 0.23).
+      // Reading a book marked finished keeps the mark (also one of before 0.23). The
+      // time is always after the stored position's: a place read here wins over every
+      // position this device has seen, even one from a device whose clock runs ahead.
       const stored = await store.get(p, "position", id);
       await store.write(p, "position", id, Object.assign({
         content_key: contentKey,
@@ -2583,7 +2584,7 @@ function deviceSource(book, item, p, sync) {
         offset: Number.isInteger(body.offset) && body.offset > 0 ? body.offset : 0,
         suffix: position.suffix,
         progress: position.progress,
-        updated_at: now(),
+        updated_at: stored ? changedAt(stored) : now(),
         finished_at: finishedAt(stored),
       }, snapshot));
       if (keepalive) {
