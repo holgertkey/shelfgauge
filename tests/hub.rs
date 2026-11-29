@@ -5341,3 +5341,26 @@ async fn the_operator_establishes_ends_and_extends_probation() {
         assert!(kinds.iter().any(|k| k == kind), "{kinds:?}");
     }
 }
+
+/// The operator's commands show the limits the hub enforces: during probation its
+/// byte cap and accounts, after it the quotas.
+#[tokio::test]
+async fn the_operator_sees_the_limits_in_force_during_probation() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 14;
+        c.libraries.probation_max_bytes = 2048;
+        c.libraries.probation_max_members = 3;
+        c.quotas.max_bytes = 1 << 20;
+        c.limits.max_blob_bytes = 1024;
+    });
+    let lib = hub.library("smiths").await;
+    let config = hub.state.config();
+    let summary = hub.state.hub().libraries().unwrap().pop().unwrap();
+    let (quotas, accounts) = summary.limits(&config, hub.now());
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!((quotas.max_bytes, accounts), (2048, 3));
+    assert_eq!(state["quotas"]["max_bytes"], quotas.max_bytes);
+    assert_eq!(state["quotas"]["max_accounts"], accounts);
+    let (quotas, accounts) = summary.limits(&config, hub.now() + 14 * DAY);
+    assert_eq!((quotas.max_bytes, accounts), (1 << 20, 16));
+}

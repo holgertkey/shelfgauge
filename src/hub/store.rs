@@ -816,6 +816,22 @@ pub struct Standing {
     pub reg_network: Option<String>,
 }
 
+impl LibrarySummary {
+    /// The limits in effect at `now` under `config`: its quotas (its own over the
+    /// hub's, the bytes capped during probation) and its most accounts; what the hub
+    /// enforces and the operator's commands show.
+    pub fn limits(&self, config: &HubConfig, now: i64) -> (QuotasConfig, u64) {
+        let mut quotas = self.quotas.over(&config.quotas);
+        let libraries = &config.libraries;
+        let in_probation = libraries.probation_days > 0 && self.standing.in_probation(now);
+        if in_probation {
+            quotas.max_bytes = probation_bytes(quotas.max_bytes, libraries.probation_max_bytes);
+        }
+        let (members, _) = InviteRules::of(libraries).limits(in_probation);
+        (quotas, members)
+    }
+}
+
 impl Standing {
     /// Whether it is in probation at `now`.
     pub fn in_probation(&self, now: i64) -> bool {
@@ -2437,6 +2453,16 @@ pub fn set_library_quotas(
     Ok(changed > 0)
 }
 
+/// The byte quota of a library in probation: `probation_max_bytes` (0 = none), never
+/// above its quota `max_bytes` (0 = no limit).
+pub fn probation_bytes(max_bytes: u64, probation_max_bytes: u64) -> u64 {
+    match (max_bytes, probation_max_bytes) {
+        (max, 0) => max,
+        (0, probation) => probation,
+        (max, probation) => max.min(probation),
+    }
+}
+
 /// The quotas in effect for `library` at `now`: its own over the hub's, and during
 /// probation at most `probation_max_bytes` (never above a smaller quota).
 pub fn effective_quotas(
@@ -2457,10 +2483,7 @@ pub fn effective_quotas(
             .query_row(&sql, params![library, rules.probation_days], |r| r.get(0))
             .optional()?;
         if end.is_some_and(|end| now < end) {
-            quotas.max_bytes = match quotas.max_bytes {
-                0 => rules.probation_max_bytes,
-                max => max.min(rules.probation_max_bytes),
-            };
+            quotas.max_bytes = probation_bytes(quotas.max_bytes, rules.probation_max_bytes);
         }
     }
     Ok(quotas)
@@ -3757,6 +3780,15 @@ mod tests {
             library,
             owner: conn.last_insert_rowid(),
         }
+    }
+
+    #[test]
+    fn the_probation_cap_never_lifts_a_smaller_quota() {
+        assert_eq!(probation_bytes(0, 256), 256);
+        assert_eq!(probation_bytes(1000, 256), 256);
+        assert_eq!(probation_bytes(100, 256), 100);
+        assert_eq!(probation_bytes(100, 0), 100);
+        assert_eq!(probation_bytes(0, 0), 0);
     }
 
     #[test]

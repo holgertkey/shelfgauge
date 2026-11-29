@@ -296,7 +296,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)");
             };
             let config = hub.config();
-            let quotas = l.quotas.over(&config.quotas);
+            let (quotas, max_accounts) = l.limits(&config, now);
             println!("Library {}", l.id);
             println!("  state          {}", l.state);
             println!("  created        {} days ago", days_ago(l.created_at, now));
@@ -306,7 +306,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             );
             println!(
                 "  accounts       {} of {} (the library's own included)",
-                l.usage.accounts, config.libraries.max_members
+                l.usage.accounts, max_accounts
             );
             println!("  devices        {}", l.usage.devices);
             let standing = &l.standing;
@@ -360,10 +360,11 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             println!(
                 "  quotas         {} ({})",
                 quota_text(&quotas),
-                if l.quotas.is_empty() {
-                    "the hub's"
-                } else {
-                    "own"
+                match (l.quotas.is_empty(), l.standing.in_probation(now)) {
+                    (true, false) => "the hub's",
+                    (false, false) => "own",
+                    (true, true) => "the hub's, in probation",
+                    (false, true) => "own, in probation",
                 }
             );
             let entries = hub.log_entries(Some(library), 20)?;
@@ -792,7 +793,7 @@ fn library_line(
     config: &shelfgauge::hub::config::HubConfig,
     now: i64,
 ) -> String {
-    let quotas = l.quotas.over(&config.quotas);
+    let (quotas, max_accounts) = l.limits(config, now);
     let own = if l.quotas.is_empty() {
         ""
     } else {
@@ -806,7 +807,7 @@ fn library_line(
         days_ago(l.created_at, now),
         days_ago(l.last_seen_at, now),
         l.usage.accounts,
-        config.libraries.max_members,
+        max_accounts,
         l.usage.devices,
         l.usage.publications,
         usage_text(l.usage.bytes, quotas.max_bytes),
