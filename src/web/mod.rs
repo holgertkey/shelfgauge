@@ -148,6 +148,10 @@ struct Inner {
     /// The library's catalog on the hub may be out of date (the Showcase or a
     /// publication changed); the sync worker rebuilds it at its next tick.
     catalog_dirty: std::sync::atomic::AtomicBool,
+    /// The hub names an account the library does not know yet (a member who just
+    /// joined): the sync worker reads the account list at its next round, not only
+    /// every `sync_interval_minutes`.
+    library_refresh: std::sync::atomic::AtomicBool,
     /// Counts the changes of the Showcase and of publications
     /// ([`mark_catalog_dirty`](AppState::mark_catalog_dirty)): part of the key of
     /// the cached catalog build.
@@ -328,6 +332,7 @@ impl AppState {
             addresses: AddressLimiter::new(),
             publishing: Arc::default(),
             catalog_dirty: std::sync::atomic::AtomicBool::new(true),
+            library_refresh: std::sync::atomic::AtomicBool::new(false),
             catalog_epoch: std::sync::atomic::AtomicU64::new(0),
             catalog_cache: Mutex::new(None),
             hub_client: Mutex::new(None),
@@ -488,6 +493,20 @@ impl AppState {
             .catalog_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Asks the sync worker to read the library's account list at its next round.
+    pub(crate) fn ask_library_refresh(&self) {
+        self.0
+            .library_refresh
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the account list was asked for since the last call.
+    pub(crate) fn take_library_refresh(&self) -> bool {
+        self.0
+            .library_refresh
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the catalog was marked out of date since the last call.

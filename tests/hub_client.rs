@@ -2877,6 +2877,41 @@ async fn a_request_is_served_within_seconds_of_its_push() {
     worker.abort();
 }
 
+/// Regression (found 2026-11-29 on staging): a member who joined after the worker's
+/// last round of the library (the account list, every `sync_interval_minutes`) had
+/// their first request wait for the next one, minutes; the watcher now asks for the
+/// list at once when the hub names an account the library does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_members_first_request_is_served_within_seconds() {
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    open_folder(&lib, "sf", true).await;
+    lib.sync().await;
+    let worker = shelfgauge::web::hub_sync::start(lib.state.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while lib.account().unwrap().synced_at.is_none() {
+        assert!(std::time::Instant::now() < deadline, "no first round");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    // The member joins after the round: the library has not listed them yet.
+    let (token, key) = member_device(&hub, &lib, "Olga").await;
+    let beta = catalog_id(&lib, "sf/inner/beta.fb2");
+    let asked = std::time::Instant::now();
+    ask(&hub, &token, &key, &beta, shelfgauge::annotations::now()).await;
+    loop {
+        if request_answer(&hub, &token, &key, &beta).await.is_none() {
+            break;
+        }
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(10),
+            "not served before the next round of the library"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    worker.abort();
+}
+
 /// The answer to the member's request for `book`: `None` once served (deleted).
 async fn answered(hub: &TestHub, token: &str, key: &AccountKey, book: &str) -> Option<String> {
     request_answer(hub, token, key, book)

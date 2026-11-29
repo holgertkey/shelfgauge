@@ -196,6 +196,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- A member who just joined no longer waits minutes for their first book request:
+  the library reads its member list as soon as the hub names someone it does not
+  know yet, instead of at its next full round (every `sync_interval_minutes`).
 - A pairing, invite or book pairing link opened on a device that still kept an older
   version of the hub's reader first updates the reader, then uses the link (an older
   reader could pair an unnamed device and then ask to sign in).

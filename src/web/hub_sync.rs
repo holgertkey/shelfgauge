@@ -952,6 +952,18 @@ async fn pull_requests(
     Ok(())
 }
 
+/// Whether `pending` (the hub's answer) names an account this library does not know
+/// by its id yet: a member who redeemed an invite since the last account list.
+fn unknown_accounts(
+    conn: &rusqlite::Connection,
+    pending: &[(crate::hub::AccountId, i64)],
+) -> Result<bool, super::AppError> {
+    let known: Vec<_> = (store::accounts(conn)?.into_iter())
+        .filter_map(|a| a.account)
+        .collect();
+    Ok(pending.iter().any(|(id, _)| !known.contains(id)))
+}
+
 /// The accounts on the hub whose request records moved past their sync cursor in
 /// `pending` (the hub's answer), except those in `skip`.
 fn due_accounts(
@@ -1073,9 +1085,19 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                 seen = Some(mark);
                 if moved {
                     let pending = answer.accounts;
-                    let due = user(&state, move |conn| due_accounts(conn, &pending, &[])).await;
-                    if due.is_ok_and(|due| !due.is_empty()) {
-                        wake.notify_one();
+                    let due = user(&state, move |conn| {
+                        let unknown = unknown_accounts(conn, &pending)?;
+                        Ok((due_accounts(conn, &pending, &[])?, unknown))
+                    })
+                    .await;
+                    match due {
+                        Ok((_, true)) => {
+                            // A member who joined since the last list: read it now.
+                            state.ask_library_refresh();
+                            wake.notify_one();
+                        }
+                        Ok((due, false)) if !due.is_empty() => wake.notify_one(),
+                        _ => {}
                     }
                 }
                 let pause = pause_after(wait, started.elapsed(), first, moved);
@@ -1240,7 +1262,8 @@ async fn round(
     let interval =
         Duration::from_secs(u64::from(state.config().hub.sync_interval_minutes.max(1)) * 60);
     let now_instant = Instant::now();
-    let library_due = now_instant >= library_schedule.next_full;
+    // Asked for by the watcher too, when a member joined since the last list.
+    let library_due = state.take_library_refresh() || now_instant >= library_schedule.next_full;
     let userdata = state.userdata_handle();
     let library = blocking(move || store::library(&userdata.lock())).await??;
     if library_due {
