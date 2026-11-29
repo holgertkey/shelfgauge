@@ -73,6 +73,8 @@ struct CreateView {
     owner_name: String,
     /// Whether the hub asks for a hub invite code.
     invite: bool,
+    /// Whether the hub creates no libraries at all.
+    closed: bool,
     /// The operator's name and contact, if the hub says them.
     operator: Option<String>,
     /// The hub's terms page, if it has terms.
@@ -85,6 +87,8 @@ struct HubPage {
     layout: Layout,
     notice: Option<String>,
     error: Option<String>,
+    /// What the registration in the background does (the page refreshes itself).
+    registering: Option<String>,
     /// The configured hub (`[hub] url`).
     configured: Option<String>,
     admin: bool,
@@ -122,6 +126,7 @@ pub(crate) struct HubDone {
 fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
+            "registering" => REGISTERING_TEXT,
             "created" => {
                 "The library is on the hub. Read on phone on a book’s page sends it to your \
                  phone; Settings → Profiles invites the others."
@@ -291,6 +296,24 @@ async fn page_response(
     let configured = configured_hub(state);
     let admin = current.is_admin();
     let mut error = error;
+    let registering = match &*state.registering() {
+        Registering::Running(text) if library.is_none() => Some(text.clone()),
+        Registering::Refused(text) if library.is_none() && admin => {
+            error = error.or(Some(text.clone()));
+            None
+        }
+        _ => None,
+    };
+    // `?done=registering` stays in the URL the page refreshes: once the registration
+    // is over it says what came of it (the library, or the refusal alone).
+    let notice = match notice {
+        _ if registering.is_some() => None,
+        Some(text) if text == REGISTERING_TEXT => library.as_ref().and(done_text(Some("created"))),
+        other => other,
+    };
+    if library.is_none() && admin {
+        error = error.or(removed_text(state).await?);
+    }
     let mut create = None;
     let mut devices = Vec::new();
     let mut devices_error = None;
@@ -323,7 +346,8 @@ async fn page_response(
                     // From the library's name, if it has one; else the admin types it.
                     handle: suggest_label(&device_name(state), ""),
                     owner_name: suggest_label(&owner_name, "admin"),
-                    invite: info.registration != "open",
+                    invite: info.registration == "invite",
+                    closed: info.registration == "closed",
                     operator,
                     terms,
                 });
@@ -369,6 +393,7 @@ async fn page_response(
         layout: layout(state, current, mode).await?,
         notice,
         error,
+        registering,
         configured: configured.map(|u| u.to_string()),
         admin,
         account: account.map(|a| AccountView {
@@ -725,36 +750,229 @@ async fn create_library(
             Err(e) => tracing::info!(error = %e, "cannot check the hub's reader app"),
         }
     }
-    let invite = (!invite.is_empty()).then(|| invite.to_owned());
-    let (sent_handle, sent_name) = (handle.clone(), owner_name.clone());
-    let created = match call(state, url.clone(), move |c| {
-        c.create_library(invite.as_deref(), &sent_handle, &sent_name)
-    })
-    .await?
+    if info.registration == "invite" && invite.is_empty() {
+        return Ok(Outcome::Refused(
+            ClientError::Hub {
+                retry_after: None,
+                status: 403,
+                code: "invite_required".to_owned(),
+                message: String::new(),
+            }
+            .user_text(),
+        ));
+    }
+    if info.registration == "closed" {
+        return Ok(Outcome::Refused(
+            "This hub creates no new libraries (its operator closed registration).".to_owned(),
+        ));
+    }
     {
-        Ok(created) => created,
-        Err(e) => return Ok(Outcome::Refused(e.user_text())),
-    };
-    let library_key = AccountKey::generate().map_err(random_error)?;
-    let owner_key = AccountKey::generate().map_err(random_error)?;
-    super::profiles::user(state, move |_, conn| {
-        Ok(store::save_library(
-            conn,
-            &url,
-            created.library,
-            &handle,
-            &created.token,
-            &library_key,
-            ProfileId::OWNER,
-            created.owner,
-            &owner_key,
-            &owner_name,
-            now(),
-        )?)
-    })
-    .await?;
-    tracing::info!("library created on the hub");
-    Ok(Outcome::Done("created"))
+        let mut registering = state.registering();
+        if matches!(*registering, Registering::Running(_)) {
+            return Ok(Outcome::Refused(
+                "The library is being put on the hub already; wait for it.".to_owned(),
+            ));
+        }
+        *registering = Registering::Running(REGISTERING_TEXT.to_owned());
+    }
+    let invite = (!invite.is_empty()).then(|| invite.to_owned());
+    // In the background (decision 10): the proof of work takes seconds, a pause of the
+    // hub up to an hour.
+    let state = state.clone();
+    tokio::spawn(async move {
+        let outcome = match register(&state, url, invite, handle, owner_name).await {
+            Ok(Ok(())) => Registering::Idle,
+            Ok(Err(text)) => {
+                tracing::info!("the hub refused to create the library");
+                Registering::Refused(text)
+            }
+            Err(e) => {
+                tracing::error!(error = ?e, "putting the library on the hub failed");
+                Registering::Refused(
+                    "Putting the library on the hub failed (see the log).".to_owned(),
+                )
+            }
+        };
+        *state.registering() = outcome;
+    });
+    Ok(Outcome::Done("registering"))
+}
+
+/// The library's registration on its hub (V3 Phase 44, decision 10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Registering {
+    /// None runs, or the last one succeeded.
+    #[default]
+    Idle,
+    /// One runs; what it does.
+    Running(String),
+    /// The last one was refused, with the reason (shown until the next one).
+    Refused(String),
+}
+
+/// What the page shows while the registration starts.
+const REGISTERING_TEXT: &str =
+    "Putting the library on the hub: this takes a few seconds (the page updates by itself)…";
+
+/// How long a registration waits out pauses of the hub, all together.
+const REGISTER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// How often a refused proof of work is tried again with a new challenge (it took
+/// too long on a very slow computer).
+const PROOF_RETRIES: u32 = 2;
+
+/// Creates the library on `url` with its handle, the owner profile's account and the
+/// first library key: gets a challenge, solves it on every core, sends it; waits out
+/// the hub's pauses (`registration_paused`, its `Retry-After`) up to
+/// [`REGISTER_PATIENCE`]; never registers again after a refusal. `Ok(Err(text))` is
+/// a refusal for the person.
+async fn register(
+    state: &AppState,
+    url: HubUrl,
+    invite: Option<String>,
+    handle: String,
+    owner_name: String,
+) -> Result<Result<(), String>, AppError> {
+    let deadline = std::time::Instant::now() + REGISTER_PATIENCE;
+    let mut proof_retries = 0;
+    loop {
+        let challenge = match call(state, url.clone(), |c| c.registration_challenge()).await? {
+            Ok(challenge) => challenge,
+            Err(e) => match paused(&e) {
+                Some(wait) => {
+                    if let Err(text) = wait_out(state, wait, deadline).await {
+                        return Ok(Err(text));
+                    }
+                    continue;
+                }
+                None => return Ok(Err(e.user_text())),
+            },
+        };
+        let proof = match challenge {
+            None => None,
+            Some(challenge) => {
+                tracing::info!(
+                    bits = challenge.bits,
+                    "registering on the hub: solving its proof of work, this takes a few seconds"
+                );
+                *state.registering() = Registering::Running(
+                    "Putting the library on the hub: solving its proof of work, a few \
+                     seconds (the page updates by itself)…"
+                        .to_owned(),
+                );
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+                let started = std::time::Instant::now();
+                let Some(proof) = blocking(move || challenge.solve(threads)).await? else {
+                    return Ok(Err(
+                        "The hub asks for more work than shelfgauge does for a new library; \
+                         tell its operator."
+                            .to_owned(),
+                    ));
+                };
+                tracing::info!(
+                    millis = started.elapsed().as_millis() as u64,
+                    "proof of work solved"
+                );
+                Some(proof)
+            }
+        };
+        let (sent_invite, sent_handle, sent_name) =
+            (invite.clone(), handle.clone(), owner_name.clone());
+        let created = match call(state, url.clone(), move |c| {
+            c.create_library(
+                sent_invite.as_deref(),
+                &sent_handle,
+                &sent_name,
+                proof.as_ref(),
+            )
+        })
+        .await?
+        {
+            Ok(created) => created,
+            Err(e) => {
+                if let Some(wait) = paused(&e) {
+                    if let Err(text) = wait_out(state, wait, deadline).await {
+                        return Ok(Err(text));
+                    }
+                    continue;
+                }
+                if e.code() == Some("invalid_proof") && proof_retries < PROOF_RETRIES {
+                    proof_retries += 1;
+                    continue;
+                }
+                return Ok(Err(e.user_text()));
+            }
+        };
+        let library_key = AccountKey::generate().map_err(random_error)?;
+        let owner_key = AccountKey::generate().map_err(random_error)?;
+        let (handle, owner_name) = (handle.clone(), owner_name.clone());
+        super::profiles::user(state, move |_, conn| {
+            store::save_library(
+                conn,
+                &url,
+                created.library,
+                &handle,
+                &created.token,
+                &library_key,
+                ProfileId::OWNER,
+                created.owner,
+                &owner_key,
+                &owner_name,
+                now(),
+            )?;
+            Ok(store::set_unused_delete_at(conn, created.unused_delete_at)?)
+        })
+        .await?;
+        tracing::info!("library created on the hub");
+        return Ok(Ok(()));
+    }
+}
+
+/// What the pages say after the hub deleted the library as unused (decision 7), if
+/// it did and it was not put on a hub again.
+pub(crate) async fn removed_text(state: &AppState) -> Result<Option<String>, AppError> {
+    let removed = super::profiles::user(state, |_, conn| Ok(store::removed_unused(conn)?)).await?;
+    Ok(removed.map(|(_, days)| {
+        format!(
+            "This library was removed from the hub because it was not used for {days} \
+             days. Put it on the hub again below when someone is going to sign in."
+        )
+    }))
+}
+
+/// How long the hub asks to wait, if `e` is its pause of registration.
+fn paused(e: &ClientError) -> Option<std::time::Duration> {
+    match e {
+        ClientError::Hub {
+            code, retry_after, ..
+        } if code == "registration_paused" => Some(std::time::Duration::from_secs(
+            retry_after.unwrap_or(60).clamp(1, 3600),
+        )),
+        _ => None,
+    }
+}
+
+/// Waits `wait` for the hub's pause to end, telling the page; `Err` when it would end
+/// after `deadline`.
+async fn wait_out(
+    state: &AppState,
+    wait: std::time::Duration,
+    deadline: std::time::Instant,
+) -> Result<(), String> {
+    if std::time::Instant::now() + wait > deadline {
+        return Err("This hub creates no new libraries for now; try again later.".to_owned());
+    }
+    tracing::info!(
+        secs = wait.as_secs(),
+        "the hub pauses its registration; trying again later"
+    );
+    *state.registering() = Registering::Running(format!(
+        "The hub creates no new libraries for now; shelfgauge tries again at {} (the page \
+         updates by itself)…",
+        date_time(now() + wait.as_secs() as i64)
+    ));
+    tokio::time::sleep(wait).await;
+    Ok(())
 }
 
 /// The owner's key slots for a pairing: the account key `key` and the owner's

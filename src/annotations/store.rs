@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -628,6 +628,22 @@ ALTER TABLE hub_accounts ADD COLUMN expiry_warning_at INTEGER;
 ALTER TABLE hub_accounts ADD COLUMN delete_at INTEGER;
 ALTER TABLE hub_accounts ADD COLUMN delete_profile INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE hub_accounts ADD COLUMN recovery_code TEXT;
+"#;
+
+/// Version 16 (V3 Phase 44): the library deleted by its hub as unused.
+///
+/// - `hub_library.unused_delete_at`: when the hub deletes the library unless someone
+///   signs in on a device or it publishes a book (from the hub; NULL once used).
+/// - `hub_removed_unused`: the hub deleted it so (its token was refused after that
+///   date) and its hub data here was cleared, for the page to say why; gone when the
+///   library is put on a hub again.
+const V16: &str = r#"
+ALTER TABLE hub_library ADD COLUMN unused_delete_at INTEGER;
+CREATE TABLE hub_removed_unused (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    removed_at INTEGER NOT NULL,
+    days       INTEGER NOT NULL
+);
 "#;
 
 /// The schema version this build creates and understands.

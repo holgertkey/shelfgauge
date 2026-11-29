@@ -137,7 +137,8 @@ These are the steps by hand; "Automatic setup" below does them with one script.
    Edit `/srv/shelfgauge-hub/hub.toml` (the example lists every setting with its
    default; an unknown key is an error): the lines marked `CHANGE` (`allowed_hosts`
    with your name, `[operator]`, `max_total_bytes` at about 80 % of the free disk), and
-   `registration` (`"invite"` for people you know, `"open"` for anyone). Write the
+   `registration` (`"invite"` for people you know, `"open"` for anyone, see
+   "Registration and probation"). Write the
    terms of use to `/srv/shelfgauge-hub/terms.txt` if the hub is open to people you do
    not know (see the README, "Running a public hub").
 
@@ -462,8 +463,8 @@ names or addresses, except the one an account command is given).
 **Settings** (`hub.toml`): every limit is a setting. `shelfgauge hub check` (without
 a URL) checks the file as a start would: unknown keys and caps that contradict each
 other (a per-token cap above the hub's, a library quota or blob above
-`max_total_bytes`) are errors; open registration without `max_libraries` or
-`max_total_bytes` is a warning. `systemctl reload shelfgauge-hub` (or
+`max_total_bytes`) are errors; open registration without `max_libraries`,
+`max_total_bytes`, a proof of work or a pace is a warning. `systemctl reload shelfgauge-hub` (or
 `shelfgauge hub reload`, which checks the file and sends SIGHUP to the process named
 in `hub.pid` while it holds `hub.lock`) puts the file in force without a restart, so held calls and
 the in-memory rate limits stay; an invalid file changes nothing, and the log says
@@ -474,7 +475,8 @@ default or `hub.toml`, the limits fixed by the protocol (record and catalog size
 
 **State**: `shelfgauge hub status` (or `--json` for scripts) tells whether the hub
 serves (a held `hub.lock` and a status row it writes every minute), its version,
-libraries (suspended, new in 24 h) and accounts, storage against `max_total_bytes`,
+libraries (suspended, new in the last hour and 24 h, in probation, holding their
+handles, a pause of registration) and accounts, storage against `max_total_bytes`,
 held calls, requests refused by a limit (today by kind, and in the last hour; counted
 in memory, so a restart starts them at 0), and warnings: not serving, `hub.toml`
 changed but not reloaded, storage or refusals over `[watch]`, no room for libraries.
@@ -501,9 +503,58 @@ The library's admin sees every action on the library or its accounts, with the r
 on **Settings → Server and hub** (the hub keeps the newest 50 per library); the
 members see a suspension on their **My account** page. Every managing command
 (`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
-commands, `notice`, `reload`) is written to an append-only log in the database:
+commands, `notice`, `reload`, `registration`, `deny`, `probation`, `establish`,
+`unestablish`) is written to an append-only log in the database:
 `shelfgauge hub log` (`--library <n>`, `--limit`). The reasons stay in the database
 (the log and the library's notices) and never go to the journal.
+
+**Registration and probation** (`[libraries]`): `registration` is `invite` (a code
+from `shelfgauge hub invite` for each library), `open` (anyone) or `closed` (nobody,
+not even with a code). With open registration:
+
+- Each new library pays with a proof of work: the hub gives out a challenge (signed
+  with the hub's secret, valid for 5 minutes, spent once), and the library's computer
+  solves 16 SHA-256 puzzles of `registration_pow` bits (18: about 3 s on a weak
+  computer, under a second on a recent one; each bit doubles it). The check costs the
+  hub 16 hashes. It does not stop a botnet, it makes each library cost something.
+- The hub-wide pace: when the libraries created in the last hour reach half of
+  `new_libraries_per_hour`, the puzzles get one bit more, at three quarters two; at
+  the limit registration pauses (`503 registration_paused` with `Retry-After`) until
+  the hour's count falls below it. The count is in the database, so a restart keeps
+  it. A library waits out a pause by itself, up to an hour.
+- `new_libraries_per_address_per_day` stays as the per-client limit (in memory).
+
+Every new library (open or by invite) is on probation for `probation_days` (14): at
+most `probation_max_bytes` (256 MiB, below a smaller quota), `probation_max_members`
+(6) accounts and `probation_invites_per_day` (3) invites of new members a day
+(`invites_per_day`, 10, after it; password resets are not counted). The client's
+network (an IPv4 /24 or IPv6 /64, never the address) is kept during probation only:
+`hub libraries` and `hub library <n>` show it, the daily sweep erases it. A library
+nobody used (no sign-in on a device in the reader, the owner's included; no book
+published; its own syncs and catalog do not count) is deleted after
+`unused_library_days` (7), and its handle is free at once; the library says the date
+on **Settings → Server and hub** before, and why after, and never registers again by
+itself. A handle that looks like a taken one (`0`→`o`, `i` and `1`→`l`, `rn`→`m`, `-`
+and `_` dropped) is refused; member names are not folded.
+
+A library **holds its handle** once it was used, its probation ended and it was online
+(a request by its own token) on `established_active_days` (30) different UTC days:
+**Change handle** is refused from then on, and when it is deleted (by its owner, the
+operator or expiry) its handle and lookalikes are retired, not given out again for
+`handle_reuse_days` (0 = never). This says nothing about who is behind the library;
+the reader never calls it "verified".
+
+- `shelfgauge hub registration` shows the rule, the pause, the proof of work, the new
+  libraries of the last hour and day, those in probation and those holding their
+  handles; `hub registration open|invite|closed --reason` writes `hub.toml` and makes
+  the serving hub reload it; `hub registration pause --for 2h --reason` refuses new
+  libraries for a while whatever the setting, `resume --reason` lifts it.
+- `shelfgauge hub deny add|remove <network> --reason` (an address or a CIDR range)
+  refuses new libraries from a network; `hub deny` lists them.
+- `shelfgauge hub probation <n> end|extend --days N --reason` ends a library's
+  probation now or lengthens it; `hub library <n> establish|unestablish --reason` sets
+  or takes away the hold on its handle by hand (an unestablished library counts its
+  days online from 0 again). The library's admin is told each with the reason.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
 paragraph) that the libraries show on **Settings → Server and hub** and the reader on

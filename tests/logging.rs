@@ -1083,6 +1083,7 @@ async fn operator_reasons_and_addresses_are_never_logged() {
     let data = tempfile::tempdir().unwrap();
     let mut config = HubConfig::default();
     config.libraries.registration = Registration::Open;
+    config.libraries.registration_pow = 0;
     let hub = Hub::with_config(data.path(), config).unwrap();
     let state = HubState::new(hub);
     let app = common::local(shelfgauge::hub::router(state.clone()));
@@ -1148,6 +1149,87 @@ async fn operator_reasons_and_addresses_are_never_logged() {
         "secrethandle",
         "ownername",
         token.as_str(),
+    ] {
+        assert!(!log.contains(secret), "{secret} logged:\n{log}");
+    }
+}
+
+/// V3 Phase 44: a registration's challenge, its nonces and the client's network,
+/// the handle and the operator's reasons for the deny list and a pause never reach
+/// the journal.
+#[tokio::test]
+async fn registration_challenges_and_networks_are_never_logged() {
+    use base64::Engine as _;
+    use shelfgauge::hub::config::{HubConfig, Registration};
+    use shelfgauge::hub::{Hub, HubState};
+
+    let capture = Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=trace",
+        LogFormat::Text,
+        false,
+    ));
+    let data = tempfile::tempdir().unwrap();
+    let mut config = HubConfig::default();
+    config.libraries.registration = Registration::Open;
+    config.libraries.registration_pow = 4;
+    config.server.trusted_proxies = vec!["127.0.0.1".into()];
+    let hub = Hub::with_config(data.path(), config).unwrap();
+    let state = HubState::new(hub);
+    let h = state.hub();
+    let now = shelfgauge::annotations::now();
+    h.set_denied("203.0.113.0/24", true, "reason-marker-1", now)
+        .unwrap();
+    h.set_registration_pause(Some(now + 1), "reason-marker-2", now)
+        .unwrap();
+    h.set_registration_pause(None, "reason-marker-3", now)
+        .unwrap();
+    let app = common::local(shelfgauge::hub::router(state.clone()));
+    let request = |method: Method, uri: &str, body: Body| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8743")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "198.51.100.77")
+            .body(body)
+            .unwrap()
+    };
+    let answer = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/api/libraries/challenge",
+            Body::empty(),
+        ))
+        .await
+        .unwrap();
+    let body = answer.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let challenge = json["challenge"].as_str().unwrap().to_owned();
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&challenge)
+        .unwrap();
+    let nonces = shelfgauge_core::pow::solve(&bytes, 4).unwrap();
+    let nonce_text = serde_json::to_string(&nonces).unwrap();
+    let body = format!(
+        r#"{{"handle":"secrethandle","owner_name":"ownername","challenge":"{challenge}","nonces":{nonce_text}}}"#
+    );
+    let created = app
+        .oneshot(request(Method::POST, "/api/libraries", Body::from(body)))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let log = capture.text();
+    assert!(log.contains("library created"), "{log}");
+    for secret in [
+        challenge.as_str(),
+        &challenge[..12],
+        nonce_text.as_str(),
+        "198.51.100",
+        "203.0.113",
+        "secrethandle",
+        "reason-marker",
     ] {
         assert!(!log.contains(secret), "{secret} logged:\n{log}");
     }

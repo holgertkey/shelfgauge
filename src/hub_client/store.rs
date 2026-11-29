@@ -31,6 +31,8 @@ pub struct HubLibrary {
     pub token: Secret,
     /// When it was created on the hub (Unix seconds).
     pub created_at: i64,
+    /// When the hub deletes it unless it is used (V3 Phase 44; `None` once used).
+    pub unused_delete_at: Option<i64>,
 }
 
 impl fmt::Debug for HubLibrary {
@@ -60,7 +62,8 @@ fn key(bytes: Vec<u8>, what: &str) -> rusqlite::Result<AccountKey> {
 pub fn library(conn: &Connection) -> Result<Option<HubLibrary>, StorageError> {
     Ok(conn
         .query_row(
-            "SELECT hub_url, library_id, handle, token, created_at FROM hub_library",
+            "SELECT hub_url, library_id, handle, token, created_at, unused_delete_at
+             FROM hub_library",
             [],
             |row| {
                 let url: String = row.get(0)?;
@@ -70,6 +73,7 @@ pub fn library(conn: &Connection) -> Result<Option<HubLibrary>, StorageError> {
                     handle: row.get(2)?,
                     token: Secret::from_text(&row.get::<_, String>(3)?),
                     created_at: row.get(4)?,
+                    unused_delete_at: row.get(5)?,
                 })
             },
         )
@@ -94,6 +98,7 @@ pub fn save_library(
     now: i64,
 ) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM hub_removed_unused", [])?;
     tx.execute(
         "INSERT INTO hub_library (id, hub_url, library_id, handle, token, created_at)
          VALUES (1, ?1, ?2, ?3, ?4, ?5)",
@@ -164,6 +169,44 @@ pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
     super::backup::forget_all(&tx)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Stores when the hub deletes the library unless it is used (`None`: it was used).
+pub fn set_unused_delete_at(conn: &Connection, at: Option<i64>) -> Result<(), StorageError> {
+    conn.execute("UPDATE hub_library SET unused_delete_at = ?1", [at])?;
+    Ok(())
+}
+
+/// Clears the library's hub data ([`forget_library`]) after its hub deleted it as
+/// unused at `now`, remembering it for the page (with the days it had, rounded: the
+/// hub's clock and this computer's differ by seconds).
+pub fn forget_unused_library(conn: &Connection, now: i64) -> Result<(), StorageError> {
+    let days: Option<i64> = conn
+        .query_row(
+            "SELECT (unused_delete_at - created_at + 43200) / 86400 FROM hub_library",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    forget_library(conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO hub_removed_unused (id, removed_at, days) VALUES (1, ?1, ?2)",
+        params![now, days.unwrap_or(0).max(0)],
+    )?;
+    Ok(())
+}
+
+/// When the hub deleted the library as unused, and after how many days, if it did
+/// and it was not put on a hub again.
+pub fn removed_unused(conn: &Connection) -> Result<Option<(i64, i64)>, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT removed_at, days FROM hub_removed_unused",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// Every generation of the library key, oldest first.

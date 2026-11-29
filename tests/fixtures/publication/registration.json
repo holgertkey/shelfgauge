@@ -1,0 +1,48 @@
+{
+  "bits": 8,
+  "challenge": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829",
+  "description": "The proof of work of a new library: 16 puzzles; puzzle i is solved by the first nonce n (from 0) for which SHA-256(challenge || i as one byte || n as 8 bytes little endian) starts with `bits` zero bits. The handle skeleton: lower case, '_' and '-' dropped, then 'rn' read as 'm', '0' as 'o', 'i' and '1' as 'l'.",
+  "hashes": [
+    "00b4e16cc86237a6b13df8fd92329e8f398db1b713eb62513e36a25fb07e2ca5",
+    "00d2cbcf1dc96e8aa94fe0e221151cf55e99b2221d1448085a6cae864c3ad8ee",
+    "0022a2ec37d4118a9b3f585c622da1a3382589f659448859b5c054d5a1b7e060",
+    "0021d11e8a6961a3038a2556b6ce62be3c38f566f8c8bd5ef21734d2c1c310d2",
+    "0066a2b7305f7a44ba50bd926591fcd6808575680f96c1a9954393b63dd22e29",
+    "00e680e036f0d89fabb06ae2029fc600ff86847906e68e8156ae1b68fe69e04f",
+    "0040bd2317aab38730fddcee8601a7aa4788ba8d92e0301a406a29bc296d23cb",
+    "00f89f90cc0b4fecc4b5a380a583e99929d78f9ed614f21b1fe5fd2e16ba9937",
+    "00386da9c296ea84ffdec80dc75e5690f02a698cf2cc7ee3e810ca5cb8a161b1",
+    "00f6d96cb18e2c4b12631db658bf10fd3f5c2803a0630b6b344ec3114b37913a",
+    "00defc1fc63d5eb6850119706ba11ab0a5534f9e6c5a5eb140e37bce7d45fdbf",
+    "0075097060cf3a648dcbfeb9f27e43ad7c57ac4b8f3d36d61fb157267b2ec3be",
+    "00dddd5bd1c782aec73ec5ac39c619f359d08afa5d57d18512a18cc11540a4ee",
+    "00af8346c8757d731f295804d19df77a7a477d3cbac964e2678a9f1f6d9a1057",
+    "00d3fb7eff08c496a4cea62c798ebba75c631b05f7ed3bb5ad6036f031532d00",
+    "00af4a3c5b4966d3641fae366ecf972364f664f4f1f7ae359ac6c746455b85bd"
+  ],
+  "nonces": [
+    783,
+    28,
+    550,
+    97,
+    793,
+    223,
+    5,
+    174,
+    230,
+    548,
+    365,
+    510,
+    112,
+    60,
+    254,
+    150
+  ],
+  "skeletons": {
+    "Olga_0": "olgao",
+    "rnodern": "modem",
+    "sm1ths": "smlths",
+    "smiths": "smlths",
+    "the-smiths": "thesmlths"
+  }
+}

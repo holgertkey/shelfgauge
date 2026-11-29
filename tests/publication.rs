@@ -2190,3 +2190,33 @@ fn image_blobs_are_stored_and_open_as_before() {
     let text = b"words words words words words words words words".repeat(100);
     assert!(compress(&text).len() < text.len() / 10);
 }
+
+#[test]
+fn registration_vector_is_stable() {
+    // V3 Phase 44: the proof of work of a new library and the lookalike skeleton of
+    // handles. A change here is a change of the registration protocol.
+    use shelfgauge_core::address::handle_skeleton;
+    use shelfgauge_core::pow;
+
+    let challenge: Vec<u8> = (0u8..42).collect();
+    let nonces = pow::solve(&challenge, 8).unwrap();
+    assert!(pow::check(&challenge, &nonces, 8));
+    let hashes: Vec<String> = (nonces.iter().enumerate())
+        .map(|(i, n)| hex(&pow::puzzle_hash(&challenge, i as u8, *n)))
+        .collect();
+    let handles = ["smiths", "sm1ths", "the-smiths", "rnodern", "Olga_0"];
+    let skeletons: serde_json::Map<String, serde_json::Value> = (handles.iter())
+        .map(|h| ((*h).to_owned(), handle_skeleton(h).into()))
+        .collect();
+    check_vector(
+        "registration.json",
+        &serde_json::json!({
+            "description": "The proof of work of a new library: 16 puzzles; puzzle i is solved by the first nonce n (from 0) for which SHA-256(challenge || i as one byte || n as 8 bytes little endian) starts with `bits` zero bits. The handle skeleton: lower case, '_' and '-' dropped, then 'rn' read as 'm', '0' as 'o', 'i' and '1' as 'l'.",
+            "challenge": hex(&challenge),
+            "bits": 8,
+            "nonces": nonces.to_vec(),
+            "hashes": hashes,
+            "skeletons": skeletons,
+        }),
+    );
+}

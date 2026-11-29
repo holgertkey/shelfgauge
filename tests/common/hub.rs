@@ -409,7 +409,26 @@ impl Lib {
             )
             .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-        assert_eq!(reply.location(), "/profile/hub?done=created");
+        assert_eq!(reply.location(), "/profile/hub?done=registering");
+        self.registration_done().await;
+        assert!(
+            hub_store::library(&self.userdata.lock()).unwrap().is_some(),
+            "{}",
+            self.get("/profile/hub").await.body
+        );
+    }
+
+    /// Waits until the registration in the background is over (the hub page no
+    /// longer refreshes itself), at most 30 s.
+    pub async fn registration_done(&self) {
+        for _ in 0..300 {
+            let page = self.get("/profile/hub").await;
+            if !page.body.contains("http-equiv=\"refresh\"") {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the registration did not end");
     }
 
     /// Pairs the owner's phone: its device token and the keys of the pairing's payload

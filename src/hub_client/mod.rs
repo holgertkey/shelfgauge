@@ -238,6 +238,8 @@ pub enum ClientError {
     /// The hub answered with an error.
     #[error("the hub refused the request: {message}")]
     Hub {
+        /// Seconds the hub asks to wait (`Retry-After`), if it says.
+        retry_after: Option<u64>,
         /// The HTTP status.
         status: u16,
         /// The hub's error code (`invite_required`, `quota_exceeded`, …).
@@ -276,7 +278,31 @@ impl ClientError {
                  one with shelfgauge hub invite)."
                     .to_owned()
             }
-            Some("handle_taken") => "This name is taken on the hub; choose another one.".to_owned(),
+            Some("handle_taken") => {
+                "This name, or one that looks like it, is taken on the hub; choose another \
+                 one."
+                    .to_owned()
+            }
+            Some("handle_held") => {
+                "The library holds its handle on the hub: it can no longer be changed.".to_owned()
+            }
+            Some("registration_closed") => {
+                "This hub creates no new libraries (its operator closed registration).".to_owned()
+            }
+            Some("registration_paused") => {
+                "This hub creates no new libraries for now; try again later.".to_owned()
+            }
+            Some("registration_denied") => {
+                "This hub creates no libraries from this network.".to_owned()
+            }
+            Some("invalid_proof") => {
+                "The hub refused the proof of work (it took too long?); try again.".to_owned()
+            }
+            Some("invite_limit") => {
+                "The library created as many invites today as its hub allows; try again \
+                 tomorrow."
+                    .to_owned()
+            }
             Some("name_taken") => {
                 "This name is taken in the library; choose another one.".to_owned()
             }
@@ -390,6 +416,18 @@ pub struct HubNotice {
 pub struct LibraryState {
     /// Whether the operator suspended the library (it can only read).
     pub suspended: bool,
+    /// When its probation ends, while it lasts (V3 Phase 44).
+    #[serde(default)]
+    pub probation_until: Option<i64>,
+    /// When the hub deletes it unless someone signs in or it publishes a book.
+    #[serde(default)]
+    pub unused_delete_at: Option<i64>,
+    /// Whether it holds its handle (it can no longer change it).
+    #[serde(default)]
+    pub handle_held: bool,
+    /// The earliest time it may hold its handle, if it does not yet.
+    #[serde(default)]
+    pub handle_held_earliest: Option<i64>,
     /// What it stores.
     pub usage: LibraryUsage,
     /// Its quotas in effect (0 = no limit).
@@ -488,12 +526,82 @@ pub struct HubLimits {
 /// A library just created on the hub.
 #[derive(Debug, Clone)]
 pub struct CreatedLibrary {
+    /// When the hub deletes it unless it is used (V3 Phase 44).
+    pub unused_delete_at: Option<i64>,
     /// The library's public id.
     pub library: AccountId,
     /// The library's token.
     pub token: Secret,
     /// The owner account's public id.
     pub owner: AccountId,
+}
+
+/// A proof-of-work challenge of a hub for a new library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Challenge {
+    /// As the hub sent it.
+    pub text: String,
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+    /// The leading zero bits of each puzzle.
+    pub bits: u8,
+}
+
+/// The most bits per puzzle a library solves: a hub's highest `registration_pow`
+/// with the two added under load (more is a hub's mistake, or worse).
+pub const MAX_SOLVED_BITS: u8 = 26;
+
+/// A solved challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    /// The challenge as the hub sent it.
+    pub challenge: String,
+    /// The nonces, one per puzzle.
+    pub nonces: Vec<u64>,
+}
+
+impl Challenge {
+    /// Solves the challenge on up to `threads` threads (its puzzles shared among
+    /// them); `None` above [`MAX_SOLVED_BITS`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub_client::Challenge;
+    ///
+    /// let challenge = Challenge { text: "Y2g".into(), bytes: b"ch".to_vec(), bits: 3 };
+    /// let proof = challenge.solve(4).unwrap();
+    /// assert!(shelfgauge_core::pow::check(b"ch", &proof.nonces, 3));
+    /// ```
+    pub fn solve(&self, threads: usize) -> Option<Proof> {
+        use shelfgauge_core::pow::{PUZZLES, solve_puzzle};
+        if self.bits > MAX_SOLVED_BITS {
+            return None;
+        }
+        let threads = threads.clamp(1, PUZZLES);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let nonces: Vec<std::sync::Mutex<u64>> = (0..PUZZLES).map(|_| Default::default()).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= PUZZLES {
+                            break;
+                        }
+                        let nonce = solve_puzzle(&self.bytes, i as u8, self.bits).unwrap_or(0);
+                        *nonces[i].lock().unwrap_or_else(|e| e.into_inner()) = nonce;
+                    }
+                });
+            }
+        });
+        Some(Proof {
+            challenge: self.text.clone(),
+            nonces: (nonces.into_iter())
+                .map(|n| n.into_inner().unwrap_or_else(|e| e.into_inner()))
+                .collect(),
+        })
+    }
 }
 
 /// A pairing secret for the owner's phone.
@@ -704,23 +812,56 @@ impl HubClient {
         invite: Option<&str>,
         handle: &str,
         owner_name: &str,
+        proof: Option<&Proof>,
     ) -> Result<CreatedLibrary, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             library: String,
             token: String,
             owner: String,
+            #[serde(default)]
+            unused_delete_at: Option<i64>,
+        }
+        let mut body = json!({ "invite": invite, "handle": handle, "owner_name": owner_name });
+        if let Some(proof) = proof {
+            body["challenge"] = json!(proof.challenge);
+            body["nonces"] = json!(proof.nonces);
         }
         let response = self
             .agent
             .post(self.url.api("libraries"))
-            .send_json(json!({ "invite": invite, "handle": handle, "owner_name": owner_name }))
+            .send_json(body)
             .map_err(transport)?;
         let body: Body = answer(response)?;
         Ok(CreatedLibrary {
+            unused_delete_at: body.unused_delete_at,
             library: body.library.parse().map_err(|_| ClientError::BadAnswer)?,
             token: Secret::from_text(&body.token),
             owner: body.owner.parse().map_err(|_| ClientError::BadAnswer)?,
+        })
+    }
+
+    /// `GET /api/libraries/challenge`: the proof of work a new library needs, if any.
+    pub fn registration_challenge(&self) -> Result<Option<Challenge>, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            challenge: Option<String>,
+            bits: u8,
+        }
+        let response = self
+            .agent
+            .get(self.url.api("libraries/challenge"))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(match body.challenge {
+            Some(text) if body.bits > 0 => Some(Challenge {
+                bytes: base64::Engine::decode(&URL_SAFE_NO_PAD, &text)
+                    .map_err(|_| ClientError::BadAnswer)?,
+                text,
+                bits: body.bits,
+            }),
+            _ => None,
         })
     }
 
@@ -1367,6 +1508,9 @@ fn bearer(token: &Secret) -> String {
 /// The error of a non-2xx answer.
 fn refused(mut response: ureq::http::Response<ureq::Body>) -> ClientError {
     let status = response.status().as_u16();
+    let retry_after = (response.headers().get("retry-after"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
     if response.status().is_redirection() {
         // Never followed (`max_redirects(0)`): it would carry the bearer token.
         return ClientError::Unreachable(
@@ -1380,11 +1524,13 @@ fn refused(mut response: ureq::http::Response<ureq::Body>) -> ClientError {
         .read_json::<ErrorBody>()
     {
         Ok(body) => ClientError::Hub {
+            retry_after,
             status,
             code: body.error,
             message: body.message,
         },
         Err(_) => ClientError::Hub {
+            retry_after,
             status,
             code: String::new(),
             message: format!("HTTP status {status}"),
@@ -1423,6 +1569,7 @@ mod tests {
     #[test]
     fn hub_error_codes_have_plain_texts() {
         let error = |status: u16, code: &str| ClientError::Hub {
+            retry_after: None,
             status,
             code: code.to_owned(),
             message: "the hub is full and accepts no new data for now".to_owned(),

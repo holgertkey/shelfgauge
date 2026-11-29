@@ -87,6 +87,30 @@ Build numbers (`+NNN`) do not get their own sections.
   this library or another. **Leave the library** reminds you to export first.
 - New `hub.toml` settings `[libraries] deletion_delay_days` (14) and
   `expiry_warning_days` (30).
+- With open registration a new library pays with a few seconds of work on its
+  computer (a proof of work, `[libraries] registration_pow`), and a flood of new
+  libraries makes the work harder and then pauses registration
+  (`new_libraries_per_hour`); the library waits it out by itself, up to an hour.
+  **Put the library on the hub** answers at once and the page shows how it goes.
+- A new library is on probation for 14 days (`probation_days`): at most 256 MiB, 6
+  accounts and 3 invites of new members a day (10 a day after it). Settings → Server
+  and hub says until when.
+- A library nobody uses (no sign-in on a device, no book sent to a phone) is deleted
+  from the hub after 7 days (`unused_library_days`), and its handle is free again;
+  Settings → Server and hub tells the date before, and why after.
+- A library holds its handle once it is in use, out of probation and was online on
+  30 days (`established_active_days`): **Change handle** stops, and when the library
+  is deleted its handle is never given out again (`handle_reuse_days`).
+- A handle that looks like a taken one (`sm1ths` for `smiths`, `rn` for `m`, `0` for
+  `o`, dashes and underscores dropped) is refused.
+- `[libraries] registration = "closed"`: no new libraries, not even with an invite
+  code.
+- Operator commands: `shelfgauge hub registration open|invite|closed`,
+  `hub registration pause --for 2h` and `resume`, `hub deny add|remove <network>`,
+  `hub probation <n> end|extend --days N`,
+  `hub library <n> establish|unestablish`; `hub status`, `hub libraries` and
+  `hub library` show the registrations of the last hour and day, probation, the held
+  handles and the network a library registered from (kept during its probation only).
 
 ### Changed
 

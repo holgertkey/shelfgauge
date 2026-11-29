@@ -1198,16 +1198,62 @@ otherwise.
   (counted, never logged with an address), a pending deletion's date. The library sees
   a member's recovery code only if they trusted it to it. Never logged: the code, its
   login and wrapping key, the copy, exports.
+- **Registration and probation** (since 0.26, V3 Phase 44, concept 3.5, decision 15,
+  S12, S17): `[libraries] registration` is `invite`, `open` or `closed` (checked before
+  an invite code is spent). With open registration `GET /api/libraries/challenge`
+  gives a stateless challenge (`hub::registration`: version, time, bits, 16 random
+  bytes and a 16-byte HMAC-SHA256 tag under a key derived from `hub_secret`; 5
+  minutes); `POST /api/libraries` takes `challenge` and 16 `nonces`, each making
+  `SHA-256(challenge ‖ i ‖ nonce_i)` start with the challenge's bits
+  (`shelfgauge_core::pow`); a spent challenge's hash is kept until it expires
+  (`spent_challenges`), in the creation's transaction, so a refused creation spends
+  none. The bits are `registration_pow`, +1 at half of `new_libraries_per_hour` in the
+  last hour, +2 at three quarters; at the limit, or during the operator's pause
+  (`registration_pause`), `503 registration_paused` with `Retry-After`. The pace is
+  counted in `registrations` (every creation, deleted libraries included, a day
+  kept). `denied_networks` refuses a client's address by CIDR. A new library keeps
+  `reg_network` (its client's /24 or /64) and is in probation until
+  `coalesce(probation_until, created_at + probation_days)`: `effective_quotas` caps
+  its bytes at `probation_max_bytes`, `create_member_invite` its accounts at
+  `probation_max_members` and its new-member invites per UTC day
+  (`invites_day`/`invites_count`; `probation_invites_per_day`, then `invites_per_day`;
+  `429 invite_limit`). The first use (`first_used_at`) is set by `insert_device`
+  (every sign-in, invite, pairing and recovery) and a library's first publication;
+  the daily sweep (`Hub::expire`) deletes libraries without one after
+  `unused_library_days`, erases `reg_network` after probation, establishes
+  (`established_at`) the used libraries out of probation online on
+  `established_active_days` UTC days (`active_days`/`last_active_day`, counted by the
+  library's own token in `authenticate`), and frees retired handles after
+  `handle_reuse_days`. An established library's **Change handle** answers
+  `409 handle_held`; deleting one (`delete_library_rows`) moves its handle and skeleton to
+  `retired_handles` (no id). Handles are compared by `handle_skeleton` too
+  (`libraries.handle_skeleton`, not unique), against live and retired ones; member
+  names are not folded. `GET /api/library/state` answers `probation_until`,
+  `unused_delete_at`, `first_used`, `handle_held`, `handle_held_earliest`,
+  `invites_per_day` and the probation's caps. The library solves the challenge on
+  every core in the background (`Challenge::solve`, at most 26 bits) while the page
+  refreshes itself (`Registering` in `AppState`), waits out pauses up to an hour,
+  keeps `hub_library.unused_delete_at` (userdata v16) and, when its token is refused
+  after that date, clears its hub data (`forget_unused_library`, the message from
+  `hub_removed_unused`) and never registers again by itself.
+- **What the hub sees, Phase 44 additions:** the client network of a registration (a
+  /24 or /64, during probation only), when each library was created (a day of
+  `registrations`, deleted ones included), the hashes of spent challenges for 5
+  minutes, the deny list and the pause with the operator's reasons, a library's
+  first use, days online (a count and the last day), when it came to hold its handle,
+  and the retired handles with their day. Never logged: challenges, nonces, networks,
+  handles.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
   `gone_at`, sync state), `hub_removals`, `hub_shelf`/`hub_outbox` as in v5 (emptied:
   format-1 publications do not open any more), `profiles.hub_only` (invited people,
   not in the picker or on `/login`).
-- **Hub data** (`hub.sqlite` schema v4): libraries, accounts, devices, member and hub
-  invites, publications, blobs, records, takedowns and the hub secret for fake salts.
-  API: `info`, `libraries` (create, with a hub invite code when registration is
-  `invite`), `prelogin`, `login` (the 6th device answers `409 device_limit` with the
+- **Hub data** (`hub.sqlite` schema v5): libraries, accounts, devices, member and hub
+  invites, publications, blobs, records, takedowns, the hub secret for fake salts and
+  challenges, retired handles, spent challenges, registrations, the pause and the deny
+  list. API: `info`, `libraries` (create, with a hub invite code when registration is
+  `invite`, with a proof of work when it is `open`; `libraries/challenge`), `prelogin`, `login` (the 6th device answers `409 device_limit` with the
   device list; `remove_device` retries), `invites/preview|redeem`, `pair`,
   `account` (GET, DELETE = leave), `bundle`, `password`, `name`, `devices` (list,
   remove, `PUT …/name` for the own device), `library` (DELETE, `handle`, `accounts`,

@@ -158,6 +158,9 @@ struct Inner {
     /// The client of the library's hub, kept so that calls reuse its connections
     /// (a clone shares the pool); replaced when the hub's URL changes.
     hub_client: Mutex<Option<crate::hub_client::HubClient>>,
+    /// The library's registration on its hub, while it runs in the background or
+    /// until its refusal is shown (V3 Phase 44).
+    registering: Mutex<routes::hub::Registering>,
     /// A restart asked for on the settings page (the server stops, the program starts
     /// again with the same arguments).
     restart: Arc<Restart>,
@@ -328,6 +331,7 @@ impl AppState {
             catalog_epoch: std::sync::atomic::AtomicU64::new(0),
             catalog_cache: Mutex::new(None),
             hub_client: Mutex::new(None),
+            registering: Mutex::default(),
             restart: Arc::default(),
         }))
     }
@@ -469,6 +473,11 @@ impl AppState {
         self.0
             .catalog_epoch
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The library's registration on its hub.
+    pub(crate) fn registering(&self) -> std::sync::MutexGuard<'_, routes::hub::Registering> {
+        self.0.registering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The cached catalog build.

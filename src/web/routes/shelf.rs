@@ -715,6 +715,7 @@ mod tests {
 
     fn hub(status: u16, code: &str) -> ClientError {
         ClientError::Hub {
+            retry_after: None,
             status,
             code: code.to_owned(),
             message: String::new(),

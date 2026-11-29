@@ -46,8 +46,9 @@ trusted_proxies = ["127.0.0.1", "::1"]
 
 [libraries]
 # Who may create a library on this hub: "invite" (a one-time code from
-# `shelfgauge hub invite`) or "open" (anyone who reaches the hub). Members of a library
-# join by their library admin's invites either way.
+# `shelfgauge hub invite`), "open" (anyone who reaches the hub) or "closed" (nobody,
+# not even with an invite code). Members of a library join by their library admin's
+# invites either way.
 registration = "invite"
 # The most libraries the hub keeps (0 = no limit).
 max_libraries = 0
@@ -57,6 +58,34 @@ invite_days = 7
 # (0 = no limit). Behind a reverse proxy on another machine, add it to
 # `server.trusted_proxies`, or all clients share this budget.
 new_libraries_per_address_per_day = 3
+# With open registration: the proof of work of a new library, in bits of each of its
+# 16 SHA-256 puzzles (0 = none). 18 takes a weak computer about 3 seconds; each bit
+# doubles it. One bit more when the last hour's new libraries reached half of
+# `new_libraries_per_hour`, two at three quarters.
+registration_pow = 18
+# With open registration: new libraries per hour on the whole hub (0 = no limit); at
+# the limit, registration pauses until the hour's count falls below it.
+new_libraries_per_hour = 30
+# A new library's probation, in days: smaller quotas, and it sends nothing to other
+# libraries (0 = none).
+probation_days = 14
+# During probation: the most bytes a library stores (0 = only its quota), and the most
+# accounts (its own included, pending invites of new people too).
+probation_max_bytes = 268435456
+probation_max_members = 6
+# Invites of new members a library may create per day (UTC), during probation and
+# after it (0 = no limit); password resets are not counted.
+probation_invites_per_day = 3
+invites_per_day = 10
+# A library nobody used (no sign-in on a device, no publication) is deleted this many
+# days after its creation, and its handle is free again (0 = never).
+unused_library_days = 7
+# A library holds its handle (Change handle is refused; when it is deleted, its handle
+# is retired) once it was used, its probation ended and it was online on this many
+# different days (0 = at the end of probation).
+established_active_days = 30
+# Days before the retired handle of a deleted library may be taken again (0 = never).
+handle_reuse_days = 0
 # A member account none of whose devices made a request for this many days is deleted;
 # a library is deleted with everything it stores when neither it nor any device of its
 # accounts made a request for this long (0 = never).
@@ -218,6 +247,8 @@ pub enum Registration {
     Invite,
     /// Anyone who reaches the hub.
     Open,
+    /// Nobody, not even with an invite code.
+    Closed,
 }
 
 impl Registration {
@@ -226,9 +257,17 @@ impl Registration {
         match self {
             Self::Invite => "invite",
             Self::Open => "open",
+            Self::Closed => "closed",
         }
     }
 }
+
+/// The default [`LibrariesConfig::registration_pow`]: about 3 s on a weak computer.
+pub const DEFAULT_REGISTRATION_POW: u8 = 18;
+
+/// The largest [`LibrariesConfig::registration_pow`]: with the two bits added under
+/// load, a minute or more on a fast computer.
+pub const MAX_REGISTRATION_POW: u8 = 24;
 
 /// The `[libraries]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +282,29 @@ pub struct LibrariesConfig {
     /// With open registration: libraries created per client address and day; 0 = no
     /// limit.
     pub new_libraries_per_address_per_day: u32,
+    /// With open registration: the bits of each puzzle of the proof of work of a new
+    /// library on a quiet hub; 0 = none (at most [`MAX_REGISTRATION_POW`]).
+    pub registration_pow: u8,
+    /// With open registration: new libraries per hour on the whole hub; 0 = no limit.
+    pub new_libraries_per_hour: u32,
+    /// Days of a new library's probation; 0 = none.
+    pub probation_days: u32,
+    /// The most bytes a library in probation stores (below its quota); 0 = its quota
+    /// only.
+    pub probation_max_bytes: u64,
+    /// The most accounts of a library in probation (1 to [`MAX_LIBRARY_ACCOUNTS`];
+    /// never above `max_members`).
+    pub probation_max_members: u64,
+    /// New member invites per UTC day of a library in probation; 0 = no limit.
+    pub probation_invites_per_day: u32,
+    /// New member invites per UTC day of a library after probation; 0 = no limit.
+    pub invites_per_day: u32,
+    /// Days after which a library nobody used is deleted; 0 = never.
+    pub unused_library_days: u32,
+    /// The days online a used library needs after probation to hold its handle.
+    pub established_active_days: u32,
+    /// Days before a retired handle may be taken again; 0 = never.
+    pub handle_reuse_days: u32,
     /// Days without a request after which a member account (by its own devices) or a
     /// library (by its token or any device of its accounts) is deleted; 0 = never.
     pub expiry_days: u32,
@@ -265,6 +327,16 @@ impl Default for LibrariesConfig {
             max_libraries: 0,
             invite_days: 7,
             new_libraries_per_address_per_day: 3,
+            registration_pow: DEFAULT_REGISTRATION_POW,
+            new_libraries_per_hour: 30,
+            probation_days: 14,
+            probation_max_bytes: 256 * 1024 * 1024,
+            probation_max_members: 6,
+            probation_invites_per_day: 3,
+            invites_per_day: 10,
+            unused_library_days: 7,
+            established_active_days: 30,
+            handle_reuse_days: 0,
             expiry_days: 0,
             expiry_warning_days: 30,
             deletion_delay_days: 14,
@@ -583,6 +655,18 @@ impl HubConfig {
                 ),
             ));
         }
+        if self.libraries.registration_pow > MAX_REGISTRATION_POW {
+            return Err(ConfigError::new(
+                "libraries.registration_pow",
+                format!("must be at most {MAX_REGISTRATION_POW}"),
+            ));
+        }
+        if !(1..=MAX_LIBRARY_ACCOUNTS).contains(&self.libraries.probation_max_members) {
+            return Err(ConfigError::new(
+                "libraries.probation_max_members",
+                format!("must be between 1 and {MAX_LIBRARY_ACCOUNTS}"),
+            ));
+        }
         let version = &self.operator.terms_version;
         if version.chars().count() > MAX_TERMS_VERSION || version.chars().any(char::is_control) {
             return Err(ConfigError::new(
@@ -640,6 +724,16 @@ impl HubConfig {
                 ),
             ));
         }
+        let probation = self.libraries.probation_max_bytes;
+        if self.libraries.probation_days > 0 && probation > 0 && limits.max_blob_bytes > probation {
+            return Err(ConfigError::new(
+                "limits.max_blob_bytes",
+                format!(
+                    "is more than a library in probation may store \
+                     (`libraries.probation_max_bytes` = {probation})"
+                ),
+            ));
+        }
         if quotas.max_bytes > 0 && limits.max_blob_bytes > quotas.max_bytes {
             return Err(ConfigError::new(
                 "limits.max_blob_bytes",
@@ -672,6 +766,20 @@ impl HubConfig {
                 warnings.push(
                     "registration is open and `libraries.max_libraries` is 0: anyone can \
                      create any number of libraries (V3 concept 3.6)"
+                        .to_owned(),
+                );
+            }
+            if self.libraries.registration_pow == 0 {
+                warnings.push(
+                    "registration is open and `libraries.registration_pow` is 0: a script \
+                     creates libraries for free"
+                        .to_owned(),
+                );
+            }
+            if self.libraries.new_libraries_per_hour == 0 {
+                warnings.push(
+                    "registration is open and `libraries.new_libraries_per_hour` is 0: a \
+                     flood of new libraries never pauses"
                         .to_owned(),
                 );
             }
@@ -840,10 +948,20 @@ mod tests {
             key("[watch]\nstorage_percent = 101"),
             "watch.storage_percent"
         );
+        assert_eq!(
+            key("[libraries]\nregistration_pow = 25"),
+            "libraries.registration_pow"
+        );
+        assert_eq!(
+            key("[libraries]\nprobation_max_members = 0"),
+            "libraries.probation_max_members"
+        );
         assert!(matches!(
-            parse("[libraries]\nregistration = \"closed\"").unwrap_err(),
+            parse("[libraries]\nregistration = \"shut\"").unwrap_err(),
             Error::ConfigSyntax { .. }
         ));
+        let closed = parse("[libraries]\nregistration = \"closed\"").unwrap();
+        assert_eq!(closed.libraries.registration, Registration::Closed);
     }
 
     #[test]
@@ -878,6 +996,12 @@ mod tests {
             key("[quotas]\nmax_bytes = 2048\n[limits]\nmax_blob_bytes = 4096"),
             "limits.max_blob_bytes"
         );
+        assert_eq!(
+            key("[libraries]\nprobation_max_bytes = 2048\n[limits]\nmax_blob_bytes = 4096"),
+            "limits.max_blob_bytes"
+        );
+        parse("[libraries]\nprobation_days = 0\nprobation_max_bytes = 2048\n[limits]\nmax_blob_bytes = 4096")
+            .unwrap();
         // 0 is no limit, never a contradiction.
         parse("[limits]\nmax_total_bytes = 0\nmax_blob_bytes = 1024\n[quotas]\nmax_bytes = 4096\n")
             .unwrap();
@@ -896,6 +1020,17 @@ mod tests {
         )
         .unwrap();
         assert!(capped.warnings().is_empty());
+        let free = parse(
+            "[libraries]\nregistration = \"open\"\nmax_libraries = 10\nregistration_pow = 0\n\
+             new_libraries_per_hour = 0\n[limits]\nmax_total_bytes = 1073741824\n",
+        )
+        .unwrap();
+        let warnings = free.warnings();
+        assert!(warnings[0].contains("registration_pow"), "{warnings:?}");
+        assert!(
+            warnings[1].contains("new_libraries_per_hour"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

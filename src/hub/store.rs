@@ -11,15 +11,16 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::config::{LibrariesConfig, PasswordsConfig, QuotasConfig, Registration};
+use super::config::{HubConfig, LibrariesConfig, PasswordsConfig, QuotasConfig, Registration};
 use super::{AccountId, HubError, Secret};
 use crate::publication::format::{BlobPath, PublicationId};
 use crate::storage::migrations;
+use shelfgauge_core::address::handle_skeleton;
 
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -334,6 +335,81 @@ ALTER TABLE accounts ADD COLUMN delete_at INTEGER;
 CREATE INDEX accounts_delete_at ON accounts (delete_at) WHERE delete_at IS NOT NULL;
 "#;
 
+/// Version 5 of V3 (Phase 44): registration and probation.
+///
+/// - `libraries.handle_skeleton`: the handle's lookalike skeleton
+///   (`shelfgauge_core::address::handle_skeleton`; filled in Rust after the migration);
+///   not unique, as libraries made before may share one. A new handle is refused
+///   when its skeleton is taken here or in `retired_handles`.
+/// - `libraries.reg_network`: the client network of the registration (an IPv4 /24 or
+///   an IPv6 /64, never the address), kept during probation only.
+/// - `libraries.probation_until`: when probation ends, if the operator ended or
+///   extended it; NULL = `created_at + [libraries] probation_days`.
+/// - `libraries.established_at`: the library holds its handle (decision 12);
+///   `active_days` counts the UTC days its own token made a request, `last_active_day`
+///   the last of them (days since 1970).
+/// - `libraries.invites_day`, `invites_count`: the new member invites of the UTC day.
+/// - `retired_handles`: the handles of deleted established libraries (no id).
+/// - `spent_challenges`: the SHA-256 of the proof-of-work challenges used, until they
+///   expire; `registrations`: when libraries were created (the hub-wide pace);
+///   `registration_pause`: the operator's pause; `denied_networks`: the networks no
+///   library may be registered from.
+/// - `first_used_at` is set for the libraries that have a device or a publication.
+const V5: &str = r#"
+ALTER TABLE libraries ADD COLUMN handle_skeleton TEXT;
+
+ALTER TABLE libraries ADD COLUMN reg_network TEXT;
+
+ALTER TABLE libraries ADD COLUMN probation_until INTEGER;
+
+ALTER TABLE libraries ADD COLUMN established_at INTEGER;
+
+ALTER TABLE libraries ADD COLUMN active_days INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE libraries ADD COLUMN last_active_day INTEGER;
+
+ALTER TABLE libraries ADD COLUMN invites_day INTEGER;
+
+ALTER TABLE libraries ADD COLUMN invites_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX libraries_skeleton ON libraries (handle_skeleton);
+
+CREATE TABLE retired_handles (
+    handle     TEXT    PRIMARY KEY,
+    skeleton   TEXT    NOT NULL,
+    retired_at INTEGER NOT NULL
+);
+
+CREATE INDEX retired_handles_skeleton ON retired_handles (skeleton);
+
+CREATE TABLE spent_challenges (
+    hash       BLOB    PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE registrations (
+    at INTEGER NOT NULL
+);
+
+CREATE INDEX registrations_at ON registrations (at);
+
+CREATE TABLE registration_pause (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    until INTEGER NOT NULL
+);
+
+CREATE TABLE denied_networks (
+    network  TEXT    PRIMARY KEY,
+    added_at INTEGER NOT NULL
+);
+
+UPDATE libraries SET first_used_at = created_at
+WHERE first_used_at IS NULL
+  AND (EXISTS (SELECT 1 FROM devices d JOIN accounts a ON a.id = d.account_id
+               WHERE a.library_id = libraries.id)
+       OR EXISTS (SELECT 1 FROM publications p WHERE p.library_id = libraries.id));
+"#;
+
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
 const SEEN_INTERVAL: i64 = 3600;
 
@@ -375,6 +451,23 @@ fn migrate(conn: &mut Connection) -> Result<(), HubError> {
     migrations::apply(conn, MIGRATIONS)?;
     if id != APPLICATION_ID {
         conn.pragma_update(None, "application_id", APPLICATION_ID)?;
+    }
+    fill_skeletons(conn)
+}
+
+/// Sets the skeleton of the libraries that have none (made before migration V5).
+fn fill_skeletons(conn: &Connection) -> Result<(), HubError> {
+    let handles: Vec<(i64, String)> = {
+        let mut stmt =
+            conn.prepare("SELECT id, handle FROM libraries WHERE handle_skeleton IS NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (id, handle) in handles {
+        conn.execute(
+            "UPDATE libraries SET handle_skeleton = ?2 WHERE id = ?1",
+            params![id, handle_skeleton(&handle)],
+        )?;
     }
     Ok(())
 }
@@ -653,6 +746,39 @@ impl LibraryQuotas {
     }
 }
 
+/// The quota rules in force: the hub's `[quotas]`, and the cap of a library in
+/// probation (`[libraries] probation_days`, `probation_max_bytes`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaRules {
+    /// The hub's quotas.
+    pub quotas: QuotasConfig,
+    /// Days of probation (0 = none).
+    pub probation_days: u32,
+    /// The most bytes during probation (0 = the quota only).
+    pub probation_max_bytes: u64,
+}
+
+impl QuotaRules {
+    /// The rules of `config`.
+    pub fn of(config: &HubConfig) -> Self {
+        Self {
+            quotas: config.quotas.clone(),
+            probation_days: config.libraries.probation_days,
+            probation_max_bytes: config.libraries.probation_max_bytes,
+        }
+    }
+}
+
+impl From<QuotasConfig> for QuotaRules {
+    /// The quotas without probation.
+    fn from(quotas: QuotasConfig) -> Self {
+        Self {
+            quotas,
+            ..Self::default()
+        }
+    }
+}
+
 /// A library as `shelfgauge hub libraries` lists it (no handle, names or secrets).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibrarySummary {
@@ -668,6 +794,98 @@ pub struct LibrarySummary {
     pub quotas: LibraryQuotas,
     /// `active` or `suspended`.
     pub state: String,
+    /// Its standing: probation, first use, the held handle.
+    pub standing: Standing,
+}
+
+/// Where a library stands on its way from registration to holding its handle (V3
+/// Phase 44).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Standing {
+    /// When it was created.
+    pub created_at: i64,
+    /// When its probation ends (or ended).
+    pub probation_end: i64,
+    /// Its first use: a sign-in on a device or its first publication.
+    pub first_used_at: Option<i64>,
+    /// Since when it holds its handle.
+    pub established_at: Option<i64>,
+    /// The UTC days its own token made a request.
+    pub active_days: u32,
+    /// The client network of its registration (kept during probation only).
+    pub reg_network: Option<String>,
+}
+
+impl Standing {
+    /// Whether it is in probation at `now`.
+    pub fn in_probation(&self, now: i64) -> bool {
+        now < self.probation_end
+    }
+
+    /// When it is deleted as unused (no first use, not established), with
+    /// `unused_days` (0 = never).
+    pub fn unused_delete_at(&self, unused_days: u32) -> Option<i64> {
+        (unused_days > 0 && self.first_used_at.is_none() && self.established_at.is_none())
+            .then(|| self.created_at + i64::from(unused_days) * DAY)
+    }
+
+    /// The earliest time it may hold its handle, if it does not yet: the end of
+    /// probation, and the days online still missing from `now` on (`active_days`
+    /// needed).
+    pub fn established_earliest(&self, active_days: u32, now: i64) -> Option<i64> {
+        if self.established_at.is_some() {
+            return None;
+        }
+        let missing = i64::from(active_days.saturating_sub(self.active_days));
+        let today = now - now.rem_euclid(DAY);
+        let online = if missing == 0 {
+            now
+        } else {
+            today + missing * DAY
+        };
+        Some(self.probation_end.max(online).max(now))
+    }
+}
+
+/// The SQL of a library's probation end (`l` its row, `?days` the setting).
+fn probation_end_sql(days: &str) -> String {
+    format!("coalesce(l.probation_until, l.created_at + {days} * 86400)")
+}
+
+/// The standing of `library` under `config`.
+pub fn standing(
+    conn: &Connection,
+    library: i64,
+    config: &LibrariesConfig,
+) -> Result<Option<Standing>, HubError> {
+    let sql = format!(
+        "SELECT l.created_at, {}, l.first_used_at, l.established_at, l.active_days,
+                l.reg_network
+         FROM libraries l WHERE l.id = ?1",
+        probation_end_sql("?2")
+    );
+    Ok(conn
+        .query_row(&sql, params![library, config.probation_days], |r| {
+            Ok(Standing {
+                created_at: r.get(0)?,
+                probation_end: r.get(1)?,
+                first_used_at: r.get(2)?,
+                established_at: r.get(3)?,
+                active_days: r.get::<_, i64>(4)?.max(0) as u32,
+                reg_network: r.get(5)?,
+            })
+        })
+        .optional()?)
+}
+
+/// Marks the first use of `library` (a sign-in on a device, a publication) at `now`,
+/// once.
+fn mark_first_use(conn: &Connection, library: i64, now: i64) -> Result<(), HubError> {
+    conn.execute(
+        "UPDATE libraries SET first_used_at = ?2 WHERE id = ?1 AND first_used_at IS NULL",
+        params![library, now],
+    )?;
+    Ok(())
 }
 
 /// An account as its library lists it.
@@ -743,18 +961,204 @@ pub fn create_hub_invite(conn: &Connection, days: u32, now: i64) -> Result<Secre
     Ok(code)
 }
 
+/// Who asks for a new library: an invite code, the client's address (its key of the
+/// public budget: an IPv6 address already cut to its /64) and the answer to a
+/// proof-of-work challenge.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Registrant<'a> {
+    /// The hub invite code.
+    pub invite: Option<&'a Secret>,
+    /// The client's address (`None`: unknown, behind an unlisted proxy).
+    pub client: Option<std::net::IpAddr>,
+    /// The challenge and its nonces.
+    pub proof: Option<(&'a [u8], &'a [u64])>,
+}
+
+/// How long registration pauses at `now`, if it does: the operator's pause, or the
+/// last hour's new libraries at `new_libraries_per_hour` (with open registration).
+pub fn registration_pause(
+    conn: &Connection,
+    config: &LibrariesConfig,
+    now: i64,
+) -> Result<Option<i64>, HubError> {
+    let until: Option<i64> = conn
+        .query_row(
+            "SELECT until FROM registration_pause WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(until) = until.filter(|until| *until > now) {
+        return Ok(Some(until - now));
+    }
+    let limit = config.new_libraries_per_hour;
+    if config.registration != Registration::Open || limit == 0 {
+        return Ok(None);
+    }
+    let hour = now - 3600;
+    let count = registrations_since(conn, hour)?;
+    if count < u64::from(limit) {
+        return Ok(None);
+    }
+    // When enough of the hour's registrations are an hour old.
+    let freed: Option<i64> = conn
+        .query_row(
+            "SELECT at FROM registrations WHERE at > ?1 ORDER BY at LIMIT 1 OFFSET ?2",
+            params![hour, (count - u64::from(limit)) as i64],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(Some(freed.map_or(3600, |at| at + 3600 - now).max(1)))
+}
+
+/// The libraries created after `since`, deleted ones included.
+pub fn registrations_since(conn: &Connection, since: i64) -> Result<u64, HubError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM registrations WHERE at > ?1",
+        [since],
+        |r| r.get(0),
+    )?;
+    Ok(count as u64)
+}
+
+/// The bits of a new challenge at `now`: `registration_pow`, one more when the last
+/// hour's new libraries reached half of `new_libraries_per_hour`, two at three
+/// quarters (decision 2); 0 without open registration or proof of work.
+pub fn challenge_bits(
+    conn: &Connection,
+    config: &LibrariesConfig,
+    now: i64,
+) -> Result<u8, HubError> {
+    let base = config.registration_pow;
+    if config.registration != Registration::Open || base == 0 {
+        return Ok(0);
+    }
+    let limit = u64::from(config.new_libraries_per_hour);
+    if limit == 0 {
+        return Ok(base);
+    }
+    let count = registrations_since(conn, now - 3600)?;
+    let extra = if count * 4 >= limit * 3 {
+        2
+    } else if count * 2 >= limit {
+        1
+    } else {
+        0
+    };
+    Ok(base + extra)
+}
+
+/// A new proof-of-work challenge at `now` and its bits (none without open
+/// registration or proof of work); refused while registration is closed or pauses.
+pub fn registration_challenge(
+    conn: &Connection,
+    config: &LibrariesConfig,
+    now: i64,
+) -> Result<Option<(Vec<u8>, u8)>, HubError> {
+    if config.registration == Registration::Closed {
+        return Err(HubError::RegistrationClosed);
+    }
+    if let Some(wait) = registration_pause(conn, config, now)? {
+        return Err(HubError::RegistrationPaused(
+            std::time::Duration::from_secs(wait as u64),
+        ));
+    }
+    let bits = challenge_bits(conn, config, now)?;
+    if bits == 0 {
+        return Ok(None);
+    }
+    let challenge = super::registration::issue(&hub_key(conn)?, bits, now)?;
+    Ok(Some((challenge, bits)))
+}
+
+/// Pauses registration until `until` (`None`: lifts the pause).
+pub fn set_registration_pause(conn: &Connection, until: Option<i64>) -> Result<(), HubError> {
+    match until {
+        Some(until) => conn.execute(
+            "INSERT INTO registration_pause (id, until) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET until = excluded.until",
+            [until],
+        )?,
+        None => conn.execute("DELETE FROM registration_pause", [])?,
+    };
+    Ok(())
+}
+
+/// Until when the operator paused registration, if the pause lasts at `now`.
+pub fn registration_paused_until(conn: &Connection, now: i64) -> Result<Option<i64>, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT until FROM registration_pause WHERE id = 1 AND until > ?1",
+            [now],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The networks of the deny list (stored forms), sorted.
+pub fn denied_networks(conn: &Connection) -> Result<Vec<String>, HubError> {
+    let mut stmt = conn.prepare("SELECT network FROM denied_networks ORDER BY network")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Adds `network` (a stored form) to the deny list; returns whether it was new.
+pub fn deny_network(conn: &Connection, network: &str, now: i64) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "INSERT OR IGNORE INTO denied_networks (network, added_at) VALUES (?1, ?2)",
+        params![network, now],
+    )? > 0)
+}
+
+/// Removes `network` from the deny list; returns whether it was there.
+pub fn allow_network(conn: &Connection, network: &str) -> Result<bool, HubError> {
+    Ok(conn.execute("DELETE FROM denied_networks WHERE network = ?1", [network])? > 0)
+}
+
 /// Creates a library with the `handle` and its owner account `owner_name` (both
-/// normalized): checks the registration rule (a hub invite code is used up) and
-/// `max_libraries`.
+/// normalized) for `registrant`: checks the registration rule (closed; a hub invite
+/// code is used up; with open registration the deny list, the pause and the proof of
+/// work, whose challenge is spent), `max_libraries` and the handle (taken, looking
+/// like a taken or a retired one).
 pub fn create_library(
     conn: &mut Connection,
     config: &LibrariesConfig,
-    invite: Option<&Secret>,
+    registrant: Registrant<'_>,
     handle: &str,
     owner_name: &str,
     now: i64,
 ) -> Result<NewLibrary, HubError> {
     let tx = conn.transaction()?;
+    let invite = registrant.invite;
+    if config.registration == Registration::Closed {
+        return Err(HubError::RegistrationClosed);
+    }
+    if config.registration == Registration::Open {
+        if let Some(client) = registrant.client
+            && super::registration::is_denied(client, &denied_networks(&tx)?)
+        {
+            return Err(HubError::RegistrationDenied);
+        }
+        if let Some(wait) = registration_pause(&tx, config, now)? {
+            return Err(HubError::RegistrationPaused(
+                std::time::Duration::from_secs(wait as u64),
+            ));
+        }
+        if config.registration_pow > 0 {
+            let (challenge, nonces) = registrant.proof.ok_or(HubError::InvalidProof)?;
+            let expires_at = super::registration::verify(&hub_key(&tx)?, challenge, nonces, now)?;
+            tx.execute("DELETE FROM spent_challenges WHERE expires_at <= ?1", [now])?;
+            use sha2::Digest as _;
+            let hash: [u8; 32] = sha2::Sha256::digest(challenge).into();
+            let spent = tx.execute(
+                "INSERT OR IGNORE INTO spent_challenges (hash, expires_at) VALUES (?1, ?2)",
+                params![hash, expires_at],
+            )?;
+            if spent == 0 {
+                return Err(HubError::InvalidProof);
+            }
+        }
+    }
     if config.registration == Registration::Invite {
         let used = match invite {
             Some(code) => tx.execute(
@@ -773,17 +1177,29 @@ pub fn create_library(
             return Err(HubError::Quota("libraries"));
         }
     }
-    if handle_taken(&tx, handle)? {
+    if handle_taken(&tx, handle, None)? {
         return Err(HubError::HandleTaken);
     }
     let library_id = AccountId::generate()?;
     let token = Secret::generate()?;
+    let network = registrant.client.map(super::registration::network);
     tx.execute(
-        "INSERT INTO libraries (public_id, handle, token_hash, created_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)",
-        params![library_id.as_bytes(), handle, token.hash(), now],
+        "INSERT INTO libraries
+           (public_id, handle, handle_skeleton, token_hash, created_at, last_seen_at,
+            reg_network)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+        params![
+            library_id.as_bytes(),
+            handle,
+            handle_skeleton(handle),
+            token.hash(),
+            now,
+            network
+        ],
     )?;
     let library = tx.last_insert_rowid();
+    tx.execute("DELETE FROM registrations WHERE at <= ?1", [now - DAY])?;
+    tx.execute("INSERT INTO registrations (at) VALUES (?1)", [now])?;
     let owner_id = AccountId::generate()?;
     tx.execute(
         "INSERT INTO accounts (library_id, public_id, name, role, created_at, last_seen_at)
@@ -801,11 +1217,18 @@ pub fn create_library(
     })
 }
 
-fn handle_taken(conn: &Connection, handle: &str) -> Result<bool, HubError> {
+/// Whether `handle` is taken: exactly, or by its skeleton, by a library other than
+/// `except`, or by a retired handle (V3 S12, S17).
+fn handle_taken(conn: &Connection, handle: &str, except: Option<i64>) -> Result<bool, HubError> {
+    let skeleton = handle_skeleton(handle);
     Ok(conn
         .query_row(
-            "SELECT 1 FROM libraries WHERE handle = ?1",
-            [handle],
+            "SELECT 1 FROM libraries
+             WHERE (handle = ?1 OR handle_skeleton = ?2) AND id IS NOT ?3
+             UNION ALL
+             SELECT 1 FROM retired_handles WHERE handle = ?1 OR skeleton = ?2
+             LIMIT 1",
+            params![handle, skeleton, except],
             |_| Ok(()),
         )
         .optional()?
@@ -813,21 +1236,25 @@ fn handle_taken(conn: &Connection, handle: &str) -> Result<bool, HubError> {
 }
 
 /// Changes the handle of `library` (normalized); the old one is free at once.
+/// Refused once the library holds its handle (decision 12).
 pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), HubError> {
-    let current: String = conn.query_row(
-        "SELECT handle FROM libraries WHERE id = ?1",
+    let (current, established): (String, Option<i64>) = conn.query_row(
+        "SELECT handle, established_at FROM libraries WHERE id = ?1",
         [library],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if current == handle {
         return Ok(());
     }
-    if handle_taken(conn, handle)? {
+    if established.is_some() {
+        return Err(HubError::HandleHeld);
+    }
+    if handle_taken(conn, handle, Some(library))? {
         return Err(HubError::HandleTaken);
     }
     conn.execute(
-        "UPDATE libraries SET handle = ?2 WHERE id = ?1",
-        params![library, handle],
+        "UPDATE libraries SET handle = ?2, handle_skeleton = ?3 WHERE id = ?1",
+        params![library, handle, handle_skeleton(handle)],
     )?;
     Ok(())
 }
@@ -891,20 +1318,31 @@ pub fn authenticate(
             deleting,
         }));
     }
-    let library: Option<(i64, i64, bool)> = conn
+    let library: Option<(i64, i64, bool, Option<i64>)> = conn
         .query_row(
-            "SELECT id, last_seen_at, state <> 'active' FROM libraries WHERE token_hash = ?1",
+            "SELECT id, last_seen_at, state <> 'active', last_active_day
+             FROM libraries WHERE token_hash = ?1",
             [hash],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((library, seen, read_only)) = library else {
+    let Some((library, seen, read_only, last_day)) = library else {
         return Ok(None);
     };
     if now - seen >= SEEN_INTERVAL {
         conn.execute(
             "UPDATE libraries SET last_seen_at = ?2 WHERE id = ?1",
             params![library, now],
+        )?;
+    }
+    // A day online (decision 12): counted once per UTC day, by the library's own
+    // token only.
+    let today = now.div_euclid(DAY);
+    if last_day.is_none_or(|day| day < today) {
+        conn.execute(
+            "UPDATE libraries SET active_days = active_days + 1, last_active_day = ?2
+             WHERE id = ?1",
+            params![library, today],
         )?;
     }
     Ok(Some(Authenticated {
@@ -1113,23 +1551,95 @@ pub fn remove_all_devices(conn: &Connection, account: i64) -> Result<usize, HubE
     Ok(conn.execute("DELETE FROM devices WHERE account_id = ?1", [account])?)
 }
 
+/// The limits of a library's new member invites: `[libraries] max_members`, and
+/// during probation `probation_max_members`; invites per UTC day in and after
+/// probation (0 = no limit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InviteRules {
+    /// The most accounts (at most [`MAX_LIBRARY_ACCOUNTS`]).
+    pub max_members: u64,
+    /// Days of probation (0 = none).
+    pub probation_days: u32,
+    /// The most accounts during probation.
+    pub probation_max_members: u64,
+    /// New member invites per day during probation.
+    pub probation_invites_per_day: u32,
+    /// New member invites per day after probation.
+    pub invites_per_day: u32,
+}
+
+impl InviteRules {
+    /// The rules of `config`.
+    pub fn of(config: &LibrariesConfig) -> Self {
+        Self {
+            max_members: config.max_members,
+            probation_days: config.probation_days,
+            probation_max_members: config.probation_max_members,
+            probation_invites_per_day: config.probation_invites_per_day,
+            invites_per_day: config.invites_per_day,
+        }
+    }
+
+    /// Only `max_members`, no probation and no daily limit.
+    #[cfg(test)]
+    pub fn members(max_members: u64) -> Self {
+        Self {
+            max_members,
+            probation_days: 0,
+            probation_max_members: max_members,
+            probation_invites_per_day: 0,
+            invites_per_day: 0,
+        }
+    }
+
+    /// The most accounts and invites per day of a library in probation or not.
+    pub fn limits(&self, in_probation: bool) -> (u64, u32) {
+        if in_probation {
+            (
+                self.max_members.min(self.probation_max_members),
+                self.probation_invites_per_day,
+            )
+        } else {
+            (self.max_members, self.invites_per_day)
+        }
+    }
+}
+
 /// Stores a member invite of `library`: for a new account (`account` is `None`;
-/// refused when the accounts and pending invites of new people reach `max_accounts`,
-/// `[libraries] max_members`, at most [`MAX_LIBRARY_ACCOUNTS`]) or a password reset of
-/// the reader account `account`. Returns the secret, the invite's public id and its
-/// expiry.
+/// refused when the accounts and pending invites of new people reach the most
+/// accounts of `rules`, at most [`MAX_LIBRARY_ACCOUNTS`], or the library created as
+/// many such invites this UTC day as `rules` allow) or a password reset of the reader
+/// account `account` (not limited per day). Returns the secret, the invite's public
+/// id and its expiry.
 pub fn create_member_invite(
     conn: &Connection,
     library: i64,
     account: Option<i64>,
     payload: &[u8],
     days: u32,
-    max_accounts: u64,
+    rules: &InviteRules,
     now: i64,
 ) -> Result<(Secret, AccountId, i64), HubError> {
     conn.execute("DELETE FROM member_invites WHERE expires_at <= ?1", [now])?;
     match account {
         None => {
+            let sql = format!(
+                "SELECT {}, l.invites_day, l.invites_count FROM libraries l WHERE l.id = ?1",
+                probation_end_sql("?2")
+            );
+            let (probation_end, day, count): (i64, Option<i64>, i64) =
+                conn.query_row(&sql, params![library, rules.probation_days], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            let (max_accounts, per_day) = rules.limits(now < probation_end);
+            let today = now.div_euclid(DAY);
+            let count = if day == Some(today) { count } else { 0 };
+            if per_day > 0 && count >= i64::from(per_day) {
+                let wait = (today + 1) * DAY - now;
+                return Err(HubError::InviteLimit(std::time::Duration::from_secs(
+                    wait as u64,
+                )));
+            }
             let taken: i64 = conn.query_row(
                 "SELECT (SELECT count(*) FROM accounts WHERE library_id = ?1)
                       + (SELECT count(*) FROM member_invites
@@ -1140,6 +1650,10 @@ pub fn create_member_invite(
             if taken as u64 >= max_accounts.min(MAX_LIBRARY_ACCOUNTS) {
                 return Err(HubError::Quota("accounts"));
             }
+            conn.execute(
+                "UPDATE libraries SET invites_day = ?2, invites_count = ?3 WHERE id = ?1",
+                params![library, today, count + 1],
+            )?;
         }
         Some(account) => {
             if account_ids(conn, account)?.2 == Role::Owner {
@@ -1707,6 +2221,8 @@ fn insert_device(
         [account],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    // A sign-in on a device is the library's first use (V3 Phase 44, decision 3).
+    mark_first_use(conn, library, now)?;
     Ok(NewDevice {
         library,
         account,
@@ -1921,15 +2437,33 @@ pub fn set_library_quotas(
     Ok(changed > 0)
 }
 
-/// The quotas in effect for `library`: its own over the hub's `defaults`.
+/// The quotas in effect for `library` at `now`: its own over the hub's, and during
+/// probation at most `probation_max_bytes` (never above a smaller quota).
 pub fn effective_quotas(
     conn: &Connection,
     library: i64,
-    defaults: &QuotasConfig,
+    rules: &QuotaRules,
+    now: i64,
 ) -> Result<QuotasConfig, HubError> {
-    Ok(library_quotas(conn, library)?
+    let mut quotas = library_quotas(conn, library)?
         .unwrap_or_default()
-        .over(defaults))
+        .over(&rules.quotas);
+    if rules.probation_days > 0 && rules.probation_max_bytes > 0 {
+        let sql = format!(
+            "SELECT {} FROM libraries l WHERE l.id = ?1",
+            probation_end_sql("?2")
+        );
+        let end: Option<i64> = conn
+            .query_row(&sql, params![library, rules.probation_days], |r| r.get(0))
+            .optional()?;
+        if end.is_some_and(|end| now < end) {
+            quotas.max_bytes = match quotas.max_bytes {
+                0 => rules.probation_max_bytes,
+                max => max.min(rules.probation_max_bytes),
+            };
+        }
+    }
+    Ok(quotas)
 }
 
 /// The bytes the hub stores for all libraries: blobs and records (kept in
@@ -2020,12 +2554,12 @@ pub fn reserve_blob(
     id: &PublicationId,
     path: BlobPath,
     size: u64,
-    defaults: &QuotasConfig,
+    rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
 ) -> Result<Reservation, HubError> {
     let tx = conn.transaction()?;
-    let quotas = effective_quotas(&tx, library, defaults)?;
+    let quotas = effective_quotas(&tx, library, rules, now)?;
     let (publication, created) = match own_publication(&tx, library, id) {
         Ok(row) => (row, false),
         Err(HubError::NotFound) => {
@@ -2049,7 +2583,9 @@ pub fn reserve_blob(
                  VALUES (?1, ?2, ?3, ?3)",
                 params![id.as_bytes(), library, now],
             )?;
-            (tx.last_insert_rowid(), true)
+            let publication = tx.last_insert_rowid();
+            mark_first_use(&tx, library, now)?;
+            (publication, true)
         }
         Err(e) => return Err(e),
     };
@@ -2253,7 +2789,7 @@ pub fn expire_libraries(
     for library in libraries {
         expired
             .publications
-            .extend(delete_library_rows(&tx, library)?.unwrap_or_default());
+            .extend(delete_library_rows(&tx, library, now)?.unwrap_or_default());
         expired.libraries.push(library);
     }
     let left = limit.saturating_sub(expired.libraries.len());
@@ -2270,15 +2806,154 @@ pub fn expire_libraries(
     Ok(expired)
 }
 
+/// Deletes, at most `limit`, the libraries nobody used (no sign-in on a device, no
+/// publication; not established) created `days` days ago or earlier; none if `days`
+/// is 0. Their handles are free at once.
+pub fn expire_unused(
+    conn: &mut Connection,
+    days: u32,
+    now: i64,
+    limit: usize,
+) -> Result<Expired, HubError> {
+    if days == 0 {
+        return Ok(Expired::default());
+    }
+    let cutoff = now - i64::from(days) * DAY;
+    let tx = conn.transaction()?;
+    let libraries: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM libraries
+             WHERE first_used_at IS NULL AND established_at IS NULL AND created_at <= ?1
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cutoff, limit as i64], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut expired = Expired::default();
+    for library in libraries {
+        expired
+            .publications
+            .extend(delete_library_rows(&tx, library, now)?.unwrap_or_default());
+        expired.libraries.push(library);
+    }
+    tx.commit()?;
+    Ok(expired)
+}
+
+/// The daily sweep of the libraries' standing at `now` (V3 Phase 44): the
+/// registration networks of libraries out of probation are erased, the libraries
+/// that meet decision 12 are established, retired handles older than
+/// `handle_reuse_days` (if above 0) are freed, spent challenges and the day's
+/// registrations past their time are dropped. Returns the libraries established.
+pub fn sweep_standing(
+    conn: &Connection,
+    config: &LibrariesConfig,
+    now: i64,
+) -> Result<Vec<i64>, HubError> {
+    let end = probation_end_sql("?2");
+    conn.execute(
+        &format!(
+            "UPDATE libraries AS l SET reg_network = NULL
+             WHERE reg_network IS NOT NULL AND {end} <= ?1"
+        ),
+        params![now, config.probation_days],
+    )?;
+    let established: Vec<i64> = {
+        let mut stmt = conn.prepare(&format!(
+            "UPDATE libraries AS l SET established_at = ?1
+             WHERE established_at IS NULL AND first_used_at IS NOT NULL
+               AND state = 'active' AND {end} <= ?1 AND active_days >= ?3
+             RETURNING id"
+        ))?;
+        let rows = stmt.query_map(
+            params![now, config.probation_days, config.established_active_days],
+            |r| r.get(0),
+        )?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if config.handle_reuse_days > 0 {
+        conn.execute(
+            "DELETE FROM retired_handles WHERE retired_at <= ?1",
+            [now - i64::from(config.handle_reuse_days) * DAY],
+        )?;
+    }
+    conn.execute("DELETE FROM spent_challenges WHERE expires_at <= ?1", [now])?;
+    conn.execute("DELETE FROM registrations WHERE at <= ?1", [now - DAY])?;
+    Ok(established)
+}
+
+/// Sets (`true`) or clears the established status of `library` by the operator; a
+/// cleared one counts its days online from 0 again. Returns `None` without such a
+/// library, else whether it changed.
+pub fn set_established(
+    conn: &Connection,
+    library: i64,
+    established: bool,
+    now: i64,
+) -> Result<Option<bool>, HubError> {
+    let current: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT established_at FROM libraries WHERE id = ?1",
+            [library],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    if current.is_some() == established {
+        return Ok(Some(false));
+    }
+    if established {
+        conn.execute(
+            "UPDATE libraries SET established_at = ?2 WHERE id = ?1",
+            params![library, now],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE libraries SET established_at = NULL, active_days = 0,
+                                  last_active_day = NULL
+             WHERE id = ?1",
+            [library],
+        )?;
+    }
+    Ok(Some(true))
+}
+
+/// Ends the probation of `library` at `now` (`extend_days` `None`), or extends it by
+/// that many days from its end (or from `now`, if it ended); returns the new end, or
+/// `None` without such a library.
+pub fn set_probation(
+    conn: &Connection,
+    library: i64,
+    config: &LibrariesConfig,
+    extend_days: Option<u32>,
+    now: i64,
+) -> Result<Option<i64>, HubError> {
+    let Some(standing) = standing(conn, library, config)? else {
+        return Ok(None);
+    };
+    let end = match extend_days {
+        None => now.min(standing.probation_end),
+        Some(days) => standing.probation_end.max(now) + i64::from(days) * DAY,
+    };
+    conn.execute(
+        "UPDATE libraries SET probation_until = ?2 WHERE id = ?1",
+        params![library, end],
+    )?;
+    Ok(Some(end))
+}
+
 /// Deletes `library` with its accounts, devices, invites, publications and records;
 /// returns the ids of its publications (the caller removes the files), or `None` if
 /// there is no such library.
 pub fn delete_library(
     conn: &mut Connection,
     library: i64,
+    now: i64,
 ) -> Result<Option<Vec<PublicationId>>, HubError> {
     let tx = conn.transaction()?;
-    let ids = delete_library_rows(&tx, library)?;
+    let ids = delete_library_rows(&tx, library, now)?;
     tx.commit()?;
     Ok(ids)
 }
@@ -2286,12 +2961,21 @@ pub fn delete_library(
 fn delete_library_rows(
     tx: &Transaction<'_>,
     library: i64,
+    now: i64,
 ) -> Result<Option<Vec<PublicationId>>, HubError> {
     let ids: Vec<PublicationId> = {
         let mut stmt = tx.prepare("SELECT public_id FROM publications WHERE library_id = ?1")?;
         let rows = stmt.query_map([library], |r| Ok(PublicationId::new(r.get(0)?)))?;
         rows.collect::<Result<_, _>>()?
     };
+    // An established library's handle is retired (decision 9): kept without any id,
+    // so nobody takes it, nor one that looks like it, for `handle_reuse_days`.
+    tx.execute(
+        "INSERT OR IGNORE INTO retired_handles (handle, skeleton, retired_at)
+         SELECT handle, coalesce(handle_skeleton, handle), ?2 FROM libraries
+         WHERE id = ?1 AND established_at IS NOT NULL",
+        params![library, now],
+    )?;
     // The foreign keys cascade to accounts, devices, pairings, invites, publications,
     // blobs, records and catalog blobs.
     let deleted = tx.execute("DELETE FROM libraries WHERE id = ?1", [library])?;
@@ -2323,12 +3007,12 @@ pub fn put_catalog_blob(
     library: i64,
     path: &str,
     data: &[u8],
-    defaults: &QuotasConfig,
+    rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
 ) -> Result<bool, HubError> {
     let tx = conn.transaction()?;
-    let quotas = effective_quotas(&tx, library, defaults)?;
+    let quotas = effective_quotas(&tx, library, rules, now)?;
     let old_size: Option<i64> = tx
         .query_row(
             "SELECT size FROM catalog_blobs WHERE library_id = ?1 AND path = ?2",
@@ -2423,12 +3107,12 @@ pub fn push_records(
     library: i64,
     account: i64,
     changes: &[RecordChange],
-    defaults: &QuotasConfig,
+    rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
 ) -> Result<Vec<i64>, HubError> {
     let tx = conn.transaction()?;
-    let quotas = effective_quotas(&tx, library, defaults)?;
+    let quotas = effective_quotas(&tx, library, rules, now)?;
     let before = if max_total_bytes > 0 {
         total_bytes(&tx)?
     } else {
@@ -2475,7 +3159,7 @@ pub fn restore_records(
     account: i64,
     kind: &str,
     changes: &[RecordChange],
-    defaults: &QuotasConfig,
+    rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
 ) -> Result<(), HubError> {
@@ -2495,15 +3179,7 @@ pub fn restore_records(
     if newer {
         return Err(HubError::NotEmpty);
     }
-    push_records(
-        conn,
-        library,
-        account,
-        changes,
-        defaults,
-        max_total_bytes,
-        now,
-    )?;
+    push_records(conn, library, account, changes, rules, max_total_bytes, now)?;
     conn.execute(
         "UPDATE accounts SET restore_seq = seq WHERE id = ?1",
         [account],
@@ -2547,20 +3223,28 @@ pub fn current_seq(conn: &Connection, account: i64) -> Result<i64, HubError> {
     )
 }
 
-/// Every library with its usage, oldest first.
-pub fn libraries(conn: &Connection) -> Result<Vec<LibrarySummary>, HubError> {
-    summaries(conn, None)
+/// Every library with its usage, oldest first (its standing under `config`).
+pub fn libraries(
+    conn: &Connection,
+    config: &LibrariesConfig,
+) -> Result<Vec<LibrarySummary>, HubError> {
+    summaries(conn, config, None)
 }
 
 /// The library `library` as [`libraries`] lists it (`None`: no such library).
 pub fn library_summary(
     conn: &Connection,
+    config: &LibrariesConfig,
     library: i64,
 ) -> Result<Option<LibrarySummary>, HubError> {
-    Ok(summaries(conn, Some(library))?.pop())
+    Ok(summaries(conn, config, Some(library))?.pop())
 }
 
-fn summaries(conn: &Connection, only: Option<i64>) -> Result<Vec<LibrarySummary>, HubError> {
+fn summaries(
+    conn: &Connection,
+    config: &LibrariesConfig,
+    only: Option<i64>,
+) -> Result<Vec<LibrarySummary>, HubError> {
     let mut stmt = conn.prepare(
         "SELECT l.id, l.created_at,
                 max(l.last_seen_at, coalesce((SELECT max(last_seen_at) FROM accounts
@@ -2579,6 +3263,7 @@ fn summaries(conn: &Connection, only: Option<i64>) -> Result<Vec<LibrarySummary>
                 usage: usage(conn, id)?,
                 quotas: library_quotas(conn, id)?.unwrap_or_default(),
                 state,
+                standing: standing(conn, id, config)?.unwrap_or_default(),
             })
         })
         .collect()
@@ -2588,16 +3273,26 @@ fn summaries(conn: &Connection, only: Option<i64>) -> Result<Vec<LibrarySummary>
 mod tests {
     use super::*;
 
+    /// Open registration without the proof of work.
     fn open_libraries() -> LibrariesConfig {
         LibrariesConfig {
             registration: Registration::Open,
+            registration_pow: 0,
             ..LibrariesConfig::default()
         }
     }
 
     /// A library `handle` created at 1000.
     fn library(conn: &mut Connection, handle: &str) -> NewLibrary {
-        create_library(conn, &open_libraries(), None, handle, "admin", 1000).unwrap()
+        create_library(
+            conn,
+            &open_libraries(),
+            Registrant::default(),
+            handle,
+            "admin",
+            1000,
+        )
+        .unwrap()
     }
 
     fn password(byte: u8) -> Password {
@@ -2612,8 +3307,16 @@ mod tests {
 
     /// A reader account `name` of `library` with one device, made through an invite.
     fn member(conn: &mut Connection, library: i64, name: &str, now: i64) -> NewDevice {
-        let (secret, _, _) =
-            create_member_invite(conn, library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, now).unwrap();
+        let (secret, _, _) = create_member_invite(
+            conn,
+            library,
+            None,
+            b"p",
+            7,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
+            now,
+        )
+        .unwrap();
         let password = password(1);
         let redeem = Redeem {
             name: Some(name),
@@ -2629,7 +3332,17 @@ mod tests {
         let mut conn = open_in_memory();
         let config = LibrariesConfig::default();
         let create = |conn: &mut Connection, code: Option<&Secret>, handle: &str, now| {
-            create_library(conn, &config, code, handle, "admin", now)
+            create_library(
+                conn,
+                &config,
+                Registrant {
+                    invite: code,
+                    ..Default::default()
+                },
+                handle,
+                "admin",
+                now,
+            )
         };
         let err = create(&mut conn, None, "one", 0).unwrap_err();
         assert!(matches!(err, HubError::InviteRequired), "{err}");
@@ -2649,11 +3362,21 @@ mod tests {
             max_libraries: 2,
             ..open_libraries()
         };
-        create_library(&mut conn, &config, None, "one", "admin", 0).unwrap();
-        let err = create_library(&mut conn, &config, None, "one", "admin", 0).unwrap_err();
+        create_library(&mut conn, &config, Registrant::default(), "one", "admin", 0).unwrap();
+        let err = create_library(&mut conn, &config, Registrant::default(), "one", "admin", 0)
+            .unwrap_err();
         assert!(matches!(err, HubError::HandleTaken), "{err}");
-        let two = create_library(&mut conn, &config, None, "two", "admin", 0).unwrap();
-        let err = create_library(&mut conn, &config, None, "three", "admin", 0).unwrap_err();
+        let two =
+            create_library(&mut conn, &config, Registrant::default(), "two", "admin", 0).unwrap();
+        let err = create_library(
+            &mut conn,
+            &config,
+            Registrant::default(),
+            "three",
+            "admin",
+            0,
+        )
+        .unwrap_err();
         assert!(matches!(err, HubError::Quota("libraries")), "{err}");
         // A changed handle frees the old one at once.
         assert!(matches!(
@@ -2661,8 +3384,8 @@ mod tests {
             Err(HubError::HandleTaken)
         ));
         set_handle(&conn, two.library, "deux").unwrap();
-        delete_library(&mut conn, two.library).unwrap();
-        create_library(&mut conn, &config, None, "two", "admin", 0).unwrap();
+        delete_library(&mut conn, two.library, 0).unwrap();
+        create_library(&mut conn, &config, Registrant::default(), "two", "admin", 0).unwrap();
     }
 
     #[test]
@@ -2750,7 +3473,7 @@ mod tests {
             None,
             b"sealed",
             7,
-            MAX_LIBRARY_ACCOUNTS,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
             0,
         )
         .unwrap();
@@ -2798,21 +3521,43 @@ mod tests {
     fn invites_expire_and_count_against_the_library_cap() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let (late, _, _) =
-            create_member_invite(&conn, lib.library, None, b"p", 1, MAX_LIBRARY_ACCOUNTS, 0)
-                .unwrap();
+        let (late, _, _) = create_member_invite(
+            &conn,
+            lib.library,
+            None,
+            b"p",
+            1,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
+            0,
+        )
+        .unwrap();
         assert!(matches!(
             preview_invite(&conn, &late, DAY),
             Err(HubError::InvalidSecret)
         ));
         // The owner and 15 pending invites fill the library; an expired one is gone.
         for _ in 0..MAX_LIBRARY_ACCOUNTS - 1 {
-            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
-                .unwrap();
+            create_member_invite(
+                &conn,
+                lib.library,
+                None,
+                b"p",
+                7,
+                &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
+                DAY,
+            )
+            .unwrap();
         }
-        let err =
-            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
-                .unwrap_err();
+        let err = create_member_invite(
+            &conn,
+            lib.library,
+            None,
+            b"p",
+            7,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
+            DAY,
+        )
+        .unwrap_err();
         assert!(matches!(err, HubError::Quota("accounts")), "{err}");
         // A pending invite withdrawn makes room again.
         let (_, id, _) = {
@@ -2823,8 +3568,16 @@ mod tests {
                 })
                 .unwrap();
             assert!(delete_member_invite(&conn, lib.library, &AccountId::new(first)).unwrap());
-            create_member_invite(&conn, lib.library, None, b"p", 7, MAX_LIBRARY_ACCOUNTS, DAY)
-                .unwrap()
+            create_member_invite(
+                &conn,
+                lib.library,
+                None,
+                b"p",
+                7,
+                &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
+                DAY,
+            )
+            .unwrap()
         };
         let _ = id;
         // The owner's password is not reset by an invite.
@@ -2834,7 +3587,7 @@ mod tests {
             Some(lib.owner),
             b"p",
             7,
-            MAX_LIBRARY_ACCOUNTS,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
             DAY,
         )
         .unwrap_err();
@@ -2853,7 +3606,7 @@ mod tests {
             Some(olga.account),
             b"r",
             7,
-            MAX_LIBRARY_ACCOUNTS,
+            &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
             5,
         )
         .unwrap();
@@ -2979,6 +3732,72 @@ mod tests {
         ));
     }
 
+    /// The owner of a library `handle` inserted at `now` as the schemas before V5 have
+    /// it.
+    struct OldLibrary {
+        library: i64,
+        owner: i64,
+    }
+
+    fn old_library(conn: &Connection, handle: &str, now: i64) -> OldLibrary {
+        conn.execute(
+            "INSERT INTO libraries (public_id, handle, token_hash, created_at, last_seen_at)
+             VALUES (randomblob(16), ?1, randomblob(32), ?2, ?2)",
+            params![handle, now],
+        )
+        .unwrap();
+        let library = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO accounts (library_id, public_id, name, role, created_at, last_seen_at)
+             VALUES (?1, randomblob(16), 'admin', 'owner', ?2, ?2)",
+            params![library, now],
+        )
+        .unwrap();
+        OldLibrary {
+            library,
+            owner: conn.last_insert_rowid(),
+        }
+    }
+
+    #[test]
+    fn version_5_marks_used_libraries_and_fills_skeletons() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..4]).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        let used = old_library(&conn, "smiths", 1000);
+        conn.execute(
+            "INSERT INTO devices (account_id, token_hash, created_at, last_seen_at)
+             VALUES (?1, x'01', 1000, 1000)",
+            [used.owner],
+        )
+        .unwrap();
+        let unused = old_library(&conn, "jones", 2000);
+        migrate(&mut conn).unwrap();
+        let row = |library: i64| -> (Option<i64>, String) {
+            conn.query_row(
+                "SELECT first_used_at, handle_skeleton FROM libraries WHERE id = ?1",
+                [library],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(row(used.library), (Some(1000), handle_skeleton("smiths")));
+        assert_eq!(row(unused.library), (None, handle_skeleton("jones")));
+        // A lookalike of an old handle is refused.
+        let err = create_library(
+            &mut conn,
+            &open_libraries(),
+            Registrant::default(),
+            "sm1ths",
+            "admin",
+            3000,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HubError::HandleTaken), "{err}");
+    }
+
     #[test]
     fn version_3_migrates_a_hub_with_data() {
         // A hub of Phase 41 (V3 schema 2) with an owner password, a pairing and records
@@ -2988,7 +3807,7 @@ mod tests {
         migrations::apply(&mut conn, &MIGRATIONS[..2]).unwrap();
         conn.pragma_update(None, "application_id", APPLICATION_ID)
             .unwrap();
-        let lib = library(&mut conn, "smiths");
+        let lib = old_library(&conn, "smiths", 1000);
         conn.execute(
             "UPDATE accounts SET login_hash = x'01', salt = x'02', kdf_memory = 19456,
                  kdf_iterations = 2, bundle = x'0303' WHERE id = ?1",
@@ -3125,7 +3944,7 @@ mod tests {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
         let id = PublicationId::new([3; 16]);
-        let quotas = QuotasConfig::default();
+        let quotas = QuotaRules::default();
         let first = reserve_blob(
             &mut conn,
             lib.library,
@@ -3169,7 +3988,7 @@ mod tests {
     fn deleted_records_stay_as_tombstones_with_a_new_seq() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let quotas = QuotasConfig::default();
+        let quotas = QuotaRules::default();
         let tombstone = RecordChange {
             data: None,
             ..change("a1", b"")
@@ -3196,11 +4015,11 @@ mod tests {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
         let olga = member(&mut conn, lib.library, "olga", 0);
-        let defaults = QuotasConfig {
+        let defaults = QuotaRules::from(QuotasConfig {
             max_bytes: 10,
             max_publications: 1,
             max_devices: 5,
-        };
+        });
         let push = |conn: &mut Connection, account: i64, id: &str, len: usize| {
             push_records(
                 conn,
@@ -3224,7 +4043,7 @@ mod tests {
         assert!(set_library_quotas(&conn, lib.library, &own).unwrap());
         assert!(!set_library_quotas(&conn, 999, &own).unwrap());
         assert_eq!(
-            effective_quotas(&conn, lib.library, &defaults).unwrap(),
+            effective_quotas(&conn, lib.library, &defaults, 0).unwrap(),
             QuotasConfig {
                 max_bytes: 0,
                 max_publications: 1,
@@ -3232,7 +4051,7 @@ mod tests {
             }
         );
         push(&mut conn, olga.account, "a", 6).unwrap();
-        let summary = &libraries(&conn).unwrap()[0];
+        let summary = &libraries(&conn, &LibrariesConfig::default()).unwrap()[0];
         assert_eq!(summary.quotas, own);
         assert_eq!(summary.usage.bytes, 12);
         assert_eq!(summary.usage.accounts, 2);
@@ -3244,7 +4063,7 @@ mod tests {
         let mut conn = open_in_memory();
         let one = library(&mut conn, "one");
         let two = library(&mut conn, "two");
-        let quotas = QuotasConfig::default();
+        let quotas = QuotaRules::default();
         let id = PublicationId::new([4; 16]);
         reserve_blob(
             &mut conn,
@@ -3306,7 +4125,7 @@ mod tests {
         let olga = member(&mut conn, active.library, "olga", 1000);
         let ivan = member(&mut conn, active.library, "ivan", 1000);
         let id = PublicationId::new([5; 16]);
-        let quotas = QuotasConfig::default();
+        let quotas = QuotaRules::default();
         reserve_blob(
             &mut conn,
             idle.library,
@@ -3362,17 +4181,21 @@ mod tests {
             &id,
             BlobPath::Part(0),
             5,
-            &QuotasConfig::default(),
+            &QuotaRules::default(),
             0,
             0,
         )
         .unwrap();
         assert_eq!(
-            delete_library(&mut conn, lib.library).unwrap(),
+            delete_library(&mut conn, lib.library, 0).unwrap(),
             Some(vec![id])
         );
-        assert_eq!(delete_library(&mut conn, lib.library).unwrap(), None);
-        assert!(libraries(&conn).unwrap().is_empty());
+        assert_eq!(delete_library(&mut conn, lib.library, 0).unwrap(), None);
+        assert!(
+            libraries(&conn, &LibrariesConfig::default())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(authenticate(&conn, &olga.token, 0).unwrap(), None);
         let accounts: i64 = conn
             .query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))
@@ -3397,7 +4220,7 @@ mod tests {
         let one = library(&mut conn, "one");
         let two = library(&mut conn, "two");
         let olga = member(&mut conn, two.library, "olga", 0);
-        let quotas = QuotasConfig::default();
+        let quotas = QuotaRules::default();
         let check = |conn: &Connection, expected: u64| {
             assert_eq!(total_bytes(conn).unwrap(), expected);
             assert_eq!(summed_bytes(conn), expected);
@@ -3439,7 +4262,7 @@ mod tests {
         check(&conn, 79);
         delete_publication(&conn, two.library, &b).unwrap();
         check(&conn, 29);
-        delete_library(&mut conn, one.library).unwrap();
+        delete_library(&mut conn, one.library, 0).unwrap();
         check(&conn, 9);
         delete_account(&conn, olga.account).unwrap();
         check(&conn, 0);
@@ -3458,7 +4281,7 @@ mod tests {
         drop(conn);
         let conn = open(&path).unwrap();
         assert_eq!(
-            libraries(&conn).unwrap().len(),
+            libraries(&conn, &LibrariesConfig::default()).unwrap().len(),
             1,
             "opened again, data kept"
         );
@@ -3502,7 +4325,7 @@ mod tests {
                     &PublicationId::new([n as u8; 16]),
                     BlobPath::Part(0),
                     1,
-                    &QuotasConfig::default(),
+                    &QuotaRules::default(),
                     0,
                     1000,
                 )
@@ -3517,6 +4340,10 @@ mod tests {
         let first = expire_libraries(&mut conn, 30, later, 2).unwrap();
         let second = expire_libraries(&mut conn, 30, later, 2).unwrap();
         assert_eq!([first.libraries, second.libraries].concat(), ids);
-        assert!(libraries(&conn).unwrap().is_empty());
+        assert!(
+            libraries(&conn, &LibrariesConfig::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 }

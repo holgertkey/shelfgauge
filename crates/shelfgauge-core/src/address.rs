@@ -59,6 +59,36 @@ pub fn normalize_label(text: &str) -> Option<String> {
     valid.then_some(label)
 }
 
+/// The lookalike skeleton of a normalized handle (V3 S12, Phase 44 decision 4): `_`
+/// and `-` dropped, then `rn` read as `m`, `0` as `o`, and `i` and `1` as `l`. Two
+/// handles with the same skeleton look alike, and a hub refuses a new handle whose
+/// skeleton is taken. Strict for now: only these folds.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::address::handle_skeleton;
+///
+/// assert_eq!(handle_skeleton("smiths"), handle_skeleton("sm1ths"));
+/// assert_eq!(handle_skeleton("modern"), handle_skeleton("rnodern"));
+/// assert_eq!(handle_skeleton("the-smiths"), handle_skeleton("thesmiths"));
+/// assert_ne!(handle_skeleton("smiths"), handle_skeleton("smith"));
+/// ```
+pub fn handle_skeleton(handle: &str) -> String {
+    let bare: String = (handle.chars())
+        .filter(|c| *c != '_' && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    bare.replace("rn", "m")
+        .chars()
+        .map(|c| match c {
+            '0' => 'o',
+            'i' | '1' => 'l',
+            c => c,
+        })
+        .collect()
+}
+
 /// A hub's name in its stored form (trimmed, lower case), or `None` if it is not one:
 /// DNS labels of ASCII letters, digits and `-` (1–63 characters each, not starting or
 /// ending with `-`) joined by dots, optionally followed by `:port`. No trailing dot,
@@ -382,6 +412,35 @@ mod tests {
     use super::*;
 
     const HUB: &str = "hub.shelfgauge.org";
+
+    #[test]
+    fn skeletons_fold_the_lookalikes_only() {
+        let alike = [
+            ("smiths", "sm1ths"),
+            ("smiths", "smlths"),
+            ("olga", "0lga"),
+            ("modern", "rnodern"),
+            ("the-smiths", "the_smiths"),
+            ("the-smiths", "thesmiths"),
+            ("burns", "bums"),
+            ("r-n-r", "mr"),
+            ("library", "llbrary"),
+        ];
+        for (a, b) in alike {
+            assert_eq!(handle_skeleton(a), handle_skeleton(b), "{a} {b}");
+        }
+        let different = [
+            ("smiths", "smith"),
+            ("smiths", "5miths"),
+            ("waves", "vvaves"),
+            ("olga", "olgo"),
+            ("anna", "arma"),
+        ];
+        for (a, b) in different {
+            assert_ne!(handle_skeleton(a), handle_skeleton(b), "{a} {b}");
+        }
+        assert_eq!(handle_skeleton("rn0-1i"), "moll");
+    }
 
     fn mine() -> Here<'static> {
         Here {

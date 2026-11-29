@@ -139,6 +139,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
     let open = Router::new().route(&state.path("/api/info"), get(info));
     let unauthenticated = Router::new()
         .route(&state.path("/api/libraries"), post(create_library))
+        .route(
+            &state.path("/api/libraries/challenge"),
+            get(registration_challenge),
+        )
         .route(&state.path("/api/prelogin"), post(prelogin))
         .route(&state.path("/api/login"), post(login))
         .route(&state.path("/api/invites/preview"), post(preview_invite))
@@ -511,6 +515,9 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "expiry_days": config.libraries.expiry_days,
             "expiry_warning_days": config.libraries.expiry_warning_days,
             "deletion_delay_days": config.libraries.deletion_delay_days,
+            "probation_days": config.libraries.probation_days,
+            "unused_library_days": config.libraries.unused_library_days,
+            "established_active_days": config.libraries.established_active_days,
         },
         "quotas": {
             "max_bytes": config.quotas.max_bytes,
@@ -529,17 +536,23 @@ async fn library_state(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let config = state.config();
-    let defaults = config.quotas.clone();
-    let (suspended, usage, quotas, notices) = state
+    let rules = store::QuotaRules::of(&config);
+    let libraries = config.libraries.clone();
+    let now = state.now();
+    let (suspended, usage, quotas, notices, standing) = state
         .db(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
                 store::usage(conn, library)?,
-                store::effective_quotas(conn, library, &defaults)?,
+                store::effective_quotas(conn, library, &rules, now)?,
                 super::operator::notices(conn, library)?,
+                store::standing(conn, library, &libraries)?.ok_or(HubError::NotFound)?,
             ))
         })
         .await?;
+    let in_probation = standing.in_probation(now);
+    let (max_accounts, invites_per_day) =
+        store::InviteRules::of(&config.libraries).limits(in_probation);
     let notices: Vec<_> = (notices.iter())
         .map(|n| {
             json!({
@@ -552,8 +565,16 @@ async fn library_state(
             })
         })
         .collect();
+    let held = standing.established_at.is_some();
     Ok(Json(json!({
         "suspended": suspended,
+        "probation_until": in_probation.then_some(standing.probation_end),
+        "unused_delete_at": standing.unused_delete_at(config.libraries.unused_library_days),
+        "first_used": standing.first_used_at.is_some(),
+        "handle_held": held,
+        "handle_held_earliest": standing
+            .established_earliest(config.libraries.established_active_days, now),
+        "invites_per_day": invites_per_day,
         "usage": {
             "bytes": usage.bytes,
             "publications": usage.publications,
@@ -562,19 +583,47 @@ async fn library_state(
         "quotas": {
             "max_bytes": quotas.max_bytes,
             "max_publications": quotas.max_publications,
-            "max_accounts": config.libraries.max_members,
+            "max_accounts": max_accounts,
         },
         "notices": notices,
     })))
 }
 
-/// The body of `POST /api/libraries`.
+/// The body of `POST /api/libraries`: the proof of work's `challenge` (base64url, as
+/// [`registration_challenge`] gave it) with its `nonces`, when the hub asks for one.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewLibraryBody {
     invite: Option<String>,
     handle: String,
     owner_name: String,
+    challenge: Option<String>,
+    nonces: Option<Vec<u64>>,
+}
+
+/// `GET /api/libraries/challenge`: a proof-of-work challenge for a new library
+/// (`challenge` null when the hub asks for none), its `bits` per puzzle, the number of
+/// `puzzles` and when it expires; refused while registration is closed
+/// (`registration_closed`) or pauses (`registration_paused`, `503` with
+/// `Retry-After`).
+async fn registration_challenge(
+    State(state): State<HubState>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let config = state.config().libraries.clone();
+    let now = state.now();
+    let issued = state
+        .db(move |conn| store::registration_challenge(conn, &config, now))
+        .await?;
+    let (challenge, bits) = match issued {
+        Some((challenge, bits)) => (Some(encode(&challenge)), bits),
+        None => (None, 0),
+    };
+    Ok(Json(json!({
+        "challenge": challenge,
+        "bits": bits,
+        "puzzles": shelfgauge_core::pow::PUZZLES,
+        "expires_at": now + super::registration::CHALLENGE_TTL,
+    })))
 }
 
 /// `POST /api/libraries`: a new library with its token and its owner account.
@@ -596,11 +645,25 @@ async fn create_library(
             .map_err(HubError::LibraryLimit)?;
     }
     let invite = body.invite.as_deref().map(Secret::from_text);
+    let challenge = match body.challenge.as_deref() {
+        Some(text) => Some(decode(
+            text,
+            super::registration::CHALLENGE_LEN,
+            "invalid challenge",
+        )?),
+        None => None,
+    };
+    let nonces = body.nonces.unwrap_or_default();
     let config = state.config().libraries.clone();
     let now = state.now();
     let library = state
         .db(move |conn| {
-            store::create_library(conn, &config, invite.as_ref(), &handle, &owner_name, now)
+            let registrant = store::Registrant {
+                invite: invite.as_ref(),
+                client,
+                proof: challenge.as_deref().map(|c| (c, nonces.as_slice())),
+            };
+            store::create_library(conn, &config, registrant, &handle, &owner_name, now)
         })
         .await?;
     if open {
@@ -610,10 +673,12 @@ async fn create_library(
     span.record("library", library.library);
     span.record("account", library.owner);
     tracing::info!(library = library.library, "library created");
+    let unused_days = state.config().libraries.unused_library_days;
     let body = json!({
         "library": library.library_id.to_string(),
         "token": library.token.as_str(),
         "owner": library.owner_id.to_string(),
+        "unused_delete_at": (unused_days > 0).then(|| now + i64::from(unused_days) * store::DAY),
     });
     Ok((StatusCode::CREATED, Json(body)).into_response())
 }
@@ -924,7 +989,8 @@ async fn account(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
 ) -> Result<Json<serde_json::Value>, HubError> {
-    let defaults = state.config().quotas.clone();
+    let rules = store::QuotaRules::of(&state.config());
+    let now = state.now();
     let library = auth.library();
     let account = match auth {
         Auth::Device(device) => Some(device.account),
@@ -936,7 +1002,7 @@ async fn account(
             Ok((
                 store::library_ids(conn, library)?,
                 store::usage(conn, library)?,
-                store::effective_quotas(conn, library, &defaults)?,
+                store::effective_quotas(conn, library, &rules, now)?,
                 store::account_ids(conn, owner)?.0,
                 store::suspension(conn, library, account)?,
             ))
@@ -1439,8 +1505,9 @@ async fn delete_library(
     Extension(auth): Extension<Auth>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
+    let now = state.now();
     let ids = state
-        .db(move |conn| store::delete_library(conn, library))
+        .db(move |conn| store::delete_library(conn, library, now))
         .await?
         .ok_or(HubError::NotFound)?;
     state
@@ -1463,7 +1530,8 @@ struct HandleBody {
 }
 
 /// `POST /api/library/handle`: changes the library's handle (every member's
-/// address); the old one is free at once.
+/// address); the old one is free at once. Refused (`handle_held`) once the library
+/// holds its handle.
 async fn change_handle(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -1645,7 +1713,7 @@ async fn restore_member(
             )?),
         });
     }
-    let quotas = state.config().quotas.clone();
+    let quotas = store::QuotaRules::of(&state.config());
     let total = state.config().limits.max_total_bytes;
     let now = state.now();
     let count = changes.len();
@@ -1689,7 +1757,7 @@ async fn create_invite(
     let payload = decode(&body.payload, MAX_PAYLOAD_BYTES, "invalid payload")?;
     let config = state.config();
     let max = config.libraries.member_invite_max_days;
-    let max_members = config.libraries.max_members;
+    let rules = store::InviteRules::of(&config.libraries);
     let days = body.days.unwrap_or(MEMBER_INVITE_DAYS).clamp(1, max);
     let account = match body.account.as_deref() {
         Some(id) => Some(member(&state, library, id).await?),
@@ -1698,7 +1766,7 @@ async fn create_invite(
     let now = state.now();
     let (secret, id, expires_at) = state
         .db(move |conn| {
-            store::create_member_invite(conn, library, account, &payload, days, max_members, now)
+            store::create_member_invite(conn, library, account, &payload, days, &rules, now)
         })
         .await?;
     tracing::info!(library, reset = account.is_some(), "member invite created");
@@ -1935,7 +2003,7 @@ async fn put_blob(
             "not a sealed blob of a supported format version",
         ));
     }
-    let quotas = state.config().quotas.clone();
+    let quotas = store::QuotaRules::of(&state.config());
     let total = state.config().limits.max_total_bytes;
     let now = state.now();
     let size = body.len() as u64;
@@ -2090,7 +2158,7 @@ async fn put_catalog_blob(
             "not a sealed catalog blob of a supported format version",
         ));
     }
-    let quotas = state.config().quotas.clone();
+    let quotas = store::QuotaRules::of(&state.config());
     let total = state.config().limits.max_total_bytes;
     let now = state.now();
     let replaced = state
@@ -2360,7 +2428,7 @@ async fn push(
             data,
         });
     }
-    let quotas = state.config().quotas.clone();
+    let quotas = store::QuotaRules::of(&state.config());
     let total = state.config().limits.max_total_bytes;
     let now = state.now();
     let count = changes.len();

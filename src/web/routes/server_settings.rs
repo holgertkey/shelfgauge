@@ -34,6 +34,8 @@ const TITLE: &str = "Server and hub";
 #[template(path = "settings_server.html")]
 struct ServerPage {
     layout: Layout,
+    /// Whether the library holds its handle on the hub (Change handle is hidden).
+    handle_held: bool,
     notice: Option<String>,
     error: Option<String>,
     rev: String,
@@ -79,6 +81,14 @@ struct OnHubView {
     usage: Vec<String>,
     /// Newest first.
     notices: Vec<OperatorNoticeView>,
+    /// Probation and the deletion as unused, one sentence each (V3 Phase 44).
+    standing: Vec<String>,
+    /// Whether the library holds its handle (it can no longer change it).
+    handle_held: bool,
+    /// What the handle section says about holding it.
+    handle_text: Option<String>,
+    /// The hub deleted the library as unused: its hub data here was just cleared.
+    removed: bool,
 }
 
 /// One action of the operator.
@@ -140,6 +150,22 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
         "account_suspended" => format!("{} was suspended: it can only read and export.", who()),
         "account_resumed" => format!("{} is no longer suspended.", who()),
         "account_deleted" => format!("{} was deleted by the hub's operator.", who()),
+        "probation_ended" => "The hub's operator ended the library's probation.".to_owned(),
+        "probation_extended" => format!(
+            "The hub's operator extended the library's probation{}.",
+            (notice.detail.strip_prefix("until="))
+                .and_then(|at| at.parse::<i64>().ok())
+                .map(|at| format!(" until {}", date(at)))
+                .unwrap_or_default()
+        ),
+        "established" => {
+            "The library holds its handle now: it can no longer be changed.".to_owned()
+        }
+        "unestablished" => {
+            "The hub's operator took the hold on the library's handle away: it can be \
+             changed again, and is held again after another month online."
+                .to_owned()
+        }
         other => format!("The hub's operator: {other}."),
     }
 }
@@ -155,12 +181,59 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
     let (info, hub_state) = match fetched {
         Ok(fetched) => fetched,
         Err(e) => {
+            let removed = {
+                let (state, library, e) = (state.clone(), library.clone(), e.clone());
+                crate::web::blocking(move || {
+                    crate::web::hub_sync::removed_as_unused(&state, &library, &e)
+                })
+                .await??
+            };
+            if removed {
+                return Ok(OnHubView {
+                    removed: true,
+                    ..OnHubView::default()
+                });
+            }
             return Ok(OnHubView {
                 error: Some(e.user_text()),
                 ..OnHubView::default()
             });
         }
     };
+    if library.unused_delete_at != hub_state.unused_delete_at {
+        let at = hub_state.unused_delete_at;
+        super::profiles::user(state, move |_, conn| {
+            Ok(store::set_unused_delete_at(conn, at)?)
+        })
+        .await?;
+    }
+    let mut standing = Vec::new();
+    if let Some(at) = hub_state.unused_delete_at {
+        standing.push(format!(
+            "Nobody has used the library on the hub yet: it will be deleted on {} unless \
+             someone signs in on a device or a book is sent to a phone.",
+            date(at)
+        ));
+    }
+    if let Some(until) = hub_state.probation_until {
+        standing.push(format!(
+            "New on the hub: until {} it may store less and invite fewer people (shown \
+             above).",
+            date(until)
+        ));
+    }
+    let handle_text = Some(if hub_state.handle_held {
+        "Your handle is held: it can no longer be changed.".to_owned()
+    } else {
+        match hub_state.handle_held_earliest {
+            Some(at) => format!(
+                "You can still change your handle until it is held (after {} at the \
+                 earliest: once the library is in use and was online for a month).",
+                date(at)
+            ),
+            None => "You can still change your handle until it is held.".to_owned(),
+        }
+    });
     let names: Vec<(String, String)> = super::profiles::user(state, |_, conn| {
         let mut names = Vec::new();
         for account in store::accounts(conn)? {
@@ -203,6 +276,10 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
                 reason: n.reason.clone(),
             })
             .collect(),
+        standing,
+        handle_held: hub_state.handle_held,
+        handle_text,
+        removed: false,
     })
 }
 
@@ -299,17 +376,22 @@ async fn page_response(
     status: StatusCode,
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
-    let library = super::hub::hub_library(state).await?;
-    let on_hub = match &library {
+    let mut library = super::hub::hub_library(state).await?;
+    let mut on_hub = match &library {
         Some(library) => Some(on_hub_view(state, library).await?),
         None => None,
     };
+    if on_hub.as_ref().is_some_and(|v| v.removed) {
+        (library, on_hub) = (None, None);
+    }
+    let removed = super::hub::removed_text(state).await?;
     let bind = config.server.bind.to_string();
     let urls = state.urls();
     let page = ServerPage {
         layout: layout(state, current, mode).await?,
+        handle_held: on_hub.as_ref().is_some_and(|v| v.handle_held),
         notice,
-        error: error.or(file_error),
+        error: error.or(removed).or(file_error),
         rev,
         bind_other: bind != "127.0.0.1" && bind != "0.0.0.0",
         bind,

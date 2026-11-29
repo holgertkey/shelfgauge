@@ -1841,7 +1841,15 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
         "{}",
         page.body
     );
-    assert!(page.body.contains("Accounts: 2 of 16"), "{}", page.body);
+    // A new library is in probation: six accounts (Phase 44).
+    assert!(page.body.contains("Accounts: 2 of 6"), "{}", page.body);
+    assert!(page.body.contains("New on the hub: until"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("You can still change your handle until it is held"),
+        "{}",
+        page.body
+    );
     assert!(
         page.body.contains("has not acted on this library"),
         "{}",
@@ -3422,4 +3430,191 @@ async fn a_trusted_recovery_code_goes_with_the_reset_link_only() {
     assert_eq!(lib.account_of(ProfileId(id)).unwrap().recovery_code, None);
     let (secret, one_time) = lib.invite_link(&hub, id, "reset").await;
     assert_eq!(payload(secret, one_time).await.recovery_code, None);
+}
+
+// V3 Phase 44: registration and probation, the library's side.
+
+/// A hub with open registration and a small proof of work.
+async fn open_hub(edit: impl FnOnce(&mut shelfgauge::hub::config::HubConfig)) -> TestHub {
+    TestHub::start_with(|c| {
+        c.libraries.registration = shelfgauge::hub::config::Registration::Open;
+        c.libraries.registration_pow = 6;
+        edit(c);
+    })
+    .await
+}
+
+async fn create_open(lib: &Lib, handle: &str) -> common::hub::Reply {
+    lib.post(
+        "/profile/hub",
+        &[
+            ("action", "create"),
+            ("handle", handle),
+            ("owner_name", "admin"),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background() {
+    let hub = open_hub(|_| {}).await;
+    let lib = Lib::new(&hub.url, "Home");
+    let page = lib.get("/profile/hub").await;
+    assert!(!page.body.contains("Hub invite code"), "open registration");
+    let reply = create_open(&lib, "home").await;
+    assert_eq!(reply.location(), "/profile/hub?done=registering");
+    lib.registration_done().await;
+    // The refreshed page says what came of it, no longer that it runs.
+    let page = lib.get("/profile/hub?done=registering").await;
+    assert!(
+        page.body.contains("The library is on the hub."),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("Putting the library on the hub"),
+        "{}",
+        page.body
+    );
+    let library = lib.hub_library();
+    assert_eq!(library.handle, "home");
+    assert!(library.unused_delete_at.unwrap() > shelfgauge::annotations::now());
+    let page = lib.get("/settings/server").await;
+    assert!(
+        page.body
+            .contains("Nobody has used the library on the hub yet"),
+        "{}",
+        page.body
+    );
+    // A sign-in on a device is the first use: the date goes at the next look.
+    lib.phone(&hub).await;
+    let page = lib.get("/settings/server").await;
+    assert!(
+        !page.body.contains("Nobody has used the library"),
+        "{}",
+        page.body
+    );
+    assert_eq!(lib.hub_library().unused_delete_at, None);
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_hub_is_shown_once_and_never_retried() {
+    let hub = open_hub(|_| {}).await;
+    let other = Lib::new(&hub.url, "Other");
+    create_open(&other, "home").await;
+    other.registration_done().await;
+    let lib = Lib::new(&hub.url, "Home");
+    create_open(&lib, "h0me").await;
+    lib.registration_done().await;
+    let page = lib.get("/profile/hub").await;
+    assert!(
+        page.body.contains("looks like it, is taken"),
+        "{}",
+        page.body
+    );
+    // Not tried again: the page shows the form with the refusal until the next try.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(hub.state.hub().libraries().unwrap().len(), 1);
+    create_open(&lib, "homes").await;
+    lib.registration_done().await;
+    let page = lib.get("/profile/hub").await;
+    assert!(!page.body.contains("is taken"), "{}", page.body);
+    assert_eq!(lib.hub_library().handle, "homes");
+}
+
+#[tokio::test]
+async fn a_pause_of_the_hub_is_waited_out() {
+    let hub = open_hub(|_| {}).await;
+    let now = shelfgauge::annotations::now();
+    (hub.state.hub())
+        .set_registration_pause(Some(now + 2), "a test", now)
+        .unwrap();
+    let lib = Lib::new(&hub.url, "Home");
+    create_open(&lib, "home").await;
+    let page = lib.get("/profile/hub").await;
+    assert!(
+        page.body.contains("http-equiv=\"refresh\""),
+        "{}",
+        page.body
+    );
+    // A second click while it runs starts nothing.
+    let again = create_open(&lib, "home").await;
+    assert!(
+        again.body.contains("being put on the hub already"),
+        "{}",
+        again.body
+    );
+    lib.registration_done().await;
+    assert_eq!(lib.hub_library().handle, "home");
+}
+
+#[tokio::test]
+async fn closed_registration_shows_no_form() {
+    let hub = TestHub::start_with(|c| {
+        c.libraries.registration = shelfgauge::hub::config::Registration::Closed;
+    })
+    .await;
+    let lib = Lib::new(&hub.url, "Home");
+    let page = lib.get("/profile/hub").await;
+    assert!(
+        page.body.contains("The hub takes no new libraries"),
+        "{}",
+        page.body
+    );
+    let reply = create_open(&lib, "home").await;
+    assert!(reply.body.contains("closed registration"), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why() {
+    let hub = open_hub(|_| {}).await;
+    let lib = Lib::new(&hub.url, "Home");
+    create_open(&lib, "home").await;
+    lib.registration_done().await;
+    let now = shelfgauge::annotations::now();
+    // The hub's sweep, a week on.
+    hub.state.hub().expire(now + 8 * 86_400).unwrap();
+    assert!(hub.state.hub().libraries().unwrap().is_empty());
+    // Before the date the library was given, a refused token clears nothing.
+    let page = lib.get("/settings/server").await;
+    assert!(
+        page.body.contains("no longer knows this library"),
+        "{}",
+        page.body
+    );
+    assert_eq!(lib.hub_library().handle, "home");
+    // After it, the hub data here goes (the date as if the library was a week old).
+    {
+        let conn = lib.userdata.lock();
+        conn.execute(
+            "UPDATE hub_library SET created_at = ?1, unused_delete_at = ?2",
+            [now - 7 * 86_400 + 5, now - 3],
+        )
+        .unwrap();
+    }
+    let page = lib.get("/settings/server").await;
+    assert!(
+        page.body
+            .contains("removed from the hub because it was not used for 7 days"),
+        "{}",
+        page.body
+    );
+    assert!(
+        shelfgauge::hub_client::store::library(&lib.userdata.lock())
+            .unwrap()
+            .is_none()
+    );
+    let page = lib.get("/profile/hub").await;
+    assert!(page.body.contains("removed from the hub"), "{}", page.body);
+    assert!(
+        page.body.contains("Put the library on the hub"),
+        "{}",
+        page.body
+    );
+    // Put on the hub again, the message goes.
+    create_open(&lib, "home").await;
+    lib.registration_done().await;
+    let page = lib.get("/profile/hub").await;
+    assert!(!page.body.contains("removed from the hub"), "{}", page.body);
 }

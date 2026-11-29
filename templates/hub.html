@@ -1,4 +1,9 @@
 {% extends "base.html" %}
+{% block head %}
+{%- if registering.is_some() %}
+<meta http-equiv="refresh" content="3">
+{%- endif %}
+{% endblock %}
 {% block main %}
 <h1>Phone and reading through the hub</h1>
 <p class="muted">Read the books of this library on a phone or anywhere else, also when this computer is off: the hub keeps encrypted copies of the books sent to it, with the marks, notes and reading positions of each person. The hub cannot read them; only the library and its members’ devices hold the keys. <a href="{{ profile_action }}">Back to My profile</a></p>
@@ -141,7 +146,18 @@
   </form>
 </section>
 {%- endif %}
+{%- else if let Some(registering) = registering %}
+<section class="settings-section" id="hub-registering">
+  <h2>Putting the library on the hub</h2>
+  <p role="status">{{ registering }}</p>
+</section>
 {%- else if let Some(create) = create %}
+{%- if create.closed %}
+<section class="settings-section" id="hub-closed">
+  <h2>The hub takes no new libraries</h2>
+  <p>Its operator closed registration on <code>{{ create.hub_url }}</code>; try again later, or ask them.</p>
+</section>
+{%- else %}
 <section class="settings-section" id="hub-create">
   <h2>Put the library on the hub</h2>
   <p class="muted">Creates the library on <code>{{ create.hub_url }}</code>. No book leaves this computer until you send one with Read on phone, and then only encrypted.</p>
@@ -156,7 +172,7 @@
     <div class="field">
       <label for="hub-handle">The library’s handle</label>
       <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-handle-hint">
-      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores. It can be changed later.</p>
+      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
     </div>
     <div class="field">
       <label for="hub-owner">Your name</label>
@@ -175,6 +191,7 @@
     </div>
   </form>
 </section>
+{%- endif %}
 {%- else if configured.is_some() %}
 <section class="settings-section" id="hub-waiting">
   <h2>Not on the hub yet</h2>

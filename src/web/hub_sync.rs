@@ -64,7 +64,42 @@ fn book_finder(state: &AppState) -> impl Fn(&[u8]) -> Option<i64> + use<> {
 /// Brings the accounts up to date with the hub's account list and carries out the
 /// queued removals. Runs blocking HTTP.
 pub(crate) fn refresh_library(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
+    match refresh(state, library) {
+        Err(SyncError::Client(e)) if removed_as_unused(state, library, &e)? => Ok(()),
+        other => other,
+    }
+}
+
+/// Whether the hub deleted `library` as unused (V3 Phase 44, decision 7): its token
+/// is refused (`e`) after the date the hub gave. Then the library's hub data here is
+/// cleared, and the page says why; it never registers again by itself. Another
+/// refusal of the token clears nothing.
+pub(crate) fn removed_as_unused(
+    state: &AppState,
+    library: &HubLibrary,
+    e: &crate::hub_client::ClientError,
+) -> Result<bool, crate::storage::StorageError> {
+    let due = library.unused_delete_at.is_some_and(|at| now() >= at);
+    if !(e.is_unauthorized() && due) {
+        return Ok(false);
+    }
+    store::forget_unused_library(&state.userdata().lock(), now())?;
+    tracing::warn!(
+        "the hub deleted this library as unused (nobody signed in or published a book); \
+         its hub data here is cleared"
+    );
+    Ok(true)
+}
+
+/// [`refresh_library`] without the check of a deletion as unused.
+fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     let client = state.hub_client(&library.hub_url);
+    // While nobody used the library, the hub may delete it: learn when (or that it is
+    // used now).
+    if library.unused_delete_at.is_some() {
+        let hub_state = client.library_state(&library.token)?;
+        store::set_unused_delete_at(&state.userdata().lock(), hub_state.unused_delete_at)?;
+    }
     // Read first: the lock is taken again for each removal done.
     let removals = store::removals(&state.userdata().lock())?;
     for removal in removals {

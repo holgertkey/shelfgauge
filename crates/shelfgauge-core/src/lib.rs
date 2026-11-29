@@ -20,6 +20,7 @@ pub mod format;
 pub mod keys;
 pub mod password;
 pub mod personal_export;
+pub mod pow;
 pub mod publication;
 pub mod qr;
 pub mod recovery;

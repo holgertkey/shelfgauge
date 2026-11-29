@@ -156,7 +156,8 @@ pub enum HubCommand {
     /// usage against the quota, own quotas (no handles, names or secrets).
     Libraries,
     /// Show one library in detail (the number from `hub libraries`) with the operator
-    /// log's entries about it; `suspend` or `resume` it.
+    /// log's entries about it; `suspend` or `resume` it, or `establish` or
+    /// `unestablish` its hold on its handle.
     Library {
         /// The library's internal number.
         library: i64,
@@ -200,6 +201,27 @@ pub enum HubCommand {
     },
     /// Create a one-time invite code for creating a library on this hub.
     Invite,
+    /// Show who may create libraries and how many came lately; set it to `open`,
+    /// `invite` or `closed` (hub.toml, then a reload), or `pause` it for a while.
+    Registration {
+        /// What to do; show it when omitted.
+        #[command(subcommand)]
+        change: Option<RegistrationCommand>,
+    },
+    /// List the networks no library may be registered from; `add` or `remove` one.
+    Deny {
+        /// What to do; list them when omitted.
+        #[command(subcommand)]
+        change: Option<DenyCommand>,
+    },
+    /// End a library's probation now, or extend it (the number from `hub libraries`).
+    Probation {
+        /// The library's internal number.
+        library: i64,
+        /// What to do.
+        #[command(subcommand)]
+        change: ProbationCommand,
+    },
     /// Check the hub.toml of the data directory (and its terms file) as a start or a
     /// reload would, with warnings about risky values; with URL, instead check that
     /// the hub at URL serves exactly this build's reader app (run it with the hub's
@@ -264,6 +286,122 @@ pub enum StateCommand {
         #[arg(long)]
         reason: String,
     },
+    /// Let the library hold its handle now (it can no longer change it, and a
+    /// deletion retires it): the "official status", which says nothing about who is
+    /// behind it.
+    Establish {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Take the hold on its handle away; it counts its days online from 0 again.
+    Unestablish {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `shelfgauge hub registration …`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RegistrationCommand {
+    /// Anyone who reaches the hub may create a library (with the proof of work).
+    Open {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Only with an invite code from `shelfgauge hub invite`.
+    Invite {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Nobody may create a library, not even with an invite code.
+    Closed {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Create no libraries for a while (a flood), whatever the setting.
+    Pause {
+        /// How long: a number with s, m, h or d (e.g. 2h).
+        #[arg(long = "for", value_name = "DURATION", value_parser = parse_duration)]
+        duration: i64,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Lift a pause.
+    Resume {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `shelfgauge hub deny …`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum DenyCommand {
+    /// Refuse new libraries from a network (an address or a CIDR range, e.g.
+    /// 192.0.2.0/24 or 2001:db8::/48).
+    Add {
+        /// The network.
+        network: String,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Allow a network again.
+    Remove {
+        /// The network as `hub deny` lists it.
+        network: String,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `shelfgauge hub probation <n> …`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ProbationCommand {
+    /// End it now (a library the operator knows).
+    End {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Extend it by some days from its end.
+    Extend {
+        /// Days to add.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3650))]
+        days: u32,
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// Seconds of a duration such as `90s`, `30m`, `2h` or `7d` (at most a year).
+fn parse_duration(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    let split = text.len().saturating_sub(1);
+    let (number, unit) = text.split_at(split);
+    let unit = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err("give a number with s, m, h or d, e.g. 2h".to_owned()),
+    };
+    let number: i64 = number
+        .parse()
+        .map_err(|_| "give a number with s, m, h or d, e.g. 2h".to_owned())?;
+    let secs = number.saturating_mul(unit);
+    if !(1..=366 * 86_400).contains(&secs) {
+        return Err("must be between 1 s and a year".to_owned());
+    }
+    Ok(secs)
 }
 
 /// `shelfgauge hub account <address> …`.
@@ -502,6 +640,23 @@ pub enum HubAction {
     },
     /// Create a hub invite code.
     Invite,
+    /// Show or change who may create libraries.
+    Registration {
+        /// The change, if any.
+        change: Option<RegistrationCommand>,
+    },
+    /// List or change the deny list.
+    Deny {
+        /// The change, if any.
+        change: Option<DenyCommand>,
+    },
+    /// End or extend a library's probation.
+    Probation {
+        /// The internal id.
+        library: i64,
+        /// The change.
+        change: ProbationCommand,
+    },
     /// Check the data directory's hub.toml, or (with a URL) compare a hub's reader app
     /// with this build's.
     Check {
@@ -657,6 +812,11 @@ impl Cli {
                     Some(HubCommand::Status { json }) => HubAction::Status { json },
                     Some(HubCommand::Log { library, limit }) => HubAction::Log { library, limit },
                     Some(HubCommand::Invite) => HubAction::Invite,
+                    Some(HubCommand::Registration { change }) => HubAction::Registration { change },
+                    Some(HubCommand::Deny { change }) => HubAction::Deny { change },
+                    Some(HubCommand::Probation { library, change }) => {
+                        HubAction::Probation { library, change }
+                    }
                     Some(HubCommand::Check { url }) => HubAction::Check { url },
                     Some(HubCommand::Reload) => HubAction::Reload,
                     Some(HubCommand::Limits) => HubAction::Limits,
@@ -884,6 +1044,89 @@ mod tests {
             Mode::Profiles(ProfilesAction::RemovePassword { name: "Me".into() })
         );
         assert!(parse(&["profiles", "add"]).is_err());
+    }
+
+    #[test]
+    fn registration_commands_parse() {
+        let mode = |args: &[&str]| parse(args).unwrap().mode;
+        assert_eq!(
+            mode(&["hub", "registration"]),
+            Mode::Hub(HubAction::Registration { change: None })
+        );
+        assert_eq!(
+            mode(&[
+                "hub",
+                "registration",
+                "pause",
+                "--for",
+                "2h",
+                "--reason",
+                "x"
+            ]),
+            Mode::Hub(HubAction::Registration {
+                change: Some(RegistrationCommand::Pause {
+                    duration: 7200,
+                    reason: "x".into()
+                })
+            })
+        );
+        assert!(
+            parse(&[
+                "hub",
+                "registration",
+                "pause",
+                "--for",
+                "2w",
+                "--reason",
+                "x"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&["hub", "registration", "closed"]).is_err(),
+            "a reason is needed"
+        );
+        assert_eq!(
+            mode(&["hub", "deny", "add", "192.0.2.0/24", "--reason", "spam"]),
+            Mode::Hub(HubAction::Deny {
+                change: Some(DenyCommand::Add {
+                    network: "192.0.2.0/24".into(),
+                    reason: "spam".into()
+                })
+            })
+        );
+        assert_eq!(
+            mode(&[
+                "hub",
+                "probation",
+                "3",
+                "extend",
+                "--days",
+                "7",
+                "--reason",
+                "x"
+            ]),
+            Mode::Hub(HubAction::Probation {
+                library: 3,
+                change: ProbationCommand::Extend {
+                    days: 7,
+                    reason: "x".into()
+                }
+            })
+        );
+        assert_eq!(
+            mode(&["hub", "library", "3", "establish", "--reason", "known"]),
+            Mode::Hub(HubAction::Library {
+                library: 3,
+                change: Some(StateCommand::Establish {
+                    reason: "known".into()
+                })
+            })
+        );
+        assert_eq!(parse_duration("90s"), Ok(90));
+        assert_eq!(parse_duration("1d"), Ok(86_400));
+        assert!(parse_duration("0m").is_err());
+        assert!(parse_duration("h").is_err());
     }
 
     #[test]

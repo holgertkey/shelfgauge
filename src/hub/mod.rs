@@ -23,6 +23,7 @@
 pub mod check;
 pub mod config;
 pub mod operator;
+pub mod registration;
 
 mod api;
 mod blobs;
@@ -67,7 +68,7 @@ pub use held::{MAX_HELD, MAX_HELD_PER_TOKEN, WAIT_MAX};
 pub use shelfgauge_core::address;
 pub use store::{
     AccountInfo, DeviceInfo, Expired, LibraryQuotas, LibrarySummary, MAX_LIBRARY_ACCOUNTS,
-    PAIRING_TTL, Role, Usage,
+    PAIRING_TTL, Role, Standing, Usage,
 };
 
 /// The hub protocol this build speaks (V3 is 3; V2's hubs named none). A library and
@@ -99,6 +100,14 @@ pub fn fixed_limits() -> Vec<(&'static str, String)> {
         ("max_library_accounts", MAX_LIBRARY_ACCOUNTS.to_string()),
         ("wait_max_secs", WAIT_MAX.to_string()),
         ("pairing_ttl_secs", PAIRING_TTL.to_string()),
+        (
+            "registration_challenge_ttl_secs",
+            registration::CHALLENGE_TTL.to_string(),
+        ),
+        (
+            "registration_puzzles",
+            shelfgauge_core::pow::PUZZLES.to_string(),
+        ),
         ("max_login_delay_secs", limits::MAX_LOGIN_DELAY.to_string()),
     ]
 }
@@ -182,8 +191,9 @@ pub enum HubError {
     /// The name is taken by another account of the library.
     #[error("this name is taken in the library")]
     NameTaken,
-    /// The handle is taken by another library on the hub.
-    #[error("this handle is taken on the hub")]
+    /// The handle, or one that looks like it, is taken by another library on the hub
+    /// or was retired.
+    #[error("this handle, or one that looks like it, is taken on the hub")]
     HandleTaken,
     /// The account has as many devices as allowed: one of them must be removed first.
     #[error("the account has as many devices as allowed; remove one first")]
@@ -205,6 +215,26 @@ pub enum HubError {
     /// after the duration.
     #[error("this hub allows only a few new libraries a day from one address")]
     LibraryLimit(Duration),
+    /// Registration is closed on this hub (`[libraries] registration = "closed"`).
+    #[error("this hub creates no new libraries")]
+    RegistrationClosed,
+    /// Registration pauses for now (a flood, or the operator); retry after the
+    /// duration.
+    #[error("this hub creates no new libraries for now; try again later")]
+    RegistrationPaused(Duration),
+    /// No library may be registered from the client's network.
+    #[error("this hub creates no libraries from this network")]
+    RegistrationDenied,
+    /// The proof of work is missing, wrong, expired or used: get a new challenge.
+    #[error("the proof of work is missing, wrong or expired; get a new challenge")]
+    InvalidProof,
+    /// The library holds its handle (it is established): it can no longer be changed.
+    #[error("the library holds its handle: it can no longer be changed")]
+    HandleHeld,
+    /// The library created as many invites of new members today as the hub allows;
+    /// retry after the duration.
+    #[error("the library created as many invites today as the hub allows")]
+    InviteLimit(Duration),
     /// The request body is larger than allowed.
     #[error("the request body is too large")]
     TooLarge,
@@ -243,6 +273,12 @@ impl HubError {
             Self::Quota(_) => (StatusCode::FORBIDDEN, "quota_exceeded"),
             Self::Full => (StatusCode::INSUFFICIENT_STORAGE, "hub_full"),
             Self::LibraryLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "library_limit"),
+            Self::RegistrationClosed => (StatusCode::FORBIDDEN, "registration_closed"),
+            Self::RegistrationPaused(_) => (StatusCode::SERVICE_UNAVAILABLE, "registration_paused"),
+            Self::RegistrationDenied => (StatusCode::FORBIDDEN, "registration_denied"),
+            Self::InvalidProof => (StatusCode::FORBIDDEN, "invalid_proof"),
+            Self::HandleHeld => (StatusCode::CONFLICT, "handle_held"),
+            Self::InviteLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "invite_limit"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
@@ -281,7 +317,11 @@ impl IntoResponse for HubError {
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
-        if let Self::RateLimited(wait) | Self::LibraryLimit(wait) = self {
+        if let Self::RateLimited(wait)
+        | Self::LibraryLimit(wait)
+        | Self::RegistrationPaused(wait)
+        | Self::InviteLimit(wait) = self
+        {
             // Rounded up: a client that waits this long gets through.
             let secs = (wait.as_secs() + u64::from(wait.subsec_nanos() > 0))
                 .max(1)
@@ -532,7 +572,7 @@ impl Hub {
 
     /// The hub's libraries and accounts, counted at `now`.
     pub fn counts(&self, now: i64) -> Result<operator::HubCounts, HubError> {
-        operator::counts(&self.lock(), now)
+        operator::counts(&self.lock(), now, self.config().libraries.probation_days)
     }
 
     /// The terms of use, if the hub has them.
@@ -645,7 +685,7 @@ impl Hub {
                  delete it with --now",
             ));
         }
-        let deleted = self.delete_library(library)?;
+        let deleted = self.delete_library(library, now)?;
         if deleted {
             let detail = if at_once { "now" } else { "" };
             self.log_action(
@@ -858,7 +898,7 @@ impl Hub {
 
     /// Every library with its usage (internal ids, no handles, names or secrets).
     pub fn libraries(&self) -> Result<Vec<LibrarySummary>, HubError> {
-        store::libraries(&self.lock())
+        store::libraries(&self.lock(), &self.config().libraries)
     }
 
     /// Deletes the publications not opened for `publication_expiry_days`, and the
@@ -915,13 +955,221 @@ impl Hub {
         if deleted > 0 {
             tracing::info!(count = deleted, "deleted member accounts removed");
         }
-        Ok((publications, libraries + accounts + deleted))
+        // The libraries nobody used (`[libraries] unused_library_days`, Phase 44).
+        let days = self.config().libraries.unused_library_days;
+        let mut unused = 0;
+        loop {
+            let expired = store::expire_unused(&mut self.lock(), days, now, EXPIRY_BATCH)?;
+            self.remove_blobs(&expired.publications);
+            unused += expired.libraries.len();
+            if expired.libraries.len() < EXPIRY_BATCH {
+                break;
+            }
+            std::thread::sleep(EXPIRY_PAUSE);
+        }
+        if unused > 0 {
+            tracing::info!(count = unused, "unused libraries deleted");
+        }
+        self.sweep_standing(now)?;
+        Ok((publications, libraries + accounts + deleted + unused))
+    }
+
+    /// The daily sweep of the libraries' standing ([`store::sweep_standing`]); the
+    /// libraries established are told.
+    fn sweep_standing(&self, now: i64) -> Result<(), HubError> {
+        let config = self.config();
+        let conn = self.lock();
+        let established = store::sweep_standing(&conn, &config.libraries, now)?;
+        for library in &established {
+            operator::add_notice(&conn, *library, "established", None, "", "", now)?;
+        }
+        if !established.is_empty() {
+            tracing::info!(
+                count = established.len(),
+                "libraries now hold their handles"
+            );
+        }
+        Ok(())
+    }
+
+    /// Pauses registration until `until` (`None`: lifts the pause) for the operator,
+    /// logged with `reason`.
+    pub fn set_registration_pause(
+        &self,
+        until: Option<i64>,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), HubError> {
+        let conn = self.lock();
+        store::set_registration_pause(&conn, until)?;
+        let detail = until.map(|u| format!("until={u}")).unwrap_or_default();
+        let action = operator::Action {
+            action: if until.is_some() {
+                "registration-pause"
+            } else {
+                "registration-resume"
+            },
+            detail: &detail,
+            reason,
+            ..Default::default()
+        };
+        operator::log(&conn, &action, now)
+    }
+
+    /// Until when the operator paused registration, if the pause lasts at `now`.
+    pub fn registration_paused_until(&self, now: i64) -> Result<Option<i64>, HubError> {
+        store::registration_paused_until(&self.lock(), now)
+    }
+
+    /// Writes `registration = <mode>` into `hub.toml` (its comments kept) for the
+    /// operator, logged with `reason`; the file is checked before it is replaced. A
+    /// serving hub reads it at its next reload.
+    pub fn set_registration(
+        &self,
+        mode: config::Registration,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), HubError> {
+        let path = self.dir.join(CONFIG_FILE);
+        let text = std::fs::read_to_string(&path).map_err(|e| crate::Error::io(&path, e))?;
+        let mut doc: toml_edit::DocumentMut =
+            text.parse()
+                .map_err(|e: toml_edit::TomlError| crate::Error::ConfigSyntax {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?;
+        let table = doc
+            .entry("libraries")
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+            .ok_or_else(|| crate::Error::ConfigSyntax {
+                path: path.clone(),
+                message: "`libraries` is not a table".to_owned(),
+            })?;
+        table["registration"] = toml_edit::value(mode.as_str());
+        let text = doc.to_string();
+        HubConfig::from_toml(&text, &path)?;
+        // Written in place, not replaced by a new file: the file keeps its owner and
+        // mode (`setup.sh` makes it `shelfgauge:shelfgauge 0640`).
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|e| crate::Error::io(&path, e))?;
+        std::io::Write::write_all(&mut file, text.as_bytes())
+            .map_err(|e| crate::Error::io(&path, e))?;
+        self.log_action(
+            &operator::Action {
+                action: "registration",
+                detail: mode.as_str(),
+                reason,
+                ..Default::default()
+            },
+            now,
+        )
+    }
+
+    /// The networks of the deny list.
+    pub fn denied_networks(&self) -> Result<Vec<String>, HubError> {
+        store::denied_networks(&self.lock())
+    }
+
+    /// Adds (`deny`) or removes the network `network` (a stored form, see
+    /// [`registration::deny_entry`]) to or from the deny list for the operator, logged
+    /// with `reason`; returns whether the list changed.
+    pub fn set_denied(
+        &self,
+        network: &str,
+        deny: bool,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, HubError> {
+        let conn = self.lock();
+        let changed = if deny {
+            store::deny_network(&conn, network, now)?
+        } else {
+            store::allow_network(&conn, network)?
+        };
+        if changed {
+            let action = operator::Action {
+                action: if deny { "deny-add" } else { "deny-remove" },
+                detail: network,
+                reason,
+                ..Default::default()
+            };
+            operator::log(&conn, &action, now)?;
+        }
+        Ok(changed)
+    }
+
+    /// Ends the probation of `library` now (`extend_days` `None`) or extends it by
+    /// that many days, for the operator, logged with `reason` and told to the library;
+    /// returns its new end (`None`: no such library).
+    pub fn set_probation(
+        &self,
+        library: i64,
+        extend_days: Option<u32>,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<i64>, HubError> {
+        let config = self.config();
+        let conn = self.lock();
+        let Some(end) = store::set_probation(&conn, library, &config.libraries, extend_days, now)?
+        else {
+            return Ok(None);
+        };
+        let (action, kind) = match extend_days {
+            None => ("probation-end", "probation_ended"),
+            Some(_) => ("probation-extend", "probation_extended"),
+        };
+        let detail = format!("until={end}");
+        let entry = operator::Action {
+            action,
+            library: Some(library),
+            detail: &detail,
+            reason,
+            ..Default::default()
+        };
+        operator::log(&conn, &entry, now)?;
+        operator::add_notice(&conn, library, kind, None, &detail, reason, now)?;
+        Ok(Some(end))
+    }
+
+    /// Sets (`establish`) or clears the established status of `library` for the
+    /// operator (decision 12), logged with `reason` and told to the library; `None`:
+    /// no such library, else whether it changed. A cleared library counts its days
+    /// online from 0 again.
+    pub fn set_established(
+        &self,
+        library: i64,
+        establish: bool,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<bool>, HubError> {
+        let conn = self.lock();
+        let changed = store::set_established(&conn, library, establish, now)?;
+        if changed == Some(true) {
+            let (action, kind) = if establish {
+                ("establish", "established")
+            } else {
+                ("unestablish", "unestablished")
+            };
+            let entry = operator::Action {
+                action,
+                library: Some(library),
+                reason,
+                ..Default::default()
+            };
+            operator::log(&conn, &entry, now)?;
+            operator::add_notice(&conn, library, kind, None, "", reason, now)?;
+        }
+        Ok(changed)
     }
 
     /// Deletes the library with the internal id `library` and everything it stores;
     /// returns whether it existed.
-    pub fn delete_library(&self, library: i64) -> Result<bool, HubError> {
-        let Some(ids) = store::delete_library(&mut self.lock(), library)? else {
+    pub fn delete_library(&self, library: i64, now: i64) -> Result<bool, HubError> {
+        let Some(ids) = store::delete_library(&mut self.lock(), library, now)? else {
             return Ok(false);
         };
         self.remove_blobs(&ids);
@@ -931,7 +1179,7 @@ impl Hub {
 
     /// The library `library` as [`libraries`](Self::libraries) lists it.
     pub fn library(&self, library: i64) -> Result<Option<LibrarySummary>, HubError> {
-        store::library_summary(&self.lock(), library)
+        store::library_summary(&self.lock(), &self.config().libraries, library)
     }
 
     /// The own quotas of the library `library` (`None`: no such library).
@@ -1044,6 +1292,7 @@ fn build_report(
         started_at: row.as_ref().map(|r| r.started_at),
         status_age_secs: age,
         registration: config.libraries.registration.as_str(),
+        registration_paused_until: hub.registration_paused_until(now)?,
         counts,
         max_libraries,
         max_total_bytes: max,
@@ -1073,6 +1322,8 @@ pub struct StatusReport {
     pub status_age_secs: Option<i64>,
     /// `[libraries] registration`.
     pub registration: &'static str,
+    /// Until when the operator paused registration.
+    pub registration_paused_until: Option<i64>,
     /// Libraries, accounts and bytes.
     pub counts: operator::HubCounts,
     /// `[libraries] max_libraries` (0 = no limit).

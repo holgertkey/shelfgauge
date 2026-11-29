@@ -7,7 +7,7 @@ default-members = [".", "crates/*"]
 # requirement on `shelfgauge-core` below as well (publishing needs it, and Cargo refuses
 # to build while the two differ); the `+BUILD` counter is changed only here.
 [workspace.package]
-version = "0.25.0+053"
+version = "0.25.0+054"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/holgertkey/shelfgauge"
@@ -97,6 +97,11 @@ tower = { version = "0.5.3", features = ["util"] }
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+# The proof of work of a new library (SHA-256, Phase 44): a debug build (staging,
+# tests) registers in about the time a release build does.
+[profile.dev.package.sha2]
 opt-level = 3
 
 # Images are decoded, scaled and encoded at every publishing (thumbnails and smaller

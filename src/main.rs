@@ -20,7 +20,10 @@ use shelfgauge::profiles::{Profile, Role, password, session, store as profile_st
 use shelfgauge::scanner::{BackgroundScan, ScanPhase, ScanProgress, Scanner};
 use shelfgauge::web;
 
-use cli::{AccountCommand, Cli, HubAction, Mode, ProfilesAction, StateCommand};
+use cli::{
+    AccountCommand, Cli, DenyCommand, HubAction, Mode, ProbationCommand, ProfilesAction,
+    RegistrationCommand, StateCommand,
+};
 
 /// The allocator of the static Linux build (musl's own is slow under many threads).
 #[cfg(target_env = "musl")]
@@ -163,11 +166,39 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         }
         HubAction::Library {
             library,
+            change:
+                Some(change @ (StateCommand::Establish { .. } | StateCommand::Unestablish { .. })),
+        } => {
+            let (establish, reason) = match change {
+                StateCommand::Establish { reason } => (true, reason),
+                StateCommand::Unestablish { reason } => (false, reason),
+                _ => unreachable!("matched above"),
+            };
+            let reason = reason_text(&reason)?;
+            match hub.set_established(library, establish, &reason, now)? {
+                None => {
+                    anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)")
+                }
+                Some(false) if establish => println!("Library {library} holds its handle already."),
+                Some(false) => println!("Library {library} does not hold its handle."),
+                Some(true) if establish => println!(
+                    "Library {library} holds its handle now: it can no longer change it, and \
+                     its deletion retires it. Its admin is told the reason."
+                ),
+                Some(true) => println!(
+                    "Library {library} no longer holds its handle; it counts its days online \
+                     from 0 again."
+                ),
+            }
+        }
+        HubAction::Library {
+            library,
             change: Some(change),
         } => {
             let (suspend, reason) = match change {
                 StateCommand::Suspend { reason } => (true, reason),
                 StateCommand::Resume { reason } => (false, reason),
+                _ => unreachable!("matched above"),
             };
             let reason = reason_text(&reason)?;
             match hub.set_library_suspended(library, suspend, &reason, now)? {
@@ -278,6 +309,41 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 l.usage.accounts, config.libraries.max_members
             );
             println!("  devices        {}", l.usage.devices);
+            let standing = &l.standing;
+            let libraries = &config.libraries;
+            println!(
+                "  probation      {}",
+                if standing.in_probation(now) {
+                    format!("until {}", unix_time_text(standing.probation_end))
+                } else {
+                    format!("ended {}", unix_time_text(standing.probation_end))
+                }
+            );
+            println!(
+                "  first use      {}",
+                match (
+                    standing.first_used_at,
+                    standing.unused_delete_at(libraries.unused_library_days)
+                ) {
+                    (Some(at), _) => unix_time_text(at),
+                    (None, Some(at)) =>
+                        format!("none yet (deleted {} unless used)", unix_time_text(at)),
+                    (None, None) => "none yet".to_owned(),
+                }
+            );
+            println!(
+                "  handle         {}",
+                match standing.established_at {
+                    Some(at) => format!("held since {}", unix_time_text(at)),
+                    None => format!(
+                        "not held yet ({} of {} days online)",
+                        standing.active_days, libraries.established_active_days
+                    ),
+                }
+            );
+            if let Some(network) = &standing.reg_network {
+                println!("  registered     from {network} (kept during probation)");
+            }
             println!(
                 "  publications   {}{}",
                 l.usage.publications,
@@ -386,6 +452,55 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 }
             );
         }
+        HubAction::Registration { change } => hub_registration(&hub, data, change, now)?,
+        HubAction::Deny { change: None } => {
+            let list = hub.denied_networks()?;
+            for network in &list {
+                println!("{network}");
+            }
+            match list.len() {
+                0 => println!("No network is denied."),
+                1 => println!("1 network denied."),
+                n => println!("{n} networks denied."),
+            }
+        }
+        HubAction::Deny {
+            change: Some(change),
+        } => {
+            let (text, deny, reason) = match change {
+                DenyCommand::Add { network, reason } => (network, true, reason),
+                DenyCommand::Remove { network, reason } => (network, false, reason),
+            };
+            let reason = reason_text(&reason)?;
+            let Some(network) = hub::registration::deny_entry(&text) else {
+                anyhow::bail!("{text:?} is not an address or a CIDR range (e.g. 192.0.2.0/24)");
+            };
+            let changed = hub.set_denied(&network, deny, &reason, now)?;
+            match (deny, changed) {
+                (true, true) => println!("No library is registered from {network} from now on."),
+                (true, false) => println!("{network} is denied already."),
+                (false, true) => println!("{network} may register libraries again."),
+                (false, false) => println!("{network} is not on the deny list."),
+            }
+        }
+        HubAction::Probation { library, change } => {
+            let (days, reason) = match change {
+                ProbationCommand::End { reason } => (None, reason),
+                ProbationCommand::Extend { days, reason } => (Some(days), reason),
+            };
+            let reason = reason_text(&reason)?;
+            let Some(end) = hub.set_probation(library, days, &reason, now)? else {
+                anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)");
+            };
+            if days.is_some() {
+                println!(
+                    "Library {library} is in probation until {}; its admin is told the reason.",
+                    unix_time_text(end)
+                );
+            } else {
+                println!("Library {library}'s probation ended; its admin is told the reason.");
+            }
+        }
         HubAction::Invite => {
             let (code, _) = hub.invite(now)?;
             hub.log_action(
@@ -402,6 +517,80 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 hub.config().libraries.invite_days
             );
         }
+    }
+    Ok(())
+}
+
+/// `shelfgauge hub registration …`: shows the registration rule and its recent
+/// numbers, or changes it (hub.toml and a reload of the serving hub) or pauses it.
+fn hub_registration(
+    hub: &shelfgauge::hub::Hub,
+    data: &std::path::Path,
+    change: Option<RegistrationCommand>,
+    now: i64,
+) -> anyhow::Result<()> {
+    use shelfgauge::hub::config::Registration;
+    let mode = match change {
+        None => {
+            let config = hub.config();
+            let libraries = &config.libraries;
+            let counts = hub.counts(now)?;
+            println!("Registration: {}", libraries.registration.as_str());
+            if let Some(until) = hub.registration_paused_until(now)? {
+                println!("Paused by the operator until {}", unix_time_text(until));
+            }
+            println!(
+                "Proof of work: {} bits per puzzle on a quiet hub  pace: {}",
+                libraries.registration_pow,
+                match libraries.new_libraries_per_hour {
+                    0 => "no limit".to_owned(),
+                    n => format!("{n} new libraries an hour"),
+                }
+            );
+            println!(
+                "New libraries: {} in the last hour, {} in 24 h  in probation: {}  holding \
+                 their handles: {}",
+                counts.registrations_hour,
+                counts.new_libraries_day,
+                counts.in_probation,
+                counts.established
+            );
+            return Ok(());
+        }
+        Some(RegistrationCommand::Pause { duration, reason }) => {
+            let reason = reason_text(&reason)?;
+            hub.set_registration_pause(Some(now + duration), &reason, now)?;
+            println!(
+                "Registration pauses until {}: new libraries are refused with a time to \
+                 try again.",
+                unix_time_text(now + duration)
+            );
+            return Ok(());
+        }
+        Some(RegistrationCommand::Resume { reason }) => {
+            let reason = reason_text(&reason)?;
+            hub.set_registration_pause(None, &reason, now)?;
+            println!("Registration is no longer paused.");
+            return Ok(());
+        }
+        Some(RegistrationCommand::Open { reason }) => (Registration::Open, reason),
+        Some(RegistrationCommand::Invite { reason }) => (Registration::Invite, reason),
+        Some(RegistrationCommand::Closed { reason }) => (Registration::Closed, reason),
+    };
+    let (mode, reason) = mode;
+    let reason = reason_text(&reason)?;
+    hub.set_registration(mode, &reason, now)?;
+    println!(
+        "{} says registration = {:?} now.",
+        data.join(shelfgauge::hub::CONFIG_FILE).display(),
+        mode.as_str()
+    );
+    match shelfgauge::hub::PidLock::serving(data)? {
+        Some(pid) => {
+            send_hangup(pid)?;
+            println!("Asked the hub (process {pid}) to reload it.");
+        }
+        None => println!("No hub serves this data directory now; its next start reads it."),
     }
     Ok(())
 }
@@ -611,7 +800,7 @@ fn library_line(
     };
     format!(
         "{:>5}  {:<9}  created {} d ago  active {} d ago  {}/{} accounts  {} devices  \
-         {} publications  {}{own}",
+         {} publications  {}{own}{}",
         l.id,
         l.state,
         days_ago(l.created_at, now),
@@ -621,7 +810,27 @@ fn library_line(
         l.usage.devices,
         l.usage.publications,
         usage_text(l.usage.bytes, quotas.max_bytes),
+        standing_text(&l.standing, now),
     )
+}
+
+/// A library's standing for `hub libraries`: `  probation  unused  from 192.0.2.0/24`
+/// or `  holds its handle`.
+fn standing_text(standing: &shelfgauge::hub::Standing, now: i64) -> String {
+    let mut text = String::new();
+    if standing.established_at.is_some() {
+        text.push_str("  holds its handle");
+    }
+    if standing.in_probation(now) {
+        text.push_str("  probation");
+    }
+    if standing.first_used_at.is_none() {
+        text.push_str("  unused");
+    }
+    if let Some(network) = &standing.reg_network {
+        text.push_str(&format!("  from {network}"));
+    }
+    text
 }
 
 /// One line of the operator log.
@@ -687,6 +896,18 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
         },
         c.suspended_libraries,
         c.new_libraries_day
+    );
+    println!(
+        "Registrations: {} in the last hour, {} in 24 h{}  in probation: {}  holding their \
+         handles: {}",
+        c.registrations_hour,
+        c.new_libraries_day,
+        match r.registration_paused_until {
+            Some(until) => format!("  paused until {}", unix_time_text(until)),
+            None => String::new(),
+        },
+        c.in_probation,
+        c.established
     );
     println!(
         "Accounts: {} ({} suspended)  devices: {}  publications: {}",

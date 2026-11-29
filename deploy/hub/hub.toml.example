@@ -20,13 +20,31 @@ trusted_proxies = ["127.0.0.1", "::1"]
 
 [libraries]
 # "invite": libraries join with a code from `shelfgauge hub invite`; "open": anyone
-# who reaches the hub (then keep max_libraries set, never 0).
+# who reaches the hub (then keep max_libraries set, never 0); "closed": nobody.
 registration = "invite"
 max_libraries = 100
 # How long a hub invite code is valid, in days.
 invite_days = 7
 # With open registration: libraries created per client address (an IPv6 /64) and day.
 new_libraries_per_address_per_day = 3
+# With open registration: the proof of work of a new library (bits of each of its 16
+# SHA-256 puzzles; 18 is about 3 s on a weak computer, each bit doubles it), and the
+# new libraries per hour on the whole hub before registration pauses.
+registration_pow = 18
+new_libraries_per_hour = 30
+# A new library's probation: 14 days with at most 256 MiB, 6 accounts and 3 new member
+# invites a day; 10 invites a day after it.
+probation_days = 14
+probation_max_bytes = 268435456
+probation_max_members = 6
+probation_invites_per_day = 3
+invites_per_day = 10
+# A library nobody used (no sign-in on a device, no book) is deleted after a week.
+unused_library_days = 7
+# A used library holds its handle after probation and 30 days online; a deleted one's
+# handle is never given out again (0 = never; e.g. 730 for two years).
+established_active_days = 30
+handle_reuse_days = 0
 # Accounts and libraries unused for a year are deleted (0 = never).
 expiry_days = 365
 # The library's admin sees a member's expiry date this many days ahead.

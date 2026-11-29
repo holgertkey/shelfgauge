@@ -74,13 +74,16 @@ struct Device {
 }
 
 impl TestHub {
-    /// A hub with open registration (no per-address library limit) and `edit`
-    /// applied to the config.
+    /// A hub with open registration (no per-address library limit, a proof of work of
+    /// 2 bits, no probation, no daily invite limit) and `edit` applied to the config.
     fn new(edit: impl FnOnce(&mut HubConfig)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut config = HubConfig::default();
         config.libraries.registration = Registration::Open;
         config.libraries.new_libraries_per_address_per_day = 0;
+        config.libraries.registration_pow = 2;
+        config.libraries.probation_days = 0;
+        config.libraries.invites_per_day = 0;
         edit(&mut config);
         let hub = Hub::with_config(dir.path(), config).unwrap();
         let clock = Arc::new(AtomicI64::new(T0));
@@ -206,7 +209,29 @@ impl TestHub {
         if let Some(invite) = invite {
             body["invite"] = json!(invite);
         }
+        if let Some((challenge, nonces)) = self.solved_challenge().await {
+            body["challenge"] = json!(challenge);
+            body["nonces"] = json!(nonces);
+        }
         self.post("/api/libraries", None, body).await
+    }
+
+    /// A challenge of `GET /api/libraries/challenge` with its answer, if the hub asks
+    /// for one (and answers at all: a refusal is left to the creation).
+    async fn solved_challenge(&self) -> Option<(String, Vec<u64>)> {
+        if self.state.config().libraries.registration_pow == 0 {
+            return None;
+        }
+        let answer = self.get("/api/libraries/challenge", None).await;
+        if answer.status != StatusCode::OK {
+            return None;
+        }
+        let json = answer.json();
+        let challenge = json["challenge"].as_str()?.to_owned();
+        let bits = json["bits"].as_u64().unwrap() as u8;
+        let bytes = URL_SAFE_NO_PAD.decode(&challenge).unwrap();
+        let nonces = shelfgauge_core::pow::solve(&bytes, bits).unwrap();
+        Some((challenge, nonces.to_vec()))
     }
 
     async fn library(&self, handle: &str) -> Lib {
@@ -2500,6 +2525,8 @@ async fn requests_are_rate_limited() {
     let hub = TestHub::new(|c| {
         c.limits.requests_per_minute = 2;
         c.limits.public_requests_per_hour = 2;
+        // A challenge would be one more request without a token.
+        c.libraries.registration_pow = 0;
     });
     let lib = hub.library("smiths").await;
     for _ in 0..2 {
@@ -2547,6 +2574,7 @@ async fn open_registration_limits_new_libraries_per_address() {
     let hub = TestHub::new(|c| {
         c.server.trusted_proxies = vec!["127.0.0.1".into()];
         c.libraries.new_libraries_per_address_per_day = 2;
+        c.libraries.registration_pow = 0;
     });
     let create = |client: &'static str, handle: &'static str| {
         let body = json!({ "handle": handle, "owner_name": "admin" });
@@ -2755,8 +2783,8 @@ async fn deleted_and_idle_libraries_and_members_lose_everything() {
     }
     assert_eq!(hub.blob_files(), 0);
     let kept_id = hub.state.hub().libraries().unwrap()[0].id;
-    assert!(hub.state.hub().delete_library(kept_id).unwrap());
-    assert!(!hub.state.hub().delete_library(kept_id).unwrap());
+    assert!(hub.state.hub().delete_library(kept_id, hub.now()).unwrap());
+    assert!(!hub.state.hub().delete_library(kept_id, hub.now()).unwrap());
     assert_eq!(
         hub.get("/api/sync", Some(&ivan.token)).await.status,
         StatusCode::UNAUTHORIZED
@@ -4742,4 +4770,574 @@ async fn the_reader_recovers_without_handing_the_key_to_a_reset_password() {
     }
     // The page itself is served by the hub.
     assert_eq!(hub.get("/recover", None).await.status, StatusCode::OK);
+}
+
+// V3 Phase 44: registration and probation.
+
+const DAY: i64 = 86_400;
+
+/// A library created from the client address `client` (through a trusted proxy on
+/// 127.0.0.1), with the proof of work the hub asks for.
+async fn library_from(hub: &TestHub, client: &'static str, handle: &str) -> Answer {
+    let mut body = json!({ "handle": handle, "owner_name": "admin" });
+    if let Some((challenge, nonces)) = hub.solved_challenge().await {
+        body["challenge"] = json!(challenge);
+        body["nonces"] = json!(nonces);
+    }
+    hub.call_with(
+        Method::POST,
+        "/api/libraries",
+        None,
+        Body::from(body.to_string()),
+        move |r| {
+            r.header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", client)
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_new_library_pays_with_a_proof_of_work_spent_once() {
+    let hub = TestHub::new(|c| c.libraries.registration_pow = 4);
+    let without = hub
+        .post(
+            "/api/libraries",
+            None,
+            json!({ "handle": "smiths", "owner_name": "admin" }),
+        )
+        .await;
+    assert_eq!(without.status, StatusCode::FORBIDDEN);
+    assert_eq!(without.error(), "invalid_proof");
+
+    let challenge = hub.get("/api/libraries/challenge", None).await.json();
+    assert_eq!(challenge["bits"], 4);
+    assert_eq!(challenge["puzzles"], 16);
+    assert_eq!(challenge["expires_at"], T0 + 300);
+    let text = challenge["challenge"].as_str().unwrap().to_owned();
+    let bytes = URL_SAFE_NO_PAD.decode(&text).unwrap();
+    let nonces = shelfgauge_core::pow::solve(&bytes, 4).unwrap().to_vec();
+    let body = |handle: &str, nonces: &[u64]| json!({ "handle": handle, "owner_name": "admin", "challenge": text, "nonces": nonces });
+    // Wrong nonces spend nothing.
+    let mut wrong = nonces.clone();
+    wrong[3] = wrong[3].wrapping_add(1);
+    if !shelfgauge_core::pow::check(&bytes, &wrong, 4) {
+        let refused = hub
+            .post("/api/libraries", None, body("smiths", &wrong))
+            .await;
+        assert_eq!(refused.error(), "invalid_proof");
+    }
+    // A refused creation (a taken handle) does not spend the challenge either.
+    hub.library("browns").await;
+    let taken = hub
+        .post("/api/libraries", None, body("browns", &nonces))
+        .await;
+    assert_eq!(taken.error(), "handle_taken");
+    let created = hub
+        .post("/api/libraries", None, body("smiths", &nonces))
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.json());
+    let again = hub
+        .post("/api/libraries", None, body("joneses", &nonces))
+        .await;
+    assert_eq!(again.error(), "invalid_proof", "a challenge is spent once");
+
+    // Too late.
+    let late = hub.solved_challenge().await.unwrap();
+    hub.advance(300);
+    let answer = hub
+        .post(
+            "/api/libraries",
+            None,
+            json!({ "handle": "joneses", "owner_name": "admin", "challenge": late.0, "nonces": late.1 }),
+        )
+        .await;
+    assert_eq!(answer.error(), "invalid_proof");
+}
+
+#[tokio::test]
+async fn invite_registration_asks_no_proof_and_closed_registration_refuses_even_an_invite() {
+    let hub = TestHub::new(|c| {
+        c.libraries.registration = Registration::Invite;
+        c.libraries.registration_pow = 8;
+    });
+    let challenge = hub.get("/api/libraries/challenge", None).await.json();
+    assert_eq!(challenge["bits"], 0);
+    assert!(challenge["challenge"].is_null());
+    let (code, _) = hub.state.hub().invite(hub.now()).unwrap();
+    std::fs::write(
+        hub.dir.path().join("hub.toml"),
+        "[libraries]\nregistration = \"closed\"\n",
+    )
+    .unwrap();
+    hub.state.reload().unwrap();
+    let refused = hub.get("/api/libraries/challenge", None).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.error(), "registration_closed");
+    let closed = hub.try_create_library(Some(code.as_str()), "smiths").await;
+    assert_eq!(closed.error(), "registration_closed");
+    assert_eq!(
+        hub.get("/api/info", None).await.json()["registration"],
+        "closed"
+    );
+    // The code was not used up. The file is written in place: its mode stays.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = hub.dir.path().join("hub.toml");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    hub.state
+        .hub()
+        .set_registration(Registration::Invite, "open again", hub.now())
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(hub.dir.path().join("hub.toml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+    let text = std::fs::read_to_string(hub.dir.path().join("hub.toml")).unwrap();
+    assert!(text.contains("registration = \"invite\""), "{text}");
+    hub.state.reload().unwrap();
+    let created = hub.try_create_library(Some(code.as_str()), "smiths").await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.json());
+}
+
+#[tokio::test]
+async fn a_flood_raises_the_bits_and_then_pauses_registration() {
+    let hub = TestHub::new(|c| {
+        c.libraries.registration_pow = 1;
+        c.libraries.new_libraries_per_hour = 4;
+    });
+    let bits = || async {
+        let answer = hub.get("/api/libraries/challenge", None).await;
+        (answer.status, answer.json()["bits"].clone(), answer)
+    };
+    assert_eq!(bits().await.1, 1);
+    hub.library("one").await;
+    hub.library("two").await;
+    assert_eq!(bits().await.1, 2, "half of the hour's limit");
+    hub.library("three").await;
+    assert_eq!(bits().await.1, 3, "three quarters");
+    hub.advance(600);
+    hub.library("four").await;
+    let (status, _, paused) = bits().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(paused.error(), "registration_paused");
+    assert_eq!(paused.headers[header::RETRY_AFTER], "3000");
+    let refused = hub.try_create_library(None, "five").await;
+    assert_eq!(refused.error(), "registration_paused");
+    // The first of the hour's libraries is an hour old: one more may come.
+    hub.advance(3000);
+    assert_eq!(bits().await.0, StatusCode::OK);
+    hub.library("five").await;
+    // The pace is counted from the database: a new hub (a restart) sees it.
+    let restarted = Hub::with_config(hub.dir.path(), hub.state.config().as_ref().clone()).unwrap();
+    let count = restarted.counts(hub.now()).unwrap();
+    assert_eq!(count.registrations_hour, 2, "four and five");
+    assert_eq!(count.new_libraries_day, 5);
+}
+
+#[tokio::test]
+async fn the_deny_list_and_the_operators_pause_refuse_registrations() {
+    let hub = TestHub::new(|c| c.server.trusted_proxies = vec!["127.0.0.1".into()]);
+    let operator = hub.state.hub();
+    assert!(
+        operator
+            .set_denied("192.0.2.0/24", true, "spam", hub.now())
+            .unwrap()
+    );
+    assert!(
+        !operator
+            .set_denied("192.0.2.0/24", true, "spam", hub.now())
+            .unwrap()
+    );
+    let denied = library_from(&hub, "192.0.2.77", "smiths").await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    assert_eq!(denied.error(), "registration_denied");
+    let allowed = library_from(&hub, "192.0.3.1", "smiths").await;
+    assert_eq!(allowed.status, StatusCode::CREATED);
+    // Only the network is kept, during probation.
+    let library = operator.libraries().unwrap().pop().unwrap();
+    assert_eq!(
+        library.standing.reg_network.as_deref(),
+        Some("192.0.3.0/24")
+    );
+
+    operator
+        .set_registration_pause(Some(hub.now() + 7200), "a flood", hub.now())
+        .unwrap();
+    let paused = library_from(&hub, "192.0.3.1", "joneses").await;
+    assert_eq!(paused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(paused.headers[header::RETRY_AFTER], "7200");
+    operator
+        .set_registration_pause(None, "over", hub.now())
+        .unwrap();
+    assert!(
+        operator
+            .set_denied("192.0.2.0/24", false, "fine", hub.now())
+            .unwrap()
+    );
+    let created = library_from(&hub, "192.0.2.77", "joneses").await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let actions: Vec<String> = (operator.log_entries(None, 10).unwrap().into_iter())
+        .map(|e| e.action)
+        .collect();
+    for action in [
+        "deny-add",
+        "registration-pause",
+        "registration-resume",
+        "deny-remove",
+    ] {
+        assert!(actions.iter().any(|a| a == action), "{actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn lookalike_handles_are_refused_but_not_a_librarys_own() {
+    let hub = TestHub::open();
+    let smiths = hub.library("smiths").await;
+    hub.library("rnodern").await;
+    for handle in ["sm1ths", "smlths", "smi-ths", "modern"] {
+        let answer = hub.try_create_library(None, handle).await;
+        assert_eq!(answer.error(), "handle_taken", "{handle}");
+    }
+    let change = |handle: &str| {
+        hub.post(
+            "/api/library/handle",
+            Some(&smiths.token),
+            json!({ "handle": handle }),
+        )
+    };
+    assert_eq!(change("modern").await.error(), "handle_taken");
+    // Its own lookalike is no other library's.
+    assert_eq!(change("sm1ths").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(change("smiths").await.status, StatusCode::NO_CONTENT);
+    // Member names are not folded (decision 4).
+    hub.member(&smiths, "olga", 1).await;
+    hub.member(&smiths, "0lga", 2).await;
+}
+
+#[tokio::test]
+async fn probation_caps_bytes_members_and_invites() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 14;
+        c.libraries.probation_max_bytes = 2048;
+        c.libraries.probation_max_members = 3;
+        c.libraries.probation_invites_per_day = 1;
+        c.libraries.invites_per_day = 2;
+        c.limits.max_blob_bytes = 1024;
+    });
+    let lib = hub.library("smiths").await;
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["probation_until"], T0 + 14 * DAY);
+    assert_eq!(state["quotas"]["max_bytes"], 2048);
+    assert_eq!(state["quotas"]["max_accounts"], 3);
+    assert_eq!(state["invites_per_day"], 1);
+
+    let put = |path: &'static str| {
+        let token = lib.token.clone();
+        let hub = &hub;
+        async move {
+            hub.put(
+                &format!("/api/pub/{}/{path}", pub_id(1)),
+                &token,
+                blob(1000, 0),
+            )
+            .await
+        }
+    };
+    assert_eq!(put("manifest").await.status, StatusCode::CREATED);
+    assert_eq!(put("p/0").await.status, StatusCode::CREATED);
+    assert_eq!(put("p/1").await.error(), "quota_exceeded");
+
+    let olga = hub.member(&lib, "olga", 1).await;
+    let second = hub
+        .post(
+            "/api/library/invites",
+            Some(&lib.token),
+            json!({ "payload": b64(b"p") }),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(second.error(), "invite_limit");
+    let wait: i64 = second.headers[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(wait, DAY - T0 % DAY);
+    // A password reset is not a new member's invite.
+    hub.invite(&lib, Some(&olga.account)).await;
+    hub.advance(DAY);
+    hub.member(&lib, "ivan", 2).await;
+    hub.advance(DAY);
+    let full = hub
+        .post(
+            "/api/library/invites",
+            Some(&lib.token),
+            json!({ "payload": b64(b"p") }),
+        )
+        .await;
+    assert_eq!(
+        full.error(),
+        "quota_exceeded",
+        "three accounts in probation"
+    );
+
+    // After probation: the library's quotas, two invites a day.
+    hub.advance(12 * DAY);
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert!(state["probation_until"].is_null());
+    assert_eq!(state["quotas"]["max_bytes"], 0);
+    assert_eq!(state["quotas"]["max_accounts"], 16);
+    assert_eq!(put("p/1").await.status, StatusCode::CREATED);
+    hub.member(&lib, "anna", 3).await;
+    hub.member(&lib, "petr", 4).await;
+    let third = hub
+        .post(
+            "/api/library/invites",
+            Some(&lib.token),
+            json!({ "payload": b64(b"p") }),
+        )
+        .await;
+    assert_eq!(third.error(), "invite_limit");
+}
+
+#[tokio::test]
+async fn unused_libraries_go_after_a_week_and_free_their_handles() {
+    let hub = TestHub::new(|c| {
+        c.server.trusted_proxies = vec!["127.0.0.1".into()];
+        c.libraries.probation_days = 14;
+    });
+    let unused = library_from(&hub, "192.0.2.1", "smiths").await.json();
+    let unused_token = unused["token"].as_str().unwrap().to_owned();
+    let used = library_from(&hub, "192.0.2.2", "joneses").await.json();
+    let used = Lib {
+        id: used["library"].as_str().unwrap().to_owned(),
+        token: used["token"].as_str().unwrap().to_owned(),
+        owner: used["owner"].as_str().unwrap().to_owned(),
+        handle: "joneses".to_owned(),
+    };
+    hub.member(&used, "olga", 1).await;
+    let published = hub.library("browns").await;
+    let put = hub
+        .put(
+            &format!("/api/pub/{}/manifest", pub_id(1)),
+            &published.token,
+            blob(10, 0),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::CREATED);
+    let catalog_only = hub.library("greens").await;
+    let catalog = hub
+        .put("/api/catalog/c/1", &catalog_only.token, catalog_blob(50, 2))
+        .await;
+    assert_eq!(catalog.status, StatusCode::CREATED, "{}", catalog.json());
+
+    let state = hub
+        .get("/api/library/state", Some(&unused_token))
+        .await
+        .json();
+    assert_eq!(state["unused_delete_at"], T0 + 7 * DAY);
+    assert_eq!(state["first_used"], false);
+    let state = hub
+        .get("/api/library/state", Some(&used.token))
+        .await
+        .json();
+    assert!(state["unused_delete_at"].is_null());
+
+    hub.state.hub().expire(T0 + 7 * DAY - 1).unwrap();
+    assert_eq!(hub.state.hub().libraries().unwrap().len(), 4);
+    hub.advance(7 * DAY);
+    hub.state.hub().expire(hub.now()).unwrap();
+    let left = hub.state.hub().libraries().unwrap();
+    assert_eq!(
+        left.len(),
+        2,
+        "the unused one and the catalog-only one are gone"
+    );
+    assert_eq!(
+        hub.get("/api/library/state", Some(&unused_token))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Its handle was never held: free at once.
+    hub.library("smiths").await;
+    // The network of the used one is kept during its probation, then erased.
+    let network = |hub: &TestHub| {
+        (hub.state.hub().libraries().unwrap().into_iter())
+            .find(|l| l.standing.created_at == T0)
+            .and_then(|l| l.standing.reg_network)
+    };
+    assert_eq!(network(&hub).as_deref(), Some("192.0.2.0/24"));
+    hub.advance(7 * DAY);
+    hub.state.hub().expire(hub.now()).unwrap();
+    assert_eq!(network(&hub), None);
+}
+
+#[tokio::test]
+async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_deleted() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 1;
+        c.libraries.established_active_days = 3;
+        c.libraries.handle_reuse_days = 10;
+    });
+    let smiths = hub.library("smiths").await;
+    hub.member(&smiths, "olga", 1).await;
+    // A library whose devices are online, but never its own token.
+    let joneses = hub.library("joneses").await;
+    let anna = hub.member(&joneses, "anna", 1).await;
+    for _ in 0..3 {
+        hub.get("/api/library/state", Some(&smiths.token)).await;
+        hub.get("/api/account", Some(&anna.token)).await;
+        hub.advance(DAY);
+    }
+    // joneses' own token was online on its first day only (creating the invite).
+    let state = hub
+        .get("/api/library/state", Some(&smiths.token))
+        .await
+        .json();
+    assert_eq!(state["handle_held"], false);
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub
+        .get("/api/library/state", Some(&smiths.token))
+        .await
+        .json();
+    assert_eq!(state["handle_held"], true);
+    assert!(state["handle_held_earliest"].is_null());
+    let state = hub
+        .get("/api/library/state", Some(&joneses.token))
+        .await
+        .json();
+    assert_eq!(state["handle_held"], false);
+    assert!(state["handle_held_earliest"].as_i64().unwrap() > hub.now());
+    let notices = &hub
+        .get("/api/library/state", Some(&smiths.token))
+        .await
+        .json()["notices"];
+    assert!(
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "established"),
+        "{notices}"
+    );
+
+    let change = hub
+        .post(
+            "/api/library/handle",
+            Some(&smiths.token),
+            json!({ "handle": "smithies" }),
+        )
+        .await;
+    assert_eq!(change.status, StatusCode::CONFLICT);
+    assert_eq!(change.error(), "handle_held");
+    // Deleted, its handle is retired (and its lookalikes), joneses' not.
+    assert_eq!(
+        hub.delete("/api/library", &smiths.token).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        hub.delete("/api/library", &joneses.token).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        hub.try_create_library(None, "smiths").await.error(),
+        "handle_taken"
+    );
+    assert_eq!(
+        hub.try_create_library(None, "sm1ths").await.error(),
+        "handle_taken"
+    );
+    hub.library("joneses").await;
+    hub.advance(10 * DAY);
+    hub.state.hub().expire(hub.now()).unwrap();
+    hub.library("smiths").await;
+}
+
+#[tokio::test]
+async fn the_operator_establishes_ends_and_extends_probation() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 14;
+        c.libraries.established_active_days = 1;
+    });
+    let lib = hub.library("smiths").await;
+    hub.member(&lib, "olga", 1).await;
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    let operator = hub.state.hub();
+    let end = operator
+        .set_probation(id, None, "known to us", hub.now())
+        .unwrap();
+    assert_eq!(end, Some(hub.now()));
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert!(state["probation_until"].is_null());
+    let end = operator
+        .set_probation(id, Some(5), "watch it", hub.now())
+        .unwrap();
+    assert_eq!(end, Some(hub.now() + 5 * DAY));
+    assert_eq!(
+        operator.set_probation(999, None, "x", hub.now()).unwrap(),
+        None
+    );
+
+    assert_eq!(
+        operator
+            .set_established(id, true, "official", hub.now())
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        operator
+            .set_established(id, true, "official", hub.now())
+            .unwrap(),
+        Some(false)
+    );
+    let change = hub
+        .post(
+            "/api/library/handle",
+            Some(&lib.token),
+            json!({ "handle": "smithies" }),
+        )
+        .await;
+    assert_eq!(change.error(), "handle_held");
+    assert_eq!(
+        operator
+            .set_established(id, false, "not after all", hub.now())
+            .unwrap(),
+        Some(true)
+    );
+    // It counts its days again: the next sweep does not establish it at once.
+    hub.advance(6 * DAY);
+    operator.expire(hub.now()).unwrap();
+    assert!(
+        operator
+            .library(id)
+            .unwrap()
+            .unwrap()
+            .standing
+            .established_at
+            .is_none()
+    );
+    let kinds: Vec<String> =
+        (hub.get("/api/library/state", Some(&lib.token)).await.json()["notices"]
+            .as_array()
+            .unwrap()
+            .iter())
+        .map(|n| n["kind"].as_str().unwrap().to_owned())
+        .collect();
+    for kind in [
+        "probation_ended",
+        "probation_extended",
+        "established",
+        "unestablished",
+    ] {
+        assert!(kinds.iter().any(|k| k == kind), "{kinds:?}");
+    }
 }

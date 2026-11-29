@@ -108,6 +108,9 @@
     <li>{{ line }}</li>
     {%- endfor %}
   </ul>
+  {%- for line in on_hub.standing %}
+  <p>{{ line }}</p>
+  {%- endfor %}
   {%- if on_hub.notices.is_empty() %}
   <p class="muted">The hub's operator has not acted on this library.</p>
   {%- else %}
@@ -126,6 +129,12 @@
 <section class="settings-section" id="handle">
   <h2>The library's handle</h2>
   <p>Every member's address ends in <code>{{ address_end.as_deref().unwrap_or_default() }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
+  {%- if let Some(on_hub) = on_hub %}
+  {%- if let Some(text) = on_hub.handle_text %}
+  <p class="hint">{{ text }}</p>
+  {%- endif %}
+  {%- endif %}
+  {%- if !handle_held %}
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="handle">
     <div class="field">
@@ -136,6 +145,7 @@
       <button type="submit">Change handle</button>
     </div>
   </form>
+  {%- endif %}
 </section>
 {%- endif %}
 {%- endblock %}

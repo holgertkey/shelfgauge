@@ -308,8 +308,14 @@ pub struct HubCounts {
     pub libraries: u64,
     /// Suspended libraries.
     pub suspended_libraries: u64,
-    /// Libraries created in the last 24 hours.
+    /// Libraries created in the last 24 hours (deleted ones included).
     pub new_libraries_day: u64,
+    /// Libraries created in the last hour (deleted ones included).
+    pub registrations_hour: u64,
+    /// Libraries in probation.
+    pub in_probation: u64,
+    /// Libraries holding their handles.
+    pub established: u64,
     /// Accounts, the libraries' own included.
     pub accounts: u64,
     /// Suspended accounts.
@@ -322,18 +328,22 @@ pub struct HubCounts {
     pub bytes: u64,
 }
 
-/// Counts the hub's libraries and accounts at `now`.
-pub fn counts(conn: &Connection, now: i64) -> Result<HubCounts, HubError> {
+/// Counts the hub's libraries and accounts at `now` (probation of `probation_days`).
+pub fn counts(conn: &Connection, now: i64, probation_days: u32) -> Result<HubCounts, HubError> {
     Ok(conn.query_row(
         "SELECT (SELECT count(*) FROM libraries),
                 (SELECT count(*) FROM libraries WHERE state = 'suspended'),
-                (SELECT count(*) FROM libraries WHERE created_at > ?1),
+                (SELECT count(*) FROM registrations WHERE at > ?1),
                 (SELECT count(*) FROM accounts),
                 (SELECT count(*) FROM accounts WHERE state = 'suspended'),
                 (SELECT count(*) FROM devices),
                 (SELECT count(*) FROM publications),
-                (SELECT bytes FROM hub_bytes WHERE id = 1)",
-        [now - 86_400],
+                (SELECT bytes FROM hub_bytes WHERE id = 1),
+                (SELECT count(*) FROM registrations WHERE at > ?2),
+                (SELECT count(*) FROM libraries l
+                 WHERE coalesce(l.probation_until, l.created_at + ?4 * 86400) > ?3),
+                (SELECT count(*) FROM libraries WHERE established_at IS NOT NULL)",
+        params![now - 86_400, now - 3600, now, probation_days],
         |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
             Ok(HubCounts {
@@ -345,6 +355,9 @@ pub fn counts(conn: &Connection, now: i64) -> Result<HubCounts, HubError> {
                 devices: n(5)?,
                 publications: n(6)?,
                 bytes: n(7)?,
+                registrations_hour: n(8)?,
+                in_probation: n(9)?,
+                established: n(10)?,
             })
         },
     )?)
@@ -359,6 +372,9 @@ pub const REFUSAL_CODES: &[&str] = &[
     "hub_full",
     "too_large",
     "device_limit",
+    "registration_paused",
+    "invite_limit",
+    "invalid_proof",
 ];
 
 /// A request refused by a limit, with its error code: set on the response by
