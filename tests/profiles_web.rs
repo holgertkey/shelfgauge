@@ -219,12 +219,17 @@ fn html_tag(body: &str) -> &str {
 }
 
 #[tokio::test]
-async fn one_profile_needs_no_cookie_and_shows_no_profile_ui() {
+async fn one_profile_needs_no_cookie_and_shows_the_way_to_my_profile() {
     let lib = Lib::new();
     for uri in ["/", &format!("/book/{}", lib.book), "/stats", "/settings"] {
         let reply = lib.get(uri, None).await;
         assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert!(!reply.body.contains("profile-menu"), "{uri}");
+        // The avatar menu with My profile, but nothing to switch to or sign out of
+        // (V3 Phase 44.1).
+        assert!(reply.body.contains("profile-menu"), "{uri}");
+        assert!(reply.body.contains("href=\"/profile\">My profile"), "{uri}");
+        assert!(!reply.body.contains("Switch profile"), "{uri}");
+        assert!(!reply.body.contains(">Sign out<"), "{uri}");
         assert!(reply.cookie().is_none(), "{uri}");
     }
     let reply = lib.get(&format!("/book/{}/read", lib.book), None).await;

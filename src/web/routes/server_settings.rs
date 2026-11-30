@@ -1,10 +1,9 @@
-//! Settings → Server and hub (Phase 30, decision 12): `[server]` and `[hub]` of
+//! Settings → Server (Phase 30, decision 12; V3 Phase 44.1): `[server]` of
 //! `config.toml`, editable on this computer only (other devices still cannot change
-//! them: a remote change of `bind` or `auth` could lock the library out), applied by a
-//! restart from inside; and the library's handle on its hub with **Change handle**.
+//! them: a remote change of `bind` or `auth` could lock the library out), applied by
+//! **Save and restart** (decision 4: said before the button), and **Restart**. The
+//! `[hub]` keys are on Settings → Hub ([`super::hub_settings`]).
 //!
-//! `hub.url` cannot change while the library is on its hub: the page points to
-//! **Delete the library on this hub** first (moving between hubs is not in Phase 30).
 //! The file is edited like the rest of the settings page ([`edit_restart_keys`]),
 //! validated before it is written, and a form rendered before another edit of the
 //! file is refused.
@@ -18,24 +17,20 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{date, date_time, render};
+use super::render;
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
 use crate::config::{AuthMode, Config};
-use crate::hub::address::normalize_label;
-use crate::hub_client::store;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
 
-const TITLE: &str = "Server and hub";
+const TITLE: &str = "Server";
 
 #[derive(Template)]
 #[template(path = "settings_server.html")]
 struct ServerPage {
     layout: Layout,
-    /// Whether the library holds its handle on the hub (Change handle is hidden).
-    handle_held: bool,
     notice: Option<String>,
     error: Option<String>,
     rev: String,
@@ -49,238 +44,10 @@ struct ServerPage {
     allowed_hosts: String,
     auth_password: bool,
     remote_admin: bool,
-    hub_url: String,
-    /// The library is on its hub: `hub.url` is locked.
-    hub_locked: bool,
-    instance_name: String,
-    sync_interval: u32,
-    show_online: bool,
-    /// `[hub] images`: `reduced`, `original` or `none`.
-    images: &'static str,
-    handle: Option<String>,
-    /// How every member's address ends: `.handle@hub`.
-    address_end: Option<String>,
-    /// The library as its hub sees it, when it is on one.
-    on_hub: Option<OnHubView>,
     action: String,
     restart_action: String,
-    hub_action: String,
     settings_action: String,
-}
-
-/// The library on its hub as the page shows it: the operator's message, the
-/// suspension, the quotas and what the operator did, with the reasons.
-#[derive(Debug, Default)]
-struct OnHubView {
-    /// Why the hub could not tell.
-    error: Option<String>,
-    /// The operator's message to everyone, with its date.
-    hub_notice: Option<(String, String)>,
-    suspended: bool,
-    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`.
-    usage: Vec<String>,
-    /// Newest first.
-    notices: Vec<OperatorNoticeView>,
-    /// Probation and the deletion as unused, one sentence each (V3 Phase 44).
-    standing: Vec<String>,
-    /// Whether the library holds its handle (it can no longer change it).
-    handle_held: bool,
-    /// What the handle section says about holding it.
-    handle_text: Option<String>,
-    /// The hub deleted the library as unused: its hub data here was just cleared.
-    removed: bool,
-}
-
-/// One action of the operator.
-#[derive(Debug)]
-struct OperatorNoticeView {
-    when: String,
-    text: String,
-    reason: String,
-}
-
-/// A byte count as `12.0 MiB`.
-fn size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// `used of max` (`max` 0: no limit).
-fn of(used: String, max: u64, max_text: impl Fn(u64) -> String) -> String {
-    match max {
-        0 => format!("{used} (no limit)"),
-        max => format!("{used} of {}", max_text(max)),
-    }
-}
-
-/// What an operator notice says, with the account's profile name when it is known.
-fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, String)]) -> String {
-    let who = || {
-        let name = (notice.account.as_deref())
-            .and_then(|id| names.iter().find(|(account, _)| account == id))
-            .map(|(_, name)| name.clone());
-        match name {
-            Some(name) => format!("The account of {name}"),
-            None => "An account of the library".to_owned(),
-        }
-    };
-    match notice.kind.as_str() {
-        "suspended" => "The hub's operator suspended the library: it and its members can only \
-                        read and export for now."
-            .to_owned(),
-        "resumed" => "The hub's operator lifted the library's suspension.".to_owned(),
-        "takedown" => format!(
-            "The hub's operator took a book down ({}); it cannot be sent to the hub again.",
-            notice.detail.trim_start_matches("publication=")
-        ),
-        "quota" => format!(
-            "The hub's operator changed the library's quotas ({}).",
-            notice.detail
-        ),
-        "account_suspended" => format!("{} was suspended: it can only read and export.", who()),
-        "account_resumed" => format!("{} is no longer suspended.", who()),
-        "account_deleted" => format!("{} was deleted by the hub's operator.", who()),
-        "probation_ended" => "The hub's operator ended the library's probation.".to_owned(),
-        "probation_extended" => format!(
-            "The hub's operator extended the library's probation{}.",
-            (notice.detail.strip_prefix("until="))
-                .and_then(|at| at.parse::<i64>().ok())
-                .map(|at| format!(" until {}", date(at)))
-                .unwrap_or_default()
-        ),
-        "established" => {
-            "The library holds its handle now: it can no longer be changed.".to_owned()
-        }
-        "unestablished" => {
-            "The hub's operator took the hold on the library's handle away: it can be \
-             changed again, and is held again after another month online."
-                .to_owned()
-        }
-        other => format!("The hub's operator: {other}."),
-    }
-}
-
-/// The library as its hub sees it (one call each to `/api/info` and
-/// `/api/library/state`).
-async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<OnHubView, AppError> {
-    let (url, token) = (library.hub_url.clone(), library.token.clone());
-    let fetched = super::hub::call(state, url, move |c| {
-        Ok((c.info()?, c.library_state(&token)?))
-    })
-    .await?;
-    let (info, hub_state) = match fetched {
-        Ok(fetched) => fetched,
-        Err(e) => {
-            let removed = {
-                let (state, library, e) = (state.clone(), library.clone(), e.clone());
-                crate::web::blocking(move || {
-                    crate::web::hub_sync::removed_as_unused(&state, &library, &e)
-                })
-                .await??
-            };
-            if removed {
-                return Ok(OnHubView {
-                    removed: true,
-                    ..OnHubView::default()
-                });
-            }
-            return Ok(OnHubView {
-                error: Some(e.user_text()),
-                ..OnHubView::default()
-            });
-        }
-    };
-    if library.unused_delete_at != hub_state.unused_delete_at {
-        let at = hub_state.unused_delete_at;
-        super::profiles::user(state, move |_, conn| {
-            Ok(store::set_unused_delete_at(conn, at)?)
-        })
-        .await?;
-    }
-    let mut standing = Vec::new();
-    if let Some(at) = hub_state.unused_delete_at {
-        standing.push(format!(
-            "Nobody has used the library on the hub yet: it will be deleted on {} unless \
-             someone signs in on a device or a book is sent to a phone.",
-            date(at)
-        ));
-    }
-    if let Some(until) = hub_state.probation_until {
-        standing.push(format!(
-            "New on the hub: until {} it may store less and invite fewer people (shown \
-             above).",
-            date(until)
-        ));
-    }
-    let handle_text = Some(if hub_state.handle_held {
-        "Your handle is held: it can no longer be changed.".to_owned()
-    } else {
-        match hub_state.handle_held_earliest {
-            Some(at) => format!(
-                "You can still change your handle until it is held (after {} at the \
-                 earliest: once the library is in use and was online for a month).",
-                date(at)
-            ),
-            None => "You can still change your handle until it is held.".to_owned(),
-        }
-    });
-    let names: Vec<(String, String)> = super::profiles::user(state, |_, conn| {
-        let mut names = Vec::new();
-        for account in store::accounts(conn)? {
-            if let (Some(id), Some(profile)) = (
-                account.account,
-                crate::profiles::store::get(conn, account.profile)?,
-            ) {
-                names.push((id.to_string(), profile.name));
-            }
-        }
-        Ok(names)
-    })
-    .await?;
-    let usage = &hub_state.usage;
-    let quotas = &hub_state.quotas;
-    Ok(OnHubView {
-        error: None,
-        hub_notice: info.notice.map(|n| (n.text, date(n.at))),
-        suspended: hub_state.suspended,
-        usage: vec![
-            format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
-            format!(
-                "Books: {}",
-                of(
-                    usage.publications.to_string(),
-                    quotas.max_publications,
-                    |n| n.to_string()
-                )
-            ),
-            format!(
-                "Accounts: {}",
-                of(usage.accounts.to_string(), quotas.max_accounts, |n| n
-                    .to_string())
-            ),
-        ],
-        notices: (hub_state.notices.iter().rev())
-            .map(|n| OperatorNoticeView {
-                when: date_time(n.at),
-                text: notice_text(n, &names),
-                reason: n.reason.clone(),
-            })
-            .collect(),
-        standing,
-        handle_held: hub_state.handle_held,
-        handle_text,
-        removed: false,
-    })
+    hub_settings_action: String,
 }
 
 /// The query of `GET /settings/server`: what was just done.
@@ -292,12 +59,7 @@ pub(crate) struct ServerDone {
 fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
-            "saved" => "Saved in config.toml. Restart shelfgauge to apply the changes.",
             "unchanged" => "Nothing changed.",
-            "handle" => {
-                "The handle changed: every member's address ends in the new one now. Tell \
-                 them; their devices stay signed in."
-            }
             _ => return None,
         }
         .to_owned(),
@@ -305,7 +67,7 @@ fn done_text(done: Option<&str>) -> Option<String> {
 }
 
 /// Only on this computer.
-fn local_only(current: &CurrentProfile) -> Result<(), AppError> {
+pub(super) fn local_only(current: &CurrentProfile) -> Result<(), AppError> {
     if current.remote {
         return Err(AppError::Forbidden);
     }
@@ -333,7 +95,7 @@ async fn layout(
 
 /// The file's config (the running one when the file cannot be read or parsed) and
 /// its hash.
-fn file_config(state: &AppState) -> (Config, String, Option<String>) {
+pub(super) fn file_config(state: &AppState) -> (Config, String, Option<String>) {
     match read(&state.library().config_path()) {
         Ok(text) => {
             let rev = file_hash(text.as_bytes());
@@ -365,7 +127,7 @@ pub(crate) fn password_login(state: &AppState) -> bool {
 /// Why the last admin password stays (Settings → Profiles and My profile).
 pub(crate) const LAST_ADMIN_PASSWORD: &str = "That would leave no admin with a password \
     while logins with passwords are on, and shelfgauge would not start. Give another admin \
-    a password first, or turn logins with passwords off (Settings → Server and hub).";
+    a password first, or turn logins with passwords off (Settings → Server).";
 
 async fn page_response(
     state: &AppState,
@@ -376,22 +138,12 @@ async fn page_response(
     status: StatusCode,
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
-    let mut library = super::hub::hub_library(state).await?;
-    let mut on_hub = match &library {
-        Some(library) => Some(on_hub_view(state, library).await?),
-        None => None,
-    };
-    if on_hub.as_ref().is_some_and(|v| v.removed) {
-        (library, on_hub) = (None, None);
-    }
-    let removed = super::hub::removed_text(state).await?;
     let bind = config.server.bind.to_string();
     let urls = state.urls();
     let page = ServerPage {
         layout: layout(state, current, mode).await?,
-        handle_held: on_hub.as_ref().is_some_and(|v| v.handle_held),
         notice,
-        error: error.or(removed).or(file_error),
+        error: error.or(file_error),
         rev,
         bind_other: bind != "127.0.0.1" && bind != "0.0.0.0",
         bind,
@@ -400,23 +152,10 @@ async fn page_response(
         allowed_hosts: config.server.allowed_hosts.join("\n"),
         auth_password: config.server.auth == AuthMode::Password,
         remote_admin: config.server.remote_admin,
-        hub_url: library
-            .as_ref()
-            .map_or(config.hub.url.clone(), |l| l.hub_url.to_string()),
-        hub_locked: library.is_some(),
-        instance_name: config.hub.instance_name.clone(),
-        sync_interval: config.hub.sync_interval_minutes,
-        show_online: config.hub.show_online,
-        images: config.hub.images.as_str(),
-        address_end: library
-            .as_ref()
-            .map(|l| format!(".{}@{}", l.handle, l.hub_url.address_host())),
-        handle: library.map(|l| l.handle),
-        on_hub,
         action: urls.settings_action("server"),
         restart_action: urls.settings_action("restart"),
-        hub_action: urls.profile_hub(),
         settings_action: urls.settings(),
+        hub_settings_action: urls.settings_hub(),
     };
     Ok((
         status,
@@ -463,23 +202,10 @@ pub(crate) struct ServerForm {
     auth: String,
     #[serde(default)]
     remote_admin: Option<String>,
-    #[serde(default)]
-    hub_url: String,
-    #[serde(default)]
-    instance_name: String,
-    #[serde(default)]
-    sync_interval: String,
-    #[serde(default)]
-    show_online: Option<String>,
-    #[serde(default)]
-    images: String,
-    #[serde(default)]
-    handle: String,
 }
 
-/// `POST /settings/server` (admin, this computer only): `save` writes `[server]` and
-/// `[hub]` to `config.toml` (applied at the next start), `handle` changes the
-/// library's handle on its hub.
+/// `POST /settings/server` (admin, this computer only): `save` writes `[server]` to
+/// `config.toml` and restarts shelfgauge to apply it (nothing changed: no restart).
 pub(crate) async fn save(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -489,60 +215,26 @@ pub(crate) async fn save(
     local_only(&current)?;
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
     let mode = SidebarMode::from_headers(&headers);
-    let refused = |error: String| {
-        let state = state.clone();
-        let current = current.clone();
-        async move {
-            page_response(
-                &state,
-                &current,
-                mode,
-                None,
-                Some(error),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
-            .await
-        }
-    };
     match form.action.as_str() {
         "save" => match save_config(&state, &form).await? {
-            Ok(changed) => Ok(Redirect::to(&format!(
-                "{}?done={}",
-                state.urls().settings_action("server"),
-                if changed { "saved" } else { "unchanged" }
+            Ok(true) => Ok(restarting(&state)),
+            Ok(false) => Ok(Redirect::to(&format!(
+                "{}?done=unchanged",
+                state.urls().settings_action("server")
             ))
             .into_response()),
-            Err(error) => refused(error).await,
-        },
-        "handle" => {
-            let Some(library) = super::hub::hub_library(&state).await? else {
-                return refused("The library is not on a hub.".to_owned()).await;
-            };
-            let Some(handle) = normalize_label(&form.handle) else {
-                return refused(super::hub::NAME_RULES.to_owned()).await;
-            };
-            let token = library.token.clone();
-            let sent = handle.clone();
-            match super::hub::call(&state, library.hub_url.clone(), move |c| {
-                c.set_handle(&token, &sent)
-            })
-            .await?
-            {
-                Ok(()) => {
-                    super::profiles::user(&state, move |_, conn| {
-                        Ok(store::set_handle(conn, &handle)?)
-                    })
-                    .await?;
-                    tracing::info!("library handle changed");
-                    Ok(Redirect::to(&format!(
-                        "{}?done=handle",
-                        state.urls().settings_action("server")
-                    ))
-                    .into_response())
-                }
-                Err(e) => refused(e.user_text()).await,
+            Err(error) => {
+                page_response(
+                    &state,
+                    &current,
+                    mode,
+                    None,
+                    Some(error),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                )
+                .await
             }
-        }
+        },
         _ => Err(AppError::BadRequest("unknown action".to_owned())),
     }
 }
@@ -555,7 +247,7 @@ fn overridden(state: &AppState) -> Vec<String> {
     port.into_iter().chain(bind).collect()
 }
 
-/// Writes the form's `[server]` and `[hub]` values; `Ok(changed)` or a refusal.
+/// Writes the form's `[server]` values; `Ok(changed)` or a refusal.
 async fn save_config(
     state: &AppState,
     form: &ServerForm,
@@ -583,9 +275,6 @@ async fn save_config(
     let Ok(port) = form.port.trim().parse::<u16>() else {
         return Ok(Err("The port is a number from 1 to 65535.".to_owned()));
     };
-    let Ok(sync) = form.sync_interval.trim().parse::<u32>() else {
-        return Ok(Err("The sync interval is a number of minutes.".to_owned()));
-    };
     new.server.bind = bind;
     new.server.port = port;
     new.server.allowed_hosts = form
@@ -601,19 +290,8 @@ async fn save_config(
         AuthMode::None
     };
     new.server.remote_admin = form.remote_admin.is_some();
-    if super::hub::hub_library(state).await?.is_none() {
-        new.hub.url = form.hub_url.trim().to_owned();
-    }
-    new.hub.instance_name = form.instance_name.trim().to_owned();
-    new.hub.sync_interval_minutes = sync;
-    new.hub.show_online = form.show_online.is_some();
-    new.hub.images = match form.images.as_str() {
-        "original" => crate::config::ImageMode::Original,
-        "none" => crate::config::ImageMode::None,
-        _ => crate::config::ImageMode::Reduced,
-    };
-    // Normalized as the program reads them (the hub's address in its form), so the
-    // file holds what is used and a save of the same values changes nothing.
+    // Normalized as the program reads them, so the file holds what is used and a save
+    // of the same values changes nothing.
     if let Err(e) = new.validate() {
         return Ok(Err(format!("`{}` {}", e.key, e.message)));
     }
@@ -644,7 +322,7 @@ async fn save_config(
         }
     }
     write(&path, &edited).map_err(|e| AppError::Internal(e.to_string()))?;
-    tracing::info!("server and hub settings saved");
+    tracing::info!("server settings saved");
     Ok(Ok(true))
 }
 
@@ -656,8 +334,13 @@ pub(crate) async fn restart(
 ) -> Result<Response, AppError> {
     local_only(&current)?;
     tracing::info!("restart asked for on the settings page");
+    Ok(restarting(&state))
+}
+
+/// Restarts shelfgauge once the answer is sent; the answer tells the browser to come
+/// back in a few seconds.
+fn restarting(state: &AppState) -> Response {
     let back = state.urls().settings_action("server");
-    // After the answer is sent.
     let restarting = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -669,9 +352,9 @@ pub(crate) async fn restart(
          seconds (the address may have changed if you changed the port or the address it \
          listens on).</p>"
     );
-    Ok((
+    (
         [(header::CACHE_CONTROL, "no-store")],
         axum::response::Html(body),
     )
-        .into_response())
+        .into_response()
 }

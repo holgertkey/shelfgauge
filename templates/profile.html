@@ -111,7 +111,7 @@
       {%- if let Some(error) = self.error("new_password") %}
       <p class="field-error">{{ error }}</p>
       {%- endif %}
-      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other devices log in again.</p>
+      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other browsers log in again.</p>
     </div>
     <div class="field{% if self.error("confirm_password").is_some() %} invalid{% endif %}">
       <label for="confirm-password">Repeat the password</label>
@@ -127,15 +127,15 @@
       {%- endif %}
     </div>
     {%- if profile.last_admin_password %}
-    <p class="hint">This is the only admin password, and logins with passwords are on: it can be changed but not removed, or shelfgauge would not start. To remove it, give another admin a password first, or turn logins with passwords off (Settings → Server and hub).</p>
+    <p class="hint">This is the only admin password, and logins with passwords are on: it can be changed but not removed, or shelfgauge would not start. To remove it, give another admin a password first, or turn logins with passwords off (Settings → Server).</p>
     {%- endif %}
   </form>
 </section>
 
 <section class="settings-section" id="hub">
-  <h2>Phone and other devices</h2>
-  <p class="muted">Read your books on a phone, also when this computer is off, with your marks and positions kept in step through a hub.</p>
-  <p><a href="{{ hub_action }}">Phone and other devices</a></p>
+  <h2>Phone and devices</h2>
+  <p class="muted">Read your books on a phone, also when this computer is off, with your marks and positions kept in step through the library’s hub: pair your phone, see your devices, your address and your hub password.</p>
+  <p><a href="{{ hub_action }}">Phone and devices</a></p>
 </section>
 
 {%- if several && !remote %}
@@ -163,7 +163,7 @@
       {%- if let Some(error) = self.error("new_pin") %}
       <p class="field-error">{{ error }}</p>
       {%- endif %}
-      <p class="hint" id="new-pin-hint">4 to 8 digits. Your other devices are signed out.</p>
+      <p class="hint" id="new-pin-hint">4 to 8 digits. Your other browsers are signed out.</p>
     </div>
     <div class="field{% if self.error("confirm_pin").is_some() %} invalid{% endif %}">
       <label for="confirm-pin">Repeat the PIN</label>
@@ -183,13 +183,13 @@
 {%- endif %}
 
 {%- if several || remote %}
-<section class="settings-section" id="devices">
-  <h2>Devices</h2>
+<section class="settings-section" id="browsers">
+  <h2>Other browsers</h2>
   <div class="actions">
     <div class="action">
       <form action="{{ action }}" method="post">
         <input type="hidden" name="action" value="sign-out-others">
-        <button type="submit">Sign out on other devices</button>
+        <button type="submit">Sign out on other browsers</button>
       </form>
       <p class="hint">Other browsers that use this profile go back to the profile choice or the login.</p>
     </div>

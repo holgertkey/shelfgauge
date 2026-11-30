@@ -691,18 +691,34 @@ password (`[server] auth = "password"`, 0.16.0):
   reader (see Profiles) and to a remote admin without `remote_admin`. The admin pages
   are the one place that shows absolute paths (the library root in *About*); error
   messages stay path-free.
-- **Settings → Server and hub** (`/settings/server`, `/settings/restart`, 0.21.0,
-  `web::routes::server_settings`): the keys that need a restart (`[server]` `bind`,
-  `port`, `allowed_hosts`, `auth`, `remote_admin`; `[hub]` `url`, `instance_name`,
-  `sync_interval_minutes`) are edited in the browser, but only on this computer: a
-  remote request gets `403` even with `remote_admin`, so nobody can open the library
-  to the network or point it to another hub from afar. The new values pass
-  `Config::validate` and `Config::from_toml` before `config::edit::edit_restart_keys`
-  writes them (comments kept); a stale form (`rev`) and `auth = "password"` without an
-  admin password are refused; the hub URL is locked while the library is on its hub.
-  **Restart shelfgauge** (`web::Restart`) stops the server gracefully and `main`
-  starts the program again with the same arguments (`exec` on Unix, else a new
-  process). **Change handle** is on the same page.
+- **Settings → Server** (`/settings/server`, `/settings/restart`, 0.21.0; split in V3
+  Phase 44.1, `web::routes::server_settings`): the keys that need a restart
+  (`[server]` `bind`, `port`, `allowed_hosts`, `auth`, `remote_admin`) are edited in
+  the browser, but only on this computer: a remote request gets `403` even with
+  `remote_admin`, so nobody can open the library to the network from afar. The new
+  values pass `Config::validate` and `Config::from_toml` before
+  `config::edit::edit_restart_keys` writes them (comments kept); a stale form (`rev`)
+  and `auth = "password"` without an admin password are refused. **Save and restart**
+  (said before the button) writes them and restarts at once, a save of the same values
+  restarts nothing; **Restart shelfgauge** (`web::Restart`) stops the server
+  gracefully and `main` starts the program again with the same arguments (`exec` on
+  Unix, else a new process).
+- **Settings → Hub** (`/settings/hub`, V3 Phase 44.1, `web::routes::hub_settings`):
+  everything about the library on its hub, for admins. The `[hub]` keys (`url`,
+  `instance_name`, `sync_interval_minutes`, `show_online`, `images`) are written the
+  same way and applied at once (`LiveConfig::set` with `[server]` kept as started:
+  `configured_hub` reads the URL at each call, `AppState::hub_client` makes a new
+  client for a new URL, the sync worker reads the library and its interval each
+  round); a new URL forgets a refusal of the previous hub. Then the registration
+  (Phase 44, in the background, the page refreshing itself), the library's state on
+  the hub (usage, probation, the unused date, the operator's notices), **Change
+  handle**, **Change library key** and **Delete the library on this hub**. The `[hub]`
+  keys and the handle change only on this computer (a remote admin sees them
+  disabled); the registration, the key and the deletion wherever an admin page opens.
+  Until the owner has paired a device, the page (and an admin's Phone and devices
+  before the library is on a hub) lists the three steps of a first connection
+  (address, put the library on the hub, pair your phone), the done ones ticked
+  (`templates/partials/hub_steps.html`).
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.
@@ -805,7 +821,7 @@ person, not authentication.
   post-scan cleanup and the retention work on content keys for all profiles.
 - **Request profile** (`web::profile`): a middleware on the read, admin and write
   groups resolves a `CurrentProfile` extension — the owner while it is the only
-  profile (no cookie, no picker, no avatar), else the session in the cookie
+  profile (no cookie, no picker), else the session in the cookie
   `shelfgauge-profile` (HttpOnly, SameSite=Strict, `Path` = base path, 400 days,
   `Secure` when the `POST` that set it had an `https://` `Origin`). A remote request has
   no implicit owner and only counts password sessions. Without a session a page
@@ -851,10 +867,12 @@ person, not authentication.
   first"); `reader` sees neither the gear nor Rescan. Everyone edits their own name,
   color, PIN, activity sharing and settings on My profile (`/profile`). Adding the
   second profile starts an owner session in the admin's browser.
-- **Look**: with two or more profiles, and always on another device, an avatar
-  (initials on the profile color) with a `<details>` menu (My profile, Switch profile
-  or on another device Sign out, Profiles for admins; on narrow screens also Settings
-  and Rescan, which leave the bar). `data-pcolor` on `<html>` sets
+- **Look**: on every page with a profile (since V3 Phase 44.1 also with one profile:
+  the way to My profile), an avatar (initials on the profile color) with a
+  `<details>` menu (My profile, Phone and devices, Switch profile with several
+  profiles or on another device Sign out, Profiles and Hub for admins; on narrow
+  screens also Settings and Rescan, which leave the bar). `LayoutProfile::signed_in`
+  is false only on pages without a profile (the picker, an error without a session). `data-pcolor` on `<html>` sets
   `--accent` and `--on-accent` from a palette of 8 colors defined for each theme;
   color 0 is each theme's own accent, so one user sees no change. Every color has at
   least 4.5:1 against its theme's background and against the text on it
@@ -1224,7 +1242,11 @@ otherwise.
   (`established_at`) the used libraries out of probation online on
   `established_active_days` UTC days (`active_days`/`last_active_day`, counted by the
   library's own token in `authenticate`), and frees retired handles after
-  `handle_reuse_days`. An established library's **Change handle** answers
+  `handle_reuse_days`. A real change of the handle (`store::set_handle`, not to the
+  same one) sets `active_days` to 0 and `last_active_day` to NULL (Phase 44.1,
+  decision 7): holding a handle costs its days online after it was chosen, so a
+  library kept online under a throwaway handle cannot take a wanted one the day before
+  it is established. An established library's **Change handle** answers
   `409 handle_held`; deleting one (`delete_library_rows`) moves its handle and skeleton to
   `retired_handles` (no id). Handles are compared by `handle_skeleton` too
   (`libraries.handle_skeleton`, not unique), against live and retired ones; member
@@ -1660,7 +1682,8 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
 
 ### Instance side (0.18.0)
 
-`src/hub_client/` (Phase 25), the page **My profile → Phone and other devices**, the book
+`src/hub_client/` (Phase 25), the pages **My profile → Phone and devices** and
+**Settings → Hub**, the book
 card's shelf section and the sync worker
 (`web::routes::hub`).
 
@@ -1698,10 +1721,12 @@ card's shelf section and the sync worker
   account key, recovery secret, 2 checksum bytes: 132 digits); case, dashes, spaces
   and `O`/`I`/`L` tolerated. The hub gets only SHA-256 of the secret's text. The
   instance keeps the code only until the person confirms it is saved.
-- **Page** (0.18–0.20; since 0.21.0 **My profile → Phone and other devices** creates the
-  library with its handle and the owner's account, pairs the owner's phone, lists its
-  devices, sets its name and optional password, changes the library key and deletes
-  the library; Settings → Profiles invites, resets, signs out and removes members):
+- **Page** (0.18–0.20; since 0.21.0 the library with its handle and the owner's
+  account is created, its key changed and it is deleted on Settings → Hub, since V3
+  Phase 44.1; **My profile → Phone and devices**, `/profile/devices`, pairs the owner's
+  phone, lists its devices, sets its name and optional password and syncs now, and
+  the old `/profile/hub` redirects there with its query; Settings → Profiles invites,
+  resets, signs out and removes members):
   create an account (with the invite code when the hub's `/api/info` says
   `invite`), then the recovery code (text and inline SVG QR code, `qrcode` with only
   its `svg` feature); join with a recovery code; pair a device (a one-time link shown

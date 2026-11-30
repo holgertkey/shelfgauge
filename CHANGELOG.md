@@ -21,7 +21,7 @@ Build numbers (`+NNN`) do not get their own sections.
 - A library or one person can be suspended (`hub library <n> suspend`,
   `hub account <name.library> suspend`): read only, with signing in, reading and
   exporting kept; the library's admin sees every action of the operator with its
-  reason on **Settings → Server and hub**, next to the library's quotas in use, and
+  reason on **Settings → Hub**, next to the library's quotas in use, and
   the members see a suspension on **My account**.
 - `shelfgauge hub notice "<text>"` tells every library and reader something; a new
   `[operator] terms_version` makes the reader say once that the terms changed.
@@ -93,14 +93,15 @@ Build numbers (`+NNN`) do not get their own sections.
   (`new_libraries_per_hour`); the library waits it out by itself, up to an hour.
   **Put the library on the hub** answers at once and the page shows how it goes.
 - A new library is on probation for 14 days (`probation_days`): at most 256 MiB, 6
-  accounts and 3 invites of new members a day (10 a day after it). Settings → Server
-  and hub says until when.
+  accounts and 3 invites of new members a day (10 a day after it). Settings → Hub
+  says until when.
 - A library nobody uses (no sign-in on a device, no book sent to a phone) is deleted
   from the hub after 7 days (`unused_library_days`), and its handle is free again;
-  Settings → Server and hub tells the date before, and why after.
+  Settings → Hub tells the date before, and why after.
 - A library holds its handle once it is in use, out of probation and was online on
   30 days (`established_active_days`): **Change handle** stops, and when the library
-  is deleted its handle is never given out again (`handle_reuse_days`).
+  is deleted its handle is never given out again (`handle_reuse_days`). A change of
+  the handle before that starts the count of days online again.
 - A handle that looks like a taken one (`sm1ths` for `smiths`, `rn` for `m`, `0` for
   `o`, dashes and underscores dropped) is refused.
 - `[libraries] registration = "closed"`: no new libraries, not even with an invite
@@ -114,6 +115,19 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- Settings in order: everything about the library on its hub is on one page,
+  **Settings → Hub** (the hub's address and the other `[hub]` settings, putting the
+  library on the hub, its state there, the handle, the library key, deleting it on the
+  hub); each person's own phone, devices, address and hub password are on **My
+  profile → Phone and devices**. **Settings → Server** keeps the server's settings.
+  Until a phone is paired, both pages list the three steps of a first connection,
+  the done ones ticked. The old address `/profile/hub` leads to Phone and devices.
+- A new hub address is used as soon as it is saved, without a restart; the server's
+  settings are applied with one button, **Save and restart**, which says so before.
+- The avatar menu in the top bar is there with one profile too, the way to **My
+  profile** (and Phone and devices); Switch profile only with several profiles. My
+  profile's **Devices** section, the other browsers signed in to the profile, is
+  called **Other browsers**.
 - A library admin's **Delete** of a member's profile keeps their account on the hub
   for 14 days (`deletion_delay_days`), read only: the person sees the date on every
   device and can sign in and export meanwhile. The profile stays in **Settings →
@@ -218,7 +232,7 @@ Build numbers (`+NNN`) do not get their own sections.
   where the letters clear it. In the library and the hub reader.
 - The library's name now reaches every device of its members, also a phone paired
   with Read on phone or signed in on a new device (before, only an invite brought it,
-  and the reader showed the handle); a new name in Settings → Server and hub reaches
+  and the reader showed the handle); a new name in Settings → Hub reaches
   them too. Without a name yet, the reader shows the library's short address
   (`@smiths`).
 - A book asked for again while the library was already sending it (two of its tasks

@@ -5263,6 +5263,70 @@ async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_dele
 }
 
 #[tokio::test]
+async fn a_changed_handle_counts_its_days_online_again() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 1;
+        c.libraries.established_active_days = 3;
+    });
+    let lib = hub.library("smiths").await;
+    hub.member(&lib, "olga", 1).await;
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    let active_days = || {
+        hub.state
+            .hub()
+            .library(id)
+            .unwrap()
+            .unwrap()
+            .standing
+            .active_days
+    };
+    let earliest = |state: &serde_json::Value| state["handle_held_earliest"].as_i64().unwrap();
+    // Online on two days: one more is missing.
+    hub.get("/api/library/state", Some(&lib.token)).await;
+    hub.advance(DAY);
+    let before = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(active_days(), 2);
+
+    // The same handle again is no change: the count stays.
+    let same = hub
+        .post(
+            "/api/library/handle",
+            Some(&lib.token),
+            json!({ "handle": "smiths" }),
+        )
+        .await;
+    assert_eq!(same.status, StatusCode::NO_CONTENT);
+    assert_eq!(active_days(), 2);
+
+    let change = hub
+        .post(
+            "/api/library/handle",
+            Some(&lib.token),
+            json!({ "handle": "smithies" }),
+        )
+        .await;
+    assert_eq!(change.status, StatusCode::NO_CONTENT);
+    assert_eq!(active_days(), 0);
+    // The next request of the library's token is day 1 under the new handle, and the
+    // earliest hold moves by the days counted before.
+    let after = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(active_days(), 1);
+    assert_eq!(earliest(&after), earliest(&before) + DAY);
+
+    // Two more days online: not held before them, held after.
+    hub.advance(DAY);
+    hub.get("/api/library/state", Some(&lib.token)).await;
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["handle_held"], false);
+    hub.advance(DAY);
+    hub.get("/api/library/state", Some(&lib.token)).await;
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["handle_held"], true);
+}
+
+#[tokio::test]
 async fn the_operator_establishes_ends_and_extends_probation() {
     let hub = TestHub::new(|c| {
         c.libraries.probation_days = 14;

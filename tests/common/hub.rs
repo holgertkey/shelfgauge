@@ -399,7 +399,7 @@ impl Lib {
     pub async fn create_library(&self, invite: &str) {
         let reply = self
             .post(
-                "/profile/hub",
+                "/settings/hub",
                 &[
                     ("action", "create"),
                     ("handle", "home"),
@@ -409,12 +409,12 @@ impl Lib {
             )
             .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-        assert_eq!(reply.location(), "/profile/hub?done=registering");
+        assert_eq!(reply.location(), "/settings/hub?done=registering");
         self.registration_done().await;
         assert!(
             hub_store::library(&self.userdata.lock()).unwrap().is_some(),
             "{}",
-            self.get("/profile/hub").await.body
+            self.get("/settings/hub").await.body
         );
     }
 
@@ -422,7 +422,7 @@ impl Lib {
     /// longer refreshes itself), at most 30 s.
     pub async fn registration_done(&self) {
         for _ in 0..300 {
-            let page = self.get("/profile/hub").await;
+            let page = self.get("/settings/hub").await;
             if !page.body.contains("http-equiv=\"refresh\"") {
                 return;
             }
@@ -434,7 +434,7 @@ impl Lib {
     /// Pairs the owner's phone: its device token and the keys of the pairing's payload
     /// (opened with the one-time key of the link's fragment).
     pub async fn phone(&self, hub: &TestHub) -> Phone {
-        let reply = self.post("/profile/hub", &[("action", "pair")]).await;
+        let reply = self.post("/profile/devices", &[("action", "pair")]).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         let (secret, one_time) = pairing_link(&reply.body, &hub.url);
         pair_with(hub, &secret, &one_time).await
@@ -518,9 +518,9 @@ impl Lib {
 
     /// Syncs now (push, pull, merge).
     pub async fn sync(&self) {
-        let reply = self.post("/profile/hub", &[("action", "sync")]).await;
+        let reply = self.post("/profile/devices", &[("action", "sync")]).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-        assert_eq!(reply.location(), "/profile/hub?done=synced");
+        assert_eq!(reply.location(), "/profile/devices?done=synced");
     }
 
     /// Creates a bookmark at `block` of book `id`; its id.

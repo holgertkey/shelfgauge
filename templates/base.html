@@ -51,7 +51,8 @@
     <svg class="icon" aria-hidden="true"><use href="#i-settings"></use></svg>
   </a>
   {%- endif %}
-  {%- if layout.profile.several || layout.profile.remote %}
+  {#- The way to My profile, also with one profile (V3 Phase 44.1). #}
+  {%- if layout.profile.signed_in %}
   <details class="profile-menu">
     <summary class="avatar-button" title="{{ layout.profile.name }}" aria-label="Profile: {{ layout.profile.name }}">
       <span class="avatar pc-{{ layout.profile.color }}" aria-hidden="true">{{ layout.profile.initials }}</span>
@@ -59,17 +60,19 @@
     <div class="menu">
       <p class="menu-name">{{ layout.profile.name }}</p>
       <a href="{{ layout.urls.my_profile() }}">My profile</a>
+      <a href="{{ layout.urls.profile_devices() }}">Phone and devices</a>
       {%- if layout.profile.remote %}
       <form action="{{ layout.urls.logout() }}" method="post">
         <button type="submit">Sign out</button>
       </form>
-      {%- else %}
+      {%- else if layout.profile.several %}
       <form action="{{ layout.urls.leave_profile() }}" method="post">
         <button type="submit">Switch profile</button>
       </form>
       {%- endif %}
       {%- if layout.profile.admin %}
       <a href="{{ layout.urls.settings() }}#profiles">Profiles</a>
+      <a href="{{ layout.urls.settings_hub() }}">Hub</a>
       <a class="narrow-only" href="{{ layout.urls.settings() }}">Settings</a>
       <form class="rescan narrow-only" action="{{ layout.urls.scan() }}" method="post">
         <button type="submit">Rescan the library</button>

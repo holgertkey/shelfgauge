@@ -322,7 +322,9 @@ async fn not_found_page_uses_the_layout_and_base_path() {
     assert!(reply.body.contains("Not found"), "{}", reply.body);
     assert!(reply.body.contains("href=\"/books/assets/style.css?v="));
     assert!(reply.body.contains("href=\"/books/\""));
-    assert!(!reply.body.contains("Rescan the library</button>"));
+    // The one profile's menu, under the base path (V3 Phase 44.1).
+    assert!(reply.body.contains("href=\"/books/profile\">My profile"));
+    assert!(!reply.body.contains("Switch profile"));
 }
 
 #[tokio::test]

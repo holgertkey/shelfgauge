@@ -673,12 +673,12 @@ fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
             "saved" => "Your profile was saved.",
-            "pin-set" => "Your PIN was saved. Your other devices were signed out.",
-            "pin-removed" => "Your PIN was removed. Your other devices were signed out.",
+            "pin-set" => "Your PIN was saved. Your other browsers were signed out.",
+            "pin-removed" => "Your PIN was removed. Your other browsers were signed out.",
             "reading" => "The reading settings are back to their defaults.",
-            "signed-out" => "Your other devices were signed out.",
+            "signed-out" => "Your other browsers were signed out.",
             "password-set" => {
-                "Your password was saved. Your other devices that logged in with it were \
+                "Your password was saved. Your other browsers that logged in with it were \
                  signed out."
             }
             "password-removed" => {
@@ -1215,9 +1215,7 @@ impl ProfilesSection {
             Some(match done {
                 "hub-missing" => (
                     "error",
-                    "Put the library on the hub first: My profile → Phone and reading \
-                     through the hub."
-                        .to_owned(),
+                    "Put the library on the hub first: Settings → Hub.".to_owned(),
                 ),
                 "hub-has-account" => (
                     "error",
@@ -1245,18 +1243,18 @@ impl ProfilesSection {
                 "role" => ("ok", "The role was changed.".to_owned()),
                 "pin-removed" => (
                     "ok",
-                    "The PIN was removed; the profile's devices were signed out.".to_owned(),
+                    "The PIN was removed; the profile's browsers were signed out.".to_owned(),
                 ),
                 "password-removed" => (
                     "ok",
-                    "The password was removed; the profile's other devices were signed out."
+                    "The password was removed; the profile's other browsers were signed out."
                         .to_owned(),
                 ),
                 "deleted" if library.is_some() => (
                     "ok",
                     "The profile was deleted, with its account on the hub. If this person may \
-                     have kept a copy of the library key, change the library key (My profile \
-                     → Phone and reading through the hub)."
+                     have kept a copy of the library key, change the library key (Settings → \
+                     Hub)."
                         .to_owned(),
                 ),
                 "deleted" => ("ok", "The profile was deleted.".to_owned()),

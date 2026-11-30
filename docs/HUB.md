@@ -69,9 +69,9 @@ books.
    appends the client's address to `X-Forwarded-For`.
 
 5. **Put the library on the hub**: `shelfgauge hub invite --data ~/shelfgauge-hub`
-   prints an invite code. In the library, **Settings → Server and hub**: hub address
-   `https://your-name.ngrok-free.dev`, save and restart; then **My profile → Phone and
-   other devices → Put the library on the hub** with the code.
+   prints an invite code. In the library, **Settings → Hub**: hub address
+   `https://your-name.ngrok-free.dev`, save (no restart); then **Put the library on the
+   hub** on the same page with the code.
 
 6. **On the phone**: **Read on phone** on a book card shows a QR code; scanned with
    your phone, it opens the book and signs the phone in. **Settings → Profiles →
@@ -168,9 +168,9 @@ These are the steps by hand; "Automatic setup" below does them with one script.
    write stay its own).
 
 **Moving from the ngrok test to the server**: a library cannot change its hub while it
-is on one. On **Settings → Server and hub**, first **delete the library on this hub**
-(the test hub), then enter the new address, restart and put the library on the new
-hub; every member gets a new invite.
+is on one. On **Settings → Hub**, first **delete the library on this hub** (the test
+hub), then enter the new address, save and put the library on the new hub; every
+member gets a new invite.
 
 **Backups**: the database first, then the blobs (a blob without a database row is
 harmless, the reverse is a broken book):
@@ -500,7 +500,7 @@ accounts of `max_members`, books and bytes against its quota; `shelfgauge hub li
   `shelfgauge hub takedown <publication-id> --reason` as before, now with a reason.
 
 The library's admin sees every action on the library or its accounts, with the reason,
-on **Settings → Server and hub** (the hub keeps the newest 50 per library); the
+on **Settings → Hub** (the hub keeps the newest 50 per library); the
 members see a suspension on their **My account** page. Every managing command
 (`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
 commands, `notice`, `reload`, `registration`, `deny`, `probation`, `establish`,
@@ -533,13 +533,14 @@ network (an IPv4 /24 or IPv6 /64, never the address) is kept during probation on
 nobody used (no sign-in on a device in the reader, the owner's included; no book
 published; its own syncs and catalog do not count) is deleted after
 `unused_library_days` (7), and its handle is free at once; the library says the date
-on **Settings → Server and hub** before, and why after, and never registers again by
+on **Settings → Hub** before, and why after, and never registers again by
 itself. A handle that looks like a taken one (`0`→`o`, `i` and `1`→`l`, `rn`→`m`, `-`
 and `_` dropped) is refused; member names are not folded.
 
 A library **holds its handle** once it was used, its probation ended and it was online
 (a request by its own token) on `established_active_days` (30) different UTC days:
-**Change handle** is refused from then on, and when it is deleted (by its owner, the
+**Change handle** is refused from then on (a change before that starts the count of
+days online again), and when it is deleted (by its owner, the
 operator or expiry) its handle and lookalikes are retired, not given out again for
 `handle_reuse_days` (0 = never). This says nothing about who is behind the library;
 the reader never calls it "verified".
@@ -557,7 +558,7 @@ the reader never calls it "verified".
   days online from 0 again). The library's admin is told each with the reason.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
-paragraph) that the libraries show on **Settings → Server and hub** and the reader on
+paragraph) that the libraries show on **Settings → Hub** and the reader on
 **My account** and once at its start; `--clear` removes it, and readers see the change
 within a minute. `[operator] terms_version` names the version of the terms of use:
 when it changes, the reader shows "the terms of use changed" once to everyone

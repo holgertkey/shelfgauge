@@ -320,8 +320,9 @@ the configuration are shared.
 use their defaults, unknown keys are reported as warnings, and invalid values stop the
 program with a message naming the key. `--port` and `--bind` override the file.
 
-All sections can also be changed in the browser: `[server]` and `[hub]` on **Settings →
-Server and hub** (on this computer only), the others on the **Settings** page. It edits the
+All sections can also be changed in the browser: `[server]` on **Settings → Server**
+and `[hub]` on **Settings → Hub** (both on this computer only), the others on the
+**Settings** page. It edits the
 file in place, keeping your comments, key order and unknown keys, writes only the keys
 you changed, and checks the new values the way the program does at startup, so a save
 never produces a file the next start rejects. If the file was changed since the page
@@ -334,8 +335,8 @@ as it is now. When changes take effect:
 | `[reader]` | At once: parts are made when a page is opened; links to places in books keep working. |
 | `[annotations]` | At once: the limits for the next quote or note, the retention at the next cleanup after a scan. |
 | `[scan]` | At the next scan. The page tells how many books a change would remove from the index (a format turned off, a new exclude pattern) and offers **Rescan now**; no scan starts by itself. |
-| `[server]` | After a restart: **Settings → Server and hub** saves the address, port, other host names, the login from other devices and remote admin, then offers **Restart shelfgauge** (the program starts again with the same command line). Only on this computer, never from another device; `base_path` stays in `config.toml`. The page shows the running values and which command-line options override them. |
-| `[hub]` | After a restart, on the same page; the hub's address is locked while the library is on its hub (delete it there first). |
+| `[server]` | After a restart: **Settings → Server** saves the address, port, other host names, the login from other devices and remote admin with **Save and restart** (the program starts again with the same command line; nothing changed, no restart); **Restart shelfgauge** applies a file edited by hand. Only on this computer, never from another device; `base_path` stays in `config.toml`. The page shows the running values and which command-line options override them. |
+| `[hub]` | At once, on **Settings → Hub**; the hub's address is locked while the library is on its hub (delete it there first). |
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -376,10 +377,11 @@ library must be on; shelfgauge has no offline copy of the books.
    one line on standard input). Every person who reads from other devices sets their
    own password on **My profile** (at least 10 characters; a few words are easier to
    type on a phone than a jumble).
-2. On **Settings → Server and hub** (on this computer), or in `.shelfgauge/config.toml`,
+2. On **Settings → Server** (on this computer), or in `.shelfgauge/config.toml`,
    section `[server]`: `auth = "password"`, plus the address or names under which the
-   other devices reach the computer (below). Restart shelfgauge (**Restart shelfgauge**
-   on that page); it refuses to start while no admin has a password.
+   other devices reach the computer (below). **Save and restart** on that page (after
+   editing the file: **Restart shelfgauge**); it refuses to start while no admin has a
+   password.
 
 **The PIN is for this computer, the password for other devices.** The two are
 independent: a PIN is never accepted from another device, and the password is never
@@ -536,13 +538,13 @@ directory and refuses an older hub's database (move it aside first). Libraries f
 their old hub at the update (books, profiles and marks stay), register again and
 invite their members again.
 
-**Putting the library on the hub**: on **Settings → Server and hub** (on the library's
-computer) enter the hub's address and restart; then **My profile → Phone and other
-devices → Put the library on the hub** asks for the library's **handle** and your
-name. Together they make your address on the hub, e.g. `olga.smiths`: names and handles
+**Putting the library on the hub**: on **Settings → Hub** (on the library's computer)
+enter the hub's address and save; **Put the library on the hub** on the same page then
+asks for the library's **handle** and your name, and **My profile → Phone and devices**
+pairs your phone. Together they make your address on the hub, e.g. `olga.smiths`: names and handles
 are 3 to 32 Latin letters, digits, dashes or underscores. The handle can be
-changed on Settings → Server and hub (every member's address changes; their devices
-stay signed in). **Delete the library on this hub** removes it with all its accounts
+changed on Settings → Hub (every member's address changes; their devices stay signed
+in). **Delete the library on this hub** removes it with all its accounts
 and books there (nothing on the computer).
 
 **Read on phone**: the book card has **Read on phone** for admins. The library
@@ -567,7 +569,7 @@ password** (a new link: they keep their address, books and notes; you never lear
 password). **Sign out all devices** is for a lost phone; **Remove** deletes the
 person's account on the hub and the profile here, and their devices drop the library's
 books at the next connection. If someone may have kept a copy of the library's key,
-**Change library key** (My profile → Phone and other devices) seals new books under a
+**Change library key** (Settings → Hub) seals new books under a
 new one; members get it automatically. Every member can open every book the library
 has put on the hub. People invited this way read only through the hub: they are not
 offered on this computer's profile picker.
@@ -637,7 +639,7 @@ library). **Get this book** asks the library: while its computer is on, the book
 to the person's shelf within about half a minute (the library checks the hub every
 30 s); while it is off, the card says it waits and the book comes when the computer
 is on again. Explore says when it was last updated and whether the library's
-computer is online now (or when it last was); **Settings → Server and hub → Show the
+computer is online now (or when it last was); **Settings → Hub → Show the
 library's members when this computer is online** (`[hub] show_online`) turns that
 off. The library sends a book only if it is shown in Explore at that moment
 (a member's catalog may be older), and never a book protected by DRM; a refusal says

@@ -1,6 +1,6 @@
 //! The instance's side of the hub end to end: a real hub on a loopback port and the
-//! library's router. The library is put on the hub (My profile → Phone and reading
-//! through the hub), pairs the owner's phone, invites members (Settings → Profiles)
+//! library's router. The library is put on the hub (Settings → Hub), pairs the
+//! owner's phone (My profile → Phone and devices), invites members (Settings → Profiles)
 //! whose devices redeem the invite through the API, publishes under the library key,
 //! syncs every account with the library's token, changes the library key, and pulls
 //! the accounts of 0.18–0.20 a last time.
@@ -42,23 +42,84 @@ fn book_key_of(manifest: &[u8], id: &str, generations: &[(u32, AccountKey)]) -> 
 }
 
 #[tokio::test]
-async fn without_a_hub_the_page_says_how_to_set_one() {
+async fn without_a_hub_the_pages_show_the_steps() {
     let lib = Lib::new("", "Home");
-    let page = lib.get("/profile/hub").await;
-    assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("No hub set"), "{}", page.body);
-    let reply = lib.post("/profile/hub", &[("action", "create")]).await;
+    // An admin's Phone and devices shows the steps, none done, and the way to
+    // Settings → Hub; so does Settings → Hub.
+    for path in ["/profile/devices", "/settings/hub"] {
+        let page = lib.get(path).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains("three steps"), "{path}: {}", page.body);
+        assert!(!page.body.contains("class=\"done\""), "{}", page.body);
+        assert!(
+            page.body.contains("href=\"/settings/hub#hub-settings\""),
+            "{}",
+            page.body
+        );
+    }
+    let reply = lib.post("/settings/hub", &[("action", "create")]).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.contains("No hub is set"));
     let profile = lib.get("/profile").await;
-    assert!(profile.body.contains("href=\"/profile/hub\""));
+    assert!(profile.body.contains("href=\"/profile/devices\""));
+    // The old address leads to the new page, its query kept.
+    let old = lib.get("/profile/hub?done=synced").await;
+    assert_eq!(old.status, StatusCode::SEE_OTHER);
+    assert_eq!(old.location(), "/profile/devices?done=synced");
+}
+
+/// V3 Phase 44.1, decision 4: a hub's address saved on Settings → Hub is used at
+/// once, without a restart: the form that puts the library on it follows.
+#[tokio::test]
+async fn a_new_hub_address_is_used_without_a_restart() {
+    let hub = TestHub::start().await;
+    let lib = Lib::new("", "Home library");
+    std::fs::write(lib.library.config_path(), "# Mine.\n").unwrap();
+    let page = lib.get("/settings/hub").await;
+    assert!(!page.body.contains("id=\"hub-create\""), "{}", page.body);
+    let rev = shelfgauge::config::edit::file_hash(b"# Mine.\n");
+    let saved = lib
+        .post(
+            "/settings/hub",
+            &[
+                ("action", "save"),
+                ("rev", &rev),
+                ("hub_url", &hub.url),
+                ("instance_name", "Home library"),
+                ("sync_interval", "5"),
+                ("images", "reduced"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        saved.location(),
+        "/settings/hub?done=saved",
+        "{}",
+        saved.body
+    );
+    let page = lib.get("/settings/hub?done=saved").await;
+    assert!(
+        page.body.contains("shelfgauge uses it now"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("id=\"hub-create\""), "{}", page.body);
+    // The first step is ticked, the second not yet.
+    assert_eq!(
+        page.body.matches("class=\"done\"").count(),
+        1,
+        "{}",
+        page.body
+    );
+    lib.create_library(&hub.invite()).await;
+    assert_eq!(lib.hub_library().handle, "home");
 }
 
 #[tokio::test]
 async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let hub = TestHub::start().await;
     let lib = Lib::new(&hub.url, "Home library");
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("Put the library on the hub"),
         "{}",
@@ -76,7 +137,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
 
     let refused = lib
         .post(
-            "/profile/hub",
+            "/settings/hub",
             &[
                 ("action", "create"),
                 ("handle", "home"),
@@ -88,7 +149,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     assert!(refused.body.contains("invite code"), "{}", refused.body);
     let bad = lib
         .post(
-            "/profile/hub",
+            "/settings/hub",
             &[
                 ("action", "create"),
                 ("handle", "x"),
@@ -105,12 +166,25 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let owner = lib.account().unwrap();
     assert_eq!(owner.role, shelfgauge::hub_client::store::Role::Owner);
     assert_eq!(owner.name.as_deref(), Some("admin"));
-    let page = lib.get("/profile/hub?done=created").await;
+    let page = lib.get("/settings/hub?done=created").await;
+    assert!(
+        page.body.contains("The library is on the hub."),
+        "{}",
+        page.body
+    );
+    // Two steps done, the phone not yet paired.
+    assert_eq!(
+        page.body.matches("class=\"done\"").count(),
+        2,
+        "{}",
+        page.body
+    );
+    let page = lib.get("/profile/devices").await;
     assert!(page.body.contains("admin.home"), "{}", page.body);
     assert!(page.body.contains("Pair a phone"));
     let again = lib
         .post(
-            "/profile/hub",
+            "/settings/hub",
             &[
                 ("action", "create"),
                 ("handle", "other"),
@@ -125,13 +199,13 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
 
     // The owner's name and hub password, set on this computer.
     let renamed = lib
-        .post("/profile/hub", &[("action", "name"), ("name", "Anna")])
+        .post("/profile/devices", &[("action", "name"), ("name", "Anna")])
         .await;
-    assert_eq!(renamed.location(), "/profile/hub?done=renamed");
+    assert_eq!(renamed.location(), "/profile/devices?done=renamed");
     let password = "Correct horse battery";
     let short = lib
         .post(
-            "/profile/hub",
+            "/profile/devices",
             &[
                 ("action", "password"),
                 ("password", "short"),
@@ -142,7 +216,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     assert_eq!(short.status, StatusCode::UNPROCESSABLE_ENTITY);
     let set = lib
         .post(
-            "/profile/hub",
+            "/profile/devices",
             &[
                 ("action", "password"),
                 ("password", password),
@@ -150,7 +224,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             ],
         )
         .await;
-    assert_eq!(set.location(), "/profile/hub?done=password");
+    assert_eq!(set.location(), "/profile/devices?done=password");
     // The hub reader signs in with the keys derived from it.
     let (status, prelogin) = hub
         .api(
@@ -211,17 +285,39 @@ async fn the_owners_phone_pairs_with_the_owner_key() {
     let lib = Lib::registered(&hub).await;
     let phone = lib.phone(&hub).await;
     assert_eq!(phone.key, lib.account().unwrap().key);
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/profile/devices").await;
     assert!(page.body.contains("Remove"), "{}", page.body);
+    // With the phone paired every step is done: Settings → Hub shows no list.
+    let page = lib.get("/settings/hub").await;
+    assert!(!page.body.contains("three steps"), "{}", page.body);
     let removed = lib
         .post(
-            "/profile/hub",
+            "/profile/devices",
             &[("action", "remove"), ("device", &phone.device.to_string())],
         )
         .await;
-    assert_eq!(removed.location(), "/profile/hub?done=removed");
+    assert_eq!(removed.location(), "/profile/devices?done=removed");
     let (status, _) = hub.api(Method::GET, "sync", Some(&phone.token), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// The steps are not shown again while the hub cannot be reached: whether a phone is
+/// paired is unknown then.
+#[tokio::test]
+async fn an_unreachable_hub_brings_no_steps_back() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let page = lib.get("/settings/hub").await;
+    assert!(
+        page.body.contains("three steps"),
+        "no phone yet: {}",
+        page.body
+    );
+    hub.stop().await;
+    let page = lib.get("/settings/hub").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("cannot tell more now"), "{}", page.body);
+    assert!(!page.body.contains("three steps"), "{}", page.body);
 }
 
 #[tokio::test]
@@ -473,8 +569,8 @@ async fn a_new_library_key_reaches_the_members_and_old_books_still_open() {
     let anna = hub.redeem(&secret, &one_time, "anna").await;
     lib.sync().await;
 
-    let rotated = lib.post("/profile/hub", &[("action", "rotate")]).await;
-    assert_eq!(rotated.location(), "/profile/hub?done=rotated");
+    let rotated = lib.post("/settings/hub", &[("action", "rotate")]).await;
+    assert_eq!(rotated.location(), "/settings/hub?done=rotated");
     // Anna is removed before the next sync: she never gets the new generation.
     let deleted = lib
         .post(
@@ -586,7 +682,7 @@ async fn an_older_hub_is_refused_by_its_version() {
     ))
     .await;
     let lib = Lib::new(&format!("http://127.0.0.1:{port}"), "Home");
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("runs shelfgauge 0.19.0"),
         "{}",
@@ -594,7 +690,7 @@ async fn an_older_hub_is_refused_by_its_version() {
     );
     let reply = lib
         .post(
-            "/profile/hub",
+            "/settings/hub",
             &[
                 ("action", "create"),
                 ("handle", "home"),
@@ -616,12 +712,12 @@ async fn an_unreachable_hub_is_reported_on_the_page() {
         .unwrap()
         .port();
     let lib = Lib::new(&format!("http://127.0.0.1:{port}"), "Home");
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("cannot be reached"), "{}", page.body);
     let reply = lib
         .post(
-            "/profile/hub",
+            "/settings/hub",
             &[
                 ("action", "create"),
                 ("handle", "home"),
@@ -1523,7 +1619,7 @@ async fn a_sync_notices_expired_publications_and_reports_errors() {
     assert!(account.last_seq > 0);
 
     hub.stop().await;
-    let reply = lib.post("/profile/hub", &[("action", "sync")]).await;
+    let reply = lib.post("/profile/devices", &[("action", "sync")]).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.contains("cannot be reached"));
     let account = lib.account().unwrap();
@@ -1821,7 +1917,7 @@ async fn the_owners_phone_gets_the_library_key_and_opens_a_book_with_it() {
     assert_eq!(key_id, 1);
 }
 
-/// Phase 41: Settings → Server and hub shows the hub operator's message, the
+/// Phase 41: Settings → Hub shows the hub operator's message, the
 /// suspension, the quotas in use and what the operator did, with the reasons.
 #[tokio::test]
 async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
@@ -1835,9 +1931,9 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
     hub.redeem(&secret, &one_time, "olga").await;
     lib.sync().await;
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
-        page.body.contains("The library on its hub"),
+        page.body.contains("The library on the hub"),
         "{}",
         page.body
     );
@@ -1863,7 +1959,7 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     h.set_library_suspended(id, true, "unpaid & late", now)
         .unwrap();
 
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     let body = &page.body;
     assert!(body.contains("Maintenance on Sunday"), "{body}");
@@ -1892,7 +1988,7 @@ async fn a_suspended_librarys_changes_wait_and_are_sent_after_a_resume() {
     let mark = lib.bookmark(book, "b3").await;
     let waiting = || lib.value::<i64>("SELECT count(*) FROM hub_outbox");
     assert!(waiting() > 0);
-    let reply = lib.post("/profile/hub", &[("action", "sync")]).await;
+    let reply = lib.post("/profile/devices", &[("action", "sync")]).await;
     assert!(
         reply.body.contains("suspended this library or account"),
         "{}",
@@ -1924,12 +2020,12 @@ async fn a_suspended_librarys_changes_wait_and_are_sent_after_a_resume() {
 }
 
 #[tokio::test]
-async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
+async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
     let hub = TestHub::start().await;
     let lib = Lib::registered(&hub).await;
     let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
     let olga = hub.redeem(&secret, &one_time, "olga").await;
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body.contains("<code>.home@127.0.0.1:"),
@@ -1941,16 +2037,16 @@ async fn the_handle_changes_on_the_server_page_and_the_hub_url_is_locked() {
         "the hub address is locked"
     );
     let bad = lib
-        .post("/settings/server", &[("action", "handle"), ("handle", "x")])
+        .post("/settings/hub", &[("action", "handle"), ("handle", "x")])
         .await;
     assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
     let changed = lib
         .post(
-            "/settings/server",
+            "/settings/hub",
             &[("action", "handle"), ("handle", "Smith-Family")],
         )
         .await;
-    assert_eq!(changed.location(), "/settings/server?done=handle");
+    assert_eq!(changed.location(), "/settings/hub?done=handle");
     assert_eq!(lib.hub_library().handle, "smith-family");
     // The member's device stays signed in; the new address signs in.
     let (status, _) = hub.api(Method::GET, "sync", Some(&olga.token), None).await;
@@ -2159,7 +2255,7 @@ async fn a_new_library_key_seals_a_new_catalog_and_lost_state_keeps_the_generati
     let first_key = key_id(&blob);
     let (_, first_chunk) = hub.catalog_blob(&phone.token, "c/0").await;
 
-    let rotated = lib.post("/profile/hub", &[("action", "rotate")]).await;
+    let rotated = lib.post("/settings/hub", &[("action", "rotate")]).await;
     assert_eq!(rotated.status, StatusCode::SEE_OTHER, "{}", rotated.body);
     lib.sync().await;
     let (blob, rotated_index, entries) = read_catalog(&hub, &lib, &phone.token).await;
@@ -3481,7 +3577,7 @@ async fn open_hub(edit: impl FnOnce(&mut shelfgauge::hub::config::HubConfig)) ->
 
 async fn create_open(lib: &Lib, handle: &str) -> common::hub::Reply {
     lib.post(
-        "/profile/hub",
+        "/settings/hub",
         &[
             ("action", "create"),
             ("handle", handle),
@@ -3495,13 +3591,13 @@ async fn create_open(lib: &Lib, handle: &str) -> common::hub::Reply {
 async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background() {
     let hub = open_hub(|_| {}).await;
     let lib = Lib::new(&hub.url, "Home");
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(!page.body.contains("Hub invite code"), "open registration");
     let reply = create_open(&lib, "home").await;
-    assert_eq!(reply.location(), "/profile/hub?done=registering");
+    assert_eq!(reply.location(), "/settings/hub?done=registering");
     lib.registration_done().await;
     // The refreshed page says what came of it, no longer that it runs.
-    let page = lib.get("/profile/hub?done=registering").await;
+    let page = lib.get("/settings/hub?done=registering").await;
     assert!(
         page.body.contains("The library is on the hub."),
         "{}",
@@ -3515,7 +3611,7 @@ async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background
     let library = lib.hub_library();
     assert_eq!(library.handle, "home");
     assert!(library.unused_delete_at.unwrap() > shelfgauge::annotations::now());
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body
             .contains("Nobody has used the library on the hub yet"),
@@ -3524,7 +3620,7 @@ async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background
     );
     // A sign-in on a device is the first use: the date goes at the next look.
     lib.phone(&hub).await;
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         !page.body.contains("Nobody has used the library"),
         "{}",
@@ -3542,7 +3638,7 @@ async fn a_refusal_of_the_hub_is_shown_once_and_never_retried() {
     let lib = Lib::new(&hub.url, "Home");
     create_open(&lib, "h0me").await;
     lib.registration_done().await;
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("looks like it, is taken"),
         "{}",
@@ -3553,7 +3649,7 @@ async fn a_refusal_of_the_hub_is_shown_once_and_never_retried() {
     assert_eq!(hub.state.hub().libraries().unwrap().len(), 1);
     create_open(&lib, "homes").await;
     lib.registration_done().await;
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(!page.body.contains("is taken"), "{}", page.body);
     assert_eq!(lib.hub_library().handle, "homes");
 }
@@ -3567,7 +3663,7 @@ async fn a_pause_of_the_hub_is_waited_out() {
         .unwrap();
     let lib = Lib::new(&hub.url, "Home");
     create_open(&lib, "home").await;
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("http-equiv=\"refresh\""),
         "{}",
@@ -3591,7 +3687,7 @@ async fn closed_registration_shows_no_form() {
     })
     .await;
     let lib = Lib::new(&hub.url, "Home");
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("The hub takes no new libraries"),
         "{}",
@@ -3612,7 +3708,7 @@ async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why()
     hub.state.hub().expire(now + 8 * 86_400).unwrap();
     assert!(hub.state.hub().libraries().unwrap().is_empty());
     // Before the date the library was given, a refused token clears nothing.
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body.contains("no longer knows this library"),
         "{}",
@@ -3628,7 +3724,7 @@ async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why()
         )
         .unwrap();
     }
-    let page = lib.get("/settings/server").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body
             .contains("removed from the hub because it was not used for 7 days"),
@@ -3640,7 +3736,7 @@ async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why()
             .unwrap()
             .is_none()
     );
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(page.body.contains("removed from the hub"), "{}", page.body);
     assert!(
         page.body.contains("Put the library on the hub"),
@@ -3650,6 +3746,6 @@ async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why()
     // Put on the hub again, the message goes.
     create_open(&lib, "home").await;
     lib.registration_done().await;
-    let page = lib.get("/profile/hub").await;
+    let page = lib.get("/settings/hub").await;
     assert!(!page.body.contains("removed from the hub"), "{}", page.body);
 }

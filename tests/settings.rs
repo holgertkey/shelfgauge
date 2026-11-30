@@ -868,7 +868,7 @@ async fn formats_in_other_case_are_kept() {
     );
 }
 
-/// The server and hub form of `/settings/server` with `change` applied.
+/// The form of Settings → Server with `change` applied.
 async fn save_server(h: &Harness, change: &[(&str, &str)]) -> Reply {
     let page = h.ok("/settings/server").await;
     assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
@@ -879,6 +879,20 @@ async fn save_server(h: &Harness, change: &[(&str, &str)]) -> Reply {
         ("port".to_owned(), "8742".to_owned()),
         ("allowed_hosts".to_owned(), String::new()),
         ("auth".to_owned(), "none".to_owned()),
+    ];
+    for (key, value) in change {
+        set(&mut fields, key, value);
+    }
+    h.post("/settings/server", &fields, Some(&h.origin())).await
+}
+
+/// The `[hub]` form of Settings → Hub with `change` applied. The file's hash is its
+/// `rev` (the page is not asked for: with a hub's address set it would call the hub).
+async fn save_hub(h: &Harness, change: &[(&str, &str)]) -> Reply {
+    let rev = shelfgauge::config::edit::file_hash(h.config_file().as_bytes());
+    let mut fields = vec![
+        ("action".to_owned(), "save".to_owned()),
+        ("rev".to_owned(), rev),
         ("hub_url".to_owned(), String::new()),
         ("instance_name".to_owned(), String::new()),
         ("sync_interval".to_owned(), "5".to_owned()),
@@ -890,24 +904,39 @@ async fn save_server(h: &Harness, change: &[(&str, &str)]) -> Reply {
     }
     // An empty value stands for an unchecked box: not sent at all.
     fields.retain(|(key, value)| !(key == "show_online" && value.is_empty()));
-    h.post("/settings/server", &fields, Some(&h.origin())).await
+    h.post("/settings/hub", &fields, Some(&h.origin())).await
+}
+
+/// Waits until a restart is asked for, at most 2 s.
+async fn restart_asked(h: &Harness) -> bool {
+    let restart = h.state.restart();
+    for _ in 0..100 {
+        if restart.requested() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
 }
 
 #[tokio::test]
 async fn showing_the_members_that_this_computer_is_online_can_be_turned_off() {
     let h = harness(COMMENTED, ConfigOverrides::default());
-    let page = h.ok("/settings/server").await;
+    let page = h.ok("/settings/hub").await;
+    assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
     assert!(
         page.body
             .contains(r#"<input type="checkbox" name="show_online" value="1" checked>"#),
         "on by default"
     );
-    let reply = save_server(&h, &[("show_online", "")]).await;
+    let reply = save_hub(&h, &[("show_online", "")]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let (config, _) = Config::from_toml(&h.config_file(), &h.library.config_path()).unwrap();
     assert!(!config.hub.show_online);
     assert!(h.config_file().contains("show_online = false"));
-    save_server(&h, &[]).await;
+    // Used at once.
+    assert!(!h.live.get().hub.show_online);
+    save_hub(&h, &[]).await;
     let (config, _) = Config::from_toml(&h.config_file(), &h.library.config_path()).unwrap();
     assert!(config.hub.show_online);
 }
@@ -915,7 +944,7 @@ async fn showing_the_members_that_this_computer_is_online_can_be_turned_off() {
 #[tokio::test]
 async fn the_images_of_books_sent_to_devices_are_a_setting() {
     let h = harness(COMMENTED, ConfigOverrides::default());
-    let page = h.ok("/settings/server").await;
+    let page = h.ok("/settings/hub").await;
     assert!(
         page.body
             .contains(r#"<input type="radio" name="images" value="reduced" checked>"#),
@@ -926,10 +955,11 @@ async fn the_images_of_books_sent_to_devices_are_a_setting() {
         ("original", shelfgauge::config::ImageMode::Original),
         ("reduced", shelfgauge::config::ImageMode::Reduced),
     ] {
-        let reply = save_server(&h, &[("images", value)]).await;
+        let reply = save_hub(&h, &[("images", value)]).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
         let (config, _) = Config::from_toml(&h.config_file(), &h.library.config_path()).unwrap();
         assert_eq!(config.hub.images, mode);
+        assert_eq!(h.live.get().hub.images, mode);
     }
     assert!(h.config_file().contains(r#"images = "reduced""#));
     // Anything else in the file is refused.
@@ -937,22 +967,32 @@ async fn the_images_of_books_sent_to_devices_are_a_setting() {
 }
 
 #[tokio::test]
-async fn server_and_hub_settings_are_saved_in_the_file_for_the_next_start() {
+async fn server_settings_are_saved_and_applied_by_a_restart() {
     let h = harness(COMMENTED, ConfigOverrides::default());
+    let page = h.ok("/settings/server").await;
+    assert!(page.body.contains("Save and restart"), "{}", page.body);
+    // Said before the button.
+    assert!(
+        page.body.contains("Saving restarts shelfgauge"),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("name=\"hub_url\""),
+        "the hub is elsewhere"
+    );
     let reply = save_server(
         &h,
         &[
             ("bind", "0.0.0.0"),
             ("port", "9200"),
             ("allowed_hosts", "192.168.1.20:9200\r\nbooks.home"),
-            ("hub_url", "https://Hub.Example.org/"),
-            ("instance_name", "  Den  "),
-            ("sync_interval", "10"),
         ],
     )
     .await;
-    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-    assert_eq!(reply.location(), "/settings/server?done=saved");
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.contains("restarting"), "{}", reply.body);
+    assert!(restart_asked(&h).await, "no restart was asked for");
     let file = h.config_file();
     assert!(file.starts_with("# My library."), "{file}");
     assert!(
@@ -966,48 +1006,82 @@ async fn server_and_hub_settings_are_saved_in_the_file_for_the_next_start() {
         config.server.allowed_hosts,
         ["192.168.1.20:9200", "books.home"]
     );
-    assert_eq!(config.hub.url, "https://hub.example.org");
-    assert_eq!(config.hub.instance_name, "Den");
-    assert_eq!(config.hub.sync_interval_minutes, 10);
     // The running server keeps its settings until the restart.
     assert_eq!(h.live.get().server.port, 8742);
-    let page = h.ok("/settings/server?done=saved").await;
-    assert!(
-        page.body.contains("Restart shelfgauge to apply"),
-        "{}",
-        page.body
-    );
-    // Saving the same again changes nothing.
+    // Saving the same again changes nothing and restarts nothing.
     let same = save_server(
         &h,
         &[
             ("bind", "0.0.0.0"),
             ("port", "9200"),
             ("allowed_hosts", "192.168.1.20:9200\nbooks.home"),
-            ("hub_url", "https://hub.example.org"),
-            ("instance_name", "Den"),
-            ("sync_interval", "10"),
         ],
     )
     .await;
-    let after = h.config_file();
     assert_eq!(
-        after, file,
+        h.config_file(),
+        file,
         "a save of the same values writes the same text"
     );
     assert_eq!(same.location(), "/settings/server?done=unchanged");
 }
 
 #[tokio::test]
-async fn invalid_server_settings_and_stale_forms_write_nothing() {
+async fn hub_settings_are_saved_and_used_at_once() {
+    let h = harness(COMMENTED, ConfigOverrides::default());
+    let reply = save_hub(
+        &h,
+        &[
+            ("hub_url", "https://Hub.Example.org/"),
+            ("instance_name", "  Den  "),
+            ("sync_interval", "10"),
+        ],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location(), "/settings/hub?done=saved");
+    let file = h.config_file();
+    assert!(
+        file.contains("page_size = 100 # entries"),
+        "comments kept: {file}"
+    );
+    let (config, _) = Config::from_toml(&file, &h.library.config_path()).unwrap();
+    assert_eq!(config.hub.url, "https://hub.example.org");
+    assert_eq!(config.hub.instance_name, "Den");
+    assert_eq!(config.hub.sync_interval_minutes, 10);
+    // No restart: the running program uses them now, its server as started.
+    let live = h.live.get();
+    assert_eq!(live.hub.url, "https://hub.example.org");
+    assert_eq!(live.hub.instance_name, "Den");
+    assert_eq!(live.hub.sync_interval_minutes, 10);
+    assert_eq!(live.server.port, 8742);
+    assert!(!h.state.restart().requested());
+    // Saving the same again changes nothing.
+    let same = save_hub(
+        &h,
+        &[
+            ("hub_url", "https://hub.example.org"),
+            ("instance_name", "Den"),
+            ("sync_interval", "10"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        h.config_file(),
+        file,
+        "a save of the same values writes the same text"
+    );
+    assert_eq!(same.location(), "/settings/hub?done=unchanged");
+}
+
+#[tokio::test]
+async fn invalid_server_and_hub_settings_and_stale_forms_write_nothing() {
     let h = harness(COMMENTED, ConfigOverrides::default());
     let before = h.config_file();
     for change in [
         &[("port", "0")][..],
         &[("port", "70000")],
         &[("bind", "localhost")],
-        &[("hub_url", "http://hub.example.org")],
-        &[("sync_interval", "0")],
         // Logins with passwords need an admin with a password first.
         &[("auth", "password")],
     ] {
@@ -1015,47 +1089,51 @@ async fn invalid_server_settings_and_stale_forms_write_nothing() {
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{change:?}");
         assert_eq!(h.config_file(), before, "{change:?}");
     }
-    let reply = h
-        .post(
-            "/settings/server",
-            &[
-                ("action".to_owned(), "save".to_owned()),
-                ("rev".to_owned(), "0000000000000000".to_owned()),
-                ("bind".to_owned(), "127.0.0.1".to_owned()),
-                ("port".to_owned(), "9300".to_owned()),
-                ("sync_interval".to_owned(), "5".to_owned()),
-            ],
-            Some(&h.origin()),
-        )
-        .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        reply.body.contains("changed since this page was shown"),
-        "{}",
-        reply.body
-    );
-    assert_eq!(h.config_file(), before);
+    for change in [
+        &[("hub_url", "http://hub.example.org")][..],
+        &[("sync_interval", "0")],
+        &[("sync_interval", "often")],
+    ] {
+        let reply = save_hub(&h, change).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{change:?}");
+        assert_eq!(h.config_file(), before, "{change:?}");
+    }
+    assert!(h.live.get().hub.url.is_empty());
+    for path in ["/settings/server", "/settings/hub"] {
+        let reply = h
+            .post(
+                path,
+                &[
+                    ("action".to_owned(), "save".to_owned()),
+                    ("rev".to_owned(), "0000000000000000".to_owned()),
+                    ("bind".to_owned(), "127.0.0.1".to_owned()),
+                    ("port".to_owned(), "9300".to_owned()),
+                    ("sync_interval".to_owned(), "5".to_owned()),
+                ],
+                Some(&h.origin()),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert!(
+            reply.body.contains("changed since this page was shown"),
+            "{}",
+            reply.body
+        );
+        assert_eq!(h.config_file(), before);
+    }
 }
 
 #[tokio::test]
 async fn a_restart_is_asked_for_after_the_answer() {
     let h = harness(COMMENTED, ConfigOverrides::default());
     let settings = h.ok("/settings").await;
-    assert!(
-        settings.body.contains("/settings/server"),
-        "a link to the page"
-    );
+    for link in ["/settings/server", "/settings/hub", "/profile/devices"] {
+        assert!(settings.body.contains(link), "a link to {link}");
+    }
     let reply = h.form("/settings/restart", &[]).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains("restarting"), "{}", reply.body);
-    let restart = h.state.restart();
-    for _ in 0..100 {
-        if restart.requested() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("no restart was asked for");
+    assert!(restart_asked(&h).await, "no restart was asked for");
 }
 
 #[tokio::test]

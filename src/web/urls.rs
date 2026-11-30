@@ -440,11 +440,23 @@ impl Urls {
         self.path("/profile")
     }
 
-    /// The library on its hub and the current profile's account in it (`GET`; `POST`
-    /// creates the library, syncs, pairs the owner's phone, removes a device, changes
-    /// the owner's name or hub password, deletes the library on the hub).
+    /// My profile → Phone and devices: the current profile's account on the hub
+    /// (`GET`; `POST` syncs, pairs the owner's phone, removes a device, changes the
+    /// owner's name or hub password).
+    pub fn profile_devices(&self) -> String {
+        self.path("/profile/devices")
+    }
+
+    /// The old address of Phone and devices (`GET` redirects to
+    /// [`profile_devices`](Self::profile_devices), the query kept).
     pub fn profile_hub(&self) -> String {
         self.path("/profile/hub")
+    }
+
+    /// Settings → Hub: the library on its hub (`GET`; `POST` saves the `[hub]` keys,
+    /// puts the library on the hub, changes its handle or key, deletes it there).
+    pub fn settings_hub(&self) -> String {
+        self.path("/settings/hub")
     }
 
     /// A book's place on the hub shelf (`POST`: publish or remove).

@@ -1,12 +1,12 @@
-//! My profile → Phone and reading through the hub: the library on its hub and this
-//! profile's account in it (Phase 30).
+//! My profile → Phone and devices: this profile's account on the library's hub
+//! (Phase 30; the library-wide part moved to Settings → Hub in V3 Phase 44.1,
+//! [`super::hub_settings`]), and the helpers both pages share.
 //!
-//! An admin creates the library on the hub here (its handle, the owner's name, a hub
-//! invite code when the hub asks for one), after a version check and the reader app
-//! check of `shelfgauge hub check`. The owner profile pairs its phone, sees and
-//! removes its devices, changes the name part of its address and sets an optional hub
-//! password (derived on this computer, [`shelfgauge_core::password`]). Any profile
-//! with an account sees its address and the last sync.
+//! The owner profile pairs its phone, sees and removes its devices, changes the name
+//! part of its address and sets an optional hub password (derived on this computer,
+//! [`shelfgauge_core::password`]). Any profile with an account sees its address and
+//! the last sync, and syncs now. Before the library is on a hub an admin sees the
+//! steps of a first connection, with the way to Settings → Hub.
 //!
 //! Hub calls are blocking HTTP and run on a blocking thread. The pairing link (which
 //! carries the account key in its fragment) appears only in page bodies sent with
@@ -20,7 +20,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::{date, date_time, render};
-use crate::annotations::now;
 use crate::hub::address::normalize_label;
 use crate::hub_client::keys::{self, AccountKey};
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Role};
@@ -32,7 +31,7 @@ use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState, blocking, qr};
 
 /// The page's title.
-const TITLE: &str = "Phone and reading through the hub";
+const TITLE: &str = "Phone and devices";
 
 /// The library on its hub as the page shows it.
 struct LibraryView {
@@ -64,36 +63,18 @@ struct DeviceView {
     last_seen: String,
 }
 
-/// What the form that creates the library needs.
-struct CreateView {
-    hub_url: String,
-    /// The hub's name in addresses.
-    host: String,
-    handle: String,
-    owner_name: String,
-    /// Whether the hub asks for a hub invite code.
-    invite: bool,
-    /// Whether the hub creates no libraries at all.
-    closed: bool,
-    /// The operator's name and contact, if the hub says them.
-    operator: Option<String>,
-    /// The hub's terms page, if it has terms.
-    terms: Option<String>,
-}
-
 #[derive(Template)]
 #[template(path = "hub.html")]
 struct HubPage {
     layout: Layout,
     notice: Option<String>,
     error: Option<String>,
-    /// What the registration in the background does (the page refreshes itself).
-    registering: Option<String>,
     /// The configured hub (`[hub] url`).
     configured: Option<String>,
     admin: bool,
+    /// For an admin before the library is on a hub: the steps of a first connection.
+    steps: Option<super::hub_settings::HubSteps>,
     library: Option<LibraryView>,
-    create: Option<CreateView>,
     account: Option<AccountView>,
     devices: Vec<DeviceView>,
     /// Why the device list is missing.
@@ -101,7 +82,7 @@ struct HubPage {
     min_password: usize,
     action: String,
     profile_action: String,
-    profiles_action: String,
+    settings_hub_action: String,
 }
 
 #[derive(Template)]
@@ -117,7 +98,7 @@ struct CodePage {
     back: String,
 }
 
-/// The query of `GET /profile/hub`: what was just done.
+/// The query of `GET /profile/devices`: what was just done.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct HubDone {
     done: Option<String>,
@@ -126,23 +107,10 @@ pub(crate) struct HubDone {
 fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
-            "registering" => REGISTERING_TEXT,
-            "created" => {
-                "The library is on the hub. Read on phone on a book’s page sends it to your \
-                 phone; Settings → Profiles invites the others."
-            }
             "synced" => "Synced with the hub.",
             "removed" => "The device was removed from your hub account.",
             "renamed" => "Your address on the hub changed.",
             "password" => "Your hub password is set: sign in with it in the hub reader.",
-            "deleted" => {
-                "The library was deleted on the hub. Your marks and positions here are \
-                 unchanged."
-            }
-            "rotated" => {
-                "The library has a new key: books sent from now on use it, and it reaches \
-                 every member’s devices with the next sync. Books sent before still open."
-            }
             _ => return None,
         }
         .to_owned(),
@@ -296,68 +264,18 @@ async fn page_response(
     let configured = configured_hub(state);
     let admin = current.is_admin();
     let mut error = error;
-    let registering = match &*state.registering() {
-        Registering::Running(text) if library.is_none() => Some(text.clone()),
-        Registering::Refused(text) if library.is_none() && admin => {
-            error = error.or(Some(text.clone()));
-            None
-        }
+    if library.is_none() && admin {
+        error = error.or(super::hub_settings::removed_text(state).await?);
+    }
+    let steps = match &library {
+        None if admin => super::hub_settings::steps(state, None).await,
         _ => None,
     };
-    // `?done=registering` stays in the URL the page refreshes: once the registration
-    // is over it says what came of it (the library, or the refusal alone).
-    let notice = match notice {
-        _ if registering.is_some() => None,
-        Some(text) if text == REGISTERING_TEXT => library.as_ref().and(done_text(Some("created"))),
-        other => other,
-    };
-    if library.is_none() && admin {
-        error = error.or(removed_text(state).await?);
-    }
-    let mut create = None;
     let mut devices = Vec::new();
     let mut devices_error = None;
     let mut has_password = false;
-    match (&library, &configured) {
-        (None, Some(url)) if admin => match call(state, url.clone(), |c| c.info()).await? {
-            Ok(info) => {
-                let operator = info.operator.as_ref().and_then(|o| {
-                    let text = [o.name.as_str(), o.contact.as_str()]
-                        .iter()
-                        .filter(|t| !t.is_empty())
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (!text.is_empty()).then_some(text)
-                });
-                let terms = info
-                    .operator
-                    .as_ref()
-                    .filter(|o| o.terms)
-                    .map(|_| url.page("/terms"));
-                let owner_name = super::profiles::user(state, |_, conn| {
-                    Ok(crate::profiles::store::get(conn, ProfileId::OWNER)?.map(|p| p.name))
-                })
-                .await?
-                .unwrap_or_default();
-                create = Some(CreateView {
-                    hub_url: url.to_string(),
-                    host: url.address_host().to_owned(),
-                    // From the library's name, if it has one; else the admin types it.
-                    handle: suggest_label(&device_name(state), ""),
-                    owner_name: suggest_label(&owner_name, "admin"),
-                    invite: info.registration == "invite",
-                    closed: info.registration == "closed",
-                    operator,
-                    terms,
-                });
-                if let Some(refusal) = version_refusal(&info) {
-                    error = error.or(Some(refusal));
-                }
-            }
-            Err(e) => error = error.or(Some(e.user_text())),
-        },
-        (Some(library), _) if account.as_ref().is_some_and(|a| a.role == Role::Owner) => {
+    match &library {
+        Some(library) if account.as_ref().is_some_and(|a| a.role == Role::Owner) => {
             let (url, token) = (library.hub_url.clone(), library.token.clone());
             let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
             let listed = call(state, url, move |c| {
@@ -393,9 +311,9 @@ async fn page_response(
         layout: layout(state, current, mode).await?,
         notice,
         error,
-        registering,
         configured: configured.map(|u| u.to_string()),
         admin,
+        steps,
         account: account.map(|a| AccountView {
             address: (a.name.as_ref())
                 .zip(library.as_ref())
@@ -413,13 +331,12 @@ async fn page_response(
             handle: l.handle,
             created: date(l.created_at),
         }),
-        create,
         devices,
         devices_error,
         min_password: shelfgauge_core::password::MIN_PASSWORD_CHARS,
-        action: urls.profile_hub(),
+        action: urls.profile_devices(),
         profile_action: urls.my_profile(),
-        profiles_action: urls.manage_profiles(),
+        settings_hub_action: urls.settings_hub(),
     };
     Ok((
         status,
@@ -429,7 +346,17 @@ async fn page_response(
         .into_response())
 }
 
-/// `GET /profile/hub`: Phone and reading through the hub.
+/// `GET /profile/hub`, the old address of Phone and devices (links in notices and
+/// docs): `303` to `/profile/devices` with the same query.
+pub(crate) async fn old_page(State(state): State<AppState>, uri: axum::http::Uri) -> Redirect {
+    let target = state.urls().profile_devices();
+    Redirect::to(&match uri.query() {
+        Some(query) => format!("{target}?{query}"),
+        None => target,
+    })
+}
+
+/// `GET /profile/devices`: My profile → Phone and devices.
 pub(crate) async fn page(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -470,17 +397,11 @@ pub(crate) async fn pair_page(
     Ok(([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response())
 }
 
-/// The form of `POST /profile/hub`; `action` says what to do. Never logged.
+/// The form of `POST /profile/devices`; `action` says what to do. Never logged.
 #[derive(Default, Deserialize)]
 pub(crate) struct HubForm {
     #[serde(default)]
     action: String,
-    #[serde(default)]
-    handle: String,
-    #[serde(default)]
-    owner_name: String,
-    #[serde(default)]
-    invite: String,
     #[serde(default)]
     device: String,
     #[serde(default)]
@@ -489,15 +410,12 @@ pub(crate) struct HubForm {
     password: String,
     #[serde(default)]
     repeat: String,
-    #[serde(default)]
-    confirm: String,
 }
 
-/// `POST /profile/hub` (form): `create` (an admin creates the library on the hub),
-/// `sync`, and for the owner profile `pair` (shows a pairing link and its QR code),
+/// `POST /profile/devices` (form): `sync` (an admin's syncs every account of the
+/// library), and for the owner profile `pair` (shows a pairing link and its QR code),
 /// `remove` (a device), `name` (the address's name part), `password` (the hub
-/// password), and for an admin `delete` (the library on the hub). Refusals show the
-/// page again with the reason.
+/// password). Refusals show the page again with the reason.
 pub(crate) async fn save(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -512,10 +430,6 @@ pub(crate) async fn save(
     let owner = account.as_ref().is_some_and(|a| a.role == Role::Owner);
     let admin = current.is_admin();
     let outcome = match (form.action.as_str(), library) {
-        ("create", None) if admin => {
-            create_library(&state, &form.handle, &form.owner_name, form.invite.trim()).await?
-        }
-        ("create", Some(_)) => Outcome::Refused("The library is on the hub already.".to_owned()),
         ("sync", Some(library)) => match account {
             Some(account) => {
                 // The account list first: invites redeemed, accounts gone.
@@ -583,7 +497,7 @@ pub(crate) async fn save(
                         mode,
                         link,
                         Some(date_time(pairing.expires_at)),
-                        state.urls().profile_hub(),
+                        state.urls().profile_devices(),
                     )
                     .await;
                 }
@@ -640,32 +554,10 @@ pub(crate) async fn save(
             .await?;
             set_owner_password(&library, &key, personal, &form.password, &form.repeat).await?
         }
-        ("rotate", Some(_)) if admin => {
-            let key = AccountKey::generate().map_err(random_error)?;
-            let key_id = super::profiles::user(&state, move |_, conn| {
-                Ok(store::add_library_key(conn, &key, now())?)
-            })
-            .await?;
-            tracing::info!(key_id, "library key changed");
-            Outcome::Done("rotated")
-        }
-        ("delete", Some(library)) if admin => {
-            if form.confirm != library.handle {
-                return refused(
-                    &state,
-                    &current,
-                    mode,
-                    "Type the library’s handle to confirm the deletion.".to_owned(),
-                )
-                .await;
-            }
-            delete_library(&state, library).await?
-        }
-        ("create", None) => return Err(AppError::Forbidden),
-        ("sync" | "pair" | "remove" | "name" | "password" | "delete" | "rotate", None) => {
+        ("sync" | "pair" | "remove" | "name" | "password", None) => {
             Outcome::Refused("The library is not on the hub yet.".to_owned())
         }
-        ("pair" | "remove" | "name" | "password" | "delete" | "rotate", Some(_)) => {
+        ("pair" | "remove" | "name" | "password", Some(_)) => {
             return Err(AppError::Forbidden);
         }
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
@@ -673,7 +565,7 @@ pub(crate) async fn save(
     match outcome {
         Outcome::Done(done) => Ok(Redirect::to(&format!(
             "{}?done={done}",
-            state.urls().profile_hub()
+            state.urls().profile_devices()
         ))
         .into_response()),
         Outcome::Refused(error) => refused(&state, &current, mode, error).await,
@@ -709,270 +601,8 @@ pub(crate) enum Outcome {
 pub(crate) const NAME_RULES: &str = "Use 3 to 32 characters: Latin letters, digits, dashes \
      and underscores, starting and ending with a letter or digit.";
 
-fn random_error(e: getrandom::Error) -> AppError {
+pub(crate) fn random_error(e: getrandom::Error) -> AppError {
     AppError::Internal(format!("no random numbers: {e}"))
-}
-
-/// Creates the library on `[hub] url` with its handle, the owner profile's account and
-/// the first library key, after the version check; warns when the hub serves another
-/// reader app than this build.
-async fn create_library(
-    state: &AppState,
-    handle: &str,
-    owner_name: &str,
-    invite: &str,
-) -> Result<Outcome, AppError> {
-    let Some(url) = configured_hub(state) else {
-        return Ok(Outcome::Refused(
-            "No hub is set: add its address as url in the [hub] section of config.toml.".to_owned(),
-        ));
-    };
-    let (Some(handle), Some(owner_name)) = (normalize_label(handle), normalize_label(owner_name))
-    else {
-        return Ok(Outcome::Refused(NAME_RULES.to_owned()));
-    };
-    let info = match call(state, url.clone(), |c| c.info()).await? {
-        Ok(info) => info,
-        Err(e) => return Ok(Outcome::Refused(e.user_text())),
-    };
-    if let Some(refusal) = version_refusal(&info) {
-        return Ok(Outcome::Refused(refusal));
-    }
-    if info.version.split('+').next() == crate::VERSION.split('+').next() {
-        let checked = url.clone();
-        match blocking(move || crate::hub::check::check(&checked)).await? {
-            Ok(report) if !report.matches() => tracing::warn!(
-                differing = report.differing.len(),
-                missing = report.missing.len(),
-                "the hub serves a reader app that differs from this build"
-            ),
-            Ok(_) => {}
-            Err(e) => tracing::info!(error = %e, "cannot check the hub's reader app"),
-        }
-    }
-    if info.registration == "invite" && invite.is_empty() {
-        return Ok(Outcome::Refused(
-            ClientError::Hub {
-                retry_after: None,
-                status: 403,
-                code: "invite_required".to_owned(),
-                message: String::new(),
-            }
-            .user_text(),
-        ));
-    }
-    if info.registration == "closed" {
-        return Ok(Outcome::Refused(
-            "This hub creates no new libraries (its operator closed registration).".to_owned(),
-        ));
-    }
-    {
-        let mut registering = state.registering();
-        if matches!(*registering, Registering::Running(_)) {
-            return Ok(Outcome::Refused(
-                "The library is being put on the hub already; wait for it.".to_owned(),
-            ));
-        }
-        *registering = Registering::Running(REGISTERING_TEXT.to_owned());
-    }
-    let invite = (!invite.is_empty()).then(|| invite.to_owned());
-    // In the background (decision 10): the proof of work takes seconds, a pause of the
-    // hub up to an hour.
-    let state = state.clone();
-    tokio::spawn(async move {
-        let outcome = match register(&state, url, invite, handle, owner_name).await {
-            Ok(Ok(())) => Registering::Idle,
-            Ok(Err(text)) => {
-                tracing::info!("the hub refused to create the library");
-                Registering::Refused(text)
-            }
-            Err(e) => {
-                tracing::error!(error = ?e, "putting the library on the hub failed");
-                Registering::Refused(
-                    "Putting the library on the hub failed (see the log).".to_owned(),
-                )
-            }
-        };
-        *state.registering() = outcome;
-    });
-    Ok(Outcome::Done("registering"))
-}
-
-/// The library's registration on its hub (V3 Phase 44, decision 10).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum Registering {
-    /// None runs, or the last one succeeded.
-    #[default]
-    Idle,
-    /// One runs; what it does.
-    Running(String),
-    /// The last one was refused, with the reason (shown until the next one).
-    Refused(String),
-}
-
-/// What the page shows while the registration starts.
-const REGISTERING_TEXT: &str =
-    "Putting the library on the hub: this takes a few seconds (the page updates by itself)…";
-
-/// How long a registration waits out pauses of the hub, all together.
-const REGISTER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// How often a refused proof of work is tried again with a new challenge (it took
-/// too long on a very slow computer).
-const PROOF_RETRIES: u32 = 2;
-
-/// Creates the library on `url` with its handle, the owner profile's account and the
-/// first library key: gets a challenge, solves it on every core, sends it; waits out
-/// the hub's pauses (`registration_paused`, its `Retry-After`) up to
-/// [`REGISTER_PATIENCE`]; never registers again after a refusal. `Ok(Err(text))` is
-/// a refusal for the person.
-async fn register(
-    state: &AppState,
-    url: HubUrl,
-    invite: Option<String>,
-    handle: String,
-    owner_name: String,
-) -> Result<Result<(), String>, AppError> {
-    let deadline = std::time::Instant::now() + REGISTER_PATIENCE;
-    let mut proof_retries = 0;
-    loop {
-        let challenge = match call(state, url.clone(), |c| c.registration_challenge()).await? {
-            Ok(challenge) => challenge,
-            Err(e) => match paused(&e) {
-                Some(wait) => {
-                    if let Err(text) = wait_out(state, wait, deadline).await {
-                        return Ok(Err(text));
-                    }
-                    continue;
-                }
-                None => return Ok(Err(e.user_text())),
-            },
-        };
-        let proof = match challenge {
-            None => None,
-            Some(challenge) => {
-                tracing::info!(
-                    bits = challenge.bits,
-                    "registering on the hub: solving its proof of work, this takes a few seconds"
-                );
-                *state.registering() = Registering::Running(
-                    "Putting the library on the hub: solving its proof of work, a few \
-                     seconds (the page updates by itself)…"
-                        .to_owned(),
-                );
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-                let started = std::time::Instant::now();
-                let Some(proof) = blocking(move || challenge.solve(threads)).await? else {
-                    return Ok(Err(
-                        "The hub asks for more work than shelfgauge does for a new library; \
-                         tell its operator."
-                            .to_owned(),
-                    ));
-                };
-                tracing::info!(
-                    millis = started.elapsed().as_millis() as u64,
-                    "proof of work solved"
-                );
-                Some(proof)
-            }
-        };
-        let (sent_invite, sent_handle, sent_name) =
-            (invite.clone(), handle.clone(), owner_name.clone());
-        let created = match call(state, url.clone(), move |c| {
-            c.create_library(
-                sent_invite.as_deref(),
-                &sent_handle,
-                &sent_name,
-                proof.as_ref(),
-            )
-        })
-        .await?
-        {
-            Ok(created) => created,
-            Err(e) => {
-                if let Some(wait) = paused(&e) {
-                    if let Err(text) = wait_out(state, wait, deadline).await {
-                        return Ok(Err(text));
-                    }
-                    continue;
-                }
-                if e.code() == Some("invalid_proof") && proof_retries < PROOF_RETRIES {
-                    proof_retries += 1;
-                    continue;
-                }
-                return Ok(Err(e.user_text()));
-            }
-        };
-        let library_key = AccountKey::generate().map_err(random_error)?;
-        let owner_key = AccountKey::generate().map_err(random_error)?;
-        let (handle, owner_name) = (handle.clone(), owner_name.clone());
-        super::profiles::user(state, move |_, conn| {
-            store::save_library(
-                conn,
-                &url,
-                created.library,
-                &handle,
-                &created.token,
-                &library_key,
-                ProfileId::OWNER,
-                created.owner,
-                &owner_key,
-                &owner_name,
-                now(),
-            )?;
-            Ok(store::set_unused_delete_at(conn, created.unused_delete_at)?)
-        })
-        .await?;
-        tracing::info!("library created on the hub");
-        return Ok(Ok(()));
-    }
-}
-
-/// What the pages say after the hub deleted the library as unused (decision 7), if
-/// it did and it was not put on a hub again.
-pub(crate) async fn removed_text(state: &AppState) -> Result<Option<String>, AppError> {
-    let removed = super::profiles::user(state, |_, conn| Ok(store::removed_unused(conn)?)).await?;
-    Ok(removed.map(|(_, days)| {
-        format!(
-            "This library was removed from the hub because it was not used for {days} \
-             days. Put it on the hub again below when someone is going to sign in."
-        )
-    }))
-}
-
-/// How long the hub asks to wait, if `e` is its pause of registration.
-fn paused(e: &ClientError) -> Option<std::time::Duration> {
-    match e {
-        ClientError::Hub {
-            code, retry_after, ..
-        } if code == "registration_paused" => Some(std::time::Duration::from_secs(
-            retry_after.unwrap_or(60).clamp(1, 3600),
-        )),
-        _ => None,
-    }
-}
-
-/// Waits `wait` for the hub's pause to end, telling the page; `Err` when it would end
-/// after `deadline`.
-async fn wait_out(
-    state: &AppState,
-    wait: std::time::Duration,
-    deadline: std::time::Instant,
-) -> Result<(), String> {
-    if std::time::Instant::now() + wait > deadline {
-        return Err("This hub creates no new libraries for now; try again later.".to_owned());
-    }
-    tracing::info!(
-        secs = wait.as_secs(),
-        "the hub pauses its registration; trying again later"
-    );
-    *state.registering() = Registering::Running(format!(
-        "The hub creates no new libraries for now; shelfgauge tries again at {} (the page \
-         updates by itself)…",
-        date_time(now() + wait.as_secs() as i64)
-    ));
-    tokio::time::sleep(wait).await;
-    Ok(())
 }
 
 /// The owner's key slots for a pairing: the account key `key` and the owner's
@@ -1057,29 +687,6 @@ async fn set_owner_password(
         }
         Err(e) => Ok(Outcome::Refused(e.user_text())),
     }
-}
-
-/// Deletes the library on the hub after a last sync of every account, then forgets
-/// it here (marks stay).
-async fn delete_library(state: &AppState, library: HubLibrary) -> Result<Outcome, AppError> {
-    let accounts = super::profiles::user(state, |_, conn| Ok(store::accounts(conn)?)).await?;
-    for account in accounts.into_iter().filter(HubAccount::on_hub) {
-        if let Err(e) = crate::web::hub_sync::sync_account(state, library.clone(), account).await? {
-            tracing::info!(error = %e, "a last sync before deleting the library failed");
-        }
-    }
-    let token = library.token.clone();
-    match call(state, library.hub_url.clone(), move |c| {
-        c.delete_library(&token)
-    })
-    .await?
-    {
-        Ok(()) | Err(ClientError::Hub { status: 401, .. }) => {}
-        Err(e) => return Ok(Outcome::Refused(e.user_text())),
-    }
-    super::profiles::user(state, |_, conn| Ok(store::forget_library(conn)?)).await?;
-    tracing::info!("library deleted on the hub");
-    Ok(Outcome::Done("deleted"))
 }
 
 #[cfg(test)]

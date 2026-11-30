@@ -1,21 +1,12 @@
 {% extends "base.html" %}
 {% block main %}
-<h1>Server and hub</h1>
-<p class="muted">How shelfgauge listens and which hub it uses. Changed only on this computer, saved in <code>config.toml</code> and applied by a restart. <a href="{{ settings_action }}">Back to Settings</a></p>
+<h1>Server</h1>
+<p class="muted">How shelfgauge listens and who may use it from other devices. Changed only on this computer, saved in <code>config.toml</code> and applied by a restart. The hub is on <a href="{{ hub_settings_action }}">Settings → Hub</a>. <a href="{{ settings_action }}">Back to Settings</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
 {%- if let Some(error) = error %}
 <div class="notice settings-notice error" role="alert"><span>{{ error }}</span></div>
-{%- endif %}
-
-{%- if let Some(on_hub) = on_hub %}
-{%- if let Some((text, when)) = on_hub.hub_notice %}
-<div class="notice settings-notice" role="note"><span>From the hub's operator ({{ when }}): {{ text }}</span></div>
-{%- endif %}
-{%- if on_hub.suspended %}
-<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). <a href="#on-hub">Why</a></span></div>
-{%- endif %}
 {%- endif %}
 
 {%- if !overridden.is_empty() %}
@@ -52,100 +43,18 @@
       <label class="check"><input type="checkbox" name="remote_admin" value="1"{% if remote_admin %} checked{% endif %}> Admins may use the admin pages from other devices</label>
     </fieldset>
   </section>
-  <section class="settings-section" id="hub">
-    <h2>Hub</h2>
-    <div class="field">
-      <label for="hub-url">Hub address</label>
-      <input type="url" id="hub-url" name="hub_url" value="{{ hub_url }}" placeholder="https://hub.example.org"{% if hub_locked %} disabled{% endif %} aria-describedby="hub-url-hint">
-      {%- if hub_locked %}
-      <p class="hint" id="hub-url-hint">The library is on this hub. To use another one, first <a href="{{ hub_action }}#hub-delete">delete the library on this hub</a>: every member is invited again on the new one.</p>
-      {%- else %}
-      <p class="hint" id="hub-url-hint">For reading on phones and anywhere else. Empty: no hub. See “Running a hub” in the README and <code>docs/HUB.md</code>.</p>
-      {%- endif %}
-    </div>
-    <div class="field">
-      <label for="hub-name">The library's name on the devices</label>
-      <input type="text" id="hub-name" name="instance_name" value="{{ instance_name }}" maxlength="64" placeholder="none: the devices show @handle" aria-describedby="hub-device-name-hint">
-      <p class="hint" id="hub-device-name-hint">Empty: the devices show the library's short address.</p>
-    </div>
-    <div class="field">
-      <label for="hub-sync">Minutes between syncs</label>
-      <input type="number" id="hub-sync" name="sync_interval" min="1" max="1440" value="{{ sync_interval }}" required>
-    </div>
-    <div class="field">
-      <label class="check"><input type="checkbox" name="show_online" value="1"{% if show_online %} checked{% endif %}> Show the library's members when this computer is online</label>
-      <p class="hint">In Explore in the reader: “online: the book comes within a minute”, or when it was last online.</p>
-    </div>
-    <fieldset class="field">
-      <legend>Images in books sent to devices</legend>
-      <label class="check"><input type="radio" name="images" value="reduced"{% if images == "reduced" %} checked{% endif %}> Reduced <span class="muted">(smaller, for phones)</span></label>
-      <label class="check"><input type="radio" name="images" value="original"{% if images == "original" %} checked{% endif %}> Original</label>
-      <label class="check"><input type="radio" name="images" value="none"{% if images == "none" %} checked{% endif %}> None <span class="muted">(text only)</span></label>
-      <p class="hint">For books sent from now on (Read on phone, members' requests, book files); copies already on the hub and on the devices stay as they are.</p>
-    </fieldset>
-  </section>
+  <p class="hint">Saving restarts shelfgauge to apply the changes; open pages reconnect after a few seconds. Nothing changed: no restart.</p>
   <div class="form-actions">
-    <button type="submit" class="primary">Save</button>
+    <button type="submit" class="primary">Save and restart</button>
   </div>
 </form>
 
 <section class="settings-section" id="restart">
   <h2>Restart</h2>
-  <p class="muted">Applies what is saved in config.toml. Open pages reconnect after a few seconds.</p>
+  <p class="muted">Starts shelfgauge again with what is saved in config.toml (e.g. after editing the file). Open pages reconnect after a few seconds.</p>
   <form action="{{ restart_action }}" method="post">
     <button type="submit">Restart shelfgauge</button>
   </form>
 </section>
 
-{%- if let Some(on_hub) = on_hub %}
-<section class="settings-section" id="on-hub">
-  <h2>The library on its hub</h2>
-  {%- if let Some(error) = on_hub.error %}
-  <p class="muted">The hub cannot tell now: {{ error }}</p>
-  {%- else %}
-  <ul class="plain-list">
-    {%- for line in on_hub.usage %}
-    <li>{{ line }}</li>
-    {%- endfor %}
-  </ul>
-  {%- for line in on_hub.standing %}
-  <p>{{ line }}</p>
-  {%- endfor %}
-  {%- if on_hub.notices.is_empty() %}
-  <p class="muted">The hub's operator has not acted on this library.</p>
-  {%- else %}
-  <h3>From the hub's operator</h3>
-  <ul class="plain-list">
-    {%- for n in on_hub.notices %}
-    <li><span class="muted">{{ n.when }}</span> {{ n.text }}{% if !n.reason.is_empty() %} Reason: {{ n.reason }}{% endif %}</li>
-    {%- endfor %}
-  </ul>
-  {%- endif %}
-  {%- endif %}
-</section>
-{%- endif %}
-
-{%- if let Some(handle) = handle %}
-<section class="settings-section" id="handle">
-  <h2>The library's handle</h2>
-  <p>Every member's address ends in <code>{{ address_end.as_deref().unwrap_or_default() }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
-  {%- if let Some(on_hub) = on_hub %}
-  {%- if let Some(text) = on_hub.handle_text %}
-  <p class="hint">{{ text }}</p>
-  {%- endif %}
-  {%- endif %}
-  {%- if !handle_held %}
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="handle">
-    <div class="field">
-      <label for="new-handle">New handle</label>
-      <input type="text" id="new-handle" name="handle" maxlength="32" autocomplete="off" spellcheck="false" required>
-    </div>
-    <div class="form-actions">
-      <button type="submit">Change handle</button>
-    </div>
-  </form>
-  {%- endif %}
-</section>
-{%- endif %}
 {%- endblock %}

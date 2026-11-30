@@ -1402,7 +1402,7 @@ async function accountSection(p) {
     }
   };
   if (owner) {
-    section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and reading through the hub), its devices there too; Add a device above adds one from here."));
+    section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and devices), its devices there too; Add a device above adds one from here."));
   } else {
     const nameField = textField("New address", p.name, { maxlength: "32", autocomplete: "username" });
     const namePw = passwordField("Your password");

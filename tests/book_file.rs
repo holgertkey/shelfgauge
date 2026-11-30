@@ -329,7 +329,7 @@ async fn file_books_neither_expire_nor_are_deleted_on_the_hub() {
     lib.sync().await;
     assert_eq!(lib.outbox(), 0);
     // The hub has no such publication: that is no expiry.
-    lib.get("/profile/hub").await;
+    lib.get("/profile/devices").await;
     lib.sync().await;
     let entry = lib.shelf()[0].clone();
     assert_eq!(entry.state, ShelfState::Published);

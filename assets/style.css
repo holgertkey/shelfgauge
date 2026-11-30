@@ -2964,3 +2964,49 @@ button.danger,
 .shelf-box .book-link {
   margin: 0 0 0.75rem;
 }
+
+/* The steps of a first connection to a hub: a number, or a tick when done. */
+.hub-steps {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: hub-step;
+}
+
+.hub-steps li {
+  counter-increment: hub-step;
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.25rem 0;
+}
+
+.hub-steps li::before {
+  content: counter(hub-step);
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  line-height: 1.5rem;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  text-align: center;
+  font-size: 0.875rem;
+}
+
+.hub-steps li.done::before {
+  content: "\2713";
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.hub-steps li.done a {
+  color: var(--muted);
+}
+
+/* A fieldset that only groups (disables) a form's fields. */
+.plain-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}

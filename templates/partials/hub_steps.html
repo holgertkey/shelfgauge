@@ -1,0 +1,9 @@
+{#- The steps of a first connection to a hub (Settings → Hub, Phone and devices). #}
+<section class="settings-section" id="hub-steps">
+  <h2>Reading on a phone: three steps</h2>
+  <ol class="hub-steps">
+    <li{% if steps.address %} class="done"{% endif %}>{% if steps.address %}<span class="visually-hidden">Done: </span>{% endif %}<a href="{{ steps.hub_link }}#hub-settings">Enter the hub’s address</a> <span class="muted">(Settings → Hub)</span></li>
+    <li{% if steps.on_hub %} class="done"{% endif %}>{% if steps.on_hub %}<span class="visually-hidden">Done: </span>{% endif %}<a href="{{ steps.hub_link }}#hub-create">Put the library on the hub</a> <span class="muted">(Settings → Hub)</span></li>
+    <li{% if steps.paired %} class="done"{% endif %}>{% if steps.paired %}<span class="visually-hidden">Done: </span>{% endif %}<a href="{{ steps.devices_link }}#hub-pair">Pair your phone</a> <span class="muted">(My profile → Phone and devices)</span></li>
+  </ol>
+</section>

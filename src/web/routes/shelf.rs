@@ -139,8 +139,7 @@ pub(crate) fn notice(code: &str) -> Option<(&'static str, &'static str)> {
         ),
         "unpaired" => (
             "error",
-            "The hub no longer knows this library; see My profile → Phone and reading \
-             through the hub.",
+            "The hub no longer knows this library; see Settings → Hub.",
         ),
         "protected" => ("error", "Books protected by DRM never leave this library."),
         "failed" => ("error", "Publishing failed; the log has the reason."),

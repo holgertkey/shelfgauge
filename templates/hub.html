@@ -1,12 +1,7 @@
 {% extends "base.html" %}
-{% block head %}
-{%- if registering.is_some() %}
-<meta http-equiv="refresh" content="3">
-{%- endif %}
-{% endblock %}
 {% block main %}
-<h1>Phone and reading through the hub</h1>
-<p class="muted">Read the books of this library on a phone or anywhere else, also when this computer is off: the hub keeps encrypted copies of the books sent to it, with the marks, notes and reading positions of each person. The hub cannot read them; only the library and its members’ devices hold the keys. <a href="{{ profile_action }}">Back to My profile</a></p>
+<h1>Phone and devices</h1>
+<p class="muted">Read this library’s books on a phone or anywhere else, also when this computer is off, with your marks and reading positions kept in step through the library’s hub. <a href="{{ profile_action }}">Back to My profile</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -19,7 +14,7 @@
   <h2>The library on the hub</h2>
   <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>.{{ library.handle }}@{{ library.host }}</code>.</p>
   {%- if admin %}
-  <p class="hint">Invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
+  <p class="hint">The hub’s settings, the handle, the library key and inviting the others are in <a href="{{ settings_hub_action }}">Settings → Hub</a>.</p>
   {%- endif %}
 </section>
 
@@ -121,77 +116,8 @@
 {%- endif %}
 {%- endif %}
 
-{%- if admin %}
-<section class="settings-section" id="hub-key">
-  <h2>Change the library key</h2>
-  <p class="muted">Every member’s devices hold the library’s key, which opens every book link and book file of this library. A removed member’s devices forget it at their next connection; if someone may have kept a copy (a lost phone, an invite in the wrong hands), give the library a new key. Books sent from then on use it; books sent before still open for the members, and for whoever kept the old key.</p>
-  <form action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="rotate">
-    <button type="submit">Change library key</button>
-  </form>
-</section>
-
-<section class="settings-section" id="hub-delete">
-  <h2>Delete the library on the hub</h2>
-  <p class="muted">Syncs every account a last time, then deletes the library on the hub with every member’s account, their devices and the books there. Marks not yet synced on their devices are lost, and everyone must be invited again. Your marks and positions here stay.</p>
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="delete">
-    <div class="field">
-      <label for="hub-delete-confirm">Type <code>{{ library.handle }}</code> to confirm</label>
-      <input type="text" id="hub-delete-confirm" name="confirm" autocomplete="off" spellcheck="false" required>
-    </div>
-    <div class="form-actions">
-      <button type="submit" class="danger">Delete the library on this hub</button>
-    </div>
-  </form>
-</section>
-{%- endif %}
-{%- else if let Some(registering) = registering %}
-<section class="settings-section" id="hub-registering">
-  <h2>Putting the library on the hub</h2>
-  <p role="status">{{ registering }}</p>
-</section>
-{%- else if let Some(create) = create %}
-{%- if create.closed %}
-<section class="settings-section" id="hub-closed">
-  <h2>The hub takes no new libraries</h2>
-  <p>Its operator closed registration on <code>{{ create.hub_url }}</code>; try again later, or ask them.</p>
-</section>
-{%- else %}
-<section class="settings-section" id="hub-create">
-  <h2>Put the library on the hub</h2>
-  <p class="muted">Creates the library on <code>{{ create.hub_url }}</code>. No book leaves this computer until you send one with Read on phone, and then only encrypted.</p>
-  {%- if let Some(operator) = create.operator %}
-  <p class="hint">The hub is run by {{ operator }}.</p>
-  {%- endif %}
-  {%- if let Some(terms) = create.terms %}
-  <p class="hint">By creating the library you accept the hub’s <a href="{{ terms }}" rel="noopener">terms of use</a>.</p>
-  {%- endif %}
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="create">
-    <div class="field">
-      <label for="hub-handle">The library’s handle</label>
-      <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-handle-hint">
-      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
-    </div>
-    <div class="field">
-      <label for="hub-owner">Your name</label>
-      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-owner-hint">
-      <p class="hint" id="hub-owner-hint">Your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
-    </div>
-    {%- if create.invite %}
-    <div class="field">
-      <label for="hub-invite">Hub invite code</label>
-      <input type="text" id="hub-invite" name="invite" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="hub-invite-hint">
-      <p class="hint" id="hub-invite-hint">From the hub’s operator (<code>shelfgauge hub invite</code>).</p>
-    </div>
-    {%- endif %}
-    <div class="form-actions">
-      <button type="submit" class="primary">Put the library on the hub</button>
-    </div>
-  </form>
-</section>
-{%- endif %}
+{%- else if let Some(steps) = steps %}
+{% include "partials/hub_steps.html" %}
 {%- else if configured.is_some() %}
 <section class="settings-section" id="hub-waiting">
   <h2>Not on the hub yet</h2>
@@ -199,11 +125,8 @@
 </section>
 {%- else %}
 <section class="settings-section" id="hub-none">
-  <h2>No hub set</h2>
-  <p>To use a hub, add its address to <code>config.toml</code> and restart:</p>
-  <pre><code>[hub]
-url = "https://hub.example.org"</code></pre>
-  <p class="hint">A hub is <code>shelfgauge hub</code> running behind HTTPS; see “Running a hub” in the README and <code>docs/HUB.md</code>.</p>
+  <h2>No hub yet</h2>
+  <p>An admin of this library chooses a hub in Settings → Hub, puts the library on it and invites you.</p>
 </section>
 {%- endif %}
 {%- endblock %}

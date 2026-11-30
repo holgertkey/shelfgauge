@@ -1287,9 +1287,10 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
         let _log = tracing::dispatcher::set_default(&capture.dispatch("trace", format, false));
 
         home.create_library(&invite).await;
-        let pair = home.post("/profile/hub", &[("action", "pair")]).await;
+        let pair = home.post("/profile/devices", &[("action", "pair")]).await;
         let (pairing, key) = pairing_link(&pair.body, &hub.url);
-        home.get("/profile/hub").await;
+        home.get("/profile/devices").await;
+        home.get("/settings/hub").await;
         let book = home.book("book.txt");
         home.json(
             &format!("/book/{book}/annotations"),
@@ -1310,7 +1311,7 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
         let password = "Correct-Horse-Wombat-77";
         let set = home
             .post(
-                "/profile/hub",
+                "/profile/devices",
                 &[
                     ("action", "password"),
                     ("password", password),
@@ -1319,7 +1320,7 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
             )
             .await;
         assert_eq!(set.status, StatusCode::SEE_OTHER, "{}", set.body);
-        home.post("/profile/hub", &[("action", "rotate")]).await;
+        home.post("/settings/hub", &[("action", "rotate")]).await;
         // The whole library on the Showcase: the catalog is built and uploaded, with a
         // book whose title would be noticed.
         std::fs::write(

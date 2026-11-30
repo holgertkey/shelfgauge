@@ -5,6 +5,7 @@
   {%- for section in sections %}
   <a href="#{{ section.id }}">{{ section.title }}</a>
   {%- endfor %}
+  <a href="#hub">Hub</a>
   <a href="#server">Server</a>
   <a href="#profiles">Profiles</a>
   <a href="#browser">This browser</a>
@@ -60,12 +61,17 @@
   </div>
 </form>
 
+<section class="settings-section" id="hub">
+  <h2>Hub</h2>
+  <p class="muted">Reading on phones and anywhere else: the hub’s address, putting the library on it, its handle and key, in <a href="{{ layout.urls.settings_hub() }}">Settings → Hub</a>. Each person pairs their own phone on My profile → <a href="{{ layout.urls.profile_devices() }}">Phone and devices</a>.</p>
+</section>
+
 <section class="settings-section" id="server">
   <h2>Server</h2>
   {%- if layout.profile.remote %}
   <p class="muted">These change only on the computer with the library: changing them from another device could cut off access to this page.</p>
   {%- else %}
-  <p class="muted">Change them, with the hub, in <a href="{{ layout.urls.settings_action("server") }}">Server and hub</a> (applied by a restart), or in config.toml.</p>
+  <p class="muted">Change them in <a href="{{ layout.urls.settings_action("server") }}">Settings → Server</a> (applied by a restart), or in config.toml.</p>
   {%- endif %}
   <dl class="facts settings-facts">
     {%- for row in server %}
@@ -162,7 +168,7 @@
           {%- endif %}
         </div>
         {%- if profile.last_admin_password %}
-        <p class="hint">The only admin password, and logins with passwords are on: without it shelfgauge would not start. Its password is not removed{% if !profile.owner %}, nor is the profile made a reader or deleted{% endif %}, until another admin has a password or logins with passwords are off (Settings → Server and hub).</p>
+        <p class="hint">The only admin password, and logins with passwords are on: without it shelfgauge would not start. Its password is not removed{% if !profile.owner %}, nor is the profile made a reader or deleted{% endif %}, until another admin has a password or logins with passwords are off (Settings → Server).</p>
         {%- endif %}
       </details>
     </li>

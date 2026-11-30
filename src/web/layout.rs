@@ -126,7 +126,10 @@ const READER_ATTRS: &[(&str, &str)] = &[
 
 /// The profile as the layout shows it: the attributes of `<html>` and the avatar menu.
 pub(crate) struct LayoutProfile {
-    /// Whether there are several profiles: the avatar menu is shown.
+    /// Whether the page has a profile: the avatar menu is shown (with one profile too,
+    /// the way to My profile; V3 Phase 44.1).
+    pub(crate) signed_in: bool,
+    /// Whether there are several profiles: the avatar menu has *Switch profile*.
     pub(crate) several: bool,
     /// The name.
     pub(crate) name: String,
@@ -137,8 +140,8 @@ pub(crate) struct LayoutProfile {
     /// Whether the gear, Rescan and the admin menu entries are shown (an admin, and on
     /// another device only with `remote_admin`).
     pub(crate) admin: bool,
-    /// Whether the page is shown on another device: the avatar menu is shown with
-    /// *Sign out* instead of *Switch profile*.
+    /// Whether the page is shown on another device: the avatar menu has *Sign out*
+    /// instead of *Switch profile*.
     pub(crate) remote: bool,
     /// The theme (`data-theme`); empty for the system theme.
     pub(crate) theme: String,
@@ -165,6 +168,7 @@ impl LayoutProfile {
         let profile = &current.profile;
         let settings = profile.settings.clone().unwrap_or_default();
         Self {
+            signed_in: true,
             several: current.several(),
             name: profile.name.clone(),
             initials: profile.initials(),
@@ -198,6 +202,7 @@ impl LayoutProfile {
     /// menu, no admin controls, the system theme.
     pub(crate) fn none() -> Self {
         Self {
+            signed_in: false,
             several: false,
             name: String::new(),
             initials: String::new(),

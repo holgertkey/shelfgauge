@@ -250,10 +250,12 @@ impl Lib {
 async fn this_computer_is_unchanged() {
     let lib = Lib::new();
     lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
-    // One profile: no login, no profile UI, even with a password.
+    // One profile: no login, and a menu with My profile only, even with a password.
     let reply = lib.get(Via::Local, "/", None).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert!(!reply.body.contains("profile-menu"), "{}", reply.body);
+    assert!(reply.body.contains("profile-menu"), "{}", reply.body);
+    assert!(!reply.body.contains(">Sign out<"), "{}", reply.body);
+    assert!(!reply.body.contains("Switch profile"), "{}", reply.body);
     // The login pages send this computer to the picker (which goes home with one
     // profile).
     for uri in ["/login", "/login/1"] {
@@ -618,6 +620,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
         ("/settings/server", false),
         ("/settings/server", true),
         ("/settings/restart", true),
+        ("/settings/hub", true),
     ] {
         let reply = if post {
             lib.post(Via::Phone, path, Some(&token), "action=save")
@@ -627,6 +630,31 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
         };
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path} post={post}");
     }
+    // Settings → Hub opens there with its `[hub]` keys shown, not changed; the handle
+    // changes on this computer only too (V3 Phase 44.1, decision 2).
+    let reply = lib.get(Via::Phone, "/settings/hub", Some(&token)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains("Changed only on the computer with the library"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply
+            .body
+            .contains("fieldset class=\"plain-fieldset\" disabled")
+    );
+    let reply = lib
+        .post(
+            Via::Phone,
+            "/settings/hub",
+            Some(&token),
+            "action=handle&handle=other",
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     // Not even an admin removes the password of this very login from another device.
     let reply = lib
         .post(

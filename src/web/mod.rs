@@ -164,7 +164,7 @@ struct Inner {
     hub_client: Mutex<Option<crate::hub_client::HubClient>>,
     /// The library's registration on its hub, while it runs in the background or
     /// until its refusal is shown (V3 Phase 44).
-    registering: Mutex<routes::hub::Registering>,
+    registering: Mutex<routes::hub_settings::Registering>,
     /// A restart asked for on the settings page (the server stops, the program starts
     /// again with the same arguments).
     restart: Arc<Restart>,
@@ -481,7 +481,9 @@ impl AppState {
     }
 
     /// The library's registration on its hub.
-    pub(crate) fn registering(&self) -> std::sync::MutexGuard<'_, routes::hub::Registering> {
+    pub(crate) fn registering(
+        &self,
+    ) -> std::sync::MutexGuard<'_, routes::hub_settings::Registering> {
         self.0.registering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -825,6 +827,10 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             urls.settings_action("restart"),
             post(routes::server_settings::restart),
         ),
+        (
+            urls.settings_hub(),
+            get(routes::hub_settings::page).post(routes::hub_settings::save),
+        ),
         (urls.manage_profiles(), post(routes::profiles::add)),
         (
             urls.path("/settings/profiles/{id}/{action}"),
@@ -892,7 +898,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route(&urls.path("/sidebar/folder"), get(routes::sidebar::folder))
         .route(&urls.my_profile(), get(routes::profiles::my_profile))
-        .route(&urls.profile_hub(), get(routes::hub::page))
+        .route(&urls.profile_devices(), get(routes::hub::page))
+        .route(&urls.profile_hub(), get(routes::hub::old_page))
         .route(&urls.path("/book/{id}/hub"), get(routes::shelf::progress))
         .route_layer(profile())
         .route_layer(auth());
@@ -934,7 +941,7 @@ pub fn router(state: AppState) -> Router {
         .route(&urls.leave_profile(), post(routes::profiles::leave))
         .route(&urls.logout(), post(routes::profiles::leave))
         .route(&urls.my_profile(), post(routes::profiles::save_my_profile))
-        .route(&urls.profile_hub(), post(routes::hub::save))
+        .route(&urls.profile_devices(), post(routes::hub::save))
         .route(&urls.path("/book/{id}/hub"), post(routes::shelf::save))
         .route(
             &urls.profile_settings(),

@@ -93,8 +93,8 @@ removed_book_retention_days = 30
 [hub]
 # The hub for reading on phones and other devices (shelfgauge hub), e.g.
 # "https://hub.example.org"; empty = not used. HTTPS is required (http only for
-# 127.0.0.1, ::1 or localhost). Each profile registers its own account on it under
-# My profile → Phone and other devices; an account keeps the hub it was made on.
+# 127.0.0.1, ::1 or localhost). Set on Settings → Hub, which also puts the library on
+# the hub; each person pairs a phone on My profile → Phone and devices.
 url = ""
 # The name of this library on your other devices; empty = its short address (@handle).
 instance_name = ""

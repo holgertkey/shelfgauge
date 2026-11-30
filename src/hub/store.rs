@@ -1251,7 +1251,8 @@ fn handle_taken(conn: &Connection, handle: &str, except: Option<i64>) -> Result<
         .is_some())
 }
 
-/// Changes the handle of `library` (normalized); the old one is free at once.
+/// Changes the handle of `library` (normalized); the old one is free at once, and
+/// its days online count from 0 again (a change to the same handle changes nothing).
 /// Refused once the library holds its handle (decision 12).
 pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), HubError> {
     let (current, established): (String, Option<i64>) = conn.query_row(
@@ -1268,8 +1269,14 @@ pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), H
     if handle_taken(conn, handle, Some(library))? {
         return Err(HubError::HandleTaken);
     }
+    // The days online count again from the new handle (V3 Phase 44.1, decision 7):
+    // holding a handle costs `established_active_days` online days after it was
+    // chosen, so a library kept online under a throwaway handle cannot take a wanted
+    // one the day before it is established.
     conn.execute(
-        "UPDATE libraries SET handle = ?2, handle_skeleton = ?3 WHERE id = ?1",
+        "UPDATE libraries SET handle = ?2, handle_skeleton = ?3, active_days = 0,
+                              last_active_day = NULL
+         WHERE id = ?1",
         params![library, handle, handle_skeleton(handle)],
     )?;
     Ok(())

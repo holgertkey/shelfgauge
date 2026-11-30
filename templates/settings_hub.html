@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block head %}
+{%- if registering.is_some() %}
+<meta http-equiv="refresh" content="3">
+{%- endif %}
+{% endblock %}
+{% block main %}
+<h1>Hub</h1>
+<p class="muted">A hub lets the members read this library’s books on a phone or anywhere else, also when this computer is off: it keeps encrypted copies of the books sent to it, with the marks, notes and reading positions of each person. The hub cannot read them; only the library and its members’ devices hold the keys. <a href="{{ settings_action }}">Back to Settings</a></p>
+{%- if let Some(notice) = notice %}
+<div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="notice settings-notice error" role="alert"><span>{{ error }}</span></div>
+{%- endif %}
+
+{%- if let Some(on_hub) = on_hub %}
+{%- if let Some((text, when)) = on_hub.hub_notice %}
+<div class="notice settings-notice" role="note"><span>From the hub's operator ({{ when }}): {{ text }}</span></div>
+{%- endif %}
+{%- if on_hub.suspended %}
+<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). <a href="#on-hub">Why</a></span></div>
+{%- endif %}
+{%- endif %}
+
+{%- if let Some(steps) = steps %}
+{% include "partials/hub_steps.html" %}
+{%- endif %}
+
+<section class="settings-section" id="hub-settings">
+  <h2>Settings</h2>
+  {%- if remote %}
+  <p class="muted">Changed only on the computer with the library.</p>
+  {%- else %}
+  <p class="muted">Saved in <code>config.toml</code> and used at once.</p>
+  {%- endif %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="save">
+    <input type="hidden" name="rev" value="{{ rev }}">
+    <fieldset class="plain-fieldset"{% if remote %} disabled{% endif %}>
+    <div class="field">
+      <label for="hub-url">Hub address</label>
+      <input type="url" id="hub-url" name="hub_url" value="{{ hub_url }}" placeholder="https://hub.example.org"{% if hub_locked %} disabled{% endif %} aria-describedby="hub-url-hint">
+      {%- if hub_locked %}
+      <p class="hint" id="hub-url-hint">The library is on this hub. To use another one, first <a href="#hub-delete">delete the library on this hub</a>: every member is invited again on the new one.</p>
+      {%- else %}
+      <p class="hint" id="hub-url-hint">Given by the hub’s operator, e.g. <code>https://hub.shelfgauge.org</code>. Empty: no hub. To run one, see “Running a hub” in the README and <code>docs/HUB.md</code>.</p>
+      {%- endif %}
+    </div>
+    <div class="field">
+      <label for="hub-name">The library's name on the devices</label>
+      <input type="text" id="hub-name" name="instance_name" value="{{ instance_name }}" maxlength="64" placeholder="none: the devices show @handle" aria-describedby="hub-device-name-hint">
+      <p class="hint" id="hub-device-name-hint">Empty: the devices show the library's short address.</p>
+    </div>
+    <div class="field">
+      <label for="hub-sync">Minutes between syncs</label>
+      <input type="number" id="hub-sync" name="sync_interval" min="1" max="1440" value="{{ sync_interval }}" required>
+    </div>
+    <div class="field">
+      <label class="check"><input type="checkbox" name="show_online" value="1"{% if show_online %} checked{% endif %}> Show the library's members when this computer is online</label>
+      <p class="hint">In Explore in the reader: “online: the book comes within a minute”, or when it was last online.</p>
+    </div>
+    <fieldset class="field">
+      <legend>Images in books sent to devices</legend>
+      <label class="check"><input type="radio" name="images" value="reduced"{% if images == "reduced" %} checked{% endif %}> Reduced <span class="muted">(smaller, for phones)</span></label>
+      <label class="check"><input type="radio" name="images" value="original"{% if images == "original" %} checked{% endif %}> Original</label>
+      <label class="check"><input type="radio" name="images" value="none"{% if images == "none" %} checked{% endif %}> None <span class="muted">(text only)</span></label>
+      <p class="hint">For books sent from now on (Read on phone, members' requests, book files); copies already on the hub and on the devices stay as they are.</p>
+    </fieldset>
+    {%- if !remote %}
+    <div class="form-actions">
+      <button type="submit" class="primary">Save</button>
+    </div>
+    {%- endif %}
+    </fieldset>
+  </form>
+</section>
+
+{%- if let Some(library) = library %}
+<section class="settings-section" id="on-hub">
+  <h2>The library on the hub</h2>
+  <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>{{ library.address_end }}</code>. Invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
+  {%- if let Some(on_hub) = on_hub %}
+  {%- if let Some(error) = on_hub.error %}
+  <p class="muted">The hub cannot tell more now: {{ error }}</p>
+  {%- else %}
+  <ul class="plain-list">
+    {%- for line in on_hub.usage %}
+    <li>{{ line }}</li>
+    {%- endfor %}
+  </ul>
+  {%- for line in on_hub.standing %}
+  <p>{{ line }}</p>
+  {%- endfor %}
+  {%- if on_hub.notices.is_empty() %}
+  <p class="muted">The hub's operator has not acted on this library.</p>
+  {%- else %}
+  <h3>From the hub's operator</h3>
+  <ul class="plain-list">
+    {%- for n in on_hub.notices %}
+    <li><span class="muted">{{ n.when }}</span> {{ n.text }}{% if !n.reason.is_empty() %} Reason: {{ n.reason }}{% endif %}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- endif %}
+  {%- endif %}
+</section>
+
+<section class="settings-section" id="handle">
+  <h2>The library's handle</h2>
+  <p>Every member's address ends in <code>{{ library.address_end }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
+  {%- if let Some(on_hub) = on_hub %}
+  {%- if let Some(text) = on_hub.handle_text %}
+  <p class="hint">{{ text }}</p>
+  {%- endif %}
+  {%- endif %}
+  {%- if !handle_held %}
+  {%- if remote %}
+  <p class="muted">Changed only on the computer with the library.</p>
+  {%- else %}
+  <p class="hint">A new handle starts the count of days online again: the library holds it only after a month online with it.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="handle">
+    <div class="field">
+      <label for="new-handle">New handle</label>
+      <input type="text" id="new-handle" name="handle" maxlength="32" autocomplete="off" spellcheck="false" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit">Change handle</button>
+    </div>
+  </form>
+  {%- endif %}
+  {%- endif %}
+</section>
+
+<section class="settings-section" id="hub-key">
+  <h2>Change the library key</h2>
+  <p class="muted">Every member’s devices hold the library’s key, which opens every book link and book file of this library. A removed member’s devices forget it at their next connection; if someone may have kept a copy (a lost phone, an invite in the wrong hands), give the library a new key. Books sent from then on use it; books sent before still open for the members, and for whoever kept the old key.</p>
+  <form action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="rotate">
+    <button type="submit">Change library key</button>
+  </form>
+</section>
+
+<section class="settings-section" id="hub-delete">
+  <h2>Delete the library on the hub</h2>
+  <p class="muted">Syncs every account a last time, then deletes the library on the hub with every member’s account, their devices and the books there. Marks not yet synced on their devices are lost, and everyone must be invited again. Your marks and positions here stay.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="delete">
+    <div class="field">
+      <label for="hub-delete-confirm">Type <code>{{ library.handle }}</code> to confirm</label>
+      <input type="text" id="hub-delete-confirm" name="confirm" autocomplete="off" spellcheck="false" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="danger">Delete the library on this hub</button>
+    </div>
+  </form>
+</section>
+{%- else if let Some(registering) = registering %}
+<section class="settings-section" id="hub-registering">
+  <h2>Putting the library on the hub</h2>
+  <p role="status">{{ registering }}</p>
+</section>
+{%- else if let Some(create) = create %}
+{%- if create.closed %}
+<section class="settings-section" id="hub-closed">
+  <h2>The hub takes no new libraries</h2>
+  <p>Its operator closed registration on <code>{{ create.hub_url }}</code>; try again later, or ask them.</p>
+</section>
+{%- else %}
+<section class="settings-section" id="hub-create">
+  <h2>Put the library on the hub</h2>
+  <p class="muted">Creates the library on <code>{{ create.hub_url }}</code>. No book leaves this computer until you send one with Read on phone, and then only encrypted.</p>
+  {%- if let Some(operator) = create.operator %}
+  <p class="hint">The hub is run by {{ operator }}.</p>
+  {%- endif %}
+  {%- if let Some(terms) = create.terms %}
+  <p class="hint">By creating the library you accept the hub’s <a href="{{ terms }}" rel="noopener">terms of use</a>.</p>
+  {%- endif %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="create">
+    <div class="field">
+      <label for="hub-handle">The library’s handle</label>
+      <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-handle-hint">
+      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
+    </div>
+    <div class="field">
+      <label for="hub-owner">Your name</label>
+      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-owner-hint">
+      <p class="hint" id="hub-owner-hint">Your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
+    </div>
+    {%- if create.invite %}
+    <div class="field">
+      <label for="hub-invite">Hub invite code</label>
+      <input type="text" id="hub-invite" name="invite" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="hub-invite-hint">
+      <p class="hint" id="hub-invite-hint">From the hub’s operator (<code>shelfgauge hub invite</code>).</p>
+    </div>
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit" class="primary">Put the library on the hub</button>
+    </div>
+  </form>
+</section>
+{%- endif %}
+{%- endif %}
+{%- endblock %}

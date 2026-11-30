@@ -320,7 +320,7 @@ impl ClientError {
             }
             Some("suspended") => {
                 "The hub's operator suspended this library or account: it can only read for \
-                 now (Settings → Server and hub tells why)."
+                 now (Settings → Hub tells why)."
                     .to_owned()
             }
             Some("unauthorized") => {
@@ -1584,7 +1584,7 @@ mod tests {
         assert!(
             error(403, "suspended")
                 .user_text()
-                .contains("Settings → Server and hub")
+                .contains("Settings → Hub")
         );
     }
 
