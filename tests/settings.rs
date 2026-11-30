@@ -886,14 +886,22 @@ async fn save_server(h: &Harness, change: &[(&str, &str)]) -> Reply {
     h.post("/settings/server", &fields, Some(&h.origin())).await
 }
 
-/// The `[hub]` form of Settings → Hub with `change` applied. The file's hash is its
+/// A form of Settings → Hub with `change` applied: the address (`action=address`, when
+/// `change` has `hub_url`) or the settings on the devices. The file's hash is its
 /// `rev` (the page is not asked for: with a hub's address set it would call the hub).
 async fn save_hub(h: &Harness, change: &[(&str, &str)]) -> Reply {
     let rev = shelfgauge::config::edit::file_hash(h.config_file().as_bytes());
+    if let Some((_, url)) = change.iter().find(|(key, _)| *key == "hub_url") {
+        let fields = [
+            ("action".to_owned(), "address".to_owned()),
+            ("rev".to_owned(), rev),
+            ("hub_url".to_owned(), (*url).to_owned()),
+        ];
+        return h.post("/settings/hub", &fields, Some(&h.origin())).await;
+    }
     let mut fields = vec![
         ("action".to_owned(), "save".to_owned()),
         ("rev".to_owned(), rev),
-        ("hub_url".to_owned(), String::new()),
         ("instance_name".to_owned(), String::new()),
         ("sync_interval".to_owned(), "5".to_owned()),
         ("show_online".to_owned(), "1".to_owned()),
@@ -1029,16 +1037,12 @@ async fn server_settings_are_saved_and_applied_by_a_restart() {
 #[tokio::test]
 async fn hub_settings_are_saved_and_used_at_once() {
     let h = harness(COMMENTED, ConfigOverrides::default());
-    let reply = save_hub(
-        &h,
-        &[
-            ("hub_url", "https://Hub.Example.org/"),
-            ("instance_name", "  Den  "),
-            ("sync_interval", "10"),
-        ],
-    )
-    .await;
+    // The address, its own form.
+    let reply = save_hub(&h, &[("hub_url", "https://Hub.Example.org/")]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert_eq!(reply.location(), "/settings/hub?done=address");
+    // The settings on the devices, the other form.
+    let reply = save_hub(&h, &[("instance_name", "  Den  "), ("sync_interval", "10")]).await;
     assert_eq!(reply.location(), "/settings/hub?done=saved");
     let file = h.config_file();
     assert!(
@@ -1046,7 +1050,10 @@ async fn hub_settings_are_saved_and_used_at_once() {
         "comments kept: {file}"
     );
     let (config, _) = Config::from_toml(&file, &h.library.config_path()).unwrap();
-    assert_eq!(config.hub.url, "https://hub.example.org");
+    assert_eq!(
+        config.hub.url, "https://hub.example.org",
+        "kept by the other form"
+    );
     assert_eq!(config.hub.instance_name, "Den");
     assert_eq!(config.hub.sync_interval_minutes, 10);
     // No restart: the running program uses them now, its server as started.
@@ -1057,21 +1064,15 @@ async fn hub_settings_are_saved_and_used_at_once() {
     assert_eq!(live.server.port, 8742);
     assert!(!h.state.restart().requested());
     // Saving the same again changes nothing.
-    let same = save_hub(
-        &h,
-        &[
-            ("hub_url", "https://hub.example.org"),
-            ("instance_name", "Den"),
-            ("sync_interval", "10"),
-        ],
-    )
-    .await;
+    let same = save_hub(&h, &[("hub_url", "https://hub.example.org")]).await;
+    assert_eq!(same.location(), "/settings/hub?done=unchanged");
+    let same = save_hub(&h, &[("instance_name", "Den"), ("sync_interval", "10")]).await;
+    assert_eq!(same.location(), "/settings/hub?done=unchanged");
     assert_eq!(
         h.config_file(),
         file,
         "a save of the same values writes the same text"
     );
-    assert_eq!(same.location(), "/settings/hub?done=unchanged");
 }
 
 #[tokio::test]

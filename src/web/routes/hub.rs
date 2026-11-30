@@ -5,8 +5,8 @@
 //! The owner profile pairs its phone, sees and removes its devices, changes the name
 //! part of its address and sets an optional hub password (derived on this computer,
 //! [`shelfgauge_core::password`]). Any profile with an account sees its address and
-//! the last sync, and syncs now. Before the library is on a hub an admin sees the
-//! steps of a first connection, with the way to Settings → Hub.
+//! the last sync, and syncs now. Before the library is on a hub an admin gets the way
+//! to Settings → Hub.
 //!
 //! Hub calls are blocking HTTP and run on a blocking thread. The pairing link (which
 //! carries the account key in its fragment) appears only in page bodies sent with
@@ -72,8 +72,6 @@ struct HubPage {
     /// The configured hub (`[hub] url`).
     configured: Option<String>,
     admin: bool,
-    /// For an admin before the library is on a hub: the steps of a first connection.
-    steps: Option<super::hub_settings::HubSteps>,
     library: Option<LibraryView>,
     account: Option<AccountView>,
     devices: Vec<DeviceView>,
@@ -267,10 +265,6 @@ async fn page_response(
     if library.is_none() && admin {
         error = error.or(super::hub_settings::removed_text(state).await?);
     }
-    let steps = match &library {
-        None if admin => super::hub_settings::steps(state, None).await,
-        _ => None,
-    };
     let mut devices = Vec::new();
     let mut devices_error = None;
     let mut has_password = false;
@@ -313,7 +307,6 @@ async fn page_response(
         error,
         configured: configured.map(|u| u.to_string()),
         admin,
-        steps,
         account: account.map(|a| AccountView {
             address: (a.name.as_ref())
                 .zip(library.as_ref())

@@ -1,11 +1,12 @@
 //! Settings → Hub (V3 Phase 44.1, decision 2): everything about the library on its
-//! hub in one place, for admins. The `[hub]` keys of `config.toml` (the hub's
-//! address, the library's name on the devices, minutes between syncs, the online
-//! mark, images), applied at once; putting the library on the hub (the registration
-//! in the background, Phase 44); its state there (usage, probation, the unused date,
-//! the operator's notices); **Change handle**; **Change library key**; **Delete the
-//! library on the hub**; and, until the first phone is paired, the steps of a first
-//! connection (decision 5).
+//! hub in one place, for admins, in the order it is needed: the hub's address (its
+//! own form, applied at once); putting the library on the hub (the registration in
+//! the background, Phase 44), right below it; once it is there, its state (usage,
+//! probation, the unused date, the operator's notices) and **Change handle**; the
+//! other `[hub]` keys (the library's name on the devices, minutes between syncs, the
+//! online mark, images; their own form, applied at once); **Change library key**;
+//! **Delete the library on the hub**. Each setting keeps its place before and after
+//! the registration.
 //!
 //! Rights as before the move: the `[hub]` keys and the handle change only on this
 //! computer (they were on Settings → Server and hub); the registration, the key and
@@ -42,28 +43,6 @@ use crate::web::{AppError, AppState, blocking};
 /// The page's title.
 const TITLE: &str = "Hub";
 
-/// The steps of a first connection (decision 5), each done or not.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HubSteps {
-    /// A hub's address is set.
-    pub(crate) address: bool,
-    /// The library is on the hub.
-    pub(crate) on_hub: bool,
-    /// The owner has paired a phone (or another device).
-    pub(crate) paired: bool,
-    /// Settings → Hub.
-    pub(crate) hub_link: String,
-    /// My profile → Phone and devices.
-    pub(crate) devices_link: String,
-}
-
-impl HubSteps {
-    /// Whether every step is done (the list is then not shown).
-    pub(crate) fn all_done(&self) -> bool {
-        self.address && self.on_hub && self.paired
-    }
-}
-
 /// The library on its hub as the page shows it.
 struct LibraryView {
     hub_url: String,
@@ -98,8 +77,6 @@ struct HubSettingsPage {
     error: Option<String>,
     /// What the registration in the background does (the page refreshes itself).
     registering: Option<String>,
-    /// Shown while not every step is done.
-    steps: Option<HubSteps>,
     /// On another device: the `[hub]` keys and the handle are shown, not changed.
     remote: bool,
     rev: String,
@@ -120,6 +97,7 @@ struct HubSettingsPage {
     action: String,
     settings_action: String,
     profiles_action: String,
+    devices_action: String,
 }
 
 /// The query of `GET /settings/hub`: what was just done.
@@ -131,6 +109,7 @@ pub(crate) struct HubSettingsDone {
 fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
+            "address" => "The hub's address is saved: put the library on it below.",
             "saved" => "Saved: shelfgauge uses it now.",
             "unchanged" => "Nothing changed.",
             "registering" => REGISTERING_TEXT,
@@ -175,34 +154,6 @@ async fn layout(
             ))
         })
         .await
-}
-
-/// The steps of a first connection as they stand (one hub call for the owner's
-/// devices once the library is on its hub); `None` when the hub cannot tell whether a
-/// device is paired (the list is then not shown, rather than shown wrongly).
-pub(crate) async fn steps(state: &AppState, library: Option<&HubLibrary>) -> Option<HubSteps> {
-    let urls = state.urls();
-    let paired = match library {
-        Some(library) => {
-            let token = library.token.clone();
-            match call(state, library.hub_url.clone(), move |c| {
-                c.owner_devices(&token)
-            })
-            .await
-            {
-                Ok(Ok(devices)) => !devices.is_empty(),
-                _ => return None,
-            }
-        }
-        None => false,
-    };
-    Some(HubSteps {
-        address: library.is_some() || configured_hub(state).is_some(),
-        on_hub: library.is_some(),
-        paired,
-        hub_link: urls.settings_hub(),
-        devices_link: urls.profile_devices(),
-    })
 }
 
 /// What the form that puts the library on `url` shows, with a refusal of the hub's
@@ -295,18 +246,12 @@ async fn page_response(
         (None, Some(url)) if registering.is_none() => create_view(state, &url, &mut error).await?,
         _ => None,
     };
-    // Unknown while the hub cannot be reached: no list then.
-    let steps = match &on_hub {
-        Some(view) if view.error.is_some() => None,
-        _ => steps(state, library.as_ref()).await,
-    };
     let urls = state.urls();
     let page = HubSettingsPage {
         layout: layout(state, current, mode).await?,
         notice,
         error: error.or(file_error),
         registering,
-        steps: steps.filter(|s| !s.all_done()),
         remote: current.remote,
         rev,
         hub_url: library
@@ -329,6 +274,7 @@ async fn page_response(
         action: urls.settings_hub(),
         settings_action: urls.settings(),
         profiles_action: format!("{}#profiles", urls.settings()),
+        devices_action: urls.profile_devices(),
     };
     Ok((
         status,
@@ -384,8 +330,9 @@ pub(crate) struct HubSettingsForm {
     confirm: String,
 }
 
-/// `POST /settings/hub` (admin): `save` writes the `[hub]` keys and applies them,
-/// `handle` changes the library's handle on its hub (both on this computer only);
+/// `POST /settings/hub` (admin): `address` writes the hub's address and `save` the
+/// other `[hub]` keys, both applied at once, `handle` changes the library's handle on
+/// its hub (these three on this computer only);
 /// `create` puts the library on the hub, `rotate` gives it a new key, `delete`
 /// deletes it on the hub. Refusals show the page again with the reason.
 pub(crate) async fn save(
@@ -396,16 +343,29 @@ pub(crate) async fn save(
 ) -> Result<Response, AppError> {
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
     let mode = SidebarMode::from_headers(&headers);
-    if matches!(form.action.as_str(), "save" | "handle") {
+    if matches!(form.action.as_str(), "address" | "save" | "handle") {
         local_only(&current)?;
     }
     let library = super::hub::hub_library(&state).await?;
     let outcome = match (form.action.as_str(), library) {
-        ("save", _) => match save_config(&state, &form).await? {
-            Ok(true) => Outcome::Done("saved"),
-            Ok(false) => Outcome::Done("unchanged"),
-            Err(error) => Outcome::Refused(error),
-        },
+        ("address", Some(_)) => Outcome::Refused(
+            "The library is on its hub: delete it there first to use another one.".to_owned(),
+        ),
+        ("address" | "save", _) => {
+            let part = if form.action == "address" {
+                Part::Address
+            } else {
+                Part::Devices
+            };
+            match save_config(&state, &form, part).await? {
+                Ok(true) if part == Part::Address && configured_hub(&state).is_some() => {
+                    Outcome::Done("address")
+                }
+                Ok(true) => Outcome::Done("saved"),
+                Ok(false) => Outcome::Done("unchanged"),
+                Err(error) => Outcome::Refused(error),
+            }
+        }
         ("handle", Some(library)) => change_handle(&state, &library, &form.handle).await?,
         ("create", None) => {
             create_library(&state, &form.handle, &form.owner_name, form.invite.trim()).await?
@@ -478,12 +438,22 @@ async fn change_handle(
     }
 }
 
-/// Writes the form's `[hub]` values and applies them to the running program
-/// (decision 4: the hub client and the sync worker read them at each call and
+/// Which form of the page a save comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The hub's address (`[hub] url`).
+    Address,
+    /// The other `[hub]` keys.
+    Devices,
+}
+
+/// Writes the `[hub]` values of the form `part` and applies them to the running
+/// program (decision 4: the hub client and the sync worker read them at each call and
 /// round; `[server]` stays as started). `Ok(changed)` or a refusal.
 async fn save_config(
     state: &AppState,
     form: &HubSettingsForm,
+    part: Part,
 ) -> Result<Result<bool, String>, AppError> {
     let path = state.library().config_path();
     let text = read(&path).map_err(|e| AppError::Internal(e.to_string()))?;
@@ -496,21 +466,23 @@ async fn save_config(
         Ok(parsed) => parsed,
         Err(e) => return Ok(Err(format!("config.toml is not valid TOML ({e})."))),
     };
-    let Ok(sync) = form.sync_interval.trim().parse::<u32>() else {
-        return Ok(Err("The sync interval is a number of minutes.".to_owned()));
-    };
     let old_url = new.hub.url.clone();
-    if super::hub::hub_library(state).await?.is_none() {
-        new.hub.url = form.hub_url.trim().to_owned();
+    match part {
+        Part::Address => new.hub.url = form.hub_url.trim().to_owned(),
+        Part::Devices => {
+            let Ok(sync) = form.sync_interval.trim().parse::<u32>() else {
+                return Ok(Err("The sync interval is a number of minutes.".to_owned()));
+            };
+            new.hub.instance_name = form.instance_name.trim().to_owned();
+            new.hub.sync_interval_minutes = sync;
+            new.hub.show_online = form.show_online.is_some();
+            new.hub.images = match form.images.as_str() {
+                "original" => crate::config::ImageMode::Original,
+                "none" => crate::config::ImageMode::None,
+                _ => crate::config::ImageMode::Reduced,
+            };
+        }
     }
-    new.hub.instance_name = form.instance_name.trim().to_owned();
-    new.hub.sync_interval_minutes = sync;
-    new.hub.show_online = form.show_online.is_some();
-    new.hub.images = match form.images.as_str() {
-        "original" => crate::config::ImageMode::Original,
-        "none" => crate::config::ImageMode::None,
-        _ => crate::config::ImageMode::Reduced,
-    };
     // Normalized as the program reads them (the hub's address in its form), so the
     // file holds what is used and a save of the same values changes nothing.
     if let Err(e) = new.validate() {

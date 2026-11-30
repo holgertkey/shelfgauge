@@ -116,8 +116,11 @@
 {%- endif %}
 {%- endif %}
 
-{%- else if let Some(steps) = steps %}
-{% include "partials/hub_steps.html" %}
+{%- else if admin %}
+<section class="settings-section" id="hub-none">
+  <h2>Not on a hub yet</h2>
+  <p>Put the library on a hub in <a href="{{ settings_hub_action }}">Settings → Hub</a>; then pair your phone here.</p>
+</section>
 {%- else if configured.is_some() %}
 <section class="settings-section" id="hub-waiting">
   <h2>Not on the hub yet</h2>

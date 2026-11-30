@@ -704,9 +704,13 @@ password (`[server] auth = "password"`, 0.16.0):
   gracefully and `main` starts the program again with the same arguments (`exec` on
   Unix, else a new process).
 - **Settings → Hub** (`/settings/hub`, V3 Phase 44.1, `web::routes::hub_settings`):
-  everything about the library on its hub, for admins. The `[hub]` keys (`url`,
-  `instance_name`, `sync_interval_minutes`, `show_online`, `images`) are written the
-  same way and applied at once (`LiveConfig::set` with `[server]` kept as started:
+  everything about the library on its hub, for admins, in the order it is needed, each
+  setting at the same place before and after the registration: the hub's address,
+  putting the library on the hub (or, once there, its state and the handle), the
+  settings on the devices, the library key, the deletion. The address (`url`, form
+  `action=address`) and the other `[hub]` keys (`instance_name`,
+  `sync_interval_minutes`, `show_online`, `images`, form `action=save`) are written
+  the same way as the Server page's and applied at once (`LiveConfig::set` with `[server]` kept as started:
   `configured_hub` reads the URL at each call, `AppState::hub_client` makes a new
   client for a new URL, the sync worker reads the library and its interval each
   round); a new URL forgets a refusal of the previous hub. Then the registration
@@ -715,10 +719,7 @@ password (`[server] auth = "password"`, 0.16.0):
   handle**, **Change library key** and **Delete the library on this hub**. The `[hub]`
   keys and the handle change only on this computer (a remote admin sees them
   disabled); the registration, the key and the deletion wherever an admin page opens.
-  Until the owner has paired a device, the page (and an admin's Phone and devices
-  before the library is on a hub) lists the three steps of a first connection
-  (address, put the library on the hub, pair your phone), the done ones ticked
-  (`templates/partials/hub_steps.html`).
+  An admin's Phone and devices before the library is on a hub points here.
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.
