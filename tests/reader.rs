@@ -792,7 +792,11 @@ async fn reader_settings_panel_is_on_read_pages_only() {
     }
     // A second tap on Auto shows the other side's theme for now, in this browser only,
     // until the system scheme changes (at most 12 hours); choosing a theme ends it.
-    let theme_js = server.ok("/assets/theme.js").await.body;
+    let theme_js = server
+        .ok("/assets/theme.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     for part in [
         "const FLIP_KEY = \"shelfgauge-auto-flip\";",
         "const FLIP_MS = 12 * 60 * 60 * 1000;",
@@ -802,7 +806,11 @@ async fn reader_settings_panel_is_on_read_pages_only() {
     ] {
         assert!(theme_js.contains(part), "{part} missing in theme.js");
     }
-    let reader_js = server.ok("/assets/reader.js").await.body;
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     assert!(reader_js.contains("settings.flipAuto();\n          syncTheme();"));
     // Auto's day and night menus and Custom's colors, hidden until their theme.
     for (name, values) in [
@@ -855,7 +863,11 @@ async fn reader_settings_panel_is_on_read_pages_only() {
 async fn reader_settings_assets_agree_on_the_values() {
     let lib = TestLibrary::new();
     let server = lib.server("/", whole());
-    let theme_js = server.ok("/assets/theme.js").await.body;
+    let theme_js = server
+        .ok("/assets/theme.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     // Windows checkouts may embed CRLF line endings.
     let reader_css = server
         .ok("/assets/reader.css")
@@ -895,7 +907,11 @@ async fn reader_settings_assets_agree_on_the_values() {
     // Keep screen on: 10 minutes by default, read by reader.js (no CSS preset).
     assert!(theme_js.contains("awake: [\"10\", \"off\", \"5\", \"30\"],"));
     assert!(theme_js.contains("awake: \"rawake\","));
-    let reader_js = server.ok("/assets/reader.js").await.body;
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     for part in [
         "navigator.wakeLock.request(\"screen\")",
         "root.dataset.rawake || \"10\"",
@@ -971,8 +987,12 @@ async fn reader_settings_assets_agree_on_the_values() {
     }
     // With Auto, `data-theme` is the theme shown (the day's or the night's): the
     // choice is read through `choice()` only.
-    let app_js = server.ok("/assets/app.js").await.body;
-    let reader_js = server.ok("/assets/reader.js").await.body;
+    let app_js = server.ok("/assets/app.js").await.body.replace("\r\n", "\n");
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     for (name, js) in [("app.js", &app_js), ("reader.js", &reader_js)] {
         assert!(!js.contains("dataset.theme"), "{name} reads dataset.theme");
         assert!(js.contains(".choice()"), "{name} without choice()");
@@ -1462,7 +1482,11 @@ async fn the_way_back_has_an_x_and_replaces_the_track() {
     assert!(page.contains(
         "<a class=\"back-to-text\" lang=\"en\" tabindex=\"-1\" hidden>&nbsp;Back to text</a>\n  <button type=\"button\" class=\"icon-button return-close\" lang=\"en\" tabindex=\"-1\" title=\"Stay here\" hidden>×</button>"
     ));
-    let reader_css = server.ok("/assets/reader.css").await.body;
+    let reader_css = server
+        .ok("/assets/reader.css")
+        .await
+        .body
+        .replace("\r\n", "\n");
     assert!(reader_css.contains(
         ".status-line.returning :is(.track, .status-progress, .status-pages) {\n  display: none;"
     ));
@@ -1478,7 +1502,11 @@ async fn the_way_back_has_an_x_and_replaces_the_track() {
     // The figure sits close to the track's end: a narrow gap, room for "NN %" only.
     assert!(reader_css.contains(".status-line .bar {\n  gap: 0.5rem;"));
     assert!(reader_css.contains(".status-progress {\n  flex: none;\n  min-width: 4.2ch;"));
-    let reader_js = server.ok("/assets/reader.js").await.body;
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     assert!(reader_js.contains("line.classList.toggle(\"returning\", on);"));
     // The x forgets the way back, so the position is saved again.
     assert!(reader_js.contains(
@@ -1784,7 +1812,11 @@ async fn reading_fonts_are_served_with_their_licenses() {
         );
         assert!(reader_css.contains(&format!(".settings-form .font-{name} {{")));
     }
-    let sources = server.ok("/assets/fonts/SOURCES.txt").await.body;
+    let sources = server
+        .ok("/assets/fonts/SOURCES.txt")
+        .await
+        .body
+        .replace("\r\n", "\n");
     for folder in &folders {
         let name = folder.strip_prefix("fonts/").unwrap();
         assert!(
@@ -1813,7 +1845,11 @@ async fn reading_fonts_are_served_with_their_licenses() {
         );
     }
     assert!(!read.body.contains("type=\"radio\" name=\"font\""));
-    let reader_js = server.ok("/assets/reader.js").await.body;
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
     for part in [
         "document.fonts.load(`400 1em \"${family}\"`)",
         "document.fonts?.addEventListener(\"loadingdone\"",
@@ -1849,7 +1885,11 @@ async fn a_selection_from_a_paragraphs_start_keeps_its_start_handle() {
         assert!(reader_js.contains(part), "{part} missing in reader.js");
     }
     // The text is hyphenated automatically otherwise.
-    let style_css = server.ok("/assets/style.css").await.body;
+    let style_css = server
+        .ok("/assets/style.css")
+        .await
+        .body
+        .replace("\r\n", "\n");
     assert!(style_css.contains("hyphens: auto;"));
 }
 
@@ -1869,7 +1909,11 @@ async fn the_sidebar_ends_at_the_visible_screen_edge() {
         .replace("\r\n", "\n");
     assert!(style_css.contains("  height: calc(100dvh - var(--topbar-height));\n  padding:"));
     assert!(style_css.contains("    bottom: 0;\n    left: 0;\n    z-index: 10;"));
-    let reader_css = server.ok("/assets/reader.css").await.body;
+    let reader_css = server
+        .ok("/assets/reader.css")
+        .await
+        .body
+        .replace("\r\n", "\n");
     assert!(reader_css.contains("max-height: calc(100dvh - var(--topbar-height) - 1rem);"));
 }
 

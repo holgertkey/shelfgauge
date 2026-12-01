@@ -2184,7 +2184,10 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
     // keys is a name taken away.
     assert!(reader.contains("`from ${libraryName(i.account)}`"));
     assert!(!reader.contains("`from ${i.instance}`"));
-    let store = String::from_utf8(hub.get("/assets/store.js", None).await.body).unwrap();
+    // Checked out with CRLF on Windows: the multi-line check expects LF.
+    let store = String::from_utf8(hub.get("/assets/store.js", None).await.body)
+        .unwrap()
+        .replace("\r\n", "\n");
     assert!(store.contains(
         "if (typeof value.library_name === \"string\"\n        && (!named || value.key_id > named.key_id)) {"
     ));
@@ -2196,8 +2199,11 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
 #[tokio::test]
 async fn the_reader_keeps_personal_records_under_the_personal_key() {
     let hub = TestHub::open();
+    // Checked out with CRLF on Windows: the multi-line checks expect LF.
     let text = async |name: &str| {
-        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body).unwrap()
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n")
     };
     let store = text("store.js").await;
     for part in [
@@ -3082,7 +3088,8 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     assert_eq!(css.status, StatusCode::OK);
     assert_eq!(css.headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
     // The waiting mark shows with the page numbers only, never beside the track.
-    let hub_css = String::from_utf8_lossy(&css.body);
+    // Checked out with CRLF on Windows: the multi-line checks expect LF.
+    let hub_css = String::from_utf8_lossy(&css.body).replace("\r\n", "\n");
     assert!(hub_css.contains(".status-line .status-unsent {\n  position: absolute;"));
     assert!(hub_css.contains(
         ":root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),"
@@ -4741,8 +4748,11 @@ async fn a_trusted_recovery_code_is_written_by_devices_for_the_library() {
 #[tokio::test]
 async fn the_reader_recovers_without_handing_the_key_to_a_reset_password() {
     let hub = TestHub::open();
+    // Checked out with CRLF on Windows: the multi-line checks expect LF.
     let text = async |name: &str| {
-        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body).unwrap()
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n")
     };
     let account = text("account.js").await;
     // The code's keys come from the core (WASM); its copy is sealed under its own
