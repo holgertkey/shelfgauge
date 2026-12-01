@@ -5,9 +5,15 @@
 > and `.fbz` (0.9.0), HTML (0.10.0, opt-in), search within the book (0.11.0), library
 > statistics (0.12.0), the settings page (0.13.0), remote access (0.16.0). The V2 hub
 > below is built: the core crate and the publication format (0.17.0), the hub server,
-> the instance side and the reader app (0.18.0), `.sgbook` book files (0.19.0); OPDS
-> follows (see "Crates", "Publication format", "Hub server", "Reader app", "Instance
-> side" and "Book files").
+> the instance side and the reader app (0.18.0), `.sgbook` book files (0.19.0), a
+> public hub (0.20.0), libraries with accounts and the library key (0.21.0), the
+> library's catalog in Explore (0.22.0), the finished mark (0.23.0), books kept on the
+> device and the hub as a mailbox (0.24.0), held calls and faster delivery (0.25.0). V3, the network of
+> libraries, starts with 0.26.0: addresses `name.library@hub`, the personal key,
+> recovery and the account's end, registration and probation, the operator's tools,
+> receipts and the contact window (the "V3 Phase" notes below; the plan is
+> `.debug/docs/sg-v3devplan.md`). OPDS is deferred (see "Crates", "Publication
+> format", "Hub server", "Reader app", "Instance side" and "Book files").
 
 `shelfgauge` is a single-binary Rust app that indexes a directory tree of ebook files (FB2
 (also `.fbz`), EPUB, TXT and opt-in HTML, plain files and `.zip` archives with any number of books inside) into a local SQLite DB

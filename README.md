@@ -51,11 +51,14 @@ shelfgauge [PATH]        # serve the library at PATH (default: current directory
 shelfgauge scan [PATH]   # update the library index and exit
 shelfgauge errors [PATH] # list the books that could not be read, with the reason
 shelfgauge annotations export [PATH] [--profile NAME]   # rewrite the Markdown export of bookmarks and quotes
-shelfgauge profiles list [PATH]                # the profiles: id, name, role, PIN or not
-shelfgauge profiles add NAME [PATH] [--admin]  # add a profile (a reader unless --admin)
-shelfgauge profiles remove NAME [PATH] [--yes] # delete a profile with its reading data
-shelfgauge profiles reset-pin NAME [PATH]      # remove a forgotten PIN
-shelfgauge hub [--data DIR]                    # run a hub (see Running a hub)
+shelfgauge profiles list [PATH]                 # the profiles: id, name, role, PIN or not
+shelfgauge profiles add NAME [PATH] [--admin]   # add a profile (a reader unless --admin)
+shelfgauge profiles remove NAME [PATH] [--yes]  # delete a profile with its reading data
+shelfgauge profiles reset-pin NAME [PATH]       # remove a forgotten PIN
+shelfgauge profiles set-password NAME [PATH]    # set a profile's password (logins from other devices)
+shelfgauge profiles remove-password NAME [PATH] # remove a forgotten password
+shelfgauge profiles restore-backup NAME [PATH]  # put a member's notes back on the hub (see Running a hub)
+shelfgauge hub [--data DIR]                     # run a hub (see Running a hub)
 ```
 
 Options: `--port <PORT>`, `--bind <ADDR>`, `--no-scan` (serve without scanning first),

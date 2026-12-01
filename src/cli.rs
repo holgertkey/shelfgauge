@@ -119,10 +119,11 @@ pub enum Command {
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// Run a hub: encrypted books and reading data for the phones and other devices of
-    /// shelfgauge libraries (`hub takedown`, `libraries`, `invite`, `delete-library`,
-    /// `quota`, `reload` manage it; `hub limits` lists its settings; `hub check`
-    /// checks its hub.toml, `hub check <url>` compares a hub's reader app with this
-    /// build).
+    /// shelfgauge libraries (`hub status`, `libraries`, `library`, `account`, `log`
+    /// show it; `invite`, `registration`, `deny`, `probation`, `quota`, `takedown`,
+    /// `delete-library`, `notice` and `reload` manage it; `hub limits` lists its
+    /// settings; `hub check` checks its hub.toml, `hub check <url>` compares a hub's
+    /// reader app with this build).
     Hub(HubArgs),
 }
 

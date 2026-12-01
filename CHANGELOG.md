@@ -157,7 +157,6 @@ Phones get the new reader from the hub.
   at once.
 - **Settings → Profiles** shows when a member's account expires (with
   `expiry_days` set on the hub), from 30 days ahead, unless a device of theirs is used.
-
 - Turning a page back returns to exactly the page you turned from, with the line at
   its bottom covered as before; several turns back retrace the turns forward. Without
   a turn to retrace (after a scroll or a jump), the page before is the one a turn
@@ -189,7 +188,6 @@ Phones get the new reader from the hub.
 - `hub takedown`, `hub delete-library` and a `hub quota` change need `--reason`, which
   the library's admin is told; `delete-library` deletes only a suspended library
   unless `--now`.
-
 - Addresses on the hub take the form of the network of libraries, like an e-mail
   address: `grandma.smiths@hub.example.org` (the person, their library, the hub), shown
   in full wherever it is your own or meant to be passed on; on its own hub, short, as a
@@ -198,7 +196,7 @@ Phones get the new reader from the hub.
   `grandma@smiths` is refused.
 - A hub starts with an empty data directory: it refuses the database of a hub of 0.25
   or older (move it aside first). Libraries forget their old hub at the update
-  (books, profiles, marks and the Showcase's folders stay), register again and
+  (books, profiles, marks and the folders shown in Explore stay), register again and
   invite their members again.
 - Invites ask less: **Invite someone** takes a name only if you want one (without it
   the profile is called after the day until the person joins), and the person's invite
@@ -217,7 +215,7 @@ Phones get the new reader from the hub.
 - What you mark in a member's profile on the library's computer stays on that
   computer; the member's marks from their devices no longer appear there.
 - A book a member opened by a link no longer tells the library: after its copy on the
-  hub expired, asking for it sends it again only from the Showcase.
+  hub expired, asking for it sends it again only from Explore.
 - Book files are made in a new format (their marks sealed as above); files from
   0.25 and older say they were made by an older shelfgauge.
 - A password reset through the admin keeps your notes on the devices you are signed
@@ -243,7 +241,7 @@ Phones get the new reader from the hub.
   up.
 - The Bookshelf's "from …" shows the library's current name (or `@handle`) on every
   book, also those that came before a rename.
-- The Hub page names the library by its short address with `@`.
+- **Settings → Hub** names the library by its short address with `@`.
 - The library knows its own book files put back on the shelf by its id on the hub,
   not by its name: a rename no longer makes them look like another library's. The
   library folder's name is no longer used for anything: putting the library on a hub
