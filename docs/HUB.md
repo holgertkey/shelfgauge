@@ -225,12 +225,33 @@ the library's admin cannot restore them by themselves.
 | all of it, with no code | the notes are lost; the account and the books stay |
 
 **Updates**: replace the binary and `systemctl restart shelfgauge-hub`; the database
-migrates itself (a hub of 0.25 or older: a hub of this version starts with an empty
-data directory and refuses the old database; see the README, "Upgrading from 0.25 or
-older"). The
+migrates itself. The
 migrations go forward only: copy the database first
 (`sqlite3 hub.sqlite ".backup hub-before.sqlite"`), so an older version can be put
-back. `update.sh` (below) does all of it.
+back. `update.sh` (below) does all of it, except the one step below.
+
+**From 0.25 or older to 0.26** (the network of libraries): there is no migration. A
+hub of 0.26 starts with an empty data directory and refuses an older hub's database,
+so `update.sh` alone fails and puts the old version back. Libraries of 0.25 and 0.26
+do not work with each other: tell the libraries' admins first (each one's last sync
+of 0.25 brings its members' marks home; **Delete the library on the hub** then clears
+it from the old hub), and update the hub before them. Then, as root:
+
+```sh
+# The 0.26 binary must accept the old settings: unknown keys are now errors.
+/path/to/0.26/shelfgauge hub check --data /srv/shelfgauge-hub   # without a URL: the file
+systemctl stop shelfgauge-hub
+mv /srv/shelfgauge-hub /srv/shelfgauge-hub.v2-$(date +%F)        # kept as the backup
+install -d -m 0750 -o shelfgauge -g shelfgauge /srv/shelfgauge-hub
+cp -p /srv/shelfgauge-hub.v2-*/hub.toml /srv/shelfgauge-hub.v2-*/terms.txt /srv/shelfgauge-hub/
+shelfgauge-hub-update v0.26.0 production
+```
+
+Fix `hub.toml` by the example ([`hub.toml.example`](../deploy/hub/hub.toml.example)
+lists every setting) before stopping the hub if the check fails. The libraries then
+update, register again and invite their members again; the phones sign in again.
+Delete the old folder once the new hub runs well (the backups keep it as long as
+their retention).
 
 ## Automatic setup
 
