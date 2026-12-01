@@ -1267,6 +1267,12 @@ otherwise.
   first use, days online (a count and the last day), when it came to hold its handle,
   and the retired handles with their day. Never logged: challenges, nonces, networks,
   handles.
+- **What the hub sees, Phase 45 additions:** one more write of the library into a
+  member's account when it takes requests up (`seen`, right after the pending check
+  that woke it), and catalog index uploads when the library's contact window changes
+  (at most once per full round); never the window itself, which is inside the sealed
+  index (see "Receipts, the contact window, one session" under the library's
+  catalog). Never logged: the window, the presence history.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -1889,8 +1895,10 @@ and away, and the circles of libraries later.
   `POST /showcase`, admins, only while the library is on a hub; the sidebar is rendered
   without the profile, so the rows are decorated client-side, also lazily loaded
   levels) and by a form on the folder page. Kept when the library leaves the hub.
-- **Format** (`shelfgauge_core::catalog`, `CATALOG_FORMAT_VERSION = 1`, vectors in
-  `tests/fixtures/catalog/`): blobs `index`, `c/<n>` and `t/<cover id>` sealed as
+- **Format** (`shelfgauge_core::catalog`, `CATALOG_FORMAT_VERSION = 3` since 0.26.0,
+  which added the index's optional contact window; 2 is skipped so a catalog blob
+  never has a publication blob's version, and 1 is not read, a V3 hub never held one;
+  vectors in `tests/fixtures/catalog/`): blobs `index`, `c/<n>` and `t/<cover id>` sealed as
   publication blobs (postcard, raw deflate, padding, AES-256-GCM, the same envelope)
   with their own versions and associated data
   `"sg-catalog" ‖ 0 ‖ version ‖ library id ‖ path ‖ 0 ‖ header`, so no catalog blob passes for a publication blob or for
@@ -1995,10 +2003,43 @@ and away, and the circles of libraries later.
   answers it to the library's devices as `library_online_at` in `GET /api/account`.
   The reader shows "online" for a check less than 150 s old, else when it last was,
   and the Showcase's date from the index's generation.
+- **Receipts, the contact window, one session** (0.26.0, V3 Phase 45; decisions in
+  `.debug/docs/sg-v3devplan.md`). The `book_request` record is the request's
+  receipt: `pending` (the device) → `seen` (the library, when it takes the request up:
+  one push per account of its requests still pending, `updated_at` later than the
+  request's, kept in `hub_requests` as seen so none is marked twice) → deleted when
+  served (the `delivery` on the shelf) or `refused` with its reason (`closed`, `drm`,
+  `quota`, `too-large`, `missing`, `failed`). The library pulls back its own `seen`;
+  a request kept as `seen` is still open and served (`BookRequest::is_open`), and
+  the reader neither asks again for it nor shows it as answered (`isOpenRequest`).
+  No "fetched by the device" receipt (strict first: nothing would show it). The
+  **contact window** (`hub_client::presence`, concept decision 7): one row per UTC
+  hour in which the computer reached its hub (`hub_presence`, `userdata.sqlite` v17,
+  noted by the watcher's held check and the full round, once per hour, kept for
+  `[hub] window_weeks`, forgotten with the library's hub data); the window holds the
+  hours of the week (`hour_of_week`, 0: Monday 00:00 UTC) online in at least
+  `window_share` percent of the weeks observed since the first hour noted, *always*
+  at `window_always` percent of all hours; nothing before 7 days of history, nothing
+  with `show_online` off. It goes into the sealed index (`Index::window`,
+  `ContactWindow`: 168 bits and `always`), which is uploaded again when the window
+  changes (the index identity includes it); the reader keeps it with the index and
+  says "usually online 19:00–23:00" (today, tomorrow or a weekday, in local time,
+  "at any time" when always) next to the last time online and in a waiting request's
+  line. V17 also forgets the uploaded chunk and thumbnail hashes, so every catalog
+  blob is sealed again at format 3. **One session**: the worker's round serves the
+  members' requests (the pending check's pull, then `serve_requests`) before the
+  accounts' full syncs (each ending with its expired copies), serves again, then
+  uploads the catalog (so it names the publications just made) and the thumbnails
+  ahead; the admin's **Sync** keeps the same order. A V3 hub keeps catalogs, so the
+  pull no longer waits for a first catalog upload. "More is waiting" is the pull's
+  paging; the hub got nothing new.
 - **What the hub learns**: the number, sizes and change times of a library's catalog
   blobs, which thumbnail ids are fetched (opaque, per catalog key), and that and when
   an account wrote a request record; never titles, queries, which book or cover was
-  asked for, nor whether a request was served.
+  asked for, nor whether a request was served. From 0.26.0 (Phase 45) also when the
+  library marked an account's requests as seen (a write of the library into the
+  account, as the held call it follows already shows); the contact window is inside
+  the sealed index, so the hub does not learn it (only that the index changed).
 
 ## Crates (0.17.0)
 

@@ -169,8 +169,19 @@ mod tests {
                 Err(OpenError::Decrypt)
             ));
         }
-        // Never a publication blob.
+        // Never a publication blob: not by its version, and not by the associated
+        // data's domain.
         assert!(crate::publication::format::Envelope::parse(&blob).is_err());
+        assert!(
+            crate::publication::open(
+                &crate::publication::format::PublicationId::new(*library.as_bytes()),
+                &crate::publication::BookKey::new([2; 32]),
+                crate::publication::format::BlobPath::Part(0),
+                &blob,
+                MAX_CHUNK_LEN,
+            )
+            .is_err()
+        );
     }
 
     #[test]

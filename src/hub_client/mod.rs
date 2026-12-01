@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod catalog_sync;
 pub mod keys;
 pub mod merge;
+pub mod presence;
 pub mod records;
 pub mod requests;
 pub mod showcase;

@@ -156,7 +156,8 @@ impl LibraryCatalog {
     }
 
     /// Takes the plaintext of a new index; throws if its generation is below `lowest`
-    /// (the highest seen). JSON `{generation, entries, chunks: [sha256 hex]}`.
+    /// (the highest seen). JSON `{generation, entries, chunks: [sha256 hex], window:
+    /// {hours, always} | null}` (hours of the week in UTC, 0: Monday 00:00).
     #[wasm_bindgen(js_name = setIndex)]
     pub fn set_index(&mut self, plain: &[u8], lowest: f64) -> Result<String, JsError> {
         self.0

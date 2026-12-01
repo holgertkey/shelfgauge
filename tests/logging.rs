@@ -854,7 +854,7 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
         // The catalog (Phase 31): a chunk and a thumbnail uploaded by the library, read
         // by a member's device, a request record, the pending check, a deletion.
         let cover = format!("t/{}", "c0".repeat(16));
-        let mut catalog_blob = vec![0, 1, 0, 0];
+        let mut catalog_blob = vec![0, 3, 0, 0];
         catalog_blob.extend_from_slice(&[0; 12]);
         catalog_blob.extend_from_slice(b"Catalog-Ciphertext-Quoll");
         for path in ["c/0", cover.as_str()] {

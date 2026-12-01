@@ -13,7 +13,10 @@
 // "Get this book" writes a `book_request` record into the person's account; the
 // library publishes the book onto their shelf within seconds while its computer is
 // on (the hub wakes its held check, Phase 31.7), or refuses it (`refused` with a
-// reason). The reading view asks the same way for a shelf book whose copy on the hub
+// reason). The record is the request's receipt (V3 Phase 45): the library marks it
+// `seen` when it takes it up. While the library is off, the page says when it is
+// usually online: its contact window, from the catalog's index (UTC hours of the
+// week, shown in local time; none when the library does not show when it is online). The reading view asks the same way for a shelf book whose copy on the hub
 // is gone (Phase 31.6, hub.js). A book card shows the book's thumbnail: kept here,
 // else fetched from the hub (the library uploads them ahead), else asked for with a
 // `cover_request` record and fetched once more when the library answered it. While
@@ -140,7 +143,7 @@ async function localCatalog(account) {
       // Checked by its bytes when it was fetched: by its hash now.
       cat.setKeptChunk(n, chunk.plain, chunk.hash);
     }
-    return { cat, generation: index.generation, entries: summary.entries, key: null, keptAt: Number(index.kept_at) || null };
+    return { cat, generation: index.generation, entries: summary.entries, key: null, keptAt: Number(index.kept_at) || null, window: summary.window || null };
   } catch (e) {
     console.error(e);
     cat.free();
@@ -192,7 +195,7 @@ async function hubCatalog(account, lowest) {
   }
   // `kept_at`: when the hub last gave it (the offline line names the day).
   const keptAt = Date.now();
-  const put = [["index", { generation: summary.generation, plain, kept_at: keptAt }]];
+  const put = [["index", { generation: summary.generation, plain, kept_at: keptAt, window: summary.window || null }]];
   for (let n = 0; n < summary.chunks.length; n++) {
     const hash = summary.chunks[n];
     const local = await store.catalogGet(account, `c/${n}`);
@@ -221,7 +224,7 @@ async function hubCatalog(account, lowest) {
   const drop = (await store.catalogKeys(account))
     .filter((k) => k.startsWith("c/") && Number(k.slice(2)) >= summary.chunks.length);
   await store.catalogWrite(account, put, drop);
-  return { catalog: { cat, generation: summary.generation, entries: summary.entries, key, keptAt } };
+  return { catalog: { cat, generation: summary.generation, entries: summary.entries, key, keptAt, window: summary.window || null } };
 }
 
 /** Brings the catalog shown up to date with the hub; sets `status`. */
@@ -295,7 +298,59 @@ function ago(seconds) {
 
 /** A line on the library's computer: online, last online, or nothing when unknown. */
 function onlineLine() {
-  return onlineNode(ui.el, ui.libraryName(p), onlineAt);
+  return onlineNode(ui.el, ui.libraryName(p), onlineAt, shown ? shown.window : null);
+}
+
+/**
+ * The contact window of account `account`'s library as kept with its catalog here
+ * (`{ hours, always }`), or null.
+ */
+export async function libraryWindow(account) {
+  const index = await store.catalogGet(account, "index").catch(() => null);
+  return (index && index.window) || null;
+}
+
+/** "19:00" (as the person's locale writes times) for a Date. */
+function clock(date) {
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/**
+ * When a library with contact window `window` (`{ hours, always }`, hours of the
+ * week in UTC, 0: Monday 00:00) is usually online next, in local time from `now`:
+ * "usually online 19:00–23:00" (today), "usually online tomorrow 19:00–23:00", "usually
+ * online on Friday 8:00–9:00, 19:00–23:00", "usually online at any time"; null
+ * without a window, or one with no hours in the week ahead.
+ */
+export function windowText(window, now = new Date()) {
+  if (!window) {
+    return null;
+  }
+  if (window.always) {
+    return "usually online at any time";
+  }
+  const hours = new Set(Array.isArray(window.hours) ? window.hours : []);
+  for (let offset = 0; offset < 8; offset++) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    const ranges = [];
+    for (let h = 0; h < 24; h++) {
+      const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h);
+      const inWindow = hours.has(((at.getUTCDay() + 6) % 7) * 24 + at.getUTCHours());
+      const last = ranges[ranges.length - 1];
+      if (inWindow && last && last.end === h) {
+        last.end = h + 1;
+      } else if (inWindow) {
+        ranges.push({ start: h, end: h + 1 });
+      }
+    }
+    const at = (h) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h);
+    const ahead = ranges.filter((r) => offset > 0 || at(r.end) > now);
+    if (ahead.length) {
+      const when = offset === 0 ? "" : offset === 1 ? "tomorrow " : `on ${day.toLocaleDateString("en", { weekday: "long" })} `;
+      return `usually online ${when}${ahead.map((r) => `${clock(at(r.start))}–${clock(at(r.end))}`).join(", ")}`;
+    }
+  }
+  return null;
 }
 
 /** Whether a library whose computer last checked in at `at` (or null) is online now. */
@@ -303,26 +358,39 @@ function isOnlineAt(at) {
   return at !== null && Date.now() / 1000 - at < ONLINE_WITHIN_S;
 }
 
-/** What a pending request to library `name` waits for, from its last check-in `at`. */
-export function waitingText(name, at) {
-  return isOnlineAt(at)
-    ? `Asked for it. ${name} is online: the book comes to your shelf within a minute.`
-    : at !== null
-      ? `Asked for it. Waiting for ${name} to come online (last online ${ago(at)}): it sends the book to your shelf when its computer is on.`
-      : `Asked for it. Waiting for ${name} to come online: it sends the book to your shelf when its computer is on.`;
+/**
+ * What a request to library `name` waits for, from its last check-in `at`, its
+ * contact window `window` (or null) and whether the library has `seen` it.
+ */
+export function waitingText(name, at, window = null, seen = false) {
+  if (isOnlineAt(at)) {
+    return seen
+      ? `Asked for it. ${name} got the request and is sending the book to your shelf.`
+      : `Asked for it. ${name} is online: the book comes to your shelf within a minute.`;
+  }
+  const parts = [at !== null ? `last online ${ago(at)}` : null, windowText(window)].filter(Boolean);
+  const got = seen ? `, and ${name} got the request` : "";
+  return `Asked for it${got}. Waiting for ${name} to come online${parts.length ? ` (${parts.join("; ")})` : ""}: it sends the book to your shelf when its computer is on.`;
 }
 
 /**
  * The line saying whether library `name` is online, from its last check-in `at`
- * (`libraryOnlineAt`), made with `el`; null when the library does not tell.
+ * (`libraryOnlineAt`) and its contact window `window` (or null), made with `el`; null
+ * when the library does not tell.
  */
-export function onlineNode(el, name, at) {
+export function onlineNode(el, name, at, window = null) {
+  const usually = windowText(window);
   if (at === null) {
-    return null;
+    return usually ? el("p", { class: "muted hub-online", role: "status" }, `${name} is ${usually}.`) : null;
   }
   return isOnlineAt(at)
     ? el("p", { class: "muted hub-online", role: "status" }, el("span", { class: "hub-online-dot", "aria-hidden": "true" }), ` ${name} is online.`)
-    : el("p", { class: "muted hub-online", role: "status" }, `${name} was last online ${ago(at)}.`);
+    : el("p", { class: "muted hub-online", role: "status" }, `${name} was last online ${ago(at)}${usually ? `; ${usually}` : ""}.`);
+}
+
+/** Whether a book request's value still waits for the library (`pending` or `seen`). */
+export function isOpenRequest(request) {
+  return Boolean(request) && (request.state === "pending" || request.state === "seen");
 }
 
 /** The person's shelf and requests, by catalog book id. */
@@ -379,8 +447,8 @@ function bookState(entry) {
     return { state: "shelf", publication: own };
   }
   const request = requests.get(entry.id);
-  if (request && request.state === "pending") {
-    return { state: "pending" };
+  if (isOpenRequest(request)) {
+    return { state: "pending", seen: request.state === "seen" };
   }
   if (request && request.state === "refused") {
     return { state: "refused", reason: request.reason };
@@ -517,7 +585,7 @@ function downloadButton(publication) {
 
 /** The buttons and notes of a book card. */
 function actions(entry) {
-  const { state, publication, reason } = bookState(entry);
+  const { state, publication, reason, seen } = bookState(entry);
   const name = ui.libraryName(p);
   const nodes = [];
   const row = ui.el("p", { class: "actions" });
@@ -530,7 +598,7 @@ function actions(entry) {
     row.append(ui.el("a", { class: "button primary", href: `${base}/r/${entry.publication}` }, "Open"), " ");
   }
   if (state === "pending") {
-    nodes.push(ui.el("p", { class: "notice hub-waiting", role: "status" }, waitingText(name, onlineAt)));
+    nodes.push(ui.el("p", { class: "notice hub-waiting", role: "status" }, waitingText(name, onlineAt, shown ? shown.window : null, seen)));
     return nodes;
   }
   const get = ui.el("button", { type: "button", class: state === "published" ? "" : "primary" }, state === "refused" ? "Ask again" : "Get this book");
@@ -853,7 +921,7 @@ export async function requestBook(account, id) {
 
 /** Whether a book or thumbnails asked for wait for the library's answer. */
 function waitingForAnswers() {
-  const books = [...requests.entries()].some(([id, r]) => r.state === "pending" && !shelved.has(id));
+  const books = [...requests.entries()].some(([id, r]) => isOpenRequest(r) && !shelved.has(id));
   const covers = coversWaiting.size > 0 && Date.now() - coversAskedAt < COVER_WAIT_MS;
   return books || covers;
 }

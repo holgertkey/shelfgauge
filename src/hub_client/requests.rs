@@ -5,10 +5,13 @@
 //! even when it is not on the Showcase.
 //!
 //! - `book_request` (id: the catalog book id in hex), JSON `{book, reason, state,
-//!   updated_at}`: `state` `pending` (the device) or `refused` (the library, with a
-//!   `reason`: `closed` (not on the Showcase now, nor on the member's shelf), `drm`, `quota`, `too-large`,
-//!   `missing` (no such book any more) or `failed`). A request served is deleted by the
-//!   library: the book is on the person's shelf (a `delivery`).
+//!   updated_at}`, the request's receipt (V3 Phase 45): `state` `pending` (the
+//!   device), `seen` (the library took it up and is sending the book) or `refused` (the
+//!   library, with a `reason`: `closed` (not on the Showcase now, nor on the member's
+//!   shelf), `drm`, `quota`, `too-large`, `missing` (no such book any more) or
+//!   `failed`). A request served is deleted by the library: the book is on the
+//!   person's shelf (a `delivery`). The library pulls back its own `seen`: a request
+//!   kept as `seen` is still open and served.
 //! - `cover_request` (any id the device chooses), JSON `{covers, updated_at}`: thumbnail
 //!   ids in hex, at most [`MAX_COVERS`]; deleted by the library once it uploaded what it
 //!   could.
@@ -28,6 +31,9 @@ use crate::storage::StorageError;
 
 /// The kind of a book request.
 pub const BOOK_REQUEST_KIND: &str = "book_request";
+
+/// A book request waiting for its answer (`pending` or `seen`).
+pub const OPEN_STATES: [&str; 2] = ["pending", "seen"];
 
 /// The kind of a thumbnail request.
 pub const COVER_REQUEST_KIND: &str = "cover_request";
@@ -51,7 +57,7 @@ pub struct BookRequest {
     /// Why it was refused.
     #[serde(default)]
     pub reason: Option<String>,
-    /// `pending` or `refused`.
+    /// `pending`, `seen` or `refused`.
     pub state: String,
     /// When it was written (Unix seconds).
     pub updated_at: i64,
@@ -66,6 +72,21 @@ impl BookRequest {
             state: "refused".to_owned(),
             updated_at: now.max(self.updated_at + 1),
         }
+    }
+
+    /// This request as seen by the library at `now`, later than the request.
+    pub fn seen(&self, now: i64) -> Self {
+        Self {
+            book: self.book.clone(),
+            reason: None,
+            state: "seen".to_owned(),
+            updated_at: now.max(self.updated_at + 1),
+        }
+    }
+
+    /// Whether the request still waits for its answer ([`OPEN_STATES`]).
+    pub fn is_open(&self) -> bool {
+        OPEN_STATES.contains(&self.state.as_str())
     }
 
     /// The plaintext.
@@ -144,6 +165,15 @@ pub fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Keeps `plain` as the request's plaintext (the library's own `seen`).
+pub fn keep_plain(conn: &Connection, request: &Pending, plain: &[u8]) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_requests SET plain = ?1 WHERE profile_id = ?2 AND kind = ?3 AND record_id = ?4",
+        params![plain, request.profile.0, request.kind, request.id],
+    )?;
+    Ok(())
+}
+
 /// Forgets a request once it is answered.
 pub fn done(conn: &Connection, request: &Pending) -> Result<(), StorageError> {
     conn.execute(
@@ -183,6 +213,17 @@ mod tests {
         let refused = request.refused("closed", 1_000);
         assert_eq!(refused.updated_at, 2_001, "a clock behind the phone's");
         assert_eq!(request.refused("drm", 5_000).updated_at, 5_000);
+        let seen = request.seen(1_000);
+        assert_eq!((seen.state.as_str(), seen.updated_at), ("seen", 2_001));
+        assert!(seen.is_open() && request.is_open() && !refused.is_open());
+        assert!(seen.refused("closed", 1_000).updated_at > seen.updated_at);
+        assert_eq!(
+            String::from_utf8(seen.encode()).unwrap(),
+            format!(
+                r#"{{"book":"{}","reason":null,"state":"seen","updated_at":2001}}"#,
+                "ab".repeat(16)
+            )
+        );
         assert_eq!(
             String::from_utf8(refused.encode()).unwrap(),
             format!(

@@ -141,7 +141,8 @@ export class LibraryCatalog {
     }
     /**
      * Takes the plaintext of a new index; throws if its generation is below `lowest`
-     * (the highest seen). JSON `{generation, entries, chunks: [sha256 hex]}`.
+     * (the highest seen). JSON `{generation, entries, chunks: [sha256 hex], window:
+     * {hours, always} | null}` (hours of the week in UTC, 0: Monday 00:00).
      * @param {Uint8Array} plain
      * @param {number} lowest
      * @returns {string}

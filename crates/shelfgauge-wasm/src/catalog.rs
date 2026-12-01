@@ -35,6 +35,16 @@ struct IndexSummary {
     /// Per chunk (in order) its SHA-256 in hex, so the page fetches only chunks that
     /// changed.
     chunks: Vec<String>,
+    /// When the library is usually online, or null.
+    window: Option<WindowJson>,
+}
+
+/// A contact window as JSON: the hours of the week in UTC (0: Monday 00:00), and
+/// whether the library is always online.
+#[derive(Serialize)]
+struct WindowJson {
+    hours: Vec<usize>,
+    always: bool,
 }
 
 /// A genre of an entry, with its name.
@@ -101,7 +111,8 @@ impl DeviceCatalog {
     /// `lowest` (the highest the device has seen), so the hub cannot roll the catalog
     /// back. Chunks beyond the new count and chunks whose hash changed are dropped; the
     /// others stay.
-    /// Returns the index as JSON `{generation, entries, chunks: [sha256 hex]}`.
+    /// Returns the index as JSON `{generation, entries, chunks: [sha256 hex], window:
+    /// {hours, always} | null}`.
     pub fn set_index(&mut self, plain: &[u8], lowest: u64) -> Result<String, CatalogError> {
         let index = Index::decode(plain)?;
         if index.generation < lowest {
@@ -114,6 +125,10 @@ impl DeviceCatalog {
             generation: index.generation,
             entries: index.entries,
             chunks: index.chunks.iter().map(|c| hex(c.sha256)).collect(),
+            window: index.window.as_ref().map(|w| WindowJson {
+                hours: w.hour_list(),
+                always: w.always,
+            }),
         };
         let count = index.chunks.len();
         self.catalog.truncate(count as u32);

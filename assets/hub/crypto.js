@@ -23,7 +23,7 @@ const MAX_SLOTS = 64;
 export const LIBRARY_SCOPE = "library";
 // The catalog format version this reader opens (a library's Showcase; its own
 // versions, the same envelope).
-export const CATALOG_FORMAT_VERSION = 1;
+export const CATALOG_FORMAT_VERSION = 3;
 // The largest plaintexts of a catalog's index and chunks (as the core's limits).
 export const MAX_INDEX_LEN = 2 * 1024 * 1024;
 export const MAX_CHUNK_LEN = 16 * 1024 * 1024;

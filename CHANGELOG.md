@@ -119,9 +119,20 @@ Phones get the new reader from the hub.
   `hub library <n> establish|unestablish`; `hub status`, `hub libraries` and
   `hub library` show the registrations of the last hour and day, probation, the held
   handles and the network a library registered from (kept during its probation only).
+- While the library's computer is off, Explore and a book waiting for its copy say
+  when it is usually online, in your local time ("usually online 19:00–23:00",
+  tomorrow, on a weekday, or at any time). The library works it out from the hours
+  it was online in the last 4 weeks (`[hub] window_weeks`, `window_share`,
+  `window_always`), after a week, and sends it sealed in its catalog: only its own
+  members see it, and not when `[hub] show_online` is off.
+- A request for a book shows when the library got it ("… got the request"), before
+  the book comes or a refusal says why.
 
 ### Changed
 
+- A library back after some time offline first sends the books its members asked
+  for meanwhile, then updates its catalog, which then names them; the admin's
+  **Sync** does the same.
 - Settings in order: everything about the library on its hub is on one page,
   **Settings → Hub**, in the order it is needed and each at the same place before and
   after: the hub's address, putting the library on the hub (then its state there and

@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -644,6 +644,23 @@ CREATE TABLE hub_removed_unused (
     removed_at INTEGER NOT NULL,
     days       INTEGER NOT NULL
 );
+"#;
+
+/// Version 17 (V3 Phase 45): the contact window's history.
+///
+/// - `hub_presence`: the hours (Unix seconds / 3600, UTC) in which this computer
+///   reached its hub ([`crate::hub_client::presence`]); kept for `[hub] window_weeks`,
+///   forgotten with the library's hub data.
+/// - Catalog format 3 (the index's contact window): every catalog blob is sealed
+///   again, since a chunk or thumbnail of format 1 left on the hub would not open next
+///   to an index of format 3 (the generation keeps growing).
+const V17: &str = r#"
+CREATE TABLE hub_presence (
+    hour INTEGER PRIMARY KEY
+);
+DELETE FROM hub_catalog_chunks;
+DELETE FROM hub_catalog_covers;
+UPDATE hub_catalog SET index_hash = NULL;
 "#;
 
 /// The schema version this build creates and understands.
@@ -1700,6 +1717,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!quote.place_note && !quote.is_bookmark());
+    }
+
+    #[test]
+    fn version_17_seals_the_catalog_again_and_keeps_its_generation() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..16]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO hub_catalog (id, catalog_key, key_id, generation, chunk_count, index_hash)
+             VALUES (1, x'01', 1, 42, 2, x'aa');
+             INSERT INTO hub_catalog_chunks (number, sha256) VALUES (0, x'bb'), (1, x'cc');
+             INSERT INTO hub_catalog_covers (cover_id, uploaded_at) VALUES (x'dd', 1);",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(
+            (count("hub_catalog_chunks"), count("hub_catalog_covers")),
+            (0, 0)
+        );
+        let (generation, hash): (i64, Option<Vec<u8>>) = conn
+            .query_row("SELECT generation, index_hash FROM hub_catalog", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((generation, hash), (42, None));
+        assert_eq!(count("hub_presence"), 0);
     }
 
     #[test]

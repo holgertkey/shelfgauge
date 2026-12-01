@@ -2526,9 +2526,12 @@ async fn a_request_for_a_book_being_uploaded_waits_instead_of_being_refused() {
     let answer = request_answer(&hub, &phone.token, &phone.key, &book)
         .await
         .expect("still asked");
-    assert_eq!(answer["state"], "pending", "not refused: {answer}");
+    // The receipt (V3 Phase 45): the library took the request up.
+    assert_eq!(answer["state"], "seen", "not refused: {answer}");
+    assert!(answer["updated_at"].as_i64().unwrap() > 0);
 
-    // Once that upload is over, the request is served.
+    // Once that upload is over, the request is served, although the library pulled
+    // back its own `seen` over the request it kept meanwhile.
     drop(upload);
     lib.sync().await;
     assert_eq!(
@@ -3745,4 +3748,119 @@ async fn a_library_the_hub_deleted_as_unused_forgets_its_hub_data_and_says_why()
     lib.registration_done().await;
     let page = lib.get("/settings/hub").await;
     assert!(!page.body.contains("removed from the hub"), "{}", page.body);
+}
+
+/// V3 Phase 45: a request is marked `seen` once, later than the request, and a
+/// refusal still gets its reason after the `seen`.
+#[tokio::test]
+async fn a_request_is_seen_before_its_refusal_and_keeps_its_reason() {
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    let (token, key) = member_device(&hub, &lib, "Olga").await;
+    open_folder(&lib, "sf", true).await;
+    lib.sync().await;
+    let gamma = catalog_id(&lib, "closed/gamma.fb2");
+    let at = shelfgauge::annotations::now() + 3600;
+    ask(&hub, &token, &key, &gamma, at).await;
+    let seq_before = hub_seq(&hub, &token).await;
+    lib.sync().await;
+    let answer = request_answer(&hub, &token, &key, &gamma).await.unwrap();
+    assert_eq!(answer["state"], "refused");
+    assert_eq!(answer["reason"], "closed");
+    assert!(
+        answer["updated_at"].as_i64().unwrap() > at + 1,
+        "after the seen"
+    );
+    // The seen and the refusal: two writes of the library.
+    assert_eq!(hub_seq(&hub, &token).await, seq_before + 2);
+    // Nothing is marked again at the next sync.
+    lib.sync().await;
+    assert_eq!(hub_seq(&hub, &token).await, seq_before + 2);
+    assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_requests"), 0);
+}
+
+/// The account's newest `seq` on the hub.
+async fn hub_seq(hub: &TestHub, token: &str) -> i64 {
+    let (status, body) = hub
+        .api(Method::GET, "sync?since=0", Some(token), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    body["seq"].as_i64().unwrap()
+}
+
+/// V3 Phase 45: the contact window goes into the sealed catalog once there is a week
+/// of history, and not with the online line off.
+#[tokio::test]
+async fn the_contact_window_goes_into_the_catalog_from_a_weeks_history() {
+    use shelfgauge_core::catalog::hour_of_week;
+
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let now_hour = shelfgauge::annotations::now() / 3600;
+    // Online every evening 19–23 UTC for two weeks.
+    let evenings: Vec<i64> = (now_hour - 14 * 24..now_hour)
+        .filter(|h| (19..23).contains(&(h % 24)))
+        .collect();
+    // Three days only: no window yet.
+    let short: Vec<i64> = evenings
+        .iter()
+        .copied()
+        .filter(|h| *h >= now_hour - 3 * 24)
+        .collect();
+    shelfgauge::hub_client::presence::set_hours(&lib.userdata.lock(), &short).unwrap();
+    lib.sync().await;
+    let (_, index, _) = read_catalog(&hub, &lib, &phone.token).await;
+    assert_eq!(index.window, None);
+
+    shelfgauge::hub_client::presence::set_hours(&lib.userdata.lock(), &evenings).unwrap();
+    lib.sync().await;
+    let (_, index, _) = read_catalog(&hub, &lib, &phone.token).await;
+    let window = index.window.expect("a window");
+    assert!(!window.always);
+    let hours = window.hour_list();
+    assert_eq!(hours.len(), 7 * 4);
+    assert!(hours.iter().all(|h| (19..23).contains(&(h % 24))));
+    assert!(window.has(hour_of_week(evenings[0] * 3600)));
+
+    // The online line off: no window either.
+    let mut config = (*lib.state.config()).clone();
+    config.hub.show_online = false;
+    lib.state.live_config().set(config);
+    lib.sync().await;
+    let (_, index, _) = read_catalog(&hub, &lib, &phone.token).await;
+    assert_eq!(index.window, None);
+}
+
+/// V3 Phase 45, one session: a library back after days serves the requests that
+/// waited before it uploads its changed catalog, so the catalog it uploads in the same
+/// round already names the publications just made.
+#[tokio::test]
+async fn a_library_back_after_days_serves_requests_before_the_catalog() {
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    let (token, key) = member_device(&hub, &lib, "Olga").await;
+    open_folder(&lib, "sf", true).await;
+    lib.sync().await;
+    let beta = catalog_id(&lib, "sf/inner/beta.fb2");
+    // While the library is off: a member asks, and the Showcase changed (a folder
+    // closed) so the catalog has to be uploaded again.
+    ask(&hub, &token, &key, &beta, shelfgauge::annotations::now()).await;
+    open_folder(&lib, "sf", false).await;
+    open_folder(&lib, "sf/inner", true).await;
+    let (before, _, _) = read_catalog(&hub, &lib, &token).await;
+
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(
+        request_answer(&hub, &token, &key, &beta).await,
+        None,
+        "served"
+    );
+    let (after, _, entries) = read_catalog(&hub, &lib, &token).await;
+    assert_ne!(after, before, "the catalog was uploaded in the same round");
+    assert_eq!(titles(&entries), ["Beta"]);
+    assert!(
+        entries[0].publication.is_some(),
+        "the catalog names the publication made before it"
+    );
 }

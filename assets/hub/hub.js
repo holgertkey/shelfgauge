@@ -14,7 +14,7 @@
 import * as account from "./account.js";
 import * as bookfile from "./bookfile.js";
 import * as c from "./crypto.js";
-import { bookId, cardUrl, inCatalog, libraryOnlineAt, onlineNode, refusalText, requestBook, showcasePage } from "./showcase.js";
+import { bookId, cardUrl, inCatalog, isOpenRequest, libraryOnlineAt, libraryWindow, onlineNode, refusalText, requestBook, showcasePage } from "./showcase.js";
 import * as store from "./store.js";
 
 const SHARE_SCALE = 10000;
@@ -1928,18 +1928,22 @@ async function askLibrary(p, item) {
   const days = await expiryDays();
   const why = days ? `Its copy on the hub is gone (this hub keeps a book ${days} ${days === 1 ? "day" : "days"} after it was last opened), and it is not on this device.` : "Its copy on the hub is gone, and it is not on this device.";
   let onlineAt = null;
+  const contact = await libraryWindow(p);
   let offline = false;
   let asked = false;
+  let seen = false;
   const draw = () => {
     const status = offline
       ? "Offline: the request goes out once this device is online."
-      : `Asked ${name} for this book: it comes when its computer is on.`;
+      : seen
+        ? `${name} got the request for this book: it comes when its computer is on.`
+        : `Asked ${name} for this book: it comes when its computer is on.`;
     text.replaceChildren(el("div", { class: "hub-download" },
       ...[
         el("h1", {}, title),
         el("p", {}, why),
         el("p", { class: "notice hub-waiting", role: "status" }, status),
-        onlineNode(el, name, onlineAt),
+        onlineNode(el, name, onlineAt, contact),
         el("p", {}, el("a", { href: `${base}/` }, "Bookshelf")),
       ].filter(Boolean)));
   };
@@ -1980,10 +1984,12 @@ async function askLibrary(p, item) {
         return false;
       }
     }
-    if (!request || request.state !== "pending") {
+    // A request the library has seen (V3 Phase 45) is still open: not asked again.
+    if (!isOpenRequest(request)) {
       await requestBook(p, id);
       store.push(p).catch(() => {});
     }
+    seen = Boolean(request) && request.state === "seen";
     asked = true;
     onlineAt = await libraryOnlineAt(p, onlineAt);
     draw();

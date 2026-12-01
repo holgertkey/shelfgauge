@@ -448,7 +448,12 @@ pub(crate) async fn save(
                         }
                     }
                 }
+                let synced =
+                    crate::web::hub_sync::sync_account(&state, library.clone(), account).await?;
+                // One session (V3 Phase 45): the requests before the catalog, which
+                // then names the publications just made.
                 if admin {
+                    crate::web::hub_sync::serve_requests(&state, &library).await?;
                     let (state, library) = (state.clone(), library.clone());
                     let uploaded =
                         blocking(move || crate::web::hub_sync::upload_catalog(&state, &library))
@@ -456,11 +461,6 @@ pub(crate) async fn save(
                     if let Err(e) = uploaded {
                         tracing::info!(error = %e, "the catalog upload failed");
                     }
-                }
-                let synced =
-                    crate::web::hub_sync::sync_account(&state, library.clone(), account).await?;
-                if admin {
-                    crate::web::hub_sync::serve_requests(&state, &library).await?;
                 }
                 match synced {
                     Ok(_) => Outcome::Done("synced"),

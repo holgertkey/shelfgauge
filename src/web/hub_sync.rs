@@ -5,15 +5,18 @@
 //! once per tick), and every `[hub] sync_interval_minutes` it runs a full round: the
 //! hub's account list (redeemed invites, devices, accounts gone) and the queued removals
 //! (`refresh_library`), then a full sync of every account ([`sync::sync_once`]):
-//! library keys, push, finish removals, pull and merge, expiry. The library's catalog
-//! (its Showcase) is rebuilt and its changes uploaded at a tick after the Showcase, a
+//! library keys, push, finish removals, pull and merge, expiry. At every tick it also
+//! asks the hub which accounts have new requests (`GET /api/library/pending`), pulls
+//! those, and serves the members' requests (`serve_requests`) before the accounts'
+//! full syncs: one session in a fixed order (V3 Phase 45), so a library back after
+//! days serves what waited first. The library's catalog (its Showcase) is rebuilt and
+//! its changes uploaded after the requests, at a tick after the Showcase, a
 //! publication or the index changed (a scan), and at every full round
-//! ([`catalog_sync::sync_catalog`]). At every tick it also asks the hub which accounts
-//! have new requests (`GET /api/library/pending`), pulls those, and serves the
-//! members' requests (`serve_requests`). Everything goes with
-//! the library's token. An unreachable hub backs off (doubling, at most an hour).
-//! Pulled annotations rewrite the Markdown export of their books. It logs counts and
-//! profile ids only.
+//! ([`catalog_sync::sync_catalog`]), with the contact window
+//! ([`crate::hub_client::presence`]) noted from every contact with the hub.
+//! Everything goes with the library's token. An unreachable hub backs off (doubling,
+//! at most an hour). Pulled annotations rewrite the Markdown export of their books. It
+//! logs counts and profile ids only.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -197,7 +200,23 @@ pub(crate) fn upload_catalog(
         .get()
         .map_err(|e| SyncError::Storage(e.into()))?;
     let client = state.hub_client(&library.hub_url);
-    catalog_sync::sync_catalog(state.userdata(), &index, library, &client)
+    let window =
+        crate::hub_client::presence::window(&state.userdata().lock(), &state.config().hub, now())?;
+    catalog_sync::sync_catalog(state.userdata(), &index, library, &client, window)
+}
+
+/// Notes that this computer reached its hub now, for the contact window
+/// ([`crate::hub_client::presence`]); `noted` is the hour noted last by the caller
+/// (written once per hour).
+fn note_presence(state: &AppState, noted: &mut Option<i64>) {
+    let at = now();
+    let hour = at.div_euclid(3600);
+    if *noted == Some(hour) {
+        return;
+    }
+    let weeks = state.config().hub.window_weeks;
+    crate::hub_client::presence::note_quietly(&state.userdata().lock(), at, weeks);
+    *noted = Some(hour);
 }
 
 /// What became of a request.
@@ -227,6 +246,7 @@ pub(crate) async fn serve_requests(
     }
     // Covers first: a large upload does not hold them back.
     pending.sort_by_key(|r| r.kind != requests::COVER_REQUEST_KIND);
+    mark_seen(state, library, &mut pending).await?;
     let (built, catalog_key) = showcase_built(state).await?;
     let mut answered = 0;
     for request in pending {
@@ -240,7 +260,7 @@ pub(crate) async fn serve_requests(
         };
         let (answer, record) = if request.kind == requests::BOOK_REQUEST_KIND {
             match serde_json::from_slice::<requests::BookRequest>(&request.plain) {
-                Ok(asked) if asked.state == "pending" => {
+                Ok(asked) if asked.is_open() => {
                     let answer = serve_book(state, library, &account, &built, &asked).await?;
                     let record = match &answer {
                         Answer::Refused(reason) => Some(asked.refused(reason, now()).encode()),
@@ -292,6 +312,90 @@ pub(crate) async fn serve_requests(
         tracing::info!(count = answered, "requests answered");
     }
     Ok(answered)
+}
+
+/// Tells the members that the library took their book requests up (the receipt's
+/// `seen`, V3 Phase 45): per account one push of its requests still `pending`, kept
+/// here as `seen` so none is marked twice. A failed push changes nothing: the
+/// requests are served all the same, and marked at a later round.
+async fn mark_seen(
+    state: &AppState,
+    library: &HubLibrary,
+    pending: &mut [crate::hub_client::requests::Pending],
+) -> Result<(), super::AppError> {
+    use crate::hub_client::requests::{BOOK_REQUEST_KIND, BookRequest};
+    let at = now();
+    // Per profile, the requests to mark (their place in `pending`) and their new
+    // plaintexts.
+    let mut marks: HashMap<ProfileId, Vec<(usize, Vec<u8>)>> = HashMap::new();
+    for (n, request) in pending.iter().enumerate() {
+        if request.kind != BOOK_REQUEST_KIND {
+            continue;
+        }
+        if let Ok(asked) = serde_json::from_slice::<BookRequest>(&request.plain)
+            && asked.state == "pending"
+        {
+            marks
+                .entry(request.profile)
+                .or_default()
+                .push((n, asked.seen(at).encode()));
+        }
+    }
+    for (profile, marked) in marks {
+        let account = user(state, move |conn| Ok(store::account(conn, profile)?))
+            .await?
+            .filter(HubAccount::on_hub);
+        let Some(account) = account else {
+            continue;
+        };
+        let requests: Vec<_> = marked
+            .iter()
+            .map(|(n, plain)| (pending[*n].clone(), plain.clone()))
+            .collect();
+        let pushed = {
+            let (library, requests) = (library.clone(), requests.clone());
+            let client = state.hub_client(&library.hub_url);
+            blocking(move || {
+                let Some(target) = Target::of(&library, &account) else {
+                    return Ok(());
+                };
+                let out = requests
+                    .iter()
+                    .map(|(request, plain)| {
+                        Ok(crate::hub_client::OutRecord {
+                            kind: BOOK_REQUEST_KIND,
+                            id: request.id.clone(),
+                            data: Some(crate::hub_client::keys::seal_record(
+                                &account.key,
+                                BOOK_REQUEST_KIND,
+                                &request.id,
+                                plain,
+                            )?),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, getrandom::Error>>()
+                    .map_err(crate::hub_client::ClientError::from)?;
+                client.push(target.token, Some(target.id), &out)?;
+                Ok::<_, SyncError>(())
+            })
+            .await?
+        };
+        if let Err(e) = pushed {
+            tracing::info!(error = %e, "requests could not be marked as seen; serving them anyway");
+            continue;
+        }
+        user(state, move |conn| {
+            for (request, plain) in &requests {
+                crate::hub_client::requests::keep_plain(conn, request, plain)?;
+            }
+            Ok(())
+        })
+        .await?;
+        for (n, plain) in marked {
+            pending[n].plain = plain;
+        }
+    }
+    Ok(())
 }
 
 /// What a catalog build was made from: a build is used again only while all of it is
@@ -1015,6 +1119,7 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
     let mut hub: Option<(crate::hub_client::HubUrl, u32)> = None;
     let mut seen: Option<String> = None;
     let mut failures = 0u32;
+    let mut noted: Option<i64> = None;
     loop {
         let userdata = state.userdata_handle();
         let library = match blocking(move || store::library(&userdata.lock())).await {
@@ -1074,6 +1179,16 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
         match checked {
             Ok(Ok(answer)) => {
                 failures = 0;
+                {
+                    let state = state.clone();
+                    let mut was = noted;
+                    noted = blocking(move || {
+                        note_presence(&state, &mut was);
+                        was
+                    })
+                    .await
+                    .unwrap_or(noted);
+                }
                 let Some(mark) = answer.mark else {
                     // A hub that names `wait_max` but marks nothing: no holding.
                     tokio::time::sleep(UNHELD_RECHECK).await;
@@ -1240,6 +1355,33 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// One round as the worker makes it right after its start (every account due, as for
+/// a library back after days offline), without the watcher; whether it ran without
+/// an error. For tests.
+#[doc(hidden)]
+pub async fn round_once(state: &AppState) -> bool {
+    let mut library_schedule = Schedule {
+        next_full: Instant::now(),
+        failures: 0,
+    };
+    let mut catalog_schedule = CatalogSchedule {
+        next_try: Instant::now(),
+        failures: 0,
+        scan_generation: -1,
+        told_unsupported: false,
+        supported: false,
+    };
+    round(
+        state,
+        &mut library_schedule,
+        &mut catalog_schedule,
+        None,
+        &mut HashMap::new(),
+    )
+    .await
+    .is_ok()
+}
+
 /// The wait after `failures` failed rounds.
 fn backoff(error: &SyncError, interval: Duration, failures: u32) -> Duration {
     match error {
@@ -1280,6 +1422,8 @@ async fn round(
             Ok(()) => {
                 library_schedule.failures = 0;
                 library_schedule.next_full = now_instant + interval;
+                let state = state.clone();
+                blocking(move || note_presence(&state, &mut None)).await?;
             }
             Err(e) => {
                 library_schedule.failures += 1;
@@ -1293,15 +1437,17 @@ async fn round(
         schedules.clear();
         return Ok(());
     };
-    catalog_round(state, &library, library_due, catalog_schedule).await?;
-    if catalog_schedule.supported {
-        let waiting: Vec<ProfileId> = schedules
-            .iter()
-            .filter(|(_, s)| s.failures > 0)
-            .map(|(p, _)| *p)
-            .collect();
-        pull_requests(state, &library, &waiting).await?;
-    }
+    // One session (V3 Phase 45): the members' requests first, so a library back after
+    // days serves what waited before anything else; then the accounts' full syncs
+    // (each ends with its expired copies), the catalog's upload and the thumbnails
+    // ahead.
+    let waiting: Vec<ProfileId> = schedules
+        .iter()
+        .filter(|(_, s)| s.failures > 0)
+        .map(|(p, _)| *p)
+        .collect();
+    pull_requests(state, &library, &waiting).await?;
+    serve_requests(state, &library).await?;
     let userdata = state.userdata_handle();
     let accounts = blocking(move || {
         let conn = userdata.lock();
@@ -1360,9 +1506,10 @@ async fn round(
             }
         }
     }
-    // Requests pulled by the check above or by a full sync, then the thumbnails
-    // ahead of requests.
+    // Requests pulled by a full sync, then the catalog (it names the publications
+    // just made), then the thumbnails ahead of requests.
     serve_requests(state, &library).await?;
+    catalog_round(state, &library, library_due, catalog_schedule).await?;
     if let Some(ahead) = ahead_schedule.filter(|_| catalog_schedule.supported) {
         thumbnails_ahead(state, &library, library_due, ahead).await?;
     }

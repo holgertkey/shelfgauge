@@ -362,7 +362,10 @@ as it is now. When changes take effect:
 | `hub.url` | `""` | The [hub](#running-a-hub) for reading on phones, e.g. `"https://hub.example.org"`; empty = none. HTTPS is required (`http://` only for `127.0.0.1`, `::1` or `localhost`); certificates are checked against the computer's trust store. It is used when the library is put on the hub; it cannot change while the library is there. |
 | `hub.instance_name` | `""` | The name of this library on your other devices; empty = its short address (`@handle`). |
 | `hub.sync_interval_minutes` | `5` | Minutes between syncs with the hub; `1`–`1440`. |
-| `hub.show_online` | `true` | Whether the library's members see in the reader's Explore when this computer is online. |
+| `hub.show_online` | `true` | Whether the library's members see in the reader's Explore when this computer is online, and when it usually is (its contact window). |
+| `hub.window_weeks` | `4` | Weeks of this computer's history the contact window is computed from (2–52). |
+| `hub.window_share` | `50` | An hour of the week is in the contact window when the computer was online then in at least this percent of those weeks (1–100). |
+| `hub.window_always` | `95` | The members see "usually online at any time" when the computer was online in at least this percent of all hours (1–100). |
 | `hub.images` | `"reduced"` | Images in books sent to devices (from then on): `"reduced"` (at most 1080 px wide, JPEG or PNG), `"original"` or `"none"` (text only). |
 
 ## Remote access

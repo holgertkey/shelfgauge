@@ -157,14 +157,15 @@ pub fn set_handle(conn: &Connection, handle: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Forgets the library on its hub with its keys, every account, shelf and outbox and
-/// the removal queue (local annotations and positions stay).
+/// Forgets the library on its hub with its keys, every account, shelf and outbox, the
+/// removal queue and the contact window's history (local annotations and positions
+/// stay).
 pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
         "DELETE FROM hub_requests; DELETE FROM hub_accounts; DELETE FROM hub_removals;
          DELETE FROM hub_library_keys; DELETE FROM hub_catalog; DELETE FROM hub_catalog_chunks;
-         DELETE FROM hub_catalog_covers; DELETE FROM hub_library;",
+         DELETE FROM hub_catalog_covers; DELETE FROM hub_presence; DELETE FROM hub_library;",
     )?;
     super::backup::forget_all(&tx)?;
     tx.commit()?;

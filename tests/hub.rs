@@ -3495,10 +3495,10 @@ async fn a_signed_in_device_names_itself_only() {
     assert_eq!(devices["devices"][0]["name"], serde_json::Value::Null);
 }
 
-/// A well-formed sealed catalog blob (catalog format version 1, no header) of `len`
+/// A well-formed sealed catalog blob (catalog format version 3, no header) of `len`
 /// bytes after the framing.
 fn catalog_blob(len: usize, fill: u8) -> Vec<u8> {
-    let mut data = vec![0, 1, 0, 0];
+    let mut data = vec![0, 3, 0, 0];
     data.extend_from_slice(&[7; 12]);
     data.extend(std::iter::repeat_n(fill, len.max(16)));
     data
@@ -3508,7 +3508,7 @@ fn catalog_blob(len: usize, fill: u8) -> Vec<u8> {
 async fn the_catalog_is_written_by_the_library_and_read_by_its_members() {
     let hub = TestHub::open();
     let info = hub.get("/api/info", None).await.json();
-    assert_eq!(info["catalog_formats"], json!({ "min": 1, "max": 1 }));
+    assert_eq!(info["catalog_formats"], json!({ "min": 3, "max": 3 }));
     assert_eq!(info["limits"]["max_catalog_blob_bytes"], 4 * 1024 * 1024);
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
@@ -3604,9 +3604,11 @@ async fn catalog_uploads_are_checked() {
             .await;
         assert_eq!(put.status, StatusCode::NOT_FOUND, "{path}");
     }
-    // A publication blob (version 2), an unknown version and garbage are refused.
+    // A publication blob (version 2), an older version (1), an unknown one and
+    // garbage are refused.
     for body in [
         blob(10, 0),
+        [&[0u8, 1][..], &catalog_blob(10, 0)[2..]].concat(),
         [&[0u8, 9][..], &catalog_blob(10, 0)[2..]].concat(),
         vec![1, 2, 3],
     ] {
@@ -4293,6 +4295,21 @@ fn reader_positions_are_saved_after_the_stored_one() {
     let js = include_str!("../assets/hub/hub.js");
     assert!(js.contains("updated_at: stored ? changedAt(stored) : now(),"));
     assert!(js.contains("position.updated_at = changedAt(position);"));
+}
+
+/// V3 Phase 45: a request the library marked `seen` stays open in the hub reader
+/// (shown as asked, never asked for again), and the contact window comes with the
+/// catalog's index, kept on the device.
+#[test]
+fn the_reader_keeps_seen_requests_open_and_keeps_the_window() {
+    let showcase = include_str!("../assets/hub/showcase.js");
+    let hub = include_str!("../assets/hub/hub.js");
+    assert!(showcase.contains(r#"request.state === "pending" || request.state === "seen""#));
+    assert!(showcase.contains("kept_at: keptAt, window: summary.window || null"));
+    assert!(showcase.contains("export function windowText(window, now = new Date())"));
+    assert!(hub.contains("if (!isOpenRequest(request)) {"));
+    assert!(!hub.contains(r#"request.state !== "pending""#));
+    assert!(!showcase.contains(r#"r.state === "pending""#));
 }
 
 /// A password body whose bundle holds the personal key generations `generations`.

@@ -7,9 +7,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use shelfgauge::hub::AccountId;
 use shelfgauge::hub_client::catalog::format::{
-    BookId, CATALOG_FORMAT_VERSION, CATALOG_KEY_KIND, CatalogHeader, CatalogPath, Chunk, CoverId,
-    Entry, Index, MAX_CHUNK_LEN, MAX_INDEX_LEN, SeriesRef, associated_data, chunk_of, cover_id,
-    cut_description, format_code, parse_envelope,
+    BookId, CATALOG_FORMAT_VERSION, CATALOG_KEY_KIND, CatalogHeader, CatalogPath, Chunk,
+    ContactWindow, CoverId, Entry, Index, MAX_CHUNK_LEN, MAX_INDEX_LEN, SeriesRef, associated_data,
+    chunk_of, cover_id, cut_description, format_code, parse_envelope,
 };
 use shelfgauge::hub_client::catalog::{CatalogKey, encrypt_padded, open, open_catalog_key, seal};
 use shelfgauge::hub_client::keys::{AccountKey, encrypt_record};
@@ -176,7 +176,10 @@ fn a_whole_sealed_catalog_vector_opens() {
             .push(entry);
     }
     let plains: Vec<Vec<u8>> = chunks.iter().map(Chunk::encode).collect();
-    let index = Index::new(3, 2, &plains);
+    let index = Index::new(3, 2, &plains).with_window(Some(ContactWindow::of_hours(
+        [17, 18, 19, 20, 21, 22, 41, 42, 43],
+        false,
+    )));
     if writing() {
         let sealed_key = encrypt_record(
             &library_key,
@@ -213,11 +216,12 @@ fn a_whole_sealed_catalog_vector_opens() {
         check_vector(
             "catalog.json",
             &serde_json::json!({
-                "description": "a sealed catalog of two chunks: the index's header holds the catalog key sealed as a catalog_key record (id: the library id) under the library key; chunk_titles lists the titles per chunk",
+                "description": "a sealed catalog of two chunks (format 3: the index carries a contact window, window_hours in UTC hours of the week): the index's header holds the catalog key sealed as a catalog_key record (id: the library id) under the library key; chunk_titles lists the titles per chunk",
                 "library_id": library.to_string(),
                 "library_key": hex(library_key.as_bytes()),
                 "catalog_key": hex(key.as_bytes()),
                 "generation": 3,
+                "window_hours": index.window.as_ref().unwrap().hour_list(),
                 "chunk_titles": titles,
                 "thumbnail": {
                     "path": CatalogPath::Thumbnail(cover).to_string(),
@@ -505,4 +509,35 @@ fn annotated_plains_for_split(entries: &[Entry], key: &CatalogKey) -> Vec<Vec<u8
             .push(e.clone());
     }
     chunks.iter().map(Chunk::encode).collect()
+}
+
+#[test]
+fn a_catalog_blob_never_opens_as_a_publication_blob() {
+    // Even with a publication's version in the envelope, the associated data's domain
+    // keeps a catalog blob from opening as a publication blob.
+    use shelfgauge::publication::BookKey;
+    use shelfgauge::publication::format::{BlobPath, PublicationId};
+    let bytes = [0x42u8; 16];
+    let key = [0x24u8; 32];
+    let plain = Chunk::default().encode();
+    let blob = seal(
+        &AccountId::new(bytes),
+        &CatalogKey::new(key),
+        CatalogPath::Chunk(0),
+        b"",
+        &plain,
+    )
+    .unwrap();
+    for path in [BlobPath::Manifest, BlobPath::Part(0), BlobPath::Image(0)] {
+        assert!(
+            shelfgauge::publication::open(
+                &PublicationId::new(bytes),
+                &BookKey::new(key),
+                path,
+                &blob,
+                1 << 20
+            )
+            .is_err()
+        );
+    }
 }

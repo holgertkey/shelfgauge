@@ -101,8 +101,16 @@ instance_name = ""
 # Minutes between syncs with the hub (also after each change).
 sync_interval_minutes = 5
 # Whether the library's members see on their devices when this computer is online
-# (the hub learns it from the library's check every 30 s).
+# (the hub learns it from the library's check every 30 s), and when it is usually
+# online (its contact window, from its own history below).
 show_online = true
+# The contact window: the hours of the week (UTC; the devices show local time) in
+# which this computer was online in at least window_share percent of the last
+# window_weeks weeks (2-52); "always online" when it was online in at least
+# window_always percent of all hours. Shown once there are 7 days of history.
+window_weeks = 4
+window_share = 50
+window_always = 95
 # Images in books sent to devices (publications and book files made from then on):
 # "reduced" (at most 1080 px wide, JPEG or PNG: smaller, for phones), "original" (as
 # in the book) or "none" (text only).
@@ -274,8 +282,16 @@ pub struct HubConfig {
     pub instance_name: String,
     /// Minutes between syncs.
     pub sync_interval_minutes: u32,
-    /// Whether the members' devices are told when this computer is online.
+    /// Whether the members' devices are told when this computer is online (and its
+    /// contact window).
     pub show_online: bool,
+    /// The weeks of history the contact window is computed from (2–52).
+    pub window_weeks: u32,
+    /// The share of those weeks, in percent, in which an hour of the week must have
+    /// been online to be in the window (1–100).
+    pub window_share: u32,
+    /// The share of all hours, in percent, online for "always online" (1–100).
+    pub window_always: u32,
     /// The images of books sent to devices.
     pub images: ImageMode,
 }
@@ -312,6 +328,9 @@ impl Default for HubConfig {
             instance_name: String::new(),
             sync_interval_minutes: 5,
             show_online: true,
+            window_weeks: 4,
+            window_share: 50,
+            window_always: 95,
             images: ImageMode::Reduced,
         }
     }
@@ -589,6 +608,21 @@ impl Config {
                 "must be between 1 and 1440",
             ));
         }
+        // One week would never hold the week of history the window needs.
+        if !(2..=52).contains(&self.hub.window_weeks) {
+            return Err(ConfigError::new(
+                "hub.window_weeks",
+                "must be between 2 and 52",
+            ));
+        }
+        for (key, value) in [
+            ("hub.window_share", self.hub.window_share),
+            ("hub.window_always", self.hub.window_always),
+        ] {
+            if !(1..=100).contains(&value) {
+                return Err(ConfigError::new(key, "must be between 1 and 100"));
+            }
+        }
         Ok(())
     }
 
@@ -673,6 +707,30 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("none") && err.contains("password"), "{err}");
+    }
+
+    #[test]
+    fn contact_window_settings_are_checked() {
+        let (config, _) =
+            parse("[hub]\nwindow_weeks = 8\nwindow_share = 40\nwindow_always = 90\n").unwrap();
+        assert_eq!(
+            (
+                config.hub.window_weeks,
+                config.hub.window_share,
+                config.hub.window_always
+            ),
+            (8, 40, 90)
+        );
+        assert_eq!(invalid_key("[hub]\nwindow_weeks = 1\n"), "hub.window_weeks");
+        assert_eq!(
+            invalid_key("[hub]\nwindow_weeks = 53\n"),
+            "hub.window_weeks"
+        );
+        assert_eq!(invalid_key("[hub]\nwindow_share = 0\n"), "hub.window_share");
+        assert_eq!(
+            invalid_key("[hub]\nwindow_always = 101\n"),
+            "hub.window_always"
+        );
     }
 
     #[test]

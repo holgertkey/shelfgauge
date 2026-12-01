@@ -31,8 +31,8 @@ use crate::publication::format::PublicationId;
 use crate::storage::StorageError;
 use crate::storage::books::catalog_rows;
 use shelfgauge_core::catalog::{
-    BookId, CATALOG_FORMAT_VERSION, CatalogPath, Chunk, CoverId, Entry, Index, SeriesRef,
-    chunk_count, chunk_of, cover_id, cut_description, format_code,
+    BookId, CATALOG_FORMAT_VERSION, CatalogPath, Chunk, ContactWindow, CoverId, Entry, Index,
+    SeriesRef, chunk_count, chunk_of, cover_id, cut_description, format_code,
 };
 
 /// The catalog as built from the Showcase.
@@ -258,25 +258,41 @@ fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// What an index lists: key generation, entry count, chunk hashes.
-fn index_identity(key_id: u32, entries: usize, hashes: &[[u8; 32]]) -> Vec<u8> {
+/// What an index lists: key generation, entry count, chunk hashes, the contact
+/// window.
+fn index_identity(
+    key_id: u32,
+    entries: usize,
+    hashes: &[[u8; 32]],
+    window: Option<&ContactWindow>,
+) -> Vec<u8> {
     let mut hash = Sha256::new();
     hash.update(key_id.to_be_bytes());
     hash.update((entries as u64).to_be_bytes());
     for h in hashes {
         hash.update(h);
     }
+    match window {
+        Some(window) => {
+            hash.update([1, u8::from(window.always)]);
+            hash.update(window.hours);
+        }
+        None => hash.update([0]),
+    }
     hash.finalize().to_vec()
 }
 
 /// Builds the catalog from the Showcase and uploads what changed (see the module
-/// documentation); `index` is a connection to the library's index. Runs blocking HTTP;
-/// the user-data lock is not held during hub calls.
+/// documentation), with the contact window `window` in its index
+/// ([`presence::window`](super::presence::window)); `index` is a connection to the
+/// library's index. Runs blocking HTTP; the user-data lock is not held during hub
+/// calls.
 pub fn sync_catalog(
     userdata: &crate::annotations::store::UserData,
     index: &Connection,
     library: &HubLibrary,
     client: &HubClient,
+    window: Option<ContactWindow>,
 ) -> Result<Outcome, SyncError> {
     let info = client.info()?;
     if !info
@@ -336,7 +352,12 @@ pub fn sync_catalog(
         )?;
         sent += 1;
     }
-    let identity = index_identity(library_key_id, built.entries.len(), &hashes);
+    let identity = index_identity(
+        library_key_id,
+        built.entries.len(),
+        &hashes,
+        window.as_ref(),
+    );
     let outcome = if state.index_hash.as_deref() == Some(identity.as_slice()) {
         Outcome::Unchanged
     } else {
@@ -346,7 +367,9 @@ pub fn sync_catalog(
             "UPDATE hub_catalog SET generation = ?1, chunk_count = ?2 WHERE id = 1",
             params![generation as i64, count],
         )?;
-        let plain = Index::new(generation, built.entries.len() as u32, &plains).encode();
+        let plain = Index::new(generation, built.entries.len() as u32, &plains)
+            .with_window(window)
+            .encode();
         let header = catalog_header(
             &library.library_id,
             library_key_id,

@@ -4,8 +4,9 @@
 //!
 //! A catalog consists of blobs at these paths (relative to the library's catalog):
 //!
-//! - `index` ([`Index`]): the generation, the entry count and, per chunk, its number,
-//!   the SHA-256 of its plaintext and the plaintext's length. Its plaintext header
+//! - `index` ([`Index`]): the generation, the entry count, per chunk its number,
+//!   the SHA-256 of its plaintext and the plaintext's length, and optionally the
+//!   library's [`ContactWindow`] (format version 3). Its plaintext header
 //!   ([`CatalogHeader`], JSON) carries the catalog key sealed under the library key;
 //! - `c/<n>` ([`Chunk`]): the [`Entry`]s of chunk `n`. A book's chunk is
 //!   [`chunk_of`] its [`BookId`]: an HMAC under the catalog key, so a new book changes
@@ -48,10 +49,19 @@ use crate::publication::{Envelope, FormatError, VersionRange};
 pub use search::{Catalog, GenreCount, NameCount};
 
 /// The catalog format version this crate writes.
-pub const CATALOG_FORMAT_VERSION: u16 = 1;
+///
+/// Version 3 (shelfgauge 0.26) added [`Index::window`]. Version 2 is skipped, so a
+/// catalog blob never has a publication blob's version
+/// ([`FORMAT_VERSION`](crate::publication::FORMAT_VERSION) 2). Version 1 is not read:
+/// no V3 hub ever held a catalog of version 1 (a V3 hub starts empty, and libraries
+/// older than 0.26 do not speak its protocol).
+pub const CATALOG_FORMAT_VERSION: u16 = 3;
 
 /// The catalog format versions this crate reads.
-pub const CATALOG_SUPPORTED_VERSIONS: VersionRange = VersionRange { min: 1, max: 1 };
+pub const CATALOG_SUPPORTED_VERSIONS: VersionRange = VersionRange { min: 3, max: 3 };
+
+/// The hours of a week.
+pub const HOURS_PER_WEEK: usize = 168;
 
 /// The kind under which the catalog key is sealed in the index header (as a record of
 /// that kind; the id is the library id in hex), so it never opens as a book key.
@@ -511,6 +521,75 @@ pub struct ChunkInfo {
     pub size: u32,
 }
 
+/// The hour of the week of Unix time `seconds`, in UTC: 0 is Monday 00:00–01:00, 167
+/// Sunday 23:00–24:00.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::catalog::hour_of_week;
+///
+/// // 1970-01-01 was a Thursday.
+/// assert_eq!(hour_of_week(0), 72);
+/// // 2026-11-30 19:30 UTC, a Monday.
+/// assert_eq!(hour_of_week(1_796_067_000), 19);
+/// assert_eq!(hour_of_week(-1), 71);
+/// ```
+pub fn hour_of_week(seconds: i64) -> usize {
+    // Monday 00:00 is 72 hours before the epoch's Thursday 00:00.
+    (seconds.div_euclid(3600) + 72).rem_euclid(HOURS_PER_WEEK as i64) as usize
+}
+
+/// When a library is usually online (V3 Phase 45, concept decision 7): the hours of
+/// the week in which its computer was present in at least a set share of the last
+/// weeks, computed by the library itself from its own history. Kept in UTC; the reader
+/// shows it in local time. A library that does not show its members when it is online
+/// publishes none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContactWindow {
+    /// One bit per [`hour_of_week`]: bit `h % 8` of byte `h / 8` is hour `h`.
+    pub hours: [u8; HOURS_PER_WEEK / 8],
+    /// Present nearly all the time (Fidonet's continuous mail): the reader says the
+    /// library is always online and ignores `hours`.
+    pub always: bool,
+}
+
+impl ContactWindow {
+    /// A window of the hours `hours` (each below [`HOURS_PER_WEEK`]; others are
+    /// ignored).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::catalog::ContactWindow;
+    ///
+    /// let window = ContactWindow::of_hours([19, 20, 21, 22], false);
+    /// assert!(window.has(19) && window.has(22));
+    /// assert!(!window.has(23) && !window.has(500));
+    /// assert_eq!(window.hour_list(), vec![19, 20, 21, 22]);
+    /// ```
+    pub fn of_hours(hours: impl IntoIterator<Item = usize>, always: bool) -> Self {
+        let mut bits = [0u8; HOURS_PER_WEEK / 8];
+        for hour in hours.into_iter().filter(|h| *h < HOURS_PER_WEEK) {
+            bits[hour / 8] |= 1 << (hour % 8);
+        }
+        Self {
+            hours: bits,
+            always,
+        }
+    }
+
+    /// Whether hour of the week `hour` is in the window.
+    pub fn has(&self, hour: usize) -> bool {
+        hour < HOURS_PER_WEEK && self.hours[hour / 8] & (1 << (hour % 8)) != 0
+    }
+
+    /// The hours of the week in the window, ascending.
+    pub fn hour_list(&self) -> Vec<usize> {
+        (0..HOURS_PER_WEEK).filter(|h| self.has(*h)).collect()
+    }
+}
+
 /// The index's plaintext.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Index {
@@ -520,6 +599,9 @@ pub struct Index {
     pub entries: u32,
     /// The chunks, numbered `0..n` in order; `n` is a power of two.
     pub chunks: Vec<ChunkInfo>,
+    /// When the library is usually online; `None` when it does not tell or does not
+    /// know yet (format version 3).
+    pub window: Option<ContactWindow>,
 }
 
 impl Index {
@@ -537,7 +619,13 @@ impl Index {
                     size: u32::try_from(plain.len()).expect("a chunk is below 4 GiB"),
                 })
                 .collect(),
+            window: None,
         }
+    }
+
+    /// This index with the contact window `window`.
+    pub fn with_window(self, window: Option<ContactWindow>) -> Self {
+        Self { window, ..self }
     }
 
     /// The postcard encoding.
@@ -674,6 +762,24 @@ mod tests {
     }
 
     #[test]
+    fn an_index_keeps_its_window() {
+        let plain = Chunk::default().encode();
+        let window = ContactWindow::of_hours([0, 7, 8, 167], true);
+        let index = Index::new(2, 0, &[plain]).with_window(Some(window.clone()));
+        let decoded = Index::decode(&index.encode()).unwrap();
+        assert_eq!(decoded.window, Some(window));
+        assert_eq!(decoded.window.unwrap().hour_list(), vec![0, 7, 8, 167]);
+    }
+
+    #[test]
+    fn hours_of_the_week_wrap_at_monday_midnight_utc() {
+        // 2026-11-29 23:59:59 UTC was a Sunday, 2026-11-30 00:00 a Monday.
+        assert_eq!(hour_of_week(1_795_996_799), 167);
+        assert_eq!(hour_of_week(1_795_996_800), 0);
+        assert_eq!(hour_of_week(1_795_996_800 + 7 * 86_400), 0);
+    }
+
+    #[test]
     fn indexes_with_broken_chunk_lists_are_refused() {
         let plain = Chunk::default().encode();
         let three = Index::new(1, 0, &[plain.clone(), plain.clone(), plain.clone()]);
@@ -780,17 +886,26 @@ mod tests {
 
     #[test]
     fn envelopes_of_other_versions_are_refused_with_the_catalog_message() {
-        let blob = [&[0u8, 2, 0, 0][..], &[0; 12], &[0; 16]].concat();
-        let error = parse_envelope(&blob).unwrap_err();
-        assert!(matches!(
-            error,
-            FormatError::UnsupportedCatalogVersion { found: 2, .. }
-        ));
-        assert!(error.to_string().starts_with("catalog format version 2"));
-        let blob = [&[0u8, 1, 0, 0][..], &[0; 12], &[0; 16]].concat();
-        assert_eq!(parse_envelope(&blob).unwrap().version, 1);
-        // And a catalog blob is not a publication blob.
+        for (version, text) in [
+            (4u8, "catalog format version 4"),
+            (2, "catalog format version 2"),
+            (1, "catalog format version 1"),
+        ] {
+            let blob = [&[0u8, version, 0, 0][..], &[0; 12], &[0; 16]].concat();
+            let error = parse_envelope(&blob).unwrap_err();
+            assert!(matches!(
+                error,
+                FormatError::UnsupportedCatalogVersion { found, .. } if found == u16::from(version)
+            ));
+            assert!(error.to_string().starts_with(text), "{error}");
+        }
+        let blob = [&[0u8, 3, 0, 0][..], &[0; 12], &[0; 16]].concat();
+        assert_eq!(parse_envelope(&blob).unwrap().version, 3);
+        // And a catalog blob is not a publication blob (nor the other way round).
         assert!(Envelope::parse(&blob).is_err());
+        let publication = [&[0u8, 2, 0, 0][..], &[0; 12], &[0; 16]].concat();
+        assert!(Envelope::parse(&publication).is_ok());
+        assert!(parse_envelope(&publication).is_err());
     }
 
     #[test]
