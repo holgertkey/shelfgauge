@@ -1,11 +1,11 @@
-# shelfgauge v0.25.0
+# shelfgauge v0.26.0
 
 A single-binary tool that indexes a folder tree of ebooks — FB2, EPUB, plain text and
 (optionally) HTML files, plain or inside `.zip` archives — into a local SQLite
 database and serves a browsable, searchable web library on `localhost`, with an
 in-browser reader.
 
-**Current version:** 0.25.0
+**Current version:** 0.26.0
 
 ## Status
 
@@ -281,8 +281,9 @@ Several people can share one library, each with their own bookmarks, quotes, rea
 places, "Currently reading" list, theme and reading settings; the books, the index and
 the configuration are shared.
 
-- With one profile nothing changes: there is no profile choice and no avatar. Your
-  data belongs to the *owner* profile ("Me" until you rename it on **My profile**).
+- With one profile nothing changes: there is no profile choice; the avatar at the
+  right of the top bar leads to **My profile**. Your data belongs to the *owner*
+  profile ("Me" until you rename it there).
 - An admin adds profiles under **Settings → Profiles** (name, color, role, optional
   PIN). From then on each browser first asks **Who is reading?**; the choice is
   remembered in the browser (a cookie) until **Switch profile** in the avatar menu at
@@ -700,4 +701,4 @@ SIL Open Font License 1.1, each with its own `OFL.txt`.
 
 ---
 
-_shelfgauge v0.25.0 — MIT License_
+_shelfgauge v0.26.0 — MIT License_

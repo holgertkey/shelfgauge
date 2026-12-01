@@ -8,6 +8,13 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-01
+
+The first release of the network of libraries. Libraries and hubs of 0.25.0 and
+0.26.0 do not work with each other: update the hub first (it starts with an empty data
+directory), then the libraries, which register on it and invite their members again.
+Phones get the new reader from the hub.
+
 ### Added
 
 - Hub operators get their first tools on the server: `shelfgauge hub status`
