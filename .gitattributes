@@ -2,3 +2,11 @@
 # vectors (tests/fixtures/publication/rendered.json): their bytes must be the same on
 # every platform, so they are checked out with LF line endings also on Windows.
 templates/** text eol=lf
+
+# The assets are embedded in the binary and served as they are: the same bytes on
+# every platform, so a build made on Windows serves the hub reader a hub of another
+# platform serves (`hub check <url>` compares them) and the tests read LF.
+assets/**/*.js text eol=lf
+assets/**/*.css text eol=lf
+assets/**/*.svg text eol=lf
+assets/**/*.txt text eol=lf
