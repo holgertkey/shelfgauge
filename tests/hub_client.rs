@@ -328,7 +328,7 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     let (grandma, secret, one_time) = lib.invite_someone(&hub, "Grandma").await;
     // Not in the picker: one profile is still read on this computer.
     assert_eq!(lib.get("/").await.status, StatusCode::OK);
-    let settings = lib.get("/settings").await;
+    let settings = lib.get("/settings/profiles").await;
     assert!(
         settings.body.contains("Invited, until"),
         "{}",
@@ -372,7 +372,7 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     assert_eq!(account.name.as_deref(), Some("grandma"));
     assert_eq!(account.account.unwrap().to_string(), member.account);
     assert_eq!(account.keys_sent, 1);
-    let settings = lib.get("/settings").await;
+    let settings = lib.get("/settings/profiles").await;
     assert!(
         settings.body.contains("grandma.home@127.0.0.1:"),
         "the full address: {}",
@@ -3458,7 +3458,7 @@ async fn deleting_a_member_waits_for_the_hub_and_can_be_cancelled() {
     // The profile stays, its row tells the date and offers Cancel deletion.
     let profiles: i64 = lib.value(&format!("SELECT count(*) FROM profiles WHERE id = {anna}"));
     assert_eq!(profiles, 1);
-    let page = lib.get("/settings").await.body;
+    let page = lib.get("/settings/profiles").await.body;
     assert!(page.contains("read only until then"), "the date is shown");
     assert!(page.contains("Cancel deletion"));
     let kept = lib

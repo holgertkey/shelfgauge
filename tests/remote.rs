@@ -594,6 +594,10 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
         reply.body
     );
     assert!(reply.body.contains("remote_admin"), "{}", reply.body);
+    let reply = lib
+        .get(Via::Phone, "/settings/profiles", Some(&token))
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     let reply = lib.post(Via::Phone, "/scan", Some(&token), "").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(!lib.scan.is_running());
@@ -655,6 +659,12 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    // Settings → Profiles opens there too (V3 Phase 44.2).
+    let reply = lib
+        .get(Via::Phone, "/settings/profiles", Some(&token))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("Add profile"), "{}", reply.body);
     // Not even an admin removes the password of this very login from another device.
     let reply = lib
         .post(
@@ -664,7 +674,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
             "",
         )
         .await;
-    assert_eq!(reply.location(), "/settings?profile=own-password#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=own-password");
     assert!(
         profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
             .unwrap()
@@ -687,6 +697,10 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     let reply = lib.get(Via::Phone, "/settings", Some(&anna_token)).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(reply.body.contains("admin role"), "{}", reply.body);
+    let reply = lib
+        .get(Via::Phone, "/settings/profiles", Some(&anna_token))
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -900,7 +914,7 @@ async fn password_changes_and_removal() {
         .await;
     assert_eq!(
         reply.location(),
-        "/settings?profile=password-removed#profiles"
+        "/settings/profiles?profile=password-removed"
     );
     assert!(
         !profiles::get(&lib.userdata.lock(), anna)

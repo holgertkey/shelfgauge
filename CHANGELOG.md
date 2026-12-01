@@ -120,8 +120,11 @@ Build numbers (`+NNN`) do not get their own sections.
   after: the hub's address, putting the library on the hub (then its state there and
   the handle), the settings on the devices, the library key, deleting it on the hub.
   Each person's own phone, devices, address and hub password are on **My profile →
-  Phone and devices**. **Settings → Server** keeps the server's settings. The old
-  address `/profile/hub` leads to Phone and devices.
+  Phone and devices**. **Settings → Server** keeps the server's settings, and the
+  profiles with their invites, roles, PINs and passwords have their own page,
+  **Settings → Profiles** (`/settings/profiles`, also in the avatar menu); Settings
+  keeps a line with the count and the way there. The old address `/profile/hub` leads
+  to Phone and devices.
 - A new hub address is used as soon as it is saved, without a restart; the server's
   settings are applied with one button, **Save and restart**, which says so before.
 - The avatar menu in the top bar is there with one profile too, the way to **My

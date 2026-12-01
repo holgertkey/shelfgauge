@@ -683,7 +683,8 @@ password (`[server] auth = "password"`, 0.16.0):
   session cookie.
 - Routes are split into a *read* group, an *admin* group (`POST /scan`, `GET`/
   `POST /settings`, the maintenance actions `POST /settings/reread`, `/settings/content-cache`
-  and `/settings/export`, profile management under `/settings/profiles`), a *user
+  and `/settings/export`, profile management under `/settings/profiles`: its own page
+  since V3 Phase 44.2, every action answering there with `?profile=<code>`), a *user
   writes* group (annotations, reading position, `POST /reading/clear`, the own
   profile, `POST /logout`), the profile *picker* (`/profiles`, which needs no profile)
   and the *login* (`/login`, `/login/{id}`); the read, admin and write groups pass the

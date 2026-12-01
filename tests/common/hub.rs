@@ -471,6 +471,12 @@ impl Lib {
             .post("/settings/profiles", &[("name", ""), ("hub_invite", "1")])
             .await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        // Done leads back to Settings → Profiles.
+        assert!(
+            reply.body.contains("href=\"/settings/profiles\">Done"),
+            "{}",
+            reply.body
+        );
         let prefix = format!("{}/invite#", hub.url);
         let start = reply.body.find(&prefix).expect("the page shows the link") + prefix.len();
         let fragment: String = reply.body[start..]
@@ -496,6 +502,12 @@ impl Lib {
             .post("/settings/profiles", &[("name", name), ("hub_invite", "1")])
             .await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        // Done leads back to Settings → Profiles.
+        assert!(
+            reply.body.contains("href=\"/settings/profiles\">Done"),
+            "{}",
+            reply.body
+        );
         let prefix = format!("{}/invite#", hub.url);
         let start = reply.body.find(&prefix).expect("the page shows the link") + prefix.len();
         let fragment: String = reply.body[start..]

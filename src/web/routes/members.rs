@@ -133,7 +133,7 @@ struct InvitePage {
     back: String,
 }
 
-/// Why an invite could not be made, as a `profile` code of the settings page.
+/// Why an invite could not be made, as a `profile` code of Settings → Profiles.
 pub(crate) enum Refusal {
     /// The library is not on the hub yet.
     NoLibrary,
@@ -250,7 +250,7 @@ pub(crate) async fn invite(
         link,
         qr,
         expires: date_time(created.expires_at),
-        back: format!("{}#profiles", state.urls().settings()),
+        back: state.urls().manage_profiles(),
     };
     Ok(Ok(
         ([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response()
@@ -407,15 +407,14 @@ pub(crate) fn refusal_code(refusal: &Refusal) -> &'static str {
     }
 }
 
-/// Back to the profiles section with the refusal's code.
+/// Back to Settings → Profiles with the refusal's code.
 pub(crate) fn refused(state: &AppState, refusal: &Refusal) -> Response {
     if let Refusal::Hub(text) = refusal {
         tracing::info!(error = %text, "the hub refused an invite");
     }
-    Redirect::to(&format!(
-        "{}?profile={}#profiles",
-        state.urls().settings(),
-        refusal_code(refusal)
+    Redirect::to(&super::profiles::profiles_done(
+        state.urls(),
+        refusal_code(refusal),
     ))
     .into_response()
 }

@@ -273,7 +273,7 @@ async fn page_response(
         on_hub,
         action: urls.settings_hub(),
         settings_action: urls.settings(),
-        profiles_action: format!("{}#profiles", urls.settings()),
+        profiles_action: urls.manage_profiles(),
         devices_action: urls.profile_devices(),
     };
     Ok((

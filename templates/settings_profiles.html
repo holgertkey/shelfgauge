@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Profiles</h1>
+<p class="muted">Each person who reads here can have a profile with their own bookmarks, quotes, reading places and settings; the library is shared. With one profile nothing changes. A profile’s PIN is asked only on this computer and is not a password protection; its password is the login from other devices. <a href="{{ settings_action }}">Back to Settings</a></p>
+{%- if let Some((kind, text)) = profiles.notice %}
+<div class="notice settings-notice {{ kind }}" role="status"><span>{{ text }}</span></div>
+{%- endif %}
+<section class="settings-section" id="profiles">
+<ul class="profile-rows">
+  {%- for profile in profiles.profiles %}
+  <li class="profile-row">
+    <span class="avatar pc-{{ profile.color }}" aria-hidden="true">{{ profile.initials }}</span>
+    <div class="profile-facts">
+      <strong>{{ profile.name }}</strong>
+      {%- if profile.hub_only %}
+      <span class="muted">reads through the hub</span>
+      {%- else %}
+      <span class="muted">{% if profile.admin %}admin{% else %}reader{% endif %}{% if profile.owner %}, owner{% endif %} · {% if profile.has_pin %}PIN{% else %}no PIN{% endif %}{% if profile.has_password %} · password{% else if profiles.auth %} · on this computer only{% endif %} · last seen {{ profile.last_seen }}</span>
+      {%- endif %}
+      {%- if let Some(hub) = profile.hub %}
+      <span class="muted">Hub: {{ hub.text }}</span>
+      {%- endif %}
+    </div>
+    {%- if let Some(hub) = profile.hub %}
+    {%- if !profile.owner %}
+    <div class="profile-hub-actions">
+      {%- if hub.can_invite %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "invite") }}" method="post" class="inline-form">
+        <button type="submit">{% if hub.gone %}Invite again{% else %}Invite to the hub{% endif %}</button>
+      </form>
+      {%- endif %}
+      {%- if hub.on_hub %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "reset") }}" method="post" class="inline-form">
+        <button type="submit">Reset password</button>
+      </form>
+      <form action="{{ layout.urls.manage_profile(profile.id, "sign-out") }}" method="post" class="inline-form">
+        <button type="submit">Sign out all devices</button>
+      </form>
+      {%- if hub.deleting %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "keep") }}" method="post" class="inline-form">
+        <button type="submit">Cancel deletion</button>
+      </form>
+      {%- endif %}
+      {%- endif %}
+    </div>
+    {%- endif %}
+    {%- endif %}
+    <details class="profile-edit">
+      <summary>Edit</summary>
+      <div class="profile-actions">
+        <form action="{{ layout.urls.manage_profile(profile.id, "rename") }}" method="post" class="inline-form">
+          <label for="rename-{{ profile.id }}" class="visually-hidden">Name</label>
+          <input type="text" id="rename-{{ profile.id }}" name="name" value="{{ profile.name }}" maxlength="32" required autocomplete="off">
+          <button type="submit">Rename</button>
+        </form>
+        <form action="{{ layout.urls.manage_profile(profile.id, "color") }}" method="post" class="inline-form">
+          <label for="color-{{ profile.id }}" class="visually-hidden">Color</label>
+          <select id="color-{{ profile.id }}" name="color">
+            {%- for color in profiles.colors %}
+            <option value="{{ color.index }}"{% if color.index == profile.color %} selected{% endif %}>{{ color.name }}</option>
+            {%- endfor %}
+          </select>
+          <button type="submit">Change color</button>
+        </form>
+        {%- if !profile.owner %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "role") }}" method="post" class="inline-form">
+          <label for="role-{{ profile.id }}" class="visually-hidden">Role</label>
+          <select id="role-{{ profile.id }}" name="role">
+            <option value="reader"{% if !profile.admin %} selected{% endif %}>Reader</option>
+            <option value="admin"{% if profile.admin %} selected{% endif %}>Admin</option>
+          </select>
+          <button type="submit">Change role</button>
+        </form>
+        {%- endif %}
+        {%- if profile.has_pin %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "remove-pin") }}" method="post" class="inline-form">
+          <button type="submit">Remove PIN</button>
+        </form>
+        {%- endif %}
+        {%- if profile.has_password && !profile.last_admin_password %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "remove-password") }}" method="post" class="inline-form">
+          <button type="submit">Remove password</button>
+        </form>
+        {%- endif %}
+        {%- if !profile.owner && !profile.hub_deleting() %}
+        <a class="button danger" href="{{ layout.urls.manage_profile(profile.id, "delete") }}">Delete…</a>
+        {%- endif %}
+      </div>
+      {%- if profile.last_admin_password %}
+      <p class="hint">The only admin password, and logins with passwords are on: without it shelfgauge would not start. Its password is not removed{% if !profile.owner %}, nor is the profile made a reader or deleted{% endif %}, until another admin has a password or logins with passwords are off (Settings → Server).</p>
+      {%- endif %}
+    </details>
+  </li>
+  {%- endfor %}
+</ul>
+{%- if profiles.can_add && profiles.hub %}
+<form class="settings-form add-profile" action="{{ profiles.add_action }}" method="post">
+  <h3>Invite someone</h3>
+  <p class="hint">For a person who reads on their own phone or computer, at home or far away: they get a link, choose their address and password, and read every book this library sends to the hub. Removing them later is deleting their profile.</p>
+  <input type="hidden" name="hub_invite" value="1">
+  <div class="field">
+    <label for="invite-name">Name (optional)</label>
+    <input type="text" id="invite-name" name="name" maxlength="32" autocomplete="off" aria-describedby="invite-name-hint">
+    <p class="hint" id="invite-name-hint">How you call them here, e.g. Grandma: their name in the library until they change it. Without one, they appear by their address.</p>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="primary">Invite someone</button>
+  </div>
+</form>
+{%- endif %}
+{%- if profiles.can_add %}
+<form class="settings-form add-profile" action="{{ profiles.add_action }}" method="post">
+  <h3>Add a profile</h3>
+  <div class="field">
+    <label for="new-profile-name">Name</label>
+    <input type="text" id="new-profile-name" name="name" maxlength="32" required autocomplete="off">
+  </div>
+  <div class="field">
+    <label for="new-profile-color">Color</label>
+    <select id="new-profile-color" name="color">
+      {%- for color in profiles.colors %}
+      <option value="{{ color.index }}">{{ color.name }}</option>
+      {%- endfor %}
+    </select>
+  </div>
+  <fieldset class="field">
+    <legend>Role</legend>
+    <label class="check"><input type="radio" name="role" value="reader" checked> Reader <span class="muted">(reads and annotates)</span></label>
+    <label class="check"><input type="radio" name="role" value="admin"> Admin <span class="muted">(also settings, rescans and profiles)</span></label>
+  </fieldset>
+  <div class="field">
+    <label for="new-profile-pin">PIN (optional)</label>
+    <input type="password" id="new-profile-pin" name="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" minlength="4" maxlength="8" aria-describedby="new-profile-pin-hint">
+    <p class="hint" id="new-profile-pin-hint">4 to 8 digits; the person can change or remove it on My profile.</p>
+  </div>
+  <div class="form-actions">
+    <button type="submit" class="primary">Add profile</button>
+  </div>
+</form>
+{%- endif %}
+</section>
+{%- endblock %}

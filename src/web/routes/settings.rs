@@ -20,7 +20,6 @@ use serde::Deserialize;
 
 use super::date_time;
 use super::figures::{count, duration, file_size, group_digits};
-use super::profiles::ProfilesSection;
 use crate::annotations::attach;
 use crate::config::edit::{self, FIELDS, FieldKind, FieldValue, field, file_hash};
 use crate::config::{Config, ServerConfig};
@@ -144,7 +143,8 @@ struct SettingsPage {
     clear_reading_action: String,
     about: Vec<Row>,
     unknown_keys: Vec<String>,
-    profiles: ProfilesSection,
+    /// The number of profiles (the short Profiles section).
+    profile_count: usize,
 }
 
 /// `config.toml` as read for the page.
@@ -255,8 +255,6 @@ pub(crate) struct Done {
     books: Option<u64>,
     /// Measure the cache sizes (a directory walk: slow on big libraries).
     sizes: Option<String>,
-    /// What the profiles section just did (see [`ProfilesSection::load`]).
-    profile: Option<String>,
 }
 
 fn sections(values: &Values, errors: &HashMap<&'static str, String>) -> Vec<SectionView> {
@@ -396,7 +394,6 @@ pub(crate) async fn page(
             if done.sizes.is_some() {
                 page.about = about(&s, conn, true)?;
             }
-            page.profiles = ProfilesSection::load(&s, done.profile.as_deref())?;
             Ok((page, notices))
         })
         .await?;
@@ -543,7 +540,7 @@ fn build(
         clear_reading_action: urls.clear_reading(),
         about: about(state, conn, false)?,
         unknown_keys: loaded.unknown_keys.clone(),
-        profiles: ProfilesSection::load(state, None)?,
+        profile_count: crate::profiles::store::count(&state.userdata().lock())?,
     })
 }
 

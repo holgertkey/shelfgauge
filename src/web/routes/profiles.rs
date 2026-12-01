@@ -1,5 +1,5 @@
 //! Profiles in the browser: the picker and the PIN page, My profile, the theme and
-//! reader settings, and the admin's profile management (on the settings page).
+//! reader settings, and the admin's profile management (Settings → Profiles).
 //!
 //! The picker routes need no profile (they are where one is chosen); they sit behind
 //! the Host and Origin checks, but outside the auth slot: requests from other devices
@@ -1186,7 +1186,7 @@ async fn hash_password(state: &AppState, entered: String) -> Result<String, AppE
 
 // ---------- Settings → Profiles (admin) ----------
 
-/// The admin's section of the settings page.
+/// The list and forms of Settings → Profiles.
 pub(crate) struct ProfilesSection {
     pub(crate) profiles: Vec<ProfileView>,
     pub(crate) colors: Vec<ColorChoice>,
@@ -1201,7 +1201,7 @@ pub(crate) struct ProfilesSection {
 }
 
 impl ProfilesSection {
-    /// The section with the notice for the settings page's `profile` query value.
+    /// The list with the notice for the page's `profile` query value.
     pub(crate) fn load(state: &AppState, done: Option<&str>) -> Result<Self, AppError> {
         let (profiles, library, accounts) = {
             let conn = state.userdata().lock();
@@ -1327,12 +1327,61 @@ impl ProfilesSection {
     }
 }
 
-/// Back to the profiles section of the settings page with `done`.
-fn back_to_profiles(urls: &Urls, done: &str) -> Redirect {
-    Redirect::to(&format!("{}?profile={done}#profiles", urls.settings()))
+/// Settings → Profiles: every profile with its actions, Invite someone and Add a
+/// profile.
+#[derive(Template)]
+#[template(path = "settings_profiles.html")]
+struct ProfilesPage {
+    layout: Layout,
+    profiles: ProfilesSection,
+    settings_action: String,
 }
 
-/// The code of a refused change for the settings page.
+/// The query of `GET /settings/profiles`: what was just done.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ProfilesDone {
+    /// The code of the last action (see [`ProfilesSection::load`]).
+    profile: Option<String>,
+}
+
+/// `GET /settings/profiles` (admin): Settings → Profiles.
+pub(crate) async fn page(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+    headers: HeaderMap,
+    query: Result<Query<ProfilesDone>, QueryRejection>,
+) -> Result<Response, AppError> {
+    let done = query.map(|Query(done)| done).unwrap_or_default();
+    let mode = SidebarMode::from_headers(&headers);
+    let s = state.clone();
+    let page = state
+        .db(move |conn| {
+            Ok(ProfilesPage {
+                layout: Layout::new(
+                    &s,
+                    &current,
+                    "Profiles",
+                    sidebar::build(conn, &s, mode, &Focus::None)?,
+                ),
+                profiles: ProfilesSection::load(&s, done.profile.as_deref())?,
+                settings_action: s.urls().settings(),
+            })
+        })
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response())
+}
+
+/// The address of Settings → Profiles with the code `done` of the last action.
+pub(crate) fn profiles_done(urls: &Urls, done: &str) -> String {
+    format!("{}?profile={done}", urls.manage_profiles())
+}
+
+/// Back to Settings → Profiles with `done`.
+fn back_to_profiles(urls: &Urls, done: &str) -> Redirect {
+    Redirect::to(&profiles_done(urls, done))
+}
+
+/// The code of a refused change for Settings → Profiles.
 fn refused(e: ProfileError) -> Result<&'static str, AppError> {
     Ok(match e {
         ProfileError::InvalidName(_) => "name",

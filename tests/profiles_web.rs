@@ -568,12 +568,23 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
         "{cookie}"
     );
     assert!(!cookie.contains("Secure"), "plain-HTTP localhost: {cookie}");
-    assert_eq!(reply.location(), "/settings?profile=added#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=added");
 
-    let page = lib.get("/settings", Some(&owner_token)).await;
+    let page = lib.get(reply.location(), Some(&owner_token)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("profile-menu"));
-    assert!(page.body.contains("Anna"));
+    assert!(page.body.contains("Anna") && page.body.contains("The profile was added."));
+    // Settings keeps a short section: the count and the way to the page (V3 Phase 44.2).
+    let settings = lib.get("/settings", Some(&owner_token)).await.body;
+    assert!(
+        settings.contains("id=\"profiles\"") && settings.contains("2 profiles"),
+        "{settings}"
+    );
+    assert!(
+        settings.contains("href=\"/settings/profiles\""),
+        "{settings}"
+    );
+    assert!(!settings.contains("Add profile"), "{settings}");
 
     // Without a cookie: the picker for pages, 401 for fragments and writes.
     let reply = lib.get("/book/1?x=1", None).await;
@@ -745,7 +756,7 @@ async fn reading_is_separate_per_profile() {
             "name=Ann",
         )
         .await;
-    assert_eq!(reply.location(), "/settings?profile=renamed#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=renamed");
     let renamed = lib.exporter.profile_dir(anna, "Ann");
     assert!(renamed.is_dir() && !folder.exists());
     let reply = lib
@@ -755,7 +766,7 @@ async fn reading_is_separate_per_profile() {
             "name=ann",
         )
         .await;
-    assert_eq!(reply.location(), "/settings?profile=deleted#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=deleted");
     assert!(renamed.is_dir(), "the export folder is kept");
     assert!(
         store::positions_for_key(&lib.userdata.lock(), &key(&lib))
@@ -927,10 +938,11 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
     let token = lib.select(anna).await;
     let home = lib.get("/", Some(&token)).await.body;
     assert!(!home.contains("settings-link") && !home.contains("Rescan the library"));
-    assert!(home.contains("My profile") && !home.contains("#profiles\""));
+    assert!(home.contains("My profile") && !home.contains("/settings/profiles\""));
     for (method, uri) in [
         ("GET", "/settings"),
         ("POST", "/settings"),
+        ("GET", "/settings/profiles"),
         ("POST", "/scan"),
         ("POST", "/settings/export"),
         ("POST", "/settings/profiles"),
@@ -988,15 +1000,15 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
             "role=reader",
         )
         .await;
-    assert_eq!(reply.location(), "/settings?profile=owner#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=owner");
     let reply = lib
         .form("/settings/profiles/1/delete", Some(&owner_token), "name=Me")
         .await;
-    assert_eq!(reply.location(), "/settings?profile=owner#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=owner");
     let reply = lib
         .form("/settings/profiles", Some(&owner_token), "name=ANNY")
         .await;
-    assert_eq!(reply.location(), "/settings?profile=duplicate#profiles");
+    assert_eq!(reply.location(), "/settings/profiles?profile=duplicate");
     assert_eq!(
         lib.get("/settings/profiles/1/delete", Some(&owner_token))
             .await
@@ -1039,7 +1051,7 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
     let anna_url = |action: &str| format!("/settings/profiles/{anna}/{action}");
 
     // Without logins with passwords nothing is kept.
-    let settings = lib.get("/settings", Some(&owner_token)).await;
+    let settings = lib.get("/settings/profiles", Some(&owner_token)).await;
     assert!(
         !settings.body.contains("The only admin password")
             && settings.body.contains(&anna_url("remove-password")),
@@ -1048,7 +1060,7 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
     );
 
     std::fs::write(lib.library.config_path(), "[server]\nauth = \"password\"\n").unwrap();
-    let settings = lib.get("/settings", Some(&owner_token)).await;
+    let settings = lib.get("/settings/profiles", Some(&owner_token)).await;
     assert!(
         settings.body.contains("The only admin password")
             && !settings.body.contains(&anna_url("remove-password")),
@@ -1063,14 +1075,17 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
         let reply = lib.form(&anna_url(action), Some(&owner_token), body).await;
         assert_eq!(
             reply.location(),
-            "/settings?profile=last-admin-password#profiles",
+            "/settings/profiles?profile=last-admin-password",
             "{action}"
         );
     }
     let kept = profiles::get(&lib.userdata.lock(), anna).unwrap().unwrap();
     assert!(kept.is_admin() && kept.has_password);
     let notice = lib
-        .get("/settings?profile=last-admin-password", Some(&owner_token))
+        .get(
+            "/settings/profiles?profile=last-admin-password",
+            Some(&owner_token),
+        )
         .await;
     assert!(
         notice.body.contains("no admin with a password"),
@@ -1106,7 +1121,7 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
         .await;
     assert_eq!(
         reply.location(),
-        "/settings?profile=password-removed#profiles"
+        "/settings/profiles?profile=password-removed"
     );
     // The owner's is the last now; with logins with passwords off in the file, it goes.
     std::fs::write(lib.library.config_path(), "[server]\nauth = \"none\"\n").unwrap();

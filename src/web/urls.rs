@@ -469,7 +469,8 @@ impl Urls {
         self.path("/profile/settings")
     }
 
-    /// The admin's profile management: `POST` adds a profile.
+    /// Settings → Profiles, the admin's profile management (`GET`; `POST` adds a
+    /// profile or invites someone).
     pub fn manage_profiles(&self) -> String {
         self.path("/settings/profiles")
     }

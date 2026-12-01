@@ -831,7 +831,10 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             urls.settings_hub(),
             get(routes::hub_settings::page).post(routes::hub_settings::save),
         ),
-        (urls.manage_profiles(), post(routes::profiles::add)),
+        (
+            urls.manage_profiles(),
+            get(routes::profiles::page).post(routes::profiles::add),
+        ),
         (
             urls.path("/settings/profiles/{id}/{action}"),
             get(routes::profiles::confirm_delete).post(routes::profiles::manage),

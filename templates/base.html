@@ -71,7 +71,7 @@
       </form>
       {%- endif %}
       {%- if layout.profile.admin %}
-      <a href="{{ layout.urls.settings() }}#profiles">Profiles</a>
+      <a href="{{ layout.urls.manage_profiles() }}">Profiles</a>
       <a href="{{ layout.urls.settings_hub() }}">Hub</a>
       <a class="narrow-only" href="{{ layout.urls.settings() }}">Settings</a>
       <form class="rescan narrow-only" action="{{ layout.urls.scan() }}" method="post">
