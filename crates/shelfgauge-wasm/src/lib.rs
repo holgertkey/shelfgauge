@@ -6,7 +6,8 @@
 //! untrusted data becomes escaped HTML. It also derives the keys of a hub password
 //! (Argon2id has no WebCrypto counterpart) and checks account addresses with the
 //! hub's rules, and it keeps, searches and lists a library's catalog
-//! ([`LibraryCatalog`]). The boundary carries only bytes, strings and JSON strings.
+//! ([`LibraryCatalog`]); it seals to public keys, seals and opens letters and signs
+//! ([`crypto`]). The boundary carries only bytes, strings and JSON strings.
 //!
 //! Built with `scripts/build-wasm.sh` into `assets/hub/pkg/` (committed); natively it
 //! builds as a plain library for the tests.
@@ -15,6 +16,7 @@
 
 pub mod book;
 pub mod catalog;
+pub mod crypto;
 
 use shelfgauge_core::annotations::anchor::Anchor;
 use shelfgauge_core::format::model::BlockId;

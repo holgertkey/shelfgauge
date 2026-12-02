@@ -42,15 +42,7 @@ fn seed(first: u8) -> [u8; 32] {
 
 /// The error's name in the vectors.
 fn error_name(error: CryptoError) -> &'static str {
-    match error {
-        CryptoError::Truncated => "truncated",
-        CryptoError::UnsupportedVersion(_) => "unsupported_version",
-        CryptoError::UnsupportedSuite(_) => "unsupported_suite",
-        CryptoError::ContextTooLong => "context_too_long",
-        CryptoError::PublicKey => "public_key",
-        CryptoError::Open => "open",
-        CryptoError::Signature => "signature",
-    }
+    error.code()
 }
 
 #[test]
@@ -248,24 +240,88 @@ fn crypto_vectors_are_stable() {
 #[test]
 fn every_label_has_its_name() {
     // The names in `crypto.json`'s labels are those the core binds.
-    let seal: Vec<_> = [
-        SealLabel::AccessRequest,
-        SealLabel::BookRequest,
-        SealLabel::CoverRequest,
-        SealLabel::Grant,
-    ]
-    .map(SealLabel::as_str)
-    .into();
+    let names = |list: Vec<&str>| list.join(",");
     assert_eq!(
-        seal,
-        ["access_request", "book_request", "cover_request", "grant"]
+        names(SealLabel::ALL.map(SealLabel::as_str).into()),
+        "access_request,book_request,cover_request,grant"
     );
-    let mail: Vec<_> = [MailLabel::Letter, MailLabel::ConversationKey]
-        .map(MailLabel::as_str)
-        .into();
-    assert_eq!(mail, ["letter", "conversation_key"]);
-    let sign: Vec<_> = [SignLabel::Card, SignLabel::KeyChange, SignLabel::HubStamp]
-        .map(SignLabel::as_str)
-        .into();
-    assert_eq!(sign, ["card", "key_change", "hub_stamp"]);
+    assert_eq!(
+        names(MailLabel::ALL.map(MailLabel::as_str).into()),
+        "letter,conversation_key"
+    );
+    assert_eq!(
+        names(SignLabel::ALL.map(SignLabel::as_str).into()),
+        "card,key_change,hub_stamp"
+    );
+}
+
+#[test]
+fn the_reader_apps_bindings_reproduce_the_vectors() {
+    // `shelfgauge_wasm::crypto`, natively: what `hub_interop.mjs` checks in a browser.
+    use shelfgauge_wasm::crypto as w;
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(vectors_dir().join("crypto.json")).unwrap())
+            .unwrap();
+    let f = |section: &str, name: &str| unhex(v[section][name].as_str().unwrap());
+    let s = "seal";
+    assert_eq!(
+        w::public_key_of("seal", &f(s, "seed")).unwrap(),
+        f(s, "public")
+    );
+    let sealed = w::seal_to(
+        &f(s, "public"),
+        3,
+        "access_request",
+        &f(s, "context"),
+        &f(s, "plaintext"),
+        &f(s, "ephemeral"),
+    )
+    .unwrap();
+    assert_eq!(sealed, f(s, "sealed"));
+    assert_eq!(
+        w::open_sealed(&f(s, "seed"), "access_request", &f(s, "context"), &sealed).unwrap(),
+        f(s, "plaintext")
+    );
+    let l = "letter";
+    let letter = w::seal_letter_from(
+        &f(l, "sender_seed"),
+        &f(l, "recipient_public"),
+        2,
+        "letter",
+        &f(l, "context"),
+        &f(l, "plaintext"),
+        &f(l, "ephemeral"),
+    )
+    .unwrap();
+    assert_eq!(letter, f(l, "sealed"));
+    assert_eq!(
+        w::open_letter_to(
+            &f(l, "recipient_seed"),
+            &f(l, "sender_public"),
+            "letter",
+            &f(l, "context"),
+            &letter
+        )
+        .unwrap(),
+        f(l, "plaintext")
+    );
+    assert_eq!(
+        w::sign_with(&f("sign", "seed"), "card", &f("sign", "message")).unwrap(),
+        f("sign", "signature")
+    );
+    let c = "conversation_message";
+    assert_eq!(
+        w::sign_message_with(&f(c, "seed"), &f(c, "message")).unwrap(),
+        f(c, "signature")
+    );
+    assert_eq!(
+        w::fingerprint_of("sender", &f(c, "public")).unwrap(),
+        unhex(v["fingerprints"]["sender"].as_str().unwrap())
+    );
 }

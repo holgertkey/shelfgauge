@@ -2061,10 +2061,17 @@ The repository is a Cargo workspace of three crates with one version
   `render::{split, html, outline}`, `annotations::{text, anchor, find}`, `publication`
   (the publication format's types and decoding), `catalog` and `fold` (the library's
   catalog with its search and the folding of text, 0.22.0), `address` and `password`
-  (0.21.0). It does no IO, parses no book files and no encryption (only hashing:
-  HMAC, SHA-256, the Argon2id key derivation); its dependencies are `postcard`,
-  `serde`, `serde_json`, `thiserror`, `tracing`, `argon2`, `hmac`, `sha2` and
-  `unicode-normalization`, and it builds for `wasm32-unknown-unknown` (checked in CI). Code that must render or count text exactly
+  (0.21.0), `keys`, `recovery` and `personal_export` (the sealed records, key slots and
+  the recovery code, V3 Phases 42–43), and `crypto` (V3 Phase 47, for 0.27.0: HPKE of
+  RFC 9180 with DHKEM(X25519, HKDF-SHA256) and AES-256-GCM, Base mode to a seal key and
+  Auth mode for letters, Ed25519 signatures; one key type per use, a label per use in
+  `info`, the interop vectors in `tests/fixtures/crypto/`). It does no IO, parses no
+  book files and takes no randomness: keys, seeds, nonces and salts come from the
+  caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
+  dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,
+  `argon2`, `aes-gcm`, `hmac`, `sha2`, `hpke`, `ed25519-dalek`, `zeroize`, `base64`,
+  `qrcode` and `unicode-normalization`, and it builds for `wasm32-unknown-unknown`
+  (checked in CI). Code that must render or count text exactly
   as the reader does belongs here; anything that touches files, SQLite, Tokio or a
   parser library does not.
 - **`shelfgauge-wasm`** (`crates/shelfgauge-wasm/`, `publish = false`, for 0.18.0): the

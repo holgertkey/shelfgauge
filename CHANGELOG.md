@@ -8,6 +8,13 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Added
+
+- `shelfgauge-core` gets public-key cryptography for asking other libraries and for
+  mail (module `crypto`): sealing to a public key and letters between two keys with
+  HPKE (RFC 9180, X25519 and AES-256-GCM), and Ed25519 signatures, checked against the
+  standards' test vectors. Nothing uses it yet.
+
 ## [0.26.0] - 2026-12-01
 
 The first release of the network of libraries. Libraries and hubs of 0.25.0 and

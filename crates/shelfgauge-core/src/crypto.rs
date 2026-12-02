@@ -101,6 +101,23 @@ pub enum CryptoError {
     Signature,
 }
 
+impl CryptoError {
+    /// A stable short name of the error (`truncated`, `unsupported_version`,
+    /// `unsupported_suite`, `context_too_long`, `public_key`, `open`, `signature`), as
+    /// the interop vectors and the reader app name it.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Truncated => "truncated",
+            Self::UnsupportedVersion(_) => "unsupported_version",
+            Self::UnsupportedSuite(_) => "unsupported_suite",
+            Self::ContextTooLong => "context_too_long",
+            Self::PublicKey => "public_key",
+            Self::Open => "open",
+            Self::Signature => "signature",
+        }
+    }
+}
+
 /// The uses of sealing to a [`SealKey`] (HPKE Base mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealLabel {
@@ -115,6 +132,34 @@ pub enum SealLabel {
 }
 
 impl SealLabel {
+    /// All of them, in the order of their declaration.
+    pub const ALL: [Self; 4] = [
+        Self::AccessRequest,
+        Self::BookRequest,
+        Self::CoverRequest,
+        Self::Grant,
+    ];
+
+    /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::crypto::SealLabel;
+    ///
+    /// assert_eq!(SealLabel::from_name("access_request"), Some(SealLabel::AccessRequest));
+    /// assert_eq!(SealLabel::from_name("nothing"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "access_request" => Some(Self::AccessRequest),
+            "book_request" => Some(Self::BookRequest),
+            "cover_request" => Some(Self::CoverRequest),
+            "grant" => Some(Self::Grant),
+            _ => None,
+        }
+    }
+
     /// The label's name in `info`.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -136,6 +181,27 @@ pub enum MailLabel {
 }
 
 impl MailLabel {
+    /// All of them, in the order of their declaration.
+    pub const ALL: [Self; 2] = [Self::Letter, Self::ConversationKey];
+
+    /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::crypto::MailLabel;
+    ///
+    /// assert_eq!(MailLabel::from_name("letter"), Some(MailLabel::Letter));
+    /// assert_eq!(MailLabel::from_name("nothing"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "letter" => Some(Self::Letter),
+            "conversation_key" => Some(Self::ConversationKey),
+            _ => None,
+        }
+    }
+
     /// The label's name in `info`.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -157,6 +223,28 @@ pub enum SignLabel {
 }
 
 impl SignLabel {
+    /// All of them, in the order of their declaration.
+    pub const ALL: [Self; 3] = [Self::Card, Self::KeyChange, Self::HubStamp];
+
+    /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::crypto::SignLabel;
+    ///
+    /// assert_eq!(SignLabel::from_name("card"), Some(SignLabel::Card));
+    /// assert_eq!(SignLabel::from_name("nothing"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "card" => Some(Self::Card),
+            "key_change" => Some(Self::KeyChange),
+            "hub_stamp" => Some(Self::HubStamp),
+            _ => None,
+        }
+    }
+
     /// The label's name in the signed message.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -181,6 +269,29 @@ pub enum KeyKind {
 }
 
 impl KeyKind {
+    /// All of them, in the order of their declaration.
+    pub const ALL: [Self; 4] = [Self::Seal, Self::Mail, Self::Signing, Self::Sender];
+
+    /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::crypto::KeyKind;
+    ///
+    /// assert_eq!(KeyKind::from_name("seal"), Some(KeyKind::Seal));
+    /// assert_eq!(KeyKind::from_name("nothing"), None);
+    /// ```
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "seal" => Some(Self::Seal),
+            "mail" => Some(Self::Mail),
+            "signing" => Some(Self::Signing),
+            "sender" => Some(Self::Sender),
+            _ => None,
+        }
+    }
+
     /// The kind's name in a fingerprint.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -814,6 +925,24 @@ mod tests {
             .map_err(|_| CryptoError::PublicKey)?
             .verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature))
             .map_err(|_| CryptoError::Signature)
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for label in SealLabel::ALL {
+            assert_eq!(SealLabel::from_name(label.as_str()), Some(label));
+        }
+        for label in MailLabel::ALL {
+            assert_eq!(MailLabel::from_name(label.as_str()), Some(label));
+        }
+        for label in SignLabel::ALL {
+            assert_eq!(SignLabel::from_name(label.as_str()), Some(label));
+        }
+        for kind in KeyKind::ALL {
+            assert_eq!(KeyKind::from_name(kind.as_str()), Some(kind));
+        }
+        // A sender key's label is no SignLabel (S33).
+        assert_eq!(SignLabel::from_name(CONVERSATION_MESSAGE), None);
     }
 
     #[test]
