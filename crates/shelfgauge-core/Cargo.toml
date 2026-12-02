@@ -20,6 +20,12 @@ base64 = "0.23.1"
 # QR codes as SVG (`qr`): the library's pairing pages and the reader's Add a device.
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 hmac = "0.13.0"
+# Public-key constructions (`crypto`): HPKE (RFC 9180) with DHKEM(X25519, HKDF-SHA256)
+# and AES-256-GCM, Ed25519 signatures. No `getrandom` in either (seeds come from the
+# caller); the `x25519-dalek` and `curve25519-dalek` they share come with them.
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "x25519", "aes"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1.9.1", default-features = false }
 sha2 = "0.11.0"
 unicode-normalization = "0.1.26"
 postcard.workspace = true
