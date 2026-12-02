@@ -701,6 +701,121 @@ fn verify_labelled(
 mod tests {
     use super::*;
 
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn field(vector: &serde_json::Value, name: &str) -> Vec<u8> {
+        unhex(vector[name].as_str().unwrap())
+    }
+
+    fn array(bytes: Vec<u8>) -> [u8; 32] {
+        bytes.try_into().unwrap()
+    }
+
+    // The standards' own vectors stay in the repository root with our vectors
+    // (`tests/fixtures/crypto/`).
+    #[test]
+    fn hpke_matches_rfc_9180() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/crypto/rfc9180.json"))
+                .unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 2);
+        for vector in vectors {
+            let mode = vector["mode"].as_u64().unwrap();
+            let recipient = Pair::from_seed(array(field(vector, "ikmR")));
+            assert_eq!(recipient.public().to_vec(), field(vector, "pkRm"));
+            assert_eq!(
+                Pair::from_seed(array(field(vector, "ikmE")))
+                    .public()
+                    .to_vec(),
+                field(vector, "pkEm")
+            );
+            let (info, aad, pt) = (
+                field(vector, "info"),
+                field(vector, "aad"),
+                field(vector, "pt"),
+            );
+            let (enc, ct) = match mode {
+                0 => hpke_seal(
+                    &OpModeS::Base,
+                    &recipient.public,
+                    &info,
+                    &aad,
+                    &pt,
+                    array(field(vector, "ikmE")),
+                )
+                .unwrap(),
+                2 => {
+                    let sender = Pair::from_seed(array(field(vector, "ikmS")));
+                    assert_eq!(sender.public().to_vec(), field(vector, "pkSm"));
+                    let mode = OpModeS::Auth((sender.private.clone(), sender.public.clone()));
+                    hpke_seal(
+                        &mode,
+                        &recipient.public,
+                        &info,
+                        &aad,
+                        &pt,
+                        array(field(vector, "ikmE")),
+                    )
+                    .unwrap()
+                }
+                other => panic!("mode {other}"),
+            };
+            assert_eq!(enc.to_vec(), field(vector, "enc"), "mode {mode}");
+            assert_eq!(ct, field(vector, "ct"), "mode {mode}");
+            let opened = match mode {
+                0 => hpke_open(&OpModeR::Base, &recipient.private, &enc, &info, &aad, &ct),
+                _ => {
+                    let sender = public_key(&array(field(vector, "pkSm"))).unwrap();
+                    hpke_open(
+                        &OpModeR::Auth(sender),
+                        &recipient.private,
+                        &enc,
+                        &info,
+                        &aad,
+                        &ct,
+                    )
+                }
+            };
+            assert_eq!(opened.unwrap(), pt, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn ed25519_matches_rfc_8032() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/crypto/rfc8032.json"))
+                .unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 5);
+        for vector in vectors {
+            let key = SigningKey::from_seed(array(field(vector, "secret_key")));
+            let public = array(field(vector, "public_key"));
+            assert_eq!(key.public(), public);
+            let message = field(vector, "message");
+            let signature: [u8; SIGNATURE_LEN] = field(vector, "signature").try_into().unwrap();
+            // Unlabelled, as the RFC signs.
+            assert_eq!(key.0.sign(&message).to_bytes(), signature);
+            assert_eq!(verify_labelled_raw(&public, &message, &signature), Ok(()));
+        }
+    }
+
+    fn verify_labelled_raw(
+        public: &[u8; PUBLIC_KEY_LEN],
+        message: &[u8],
+        signature: &[u8; SIGNATURE_LEN],
+    ) -> Result<(), CryptoError> {
+        ed25519_dalek::VerifyingKey::from_bytes(public)
+            .map_err(|_| CryptoError::PublicKey)?
+            .verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature))
+            .map_err(|_| CryptoError::Signature)
+    }
+
     #[test]
     fn seed_rng_starts_with_the_seed_and_goes_on_deterministically() {
         let mut rng = SeedRng::new([9; 32]);

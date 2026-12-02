@@ -1,0 +1,104 @@
+{
+  "conversation_message": {
+    "message": "636f6e766572736174696f6e2039207c2067656e65726174696f6e2031207c206d6573736167652034",
+    "public": "d2eb993b63143528e70dcdc7eb9ca21010dd769be95250c2c5babfad15d458e2",
+    "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "signature": "1eea7d7e6ca2b6736312a2a36606fcacc36aa1d0a53ba9727358ffe034974f8a70206683671474fab1c84d29d18709a01ca31ecbb69865f1352f59ec5e246f0d"
+  },
+  "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: X25519 by RFC 9180's DeriveKeyPair of DHKEM(X25519, HKDF-SHA256), Ed25519 as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
+  "failures": [
+    {
+      "case": "the seal with one bit of its tag flipped",
+      "error": "open"
+    },
+    {
+      "case": "the seal opened as a book_request",
+      "error": "open"
+    },
+    {
+      "case": "the seal opened with another context",
+      "error": "open"
+    },
+    {
+      "case": "the letter opened as from the recipient's own key",
+      "error": "open"
+    },
+    {
+      "case": "the letter opened as a conversation_key",
+      "error": "open"
+    },
+    {
+      "case": "a seal to the small-order public key 0100…00",
+      "error": "public_key"
+    }
+  ],
+  "fingerprints": {
+    "mail": "af9667c027c50c5afd06dd238ba65cf6",
+    "seal": "4d18e638b5ffc3081aa55d512bab2a26",
+    "sender": "87a5c6588707e8a5fbadb00a822279fd",
+    "signing": "64deb6dd2fe5269061753a8295b81b46"
+  },
+  "labels": {
+    "mail": [
+      "letter",
+      "conversation_key"
+    ],
+    "seal": [
+      "access_request",
+      "book_request",
+      "cover_request",
+      "grant"
+    ],
+    "sender": [
+      "conversation_message"
+    ],
+    "sign": [
+      "card",
+      "key_change",
+      "hub_stamp"
+    ]
+  },
+  "letter": {
+    "context": "66726f6d206163636f756e74203132207c20746f206163636f756e74203334207c206c6574746572203561366237633864",
+    "ephemeral": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "key_id": 2,
+    "label": "letter",
+    "plaintext": "4861766520796f7520726561642074686973206f6e653f",
+    "recipient_public": "73005b459c8959620de9c0ca67a19f06f947f43f467c50b1e0ef6902720d4f59",
+    "recipient_seed": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+    "sealed": "010100000002975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d219c7871b79798e524e51f01942c662bbfd09c5763ca7467d3003fcf6b45519f72284daff9daabb7d",
+    "sender_public": "7808d98283260794bb05f2ae69674ca2fe2e55c16c863031f90235576f0f3b0e",
+    "sender_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
+  },
+  "seal": {
+    "context": "6c6962726172792037207c2072657175657374203066316532643363",
+    "ephemeral": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "key_id": 3,
+    "label": "access_request",
+    "plaintext": "7b226e6f7465223a226d61792049207265616420796f757220636174616c6f673f20d0bad0bdd0b8d0b3d0b8227d",
+    "public": "1d682f8bb8b6fea684a63bd478009bc62050d365c18a68803261a055b162925e",
+    "sealed": "010100000003975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d2198130de97cd76232805dc5f1d92ecf95ffc42d721b1b87e6bf518585b7fba06a9420b7e66b9906d8262c070adfb377d47585cabc9791c28002e65f9873164",
+    "seed": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+  },
+  "sign": {
+    "label": "card",
+    "message": "7b226e616d65223a2254686520536d697468732720626f6f6b73222c226c616e677561676573223a5b22656e222c227275225d7d",
+    "public": "1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35",
+    "seed": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+    "signature": "66067067997ce69d233fbe5948279f4bbfdca5529d31de919dcd7ed16e3b2593a28d9c79b304f38932f8ab2cb2e40dfb47b4dacd8e9b35840fdb41a4dab5740c"
+  },
+  "signature_failures": [
+    {
+      "case": "the card's signature checked as a key_change",
+      "error": "signature"
+    },
+    {
+      "case": "the card's signature checked as a conversation message",
+      "error": "signature"
+    },
+    {
+      "case": "the message's signature checked as a card",
+      "error": "signature"
+    }
+  ]
+}

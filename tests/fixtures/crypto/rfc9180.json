@@ -1,0 +1,31 @@
+{
+  "description": "RFC 9180 test vectors of DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM (kem 0x0020, kdf 0x0001, aead 0x0002), modes Base (0) and Auth (2), the first encryption (sequence 0, as single-shot): from test-vectors.json of github.com/cfrg/draft-irtf-cfrg-hpke at commit 5f503c5, unchanged but for the fields left out",
+  "vectors": [
+    {
+      "mode": 0,
+      "info": "4f6465206f6e2061204772656369616e2055726e",
+      "ikmR": "dac33b0e9db1b59dbbea58d59a14e7b5896e9bdf98fad6891e99d1686492b9ee",
+      "ikmE": "2cd7c601cefb3d42a62b04b7a9041494c06c7843818e0ce28a8f704ae7ab20f9",
+      "pkRm": "430f4b9859665145a6b1ba274024487bd66f03a2dd577d7753c68d7d7d00c00c",
+      "pkEm": "6c93e09869df3402d7bf231bf540fadd35cd56be14f97178f0954db94b7fc256",
+      "enc": "6c93e09869df3402d7bf231bf540fadd35cd56be14f97178f0954db94b7fc256",
+      "aad": "436f756e742d30",
+      "pt": "4265617574792069732074727574682c20747275746820626561757479",
+      "ct": "e5d84cd531cfb583096e7cfa9641bd3079cf3a91cda813c52deb5f512be9931980a41de125a925cdad859d5b7a"
+    },
+    {
+      "mode": 2,
+      "info": "4f6465206f6e2061204772656369616e2055726e",
+      "ikmR": "f59761a1e479c2a291b91a5af2b35dd2cace1b2042b570f88a16b226f6f30774",
+      "ikmE": "734369ab3061f71ee85e090fae308553cac8e7b3fbd45b4ba83d05e0cd05b1c4",
+      "pkRm": "3668d659cec6f338f4f8dc6da6733118d2a633f186a3c1415c895111a8eb7c7d",
+      "pkEm": "9e59f4b1fa5c876f684765290c34e51145894cc4f244342b9fb1a4bdfd8bb426",
+      "enc": "9e59f4b1fa5c876f684765290c34e51145894cc4f244342b9fb1a4bdfd8bb426",
+      "ikmS": "87137373fe6b28a72534f38048b9467a614d3566fb3a16a50fcaf11c76051392",
+      "pkSm": "4a91c3d0893433f5e31a79fc520f885527a1bc60bf2b0c72693dd7f0b2e41a5a",
+      "aad": "436f756e742d30",
+      "pt": "4265617574792069732074727574682c20747275746820626561757479",
+      "ct": "10b964283ac2cc0bdc4c85ab617291b446bf3832e9359b2c3a0facc50ea75a3c1afd08aeaacd6041d02eb560ec"
+    }
+  ]
+}
