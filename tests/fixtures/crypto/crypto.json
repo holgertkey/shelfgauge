@@ -1,11 +1,11 @@
 {
   "conversation_message": {
     "message": "636f6e766572736174696f6e2039207c2067656e65726174696f6e2031207c206d6573736167652034",
-    "public": "d2eb993b63143528e70dcdc7eb9ca21010dd769be95250c2c5babfad15d458e2",
+    "public": "cb5b2013f05785123cd72ecf10e298c6a3442c8350de42b31f228d1adeb4c824",
     "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
-    "signature": "1eea7d7e6ca2b6736312a2a36606fcacc36aa1d0a53ba9727358ffe034974f8a70206683671474fab1c84d29d18709a01ca31ecbb69865f1352f59ec5e246f0d"
+    "signature": "4c76a4c30c667e7bf9528d893b824314c1651977b2495e8727b9c5a49cd29f025a1d7ccb8bf2051065df916e328c97ccab3074897227c177820b0fe375bd300b"
   },
-  "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: X25519 by RFC 9180's DeriveKeyPair of DHKEM(X25519, HKDF-SHA256), Ed25519 as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
+  "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail, signing or sender; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing, sender) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
   "failures": [
     {
       "case": "the seal with one bit of its tag flipped",
@@ -33,10 +33,10 @@
     }
   ],
   "fingerprints": {
-    "mail": "af9667c027c50c5afd06dd238ba65cf6",
-    "seal": "4d18e638b5ffc3081aa55d512bab2a26",
-    "sender": "87a5c6588707e8a5fbadb00a822279fd",
-    "signing": "64deb6dd2fe5269061753a8295b81b46"
+    "mail": "18fa36dbeda9406e37cce9d08b5ddba8",
+    "seal": "a564ea749986b4d4ead89c258368d694",
+    "sender": "19499455f07ee72b059ed8e1b6dfcf87",
+    "signing": "52efaa19a39ccabbe26b03f5074e29df"
   },
   "labels": {
     "mail": [
@@ -64,10 +64,10 @@
     "key_id": 2,
     "label": "letter",
     "plaintext": "4861766520796f7520726561642074686973206f6e653f",
-    "recipient_public": "73005b459c8959620de9c0ca67a19f06f947f43f467c50b1e0ef6902720d4f59",
+    "recipient_public": "bb07d85beeb5d64492b51cbb025df24fdb535ec810f0b35f74362788a0c8a556",
     "recipient_seed": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
-    "sealed": "010100000002975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d219c7871b79798e524e51f01942c662bbfd09c5763ca7467d3003fcf6b45519f72284daff9daabb7d",
-    "sender_public": "7808d98283260794bb05f2ae69674ca2fe2e55c16c863031f90235576f0f3b0e",
+    "sealed": "010100000002975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d21948c36c7faef43b2d7f4f4517cf7bac33260df3a02d7124f4d4d18396a36f240b6b3170e1a6283a",
+    "sender_public": "84f0e7736da6d97071a10ead6c0e04793f6023b08bf3a60e446542947677a111",
     "sender_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f"
   },
   "seal": {
@@ -76,16 +76,16 @@
     "key_id": 3,
     "label": "access_request",
     "plaintext": "7b226e6f7465223a226d61792049207265616420796f757220636174616c6f673f20d0bad0bdd0b8d0b3d0b8227d",
-    "public": "1d682f8bb8b6fea684a63bd478009bc62050d365c18a68803261a055b162925e",
-    "sealed": "010100000003975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d2198130de97cd76232805dc5f1d92ecf95ffc42d721b1b87e6bf518585b7fba06a9420b7e66b9906d8262c070adfb377d47585cabc9791c28002e65f9873164",
+    "public": "8ecd4c5021a95af0d4eeb056fa2db7c578723495f3e63e18f6fafa7167d9b022",
+    "sealed": "010100000003975a6e70027b1a64117cfbea8962f80dcdfd5d896e72782b089b97c9a847d219f2a561e2f448dfe473a2aad84310cbd9dcc47fcc2baecc7a621d3d3d868efbddd8783246ce918acea79a31dbff12871a3ffa61058516d68c75ee4fadad1b",
     "seed": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
   },
   "sign": {
     "label": "card",
     "message": "7b226e616d65223a2254686520536d697468732720626f6f6b73222c226c616e677561676573223a5b22656e222c227275225d7d",
-    "public": "1ce56a48c82ff99162a14bc544612674e5d61fb9317e65d4055780fdbcb4dc35",
+    "public": "47798fad4595e9dbf095498cfdaf7016827e8e18111f0a147d1b03f58e847e99",
     "seed": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
-    "signature": "66067067997ce69d233fbe5948279f4bbfdca5529d31de919dcd7ed16e3b2593a28d9c79b304f38932f8ab2cb2e40dfb47b4dacd8e9b35840fdb41a4dab5740c"
+    "signature": "de9c9591e18ee8d05d04e90a4dd057226a4f279dd93fe0ccfdecfe0a386c61bc0e69b146af3b9fe7414ae2264e40e7e5f492fcd216efada61f631a285427be01"
   },
   "signature_failures": [
     {

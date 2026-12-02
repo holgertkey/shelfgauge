@@ -2064,8 +2064,9 @@ The repository is a Cargo workspace of three crates with one version
   (0.21.0), `keys`, `recovery` and `personal_export` (the sealed records, key slots and
   the recovery code, V3 Phases 42–43), and `crypto` (V3 Phase 47, for 0.27.0: HPKE of
   RFC 9180 with DHKEM(X25519, HKDF-SHA256) and AES-256-GCM, Base mode to a seal key and
-  Auth mode for letters, Ed25519 signatures; one key type per use, a label per use in
-  `info`, the interop vectors in `tests/fixtures/crypto/`). It does no IO, parses no
+  Auth mode for letters, Ed25519 signatures; one key type per use, each derived from
+  its seed by kind, a label per use in `info`, the interop vectors in
+  `tests/fixtures/crypto/`). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

@@ -25,16 +25,20 @@
 //! `[ciphertext + tag]`; `key_id` names the recipient key's generation.
 //!
 //! As everywhere in this crate, the caller supplies the randomness: a key pair is made
-//! from a 32-byte seed (X25519 by RFC 9180's `DeriveKeyPair`, Ed25519 as its RFC 8032
-//! secret key), and every seal takes a fresh 32-byte ephemeral seed (`ikmE`). A seed must
-//! come from a cryptographic random source and never be used twice. The seed is also
-//! what is stored of a private key. HPKE itself has no replay protection: the
+//! from a 32-byte seed, and every seal takes a fresh 32-byte ephemeral seed (`ikmE`). A
+//! seed must come from a cryptographic random source and never be used twice. The seed
+//! is what is stored of a private key. A key pair of a kind is made from
+//! `k = HMAC-SHA256(seed, "shelfgauge " ‖ kind ‖ " key v1")` ([`KeyKind`]): X25519 by
+//! RFC 9180's `DeriveKeyPair(k)`, Ed25519 with `k` as its RFC 8032 secret key; so one
+//! seed never gives the same key pair to two uses (S33), even where the seeds travel
+//! untyped (the reader app). HPKE itself has no replay protection: the
 //! mailbox's unique client id, bound in the context, gives it.
 
 use std::convert::Infallible;
 use std::fmt;
 
 use ed25519_dalek::Signer;
+use hmac::{Hmac, Mac};
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
@@ -343,7 +347,18 @@ pub fn fingerprint(kind: KeyKind, public: &[u8; PUBLIC_KEY_LEN]) -> [u8; FINGERP
     out
 }
 
-/// An X25519 key pair made from a seed, kept as the seed.
+/// The private key material of a key pair of `kind` made from `seed`:
+/// `HMAC-SHA256(seed, "shelfgauge " ‖ kind ‖ " key v1")`.
+fn kind_key(kind: KeyKind, seed: &[u8; SEED_LEN]) -> [u8; SEED_LEN] {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(seed)
+        .expect("HMAC takes a key of any length");
+    mac.update(b"shelfgauge ");
+    mac.update(kind.as_str().as_bytes());
+    mac.update(b" key v1");
+    mac.finalize().into_bytes().into()
+}
+
+/// An X25519 key pair, kept with the seed it was made from.
 struct Pair {
     seed: [u8; SEED_LEN],
     private: KemPrivate,
@@ -351,8 +366,17 @@ struct Pair {
 }
 
 impl Pair {
-    fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        let (private, public) = Kem::derive_keypair(&seed);
+    /// The key pair of a kind (seal or mail) made from `seed`.
+    fn of_kind(kind: KeyKind, seed: [u8; SEED_LEN]) -> Self {
+        let mut ikm = kind_key(kind, &seed);
+        let pair = Self::from_ikm(seed, &ikm);
+        ikm.zeroize();
+        pair
+    }
+
+    /// RFC 9180's `DeriveKeyPair(ikm)`, kept with `seed`.
+    fn from_ikm(seed: [u8; SEED_LEN], ikm: &[u8]) -> Self {
+        let (private, public) = Kem::derive_keypair(ikm);
         Self {
             seed,
             private,
@@ -376,9 +400,9 @@ impl Drop for Pair {
 pub struct SealKey(Pair);
 
 impl SealKey {
-    /// The key pair of a 32-byte seed (RFC 9180's `DeriveKeyPair`).
+    /// The key pair of a 32-byte seed (see the module's docs).
     pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        Self(Pair::from_seed(seed))
+        Self(Pair::of_kind(KeyKind::Seal, seed))
     }
 
     /// The seed, as the private key is stored.
@@ -402,9 +426,9 @@ impl fmt::Debug for SealKey {
 pub struct MailKey(Pair);
 
 impl MailKey {
-    /// The key pair of a 32-byte seed (RFC 9180's `DeriveKeyPair`).
+    /// The key pair of a 32-byte seed (see the module's docs).
     pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        Self(Pair::from_seed(seed))
+        Self(Pair::of_kind(KeyKind::Mail, seed))
     }
 
     /// The seed, as the private key is stored.
@@ -424,23 +448,45 @@ impl fmt::Debug for MailKey {
     }
 }
 
+/// An Ed25519 key pair, kept with the seed it was made from.
+struct Ed25519 {
+    seed: [u8; SEED_LEN],
+    key: ed25519_dalek::SigningKey,
+}
+
+impl Ed25519 {
+    /// The key pair of a kind (signing or sender) made from `seed`.
+    fn of_kind(kind: KeyKind, seed: [u8; SEED_LEN]) -> Self {
+        let mut secret = kind_key(kind, &seed);
+        let key = ed25519_dalek::SigningKey::from_bytes(&secret);
+        secret.zeroize();
+        Self { seed, key }
+    }
+}
+
+impl Drop for Ed25519 {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
 /// An Ed25519 key pair: a library's signing key.
-pub struct SigningKey(ed25519_dalek::SigningKey);
+pub struct SigningKey(Ed25519);
 
 impl SigningKey {
-    /// The key pair of a 32-byte seed (RFC 8032's secret key).
+    /// The key pair of a 32-byte seed (see the module's docs).
     pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        Self(ed25519_dalek::SigningKey::from_bytes(&seed))
+        Self(Ed25519::of_kind(KeyKind::Signing, seed))
     }
 
     /// The seed, as the private key is stored.
-    pub fn seed(&self) -> [u8; SEED_LEN] {
-        self.0.to_bytes()
+    pub fn seed(&self) -> &[u8; SEED_LEN] {
+        &self.0.seed
     }
 
     /// The public key.
     pub fn public(&self) -> [u8; PUBLIC_KEY_LEN] {
-        self.0.verifying_key().to_bytes()
+        self.0.key.verifying_key().to_bytes()
     }
 }
 
@@ -456,22 +502,22 @@ const CONVERSATION_MESSAGE: &str = "conversation_message";
 /// An Ed25519 key pair of one member in one group conversation: it signs that member's
 /// messages there and nothing else (S33), made anew with every generation of the
 /// conversation key.
-pub struct SenderKey(ed25519_dalek::SigningKey);
+pub struct SenderKey(Ed25519);
 
 impl SenderKey {
-    /// The key pair of a 32-byte seed (RFC 8032's secret key).
+    /// The key pair of a 32-byte seed (see the module's docs).
     pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        Self(ed25519_dalek::SigningKey::from_bytes(&seed))
+        Self(Ed25519::of_kind(KeyKind::Sender, seed))
     }
 
     /// The seed, as the private key is stored.
-    pub fn seed(&self) -> [u8; SEED_LEN] {
-        self.0.to_bytes()
+    pub fn seed(&self) -> &[u8; SEED_LEN] {
+        &self.0.seed
     }
 
     /// The public key.
     pub fn public(&self) -> [u8; PUBLIC_KEY_LEN] {
-        self.0.verifying_key().to_bytes()
+        self.0.key.verifying_key().to_bytes()
     }
 }
 
@@ -752,7 +798,10 @@ pub fn open_letter(
 /// assert!(verify(&library.public(), SignLabel::KeyChange, b"card", &signature).is_err());
 /// ```
 pub fn sign(key: &SigningKey, label: SignLabel, message: &[u8]) -> [u8; SIGNATURE_LEN] {
-    key.0.sign(&labelled(label.as_str(), message)).to_bytes()
+    key.0
+        .key
+        .sign(&labelled(label.as_str(), message))
+        .to_bytes()
 }
 
 /// Signs a group conversation's `message` with the member's sender key (the label
@@ -769,6 +818,7 @@ pub fn sign(key: &SigningKey, label: SignLabel, message: &[u8]) -> [u8; SIGNATUR
 /// ```
 pub fn sign_message(key: &SenderKey, message: &[u8]) -> [u8; SIGNATURE_LEN] {
     key.0
+        .key
         .sign(&labelled(CONVERSATION_MESSAGE, message))
         .to_bytes()
 }
@@ -838,10 +888,10 @@ mod tests {
         assert_eq!(vectors.len(), 2);
         for vector in vectors {
             let mode = vector["mode"].as_u64().unwrap();
-            let recipient = Pair::from_seed(array(field(vector, "ikmR")));
+            let recipient = Pair::from_ikm([0; 32], &field(vector, "ikmR"));
             assert_eq!(recipient.public().to_vec(), field(vector, "pkRm"));
             assert_eq!(
-                Pair::from_seed(array(field(vector, "ikmE")))
+                Pair::from_ikm([0; 32], &field(vector, "ikmE"))
                     .public()
                     .to_vec(),
                 field(vector, "pkEm")
@@ -862,7 +912,7 @@ mod tests {
                 )
                 .unwrap(),
                 2 => {
-                    let sender = Pair::from_seed(array(field(vector, "ikmS")));
+                    let sender = Pair::from_ikm([0; 32], &field(vector, "ikmS"));
                     assert_eq!(sender.public().to_vec(), field(vector, "pkSm"));
                     let mode = OpModeS::Auth((sender.private.clone(), sender.public.clone()));
                     hpke_seal(
@@ -905,13 +955,14 @@ mod tests {
         let vectors = file["vectors"].as_array().unwrap();
         assert_eq!(vectors.len(), 5);
         for vector in vectors {
-            let key = SigningKey::from_seed(array(field(vector, "secret_key")));
+            // The RFC's secret key as it is, not made from a seed by kind.
+            let key = ed25519_dalek::SigningKey::from_bytes(&array(field(vector, "secret_key")));
             let public = array(field(vector, "public_key"));
-            assert_eq!(key.public(), public);
+            assert_eq!(key.verifying_key().to_bytes(), public);
             let message = field(vector, "message");
             let signature: [u8; SIGNATURE_LEN] = field(vector, "signature").try_into().unwrap();
             // Unlabelled, as the RFC signs.
-            assert_eq!(key.0.sign(&message).to_bytes(), signature);
+            assert_eq!(key.sign(&message).to_bytes(), signature);
             assert_eq!(verify_labelled_raw(&public, &message, &signature), Ok(()));
         }
     }
@@ -1013,10 +1064,14 @@ mod tests {
 
     #[test]
     fn a_base_seal_is_not_a_letter() {
-        // The same X25519 seed as a seal key and as a mail key (never done, S33): a
-        // Base-mode seal does not open in Auth mode and the other way round.
-        let seed = [1; 32];
-        let (seal_key, mail_key) = (SealKey::from_seed(seed), MailKey::from_seed(seed));
+        // One X25519 key pair as a seal key and as a mail key (from_seed never makes
+        // that, S33): a Base-mode seal does not open in Auth mode and the other way
+        // round.
+        let (seal_key, mail_key) = (
+            SealKey(Pair::from_ikm([1; 32], &[1; 32])),
+            MailKey(Pair::from_ikm([1; 32], &[1; 32])),
+        );
+        assert_eq!(seal_key.public(), mail_key.public());
         let sender = MailKey::from_seed([3; 32]);
         let base = seal(&seal_key.public(), 1, SealLabel::Grant, b"", b"x", [2; 32]).unwrap();
         assert!(open_letter(&mail_key, &sender.public(), MailLabel::Letter, b"", &base).is_err());
@@ -1162,18 +1217,18 @@ mod tests {
         let mut bad = signature;
         bad[63] ^= 0x10;
         assert!(verify(&key.public(), SignLabel::Card, b"card", &bad).is_err());
-        assert_eq!(SigningKey::from_seed(key.seed()).public(), key.public());
+        assert_eq!(SigningKey::from_seed(*key.seed()).public(), key.public());
     }
 
     #[test]
     fn a_signing_key_cannot_sign_conversation_messages_or_the_other_way_round() {
-        // The same seed as a library's signing key and as a sender key (never done,
-        // S33): no label of the one verifies as the other's.
+        // The same seed as a library's signing key and as a sender key: two key pairs
+        // (S33), and no label of the one verifies as the other's.
         let (signing, sender) = (
             SigningKey::from_seed([5; 32]),
             SenderKey::from_seed([5; 32]),
         );
-        assert_eq!(signing.public(), sender.public());
+        assert_ne!(signing.public(), sender.public());
         let message = sign_message(&sender, b"m");
         assert_eq!(verify_message(&sender.public(), b"m", &message), Ok(()));
         for label in [SignLabel::Card, SignLabel::KeyChange, SignLabel::HubStamp] {
@@ -1182,7 +1237,7 @@ mod tests {
             assert!(verify_message(&sender.public(), b"m", &signature).is_err());
         }
         assert_eq!(
-            SenderKey::from_seed(sender.seed()).public(),
+            SenderKey::from_seed(*sender.seed()).public(),
             sender.public()
         );
         assert_eq!(format!("{sender:?}"), "SenderKey(..)");
@@ -1205,8 +1260,18 @@ mod tests {
             SealKey::from_seed(*seal_key.seed()).public(),
             seal_key.public()
         );
-        let mail_key = MailKey::from_seed([8; 32]);
-        assert_eq!(mail_key.public(), seal_key.public());
+        // One seed, four kinds: four different key pairs (S33).
+        let publics = [
+            seal_key.public(),
+            MailKey::from_seed([8; 32]).public(),
+            SigningKey::from_seed([8; 32]).public(),
+            SenderKey::from_seed([8; 32]).public(),
+        ];
+        for (i, a) in publics.iter().enumerate() {
+            for b in &publics[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
         let public = seal_key.public();
         let kinds = [
             KeyKind::Seal,

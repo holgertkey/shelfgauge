@@ -183,7 +183,7 @@ fn crypto_vectors_are_stable() {
     check_vector(
         "crypto.json",
         &json!({
-            "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: X25519 by RFC 9180's DeriveKeyPair of DHKEM(X25519, HKDF-SHA256), Ed25519 as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
+            "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail, signing or sender; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing, sender) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
             "seal": {
                 "label": "access_request",
                 "seed": hex(library.seed()),
@@ -208,13 +208,13 @@ fn crypto_vectors_are_stable() {
             },
             "sign": {
                 "label": "card",
-                "seed": hex(&signing.seed()),
+                "seed": hex(signing.seed()),
                 "public": hex(&signing.public()),
                 "message": hex(card),
                 "signature": hex(&card_signature),
             },
             "conversation_message": {
-                "seed": hex(&sender.seed()),
+                "seed": hex(sender.seed()),
                 "public": hex(&sender.public()),
                 "message": hex(message),
                 "signature": hex(&message_signature),
