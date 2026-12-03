@@ -22,6 +22,9 @@ Build numbers (`+NNN`) do not get their own sections.
   a small daily budget of unknown answers. Hub operators get a `[lookup]` section in
   `hub.toml` and `shelfgauge hub library <n> reset-keys` for a library that lost its
   keys.
+- The hub reader gets **Find a library** and links `/to#<address>`: a library's card
+  with its address next to its name. The reader remembers the library's keys in your
+  personal data and warns when they change without the library's signature.
 
 ## [0.26.0] - 2026-12-01
 

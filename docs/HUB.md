@@ -515,6 +515,11 @@ accounts of `max_members`, books and bytes against its quota; `shelfgauge hub li
   one person (a complaint sent to the operator's contact); the library's own account
   goes with its library. `hub account <name.library> delete --reason` deletes a
   suspended account (`--now` deletes one that is not).
+- `shelfgauge hub library <n> reset-keys --reason "<text>"` removes a library's
+  public keys and card, only when its admin asks (a lost computer without a backup):
+  the library then publishes new keys by itself, and everyone who looked it up before
+  is warned that its keys changed unsigned. A library never replaces its keys
+  without a change signed by its current ones.
 - `shelfgauge hub delete-library <n> --reason` deletes a suspended library;
   `--now` deletes one that is not (plain abuse).
 - `shelfgauge hub quota <n> --max-bytes … --reason` and
@@ -525,7 +530,7 @@ on **Settings → Hub** (the hub keeps the newest 50 per library); the
 members see a suspension on their **My account** page. Every managing command
 (`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
 commands, `notice`, `reload`, `registration`, `deny`, `probation`, `establish`,
-`unestablish`) is written to an append-only log in the database:
+`unestablish`, `reset-keys`) is written to an append-only log in the database:
 `shelfgauge hub log` (`--library <n>`, `--limit`). The reasons stay in the database
 (the log and the library's notices) and never go to the journal.
 
@@ -577,6 +582,15 @@ the reader never calls it "verified".
   probation now or lengthens it; `hub library <n> establish|unestablish --reason` sets
   or takes away the hold on its handle by hand (an unestablished library counts its
   days online from 0 again). The library's admin is told each with the reason.
+
+**Looking libraries up** (`[lookup]`): a signed-in reader finds a library on this hub
+by its address (`/to#smiths`). `per_hour` (60) limits look-ups per account,
+`unknown_per_day` (20) the answers "no such library" per account (once used up, every
+look-up of that account is refused for a day, so guessing handles stops),
+`max_card_bytes` (2048) the size of a library's signed card and `max_key_changes`
+(100) the signed key changes the hub keeps per library (beyond it, Change library keys
+is refused). 0 means no limit, except for the card. The journal never names what was
+looked up.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
 paragraph) that the libraries show on **Settings → Hub** and the reader on

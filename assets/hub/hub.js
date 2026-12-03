@@ -3,7 +3,8 @@
 // owner's phone (`/pair#<secret>.<account key>`, or a book link with
 // `#pair=<secret>.<key>`), the shelf of each library this browser is signed in to
 // (`/`, with a switcher, All shelves and "Open file" for book files), the library's
-// Showcase (`/showcase`, showcase.js), My account (`/device`) and the reading view (`/r/<publication id>?part=<n>`) of a hub
+// Showcase (`/showcase`, showcase.js), Find a library (`/to#<address>`, lookup.js),
+// My account (`/device`) and the reading view (`/r/<publication id>?part=<n>`) of a hub
 // publication or of a book file's copy kept on this device (bookfile.js).
 //
 // Books arrive as encrypted blobs; crypto.js opens them, the WASM module
@@ -15,6 +16,7 @@ import * as account from "./account.js";
 import * as bookfile from "./bookfile.js";
 import * as c from "./crypto.js";
 import { bookId, cardUrl, inCatalog, isOpenRequest, libraryOnlineAt, libraryWindow, onlineNode, refusalText, requestBook, showcasePage } from "./showcase.js";
+import { findPage } from "./lookup.js";
 import * as store from "./store.js";
 
 const SHARE_SCALE = 10000;
@@ -437,6 +439,9 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
     nodes.push(el("p", { class: "muted hub-sync", role: "status" }, status));
   }
   nodes.push(openFileForm());
+  if (!showLibrary) {
+    nodes.push(el("p", { class: "muted hub-find-link" }, el("a", { href: `${base}/to` }, "Find a library"), " by its address"));
+  }
   if (!items.length) {
     nodes.push(el("p", { class: "hint" }, "No books yet. Open a book link your library sent you, or a book file (.sgbook) downloaded from your library with Open file, the folder at the top. The library's admin sends books with Read on phone on a book's page."));
   }
@@ -3720,7 +3725,11 @@ if (route === "/pair") {
 } else if (route === "/recover") {
   recoverPage();
 } else if (route === "/signin") {
-  signinPage();
+  // Back to the page that asked to sign in: only a library's look-up (`/to#…`).
+  const then = new URLSearchParams(location.search).get("then");
+  signinPage(then && /^\/to(#[^\s]*)?$/.test(then) ? `${base}${then}` : null);
+} else if (route === "/to") {
+  findPage({ el, show, signedOut: signedOutHelp });
 } else if (route === "/invite") {
   invitePage();
 } else if (route.startsWith("/r/")) {

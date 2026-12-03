@@ -629,7 +629,7 @@ pub async fn pair_with(hub: &TestHub, secret: &str, one_time: &str) -> Phone {
 }
 
 /// The record kinds a device seals under the personal key (inside kind `p`).
-pub const PERSONAL_KINDS: [&str; 3] = ["annotation", "position", "shelf_item"];
+pub const PERSONAL_KINDS: [&str; 4] = ["annotation", "pin", "position", "shelf_item"];
 
 /// A device as the hub reader holds it: its token and the account's keys.
 pub struct Phone {

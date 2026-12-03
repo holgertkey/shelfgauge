@@ -47,7 +47,7 @@ const REGISTRY = "shelfgauge-reader";
 const REGISTRY_VERSION = 1;
 const ACCOUNT_VERSION = 3;
 // The record kinds sealed under the personal key (inside hub kind "p").
-export const PERSONAL_KINDS = ["annotation", "position", "shelf_item"];
+export const PERSONAL_KINDS = ["annotation", "pin", "position", "shelf_item"];
 // The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
 export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.

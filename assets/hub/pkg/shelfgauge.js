@@ -732,6 +732,53 @@ export function displayAddress(full, hub, library) {
 }
 
 /**
+ * Judges the hub's lookup answer `found` (its JSON) for the full `address` on hub
+ * `hub` against `pin` (the kept pin's JSON, empty for none) at `now` (Unix seconds).
+ * Answers JSON `{ "verdict", "at"?, "card": { name, description, languages, mode,
+ * at } | null, "pin": <the pin to keep> | null }`; `verdict` is one of `no_keys`,
+ * `new`, `same`, `signed_change`, `changed`, `other_library`. Throws `found` or `pin`
+ * when that JSON is not readable.
+ * @param {string} found
+ * @param {string} address
+ * @param {string} hub
+ * @param {string} pin
+ * @param {number} now
+ * @returns {string}
+ */
+export function judgeLookup(found, address, hub, pin, now) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(found, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(address, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(hub, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(pin, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len3 = WASM_VECTOR_LEN;
+        wasm.judgeLookup(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, now);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr5 = r0;
+        var len5 = r1;
+        if (r3) {
+            ptr5 = 0; len5 = 0;
+            throw takeObject(r2);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
  * The fingerprint (16 bytes) of a public key of `kind`, for pinning it.
  * @param {string} kind
  * @param {Uint8Array} _public
@@ -755,6 +802,31 @@ export function keyFingerprint(kind, _public) {
         var v3 = getArrayU8FromWasm0(r0, r1).slice();
         wasm.__wbindgen_export2(r0, r1 * 1, 1);
         return v3;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * The hub's name `host` normalized as addresses name it (`location.host`), or
+ * `undefined` if it is not one.
+ * @param {string} host
+ * @returns {string | undefined}
+ */
+export function normalizeHub(host) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(host, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.normalizeHub(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        let v2;
+        if (r0 !== 0) {
+            v2 = getStringFromWasm0(r0, r1);
+            wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        }
+        return v2;
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }

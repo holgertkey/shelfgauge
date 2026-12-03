@@ -536,6 +536,10 @@ pub struct Pin {
     pub name: String,
     /// When it was pinned or last moved (Unix seconds).
     pub pinned_at: i64,
+    /// When the record last changed (Unix seconds): the newer wins in the sync and an
+    /// Import, as for every personal record.
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// The fingerprints in a [`Pin`], base64url.
@@ -673,6 +677,7 @@ pub fn judge(found: &Found, address: &str, hub: &str, pin: Option<&Pin>, now: i6
         fingerprints: fingerprints.into(),
         name: card.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
         pinned_at: now,
+        updated_at: now,
     };
     let verdict = match pin {
         _ if card_broken => Verdict::Changed,
@@ -689,9 +694,12 @@ pub fn judge(found: &Found, address: &str, hub: &str, pin: Option<&Pin>, now: i6
         ),
     };
     let pin = match (&verdict, pin) {
-        // An unchanged pin keeps its time and address.
+        // An unchanged pin keeps its times and address; a new name of the library is a
+        // change of the record (the newer wins in the sync).
+        (Verdict::Same, Some(old)) if old.name == new_pin.name => Some(old.clone()),
         (Verdict::Same, Some(old)) => Some(Pin {
             name: new_pin.name.clone(),
+            updated_at: now,
             ..old.clone()
         }),
         _ => Some(new_pin),

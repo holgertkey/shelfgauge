@@ -1,0 +1,369 @@
+{
+  "address": "smiths@hub.example.org",
+  "card": {
+    "data": "017b226174223a313830303030303030302c226465736372697074696f6e223a224f6c6420626f6f6b73206f6620612066616d696c792e222c2267656e65726174696f6e223a312c2268616e646c65223a22736d69746873222c22687562223a226875622e6578616d706c652e6f7267222c226c616e677561676573223a5b22656e222c227275225d2c226c696272617279223a223030313132323333343435353636373738383939616162626363646465656666222c226d6f6465223a22636c6f736564222c226e616d65223a2254686520536d69746873227d",
+    "signature": "ca738768200d892f1dd21456a3ae31f4ba6a4ac6206e0bb2ef3c4f8f7872c1ec8de00dbd7041a9289a603600893a7055700ccebfcbe2e07f2e1180a21ad6c906"
+  },
+  "cases": [
+    {
+      "at": null,
+      "card_name": "The Smiths",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjEsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "ynOHaCANiS8d0hRWo64x9LpqSsYgbguy7zxPj3hyweyN4A29cEGpKJpgNgCJOnBVcAzOv8vi4H8uEYCiGtbJBg"
+        },
+        "changes": [],
+        "handle": "smiths",
+        "keys": {
+          "generation": 1,
+          "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+          "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+          "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "new",
+      "pin": null,
+      "pin_generation": 1,
+      "pin_updated_at": 1800000300,
+      "verdict": "new"
+    },
+    {
+      "at": null,
+      "card_name": "The Smiths",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjEsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "ynOHaCANiS8d0hRWo64x9LpqSsYgbguy7zxPj3hyweyN4A29cEGpKJpgNgCJOnBVcAzOv8vi4H8uEYCiGtbJBg"
+        },
+        "changes": [],
+        "handle": "smiths",
+        "keys": {
+          "generation": 1,
+          "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+          "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+          "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "same",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 1,
+      "pin_updated_at": 1800000050,
+      "verdict": "same"
+    },
+    {
+      "at": null,
+      "card_name": "The Smith Family",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjEsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRoIEZhbWlseSJ9",
+          "signature": "Ymps3xDCmEJOxm4PZMQR1kX7hJf_-pUYb9leJYYneg-OkVQ-J469rByV0fVkDynVEWJRXUYzuin7XelLJbJICQ"
+        },
+        "changes": [],
+        "handle": "smiths",
+        "keys": {
+          "generation": 1,
+          "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+          "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+          "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "same_renamed",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 1,
+      "pin_updated_at": 1800000300,
+      "verdict": "same"
+    },
+    {
+      "at": 1800000200,
+      "card_name": "The Smiths",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjMsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "RMWpC3jzYG8Lb7880c__TTtZaZoIMz6W2LdnfipNcPdatTYCUhlnda--sWgFlrjFo_dHFN97YKIvWSMSswsXBg"
+        },
+        "changes": [
+          {
+            "data": "AXsiYXQiOjE4MDAwMDAxMDAsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImtleXMiOnsiZ2VuZXJhdGlvbiI6MiwibWFpbCI6InNaQWFYZlBDY1o3VExmbVZldzdOcnowSkJGSXBSX3VLSTRhREVzQWZWbTgiLCJzZWFsIjoiNzUzU25rdC1VdGhsRWRicmswNjBIZkxMTXM3Yk8yUThXbWk2ZFYwWUFDUSIsInNpZ25pbmciOiJpdEFSc2VxVDZEeUlUb2l2SWdGSlg5a29oT1FxRTR1R2p5ZEsyRUM3RDRzIn0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsInByZXZpb3VzIjp7ImdlbmVyYXRpb24iOjEsInNpZ25pbmciOiIzMTRueE1NcmFkZkZBUEdlTDkzeG9JZ21KR01kM0F0d3lfUy1peXRVYklFIn19",
+            "signature": "SUM1-HP-43I9JqJFM-lWqZxfSlUw0YaT5OJTmyNtSo_kikcZRPj7W75I7k2VHlYaoOD3M5acq0GIX9MzvnyuAw"
+          },
+          {
+            "data": "AXsiYXQiOjE4MDAwMDAyMDAsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImtleXMiOnsiZ2VuZXJhdGlvbiI6MywibWFpbCI6ImhQRG5jMjJtMlhCeG9RNnRiQTRFZVQ5Z0k3Q0w4NllPUkdWQ2xIWjNvUkUiLCJzZWFsIjoiUDVfa0FEeXZZZFV3QkFoVUJBN3B5a1JtMTBaSFNWbk02cjJFb2ZWVjhIZyIsInNpZ25pbmciOiJjdFFESmFwSFBEaHBMQ2RpSW1mQUs4NnZFUHRZT2hLdjA2SktaUFphWk9ZIn0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsInByZXZpb3VzIjp7ImdlbmVyYXRpb24iOjIsInNpZ25pbmciOiJpdEFSc2VxVDZEeUlUb2l2SWdGSlg5a29oT1FxRTR1R2p5ZEsyRUM3RDRzIn19",
+            "signature": "oF2Rxm0zL1YikHhHb1W4ggmu5m6hoE8JVFrIu9Z1CmDMEjGti9jc-x6h_Yde7gzhqSw_dxUu-fXgP9xXclvCAQ"
+          }
+        ],
+        "handle": "smiths",
+        "keys": {
+          "generation": 3,
+          "mail": "hPDnc22m2XBxoQ6tbA4EeT9gI7CL86YORGVClHZ3oRE",
+          "seal": "P5_kADyvYdUwBAhUBA7pykRm10ZHSVnM6r2EofVV8Hg",
+          "signing": "ctQDJapHPDhpLCdiImfAK86vEPtYOhKv06JKZPZaZOY"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "signed_change",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 3,
+      "pin_updated_at": 1800000300,
+      "verdict": "signed_change"
+    },
+    {
+      "at": null,
+      "card_name": "The Smiths",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjMsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "RMWpC3jzYG8Lb7880c__TTtZaZoIMz6W2LdnfipNcPdatTYCUhlnda--sWgFlrjFo_dHFN97YKIvWSMSswsXBg"
+        },
+        "changes": [
+          {
+            "data": "AXsiYXQiOjE4MDAwMDAyMDAsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImtleXMiOnsiZ2VuZXJhdGlvbiI6MywibWFpbCI6ImhQRG5jMjJtMlhCeG9RNnRiQTRFZVQ5Z0k3Q0w4NllPUkdWQ2xIWjNvUkUiLCJzZWFsIjoiUDVfa0FEeXZZZFV3QkFoVUJBN3B5a1JtMTBaSFNWbk02cjJFb2ZWVjhIZyIsInNpZ25pbmciOiJjdFFESmFwSFBEaHBMQ2RpSW1mQUs4NnZFUHRZT2hLdjA2SktaUFphWk9ZIn0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsInByZXZpb3VzIjp7ImdlbmVyYXRpb24iOjIsInNpZ25pbmciOiJpdEFSc2VxVDZEeUlUb2l2SWdGSlg5a29oT1FxRTR1R2p5ZEsyRUM3RDRzIn19",
+            "signature": "oF2Rxm0zL1YikHhHb1W4ggmu5m6hoE8JVFrIu9Z1CmDMEjGti9jc-x6h_Yde7gzhqSw_dxUu-fXgP9xXclvCAQ"
+          }
+        ],
+        "handle": "smiths",
+        "keys": {
+          "generation": 3,
+          "mail": "hPDnc22m2XBxoQ6tbA4EeT9gI7CL86YORGVClHZ3oRE",
+          "seal": "P5_kADyvYdUwBAhUBA7pykRm10ZHSVnM6r2EofVV8Hg",
+          "signing": "ctQDJapHPDhpLCdiImfAK86vEPtYOhKv06JKZPZaZOY"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "gap_in_the_chain",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 3,
+      "pin_updated_at": 1800000300,
+      "verdict": "changed"
+    },
+    {
+      "at": null,
+      "card_name": "The Smiths",
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjMsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "t2SkqDrlp7q0EWqtXoFbv72i8bU_W2Si0siFMqSgL9sOj8EuOC0ycu4V-Fh7Yi7kGPWMhMDu_cxDe5I5h7lLAA"
+        },
+        "changes": [
+          {
+            "data": "AXsiYXQiOjE4MDAwMDAxMDAsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImtleXMiOnsiZ2VuZXJhdGlvbiI6MiwibWFpbCI6InNaQWFYZlBDY1o3VExmbVZldzdOcnowSkJGSXBSX3VLSTRhREVzQWZWbTgiLCJzZWFsIjoiNzUzU25rdC1VdGhsRWRicmswNjBIZkxMTXM3Yk8yUThXbWk2ZFYwWUFDUSIsInNpZ25pbmciOiJpdEFSc2VxVDZEeUlUb2l2SWdGSlg5a29oT1FxRTR1R2p5ZEsyRUM3RDRzIn0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsInByZXZpb3VzIjp7ImdlbmVyYXRpb24iOjEsInNpZ25pbmciOiIzMTRueE1NcmFkZkZBUEdlTDkzeG9JZ21KR01kM0F0d3lfUy1peXRVYklFIn19",
+            "signature": "SUM1-HP-43I9JqJFM-lWqZxfSlUw0YaT5OJTmyNtSo_kikcZRPj7W75I7k2VHlYaoOD3M5acq0GIX9MzvnyuAw"
+          },
+          {
+            "data": "AXsiYXQiOjE4MDAwMDAyMDAsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImtleXMiOnsiZ2VuZXJhdGlvbiI6MywibWFpbCI6ImhQRG5jMjJtMlhCeG9RNnRiQTRFZVQ5Z0k3Q0w4NllPUkdWQ2xIWjNvUkUiLCJzZWFsIjoiUDVfa0FEeXZZZFV3QkFoVUJBN3B5a1JtMTBaSFNWbk02cjJFb2ZWVjhIZyIsInNpZ25pbmciOiJjdFFESmFwSFBEaHBMQ2RpSW1mQUs4NnZFUHRZT2hLdjA2SktaUFphWk9ZIn0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsInByZXZpb3VzIjp7ImdlbmVyYXRpb24iOjIsInNpZ25pbmciOiJpdEFSc2VxVDZEeUlUb2l2SWdGSlg5a29oT1FxRTR1R2p5ZEsyRUM3RDRzIn19",
+            "signature": "oF2Rxm0zL1YikHhHb1W4ggmu5m6hoE8JVFrIu9Z1CmDMEjGti9jc-x6h_Yde7gzhqSw_dxUu-fXgP9xXclvCAQ"
+          }
+        ],
+        "handle": "smiths",
+        "keys": {
+          "generation": 3,
+          "mail": "g9RHxageZSJdg_oY20FJRHUUVW9vhu2kGRNWFfJUfW8",
+          "seal": "pmqT4fhznn1i0pLeb8A_c7yaxgPFedeuSeQazvOKvnE",
+          "signing": "X_Ll_jYvaj2PbDQcW8E78yyIkp2UaVISnhplJNwWUi8"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "unsigned_reset",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 3,
+      "pin_updated_at": 1800000300,
+      "verdict": "changed"
+    },
+    {
+      "at": null,
+      "card_name": null,
+      "found": {
+        "card": {
+          "data": "AXsiYXQiOjE4MDAwMDAwMDAsImRlc2NyaXB0aW9uIjoiT2xkIGJvb2tzIG9mIGEgZmFtaWx5LiIsImdlbmVyYXRpb24iOjMsImhhbmRsZSI6InNtaXRocyIsImh1YiI6Imh1Yi5leGFtcGxlLm9yZyIsImxhbmd1YWdlcyI6WyJlbiIsInJ1Il0sImxpYnJhcnkiOiIwMDExMjIzMzQ0NTU2Njc3ODg5OWFhYmJjY2RkZWVmZiIsIm1vZGUiOiJjbG9zZWQiLCJuYW1lIjoiVGhlIFNtaXRocyJ9",
+          "signature": "RMWpC3jzYG8Lb7880c__TTtZaZoIMz6W2LdnfipNcPdatTYCUhlnda--sWgFlrjFo_dHFN97YKIvWSMSswsXBg"
+        },
+        "changes": [],
+        "handle": "smiths",
+        "keys": {
+          "generation": 1,
+          "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+          "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+          "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+        },
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "card_of_other_keys",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 1,
+      "pin_updated_at": 1800000300,
+      "verdict": "changed"
+    },
+    {
+      "at": null,
+      "card_name": null,
+      "found": {
+        "card": null,
+        "changes": [],
+        "handle": "smiths",
+        "keys": {
+          "generation": 1,
+          "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+          "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+          "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+        },
+        "library": "ffeeddccbbaa99887766554433221100"
+      },
+      "name": "other_library",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": 1,
+      "pin_updated_at": 1800000300,
+      "verdict": "other_library"
+    },
+    {
+      "at": null,
+      "card_name": null,
+      "found": {
+        "card": null,
+        "changes": [],
+        "handle": "smiths",
+        "keys": null,
+        "library": "00112233445566778899aabbccddeeff"
+      },
+      "name": "no_keys",
+      "pin": {
+        "address": "smiths@hub.example.org",
+        "fingerprints": {
+          "mail": "9-vq-T5C0CQg3cX15tAfOg",
+          "seal": "pWTqdJmGtNTq2Jwlg2jWlA",
+          "signing": "zHvjHUuhQuVqNQY2FiMMiw"
+        },
+        "generation": 1,
+        "library": "00112233445566778899aabbccddeeff",
+        "name": "The Smiths",
+        "pinned_at": 1800000050,
+        "updated_at": 1800000050
+      },
+      "pin_generation": null,
+      "pin_updated_at": null,
+      "verdict": "no_keys"
+    }
+  ],
+  "change": {
+    "data": "017b226174223a313830303030303130302c22687562223a226875622e6578616d706c652e6f7267222c226b657973223a7b2267656e65726174696f6e223a322c226d61696c223a22735a416158665043635a37544c666d566577374e727a304a42464970525f754b4934614445734166566d38222c227365616c223a22373533536e6b742d5574686c456462726b30363048664c4c4d7337624f325138576d693664563059414351222c227369676e696e67223a22697441527365715436447949546f69764967464a58396b6f684f5171453475476a79644b32454337443473227d2c226c696272617279223a223030313132323333343435353636373738383939616162626363646465656666222c2270726576696f7573223a7b2267656e65726174696f6e223a312c227369676e696e67223a223331346e784d4d7261646646415047654c3933786f49676d4a474d6433417477795f532d69797455624945227d7d",
+    "signature": "494335f873fee3723d26a24533e956a99c5f4a5530d18693e4e2539b236d4a8fe48a471944f8fb5bbe48ee4d951e561aa0e0f733969cab41885fd333be7cae03"
+  },
+  "hub": "hub.example.org",
+  "keys": [
+    {
+      "seed": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "set": {
+        "generation": 1,
+        "mail": "qi_K6v8yRUa2DMDzdqkQ-y-qYVoYdcZjM4FPY6PmtU4",
+        "seal": "js1MUCGpWvDU7rBW-i23xXhyNJXz5j4Y9vr6cWfZsCI",
+        "signing": "314nxMMradfFAPGeL93xoIgmJGMd3Atwy_S-iytUbIE"
+      }
+    },
+    {
+      "seed": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "set": {
+        "generation": 2,
+        "mail": "sZAaXfPCcZ7TLfmVew7Nrz0JBFIpR_uKI4aDEsAfVm8",
+        "seal": "753Snkt-UthlEdbrk060HfLLMs7bO2Q8Wmi6dV0YACQ",
+        "signing": "itARseqT6DyIToivIgFJX9kohOQqE4uGjydK2EC7D4s"
+      }
+    },
+    {
+      "seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+      "set": {
+        "generation": 3,
+        "mail": "hPDnc22m2XBxoQ6tbA4EeT9gI7CL86YORGVClHZ3oRE",
+        "seal": "P5_kADyvYdUwBAhUBA7pykRm10ZHSVnM6r2EofVV8Hg",
+        "signing": "ctQDJapHPDhpLCdiImfAK86vEPtYOhKv06JKZPZaZOY"
+      }
+    }
+  ],
+  "library": "00112233445566778899aabbccddeeff",
+  "now": 1800000300
+}

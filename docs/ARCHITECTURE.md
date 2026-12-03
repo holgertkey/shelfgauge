@@ -1279,6 +1279,39 @@ otherwise.
   (at most once per full round); never the window itself, which is inside the sealed
   index (see "Receipts, the contact window, one session" under the library's
   catalog). Never logged: the window, the presence history.
+- **Library keys, the card and address lookup (V3 Phase 48, for 0.27.0;
+  `shelfgauge_core::card`, `hub::library_keys`, `hub_client::library_keys`,
+  `assets/hub/lookup.js`):** a library makes three key pairs per generation (seal,
+  mail, signing; `userdata.sqlite` v18 `hub_library_keypairs`, retired ones kept 30
+  days for requests in flight) and publishes their public halves as one key set
+  (`GET|PUT /api/library/keys`, by its token; the first set is trusted on the token).
+  A later set is taken only with a key change signed by the current signing key and
+  bound to the library's id and the hub (`[version 1]` followed by sorted compact JSON,
+  label `key_change`); the library never replaces its keys unsigned (S35): a library
+  that lost them asks the operator, whose `hub library <n> reset-keys --reason` drops
+  keys and card and raises a floor below which no first set is taken. **The card**
+  (`PUT /api/library/card`, label `card`) is the library's name, description and
+  languages, signed and bound to its id, hub, handle and key generation; the hub
+  checks it against the keys and its policy (closed mode only, no window or break, no
+  rules, no unknown fields; `[lookup] max_card_bytes`) and drops it when the handle or
+  the keys change. **Lookup** (`POST /api/lookup`, a signed-in device only, S34) takes
+  a handle, never a person's address or another hub's, and answers the key set, the
+  card and the key changes since the asker's pinned generation; an unknown or
+  suspended library is `404 no_such_address`. `[lookup] per_hour` limits an account's
+  look-ups and `unknown_per_day` its unknown answers, after which every look-up of the
+  account is refused (a 429 tells nothing). **The reader** opens `/to#<address>` (the
+  address in the fragment never reaches the hub; a static page) and **Find a library**
+  on the Bookshelf; `judgeLookup` (WASM, `shelfgauge_core::card::judge`) checks card
+  and chain against the pin the person keeps (a personal record `pin` by the
+  library's id, under the personal key, Export and Import included): a new pin, the
+  same keys, a signed change (a quiet line), or a warning with Continue and Cancel
+  (an unsigned change, or another library under the address). The card shows the
+  address next to the name (S18). Interop vectors in `tests/fixtures/card/`.
+- **What the hub sees, Phase 48 additions:** which account looked up which library
+  and when (the rate limits count by account, in memory), the libraries' public keys,
+  key changes and cards (public by design). Never logged: looked-up addresses and
+  handles, keys, fingerprints, card text; a look-up logs only the found library's
+  internal number at debug level.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -2066,7 +2099,8 @@ The repository is a Cargo workspace of three crates with one version
   RFC 9180 with DHKEM(X25519, HKDF-SHA256) and AES-256-GCM, Base mode to a seal key and
   Auth mode for letters, Ed25519 signatures; one key type per use, each derived from
   its seed by kind, a label per use in `info`, the interop vectors in
-  `tests/fixtures/crypto/`). It does no IO, parses no
+  `tests/fixtures/crypto/`), and `card` (V3 Phase 48: a library's key sets, signed key
+  changes, the card, pins and the verdict of a look-up). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

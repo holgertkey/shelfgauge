@@ -2207,7 +2207,7 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
     };
     let store = text("store.js").await;
     for part in [
-        r#"export const PERSONAL_KINDS = ["annotation", "position", "shelf_item"];"#,
+        r#"export const PERSONAL_KINDS = ["annotation", "pin", "position", "shelf_item"];"#,
         r#"createIndex("hub", "hub_id")"#,
         "kind: r.hub_kind || r.kind,",
         r#"await write(p, "shelf_release", deliveryId, {"#,
@@ -5883,6 +5883,38 @@ mod lookup {
         assert_eq!(notices[0].reason, "lost computer");
         let log = hub_ref.log_entries(Some(id), 10).unwrap();
         assert_eq!(log[0].action, "reset-keys");
+    }
+
+    /// The reader's side (checked in a browser by `.debug/TESTS/address_smoke.mjs`):
+    /// what must never change unnoticed.
+    #[tokio::test]
+    async fn the_reader_looks_up_by_handle_and_pins_by_library() {
+        let hub = TestHub::open();
+        let lookup = String::from_utf8(hub.get("/assets/lookup.js", None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n");
+        for part in [
+            // Only the handle goes to the hub, in a body; the pinned generation with it,
+            // so a signed chain is followed.
+            "const body = { address: parsed.handle };",
+            "body.since = kept.value.generation;",
+            r#"store.api("lookup", store.json("POST", body), p.token)"#,
+            // The verdict is the core's; the pin is a personal record by library id.
+            "wasm.judgeLookup(",
+            r#"store.write(p, "pin", pin.library, pin)"#,
+            "Continue",
+            "Cancel",
+        ] {
+            assert!(lookup.contains(part), "{part} missing in lookup.js");
+        }
+        assert!(
+            !lookup.contains("innerHTML"),
+            "hub text goes in as text only"
+        );
+        let app = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
+        assert!(app.contains(r#"} else if (route === "/to") {"#));
+        // Back after signing in only to a look-up page, never anywhere a link says.
+        assert!(app.contains(r#"/^\/to(#[^\s]*)?$/.test(then)"#));
     }
 
     #[tokio::test]
