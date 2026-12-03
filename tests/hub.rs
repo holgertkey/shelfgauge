@@ -5911,6 +5911,9 @@ mod lookup {
             !lookup.contains("innerHTML"),
             "hub text goes in as text only"
         );
+        // Dates in English whatever the browser's language.
+        assert!(lookup.contains(r#"new Intl.DateTimeFormat("en-GB""#));
+        assert!(!lookup.contains("toLocaleDateString(undefined"));
         let app = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
         assert!(app.contains(r#"} else if (route === "/to") {"#));
         // Back after signing in only to a look-up page, never anywhere a link says.

@@ -94,9 +94,11 @@ async function keepPin(p, pin, kept) {
   }
 }
 
-/** A date in words. */
+/** A date in words, in English as the rest of the app ("3 Dec 2026"). */
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
 function day(seconds) {
-  return new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return DAY.format(new Date(seconds * 1000));
 }
 
 /** The card as the page shows it: the name with the address beside it (S18). */
