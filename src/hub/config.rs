@@ -163,6 +163,27 @@ max_card_bytes = 2048
 # refused (0 = no limit).
 max_key_changes = 100
 
+[lending]
+# A library's mailbox (requests from people of other libraries). A request for access
+# to a library's catalog stays this many days unanswered, then expires (1 to 365); the
+# library keeps the keys it was sealed to as long.
+access_request_days = 30
+# The largest record in a mailbox or written with a reply token, in bytes (256 to
+# 65536), and the most bytes of one library's mailbox.
+max_record_bytes = 4096
+max_mailbox_bytes = 1048576
+# New access requests per day and sender account (0 = no limit); one open request per
+# sender and library in any case.
+access_requests_per_day = 10
+# Records a library writes into a requester's account with the reply token it was
+# given: writes per day and token, and records kept at once per token (0 = no limit).
+reply_writes_per_day = 50
+reply_records = 20
+# Read tokens (one per person granted access) and blocked accounts per library
+# (0 = no limit).
+max_grants = 500
+max_blocks = 1000
+
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
 # when the stored bytes reach this share of `limits.max_total_bytes`, in percent.
@@ -206,6 +227,8 @@ pub struct HubConfig {
     pub passwords: PasswordsConfig,
     /// The `[lookup]` section.
     pub lookup: LookupConfig,
+    /// The `[lending]` section.
+    pub lending: LendingConfig,
     /// The `[watch]` section.
     pub watch: WatchConfig,
 }
@@ -511,6 +534,58 @@ impl Default for LookupConfig {
     }
 }
 
+/// The `[lending]` section: libraries' mailboxes and the tokens between a person and
+/// another library (V3 Phase 49, decision 2, S26, S27).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LendingConfig {
+    /// Days an access request waits for its answer ([`MIN_REQUEST_DAYS`] to
+    /// [`MAX_REQUEST_DAYS`]).
+    pub access_request_days: u32,
+    /// The largest mailbox or reply record in bytes ([`MIN_RECORD_BYTES`] to
+    /// [`MAX_RECORD_BYTES`]).
+    pub max_record_bytes: u32,
+    /// The most bytes of one library's mailbox (at least `max_record_bytes`).
+    pub max_mailbox_bytes: u64,
+    /// New access requests per day and sender account; 0 = no limit.
+    pub access_requests_per_day: u32,
+    /// Writes per day and reply token; 0 = no limit.
+    pub reply_writes_per_day: u32,
+    /// Records kept at once per reply token; 0 = no limit.
+    pub reply_records: u32,
+    /// Read tokens per library; 0 = no limit.
+    pub max_grants: u32,
+    /// Blocked accounts per library; 0 = no limit.
+    pub max_blocks: u32,
+}
+
+/// The shortest `lending.access_request_days`.
+pub const MIN_REQUEST_DAYS: u32 = 1;
+
+/// The longest `lending.access_request_days`.
+pub const MAX_REQUEST_DAYS: u32 = 365;
+
+/// The smallest `lending.max_record_bytes`.
+pub const MIN_RECORD_BYTES: u32 = 256;
+
+/// The largest `lending.max_record_bytes`.
+pub const MAX_RECORD_BYTES: u32 = 65_536;
+
+impl Default for LendingConfig {
+    fn default() -> Self {
+        Self {
+            access_request_days: 30,
+            max_record_bytes: 4096,
+            max_mailbox_bytes: 1_048_576,
+            access_requests_per_day: 10,
+            reply_writes_per_day: 50,
+            reply_records: 20,
+            max_grants: 500,
+            max_blocks: 1000,
+        }
+    }
+}
+
 /// The `[watch]` section: when `shelfgauge hub status` warns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -698,6 +773,28 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "lookup.max_card_bytes",
                 format!("must be between {MIN_CARD_BYTES} and {MAX_CARD_BYTES}"),
+            ));
+        }
+        let lending = &self.lending;
+        if !(MIN_REQUEST_DAYS..=MAX_REQUEST_DAYS).contains(&lending.access_request_days) {
+            return Err(ConfigError::new(
+                "lending.access_request_days",
+                format!("must be between {MIN_REQUEST_DAYS} and {MAX_REQUEST_DAYS}"),
+            ));
+        }
+        if !(MIN_RECORD_BYTES..=MAX_RECORD_BYTES).contains(&lending.max_record_bytes) {
+            return Err(ConfigError::new(
+                "lending.max_record_bytes",
+                format!("must be between {MIN_RECORD_BYTES} and {MAX_RECORD_BYTES}"),
+            ));
+        }
+        if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
+            return Err(ConfigError::new(
+                "lending.max_mailbox_bytes",
+                format!(
+                    "is less than `lending.max_record_bytes` ({})",
+                    lending.max_record_bytes
+                ),
             ));
         }
         if !(1..=MAX_LIBRARY_ACCOUNTS).contains(&self.libraries.max_members) {
@@ -966,6 +1063,18 @@ mod tests {
             "passwords.memory_kib"
         );
         assert_eq!(key("[passwords]\niterations = 1"), "passwords.iterations");
+        assert_eq!(
+            key("[lending]\naccess_request_days = 0"),
+            "lending.access_request_days"
+        );
+        assert_eq!(
+            key("[lending]\nmax_record_bytes = 100"),
+            "lending.max_record_bytes"
+        );
+        assert_eq!(
+            key("[lending]\nmax_mailbox_bytes = 1000"),
+            "lending.max_mailbox_bytes"
+        );
         assert_eq!(
             key("[operator]\nterms_file = \"../etc/passwd\""),
             "operator.terms_file"

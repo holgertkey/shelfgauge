@@ -21,6 +21,7 @@ pub mod crypto;
 pub mod fold;
 pub mod format;
 pub mod keys;
+pub mod mailbox;
 pub mod password;
 pub mod personal_export;
 pub mod pow;

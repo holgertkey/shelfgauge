@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod catalog_sync;
 pub mod keys;
 pub mod library_keys;
+pub mod mailbox;
 pub mod merge;
 pub mod presence;
 pub mod records;
@@ -402,6 +403,18 @@ pub struct HubInfo {
     /// The operator's message to everyone (`hub notice`), if any.
     #[serde(default)]
     pub notice: Option<HubNotice>,
+    /// The mailbox settings (absent before 0.27: no mailbox).
+    #[serde(default)]
+    pub lending: Option<HubLending>,
+}
+
+/// The mailbox settings in [`HubInfo`] (V3 Phase 49).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HubLending {
+    /// Days an access request waits for its answer.
+    pub access_request_days: u32,
+    /// The largest mailbox record in bytes.
+    pub max_record_bytes: u32,
 }
 
 /// The operator's message in [`HubInfo`].
@@ -769,6 +782,8 @@ pub struct Pending {
     pub accounts: Vec<(AccountId, i64)>,
     /// The hub's mark of this answer, passed back as `seen` (absent before 0.25).
     pub mark: Option<String>,
+    /// The mailbox's sequence number (absent before 0.27: no mailbox).
+    pub mailbox: Option<i64>,
 }
 
 /// A blocking client of one hub; the device token is passed per call.
@@ -1377,6 +1392,8 @@ impl HubClient {
             accounts: Vec<Item>,
             #[serde(default)]
             mark: Option<String>,
+            #[serde(default)]
+            mailbox: Option<i64>,
         }
         let mut query = Vec::new();
         if online {
@@ -1408,6 +1425,7 @@ impl HubClient {
         Ok(Pending {
             accounts,
             mark: body.mark,
+            mailbox: body.mailbox,
         })
     }
 
@@ -1525,6 +1543,124 @@ impl HubClient {
             more: body.more,
         })
     }
+
+    /// `GET /api/library/mailbox`: the library's mailbox records after `since`.
+    pub fn mailbox(&self, token: &Secret, since: i64) -> Result<MailboxPage, ClientError> {
+        #[derive(Deserialize)]
+        struct Sender {
+            account: String,
+            library: String,
+            address: String,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            id: String,
+            kind: String,
+            data: Option<String>,
+            created_at: i64,
+            expires_at: i64,
+            sender: Option<Sender>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            records: Vec<Item>,
+            seq: i64,
+            more: bool,
+        }
+        let response = self
+            .agent
+            .get(
+                self.url
+                    .api(&format!("library/mailbox?since={since}&limit=500")),
+            )
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        let records = (body.records.into_iter())
+            .map(|r| {
+                let data = (r.data.map(|d| URL_SAFE_NO_PAD.decode(d)).transpose())
+                    .map_err(|_| ClientError::BadAnswer)?;
+                let sender = match (r.sender, &data) {
+                    (Some(s), Some(_)) => Some(MailboxSender {
+                        account: s.account.parse().map_err(|_| ClientError::BadAnswer)?,
+                        library: s.library.parse().map_err(|_| ClientError::BadAnswer)?,
+                        address: s.address,
+                    }),
+                    (None, None) => None,
+                    _ => return Err(ClientError::BadAnswer),
+                };
+                Ok(MailboxRecord {
+                    id: r.id,
+                    kind: r.kind,
+                    data,
+                    created_at: r.created_at,
+                    expires_at: r.expires_at,
+                    sender,
+                })
+            })
+            .collect::<Result<_, ClientError>>()?;
+        Ok(MailboxPage {
+            records,
+            seq: body.seq,
+            more: body.more,
+        })
+    }
+
+    /// `POST /api/library/mailbox/delete`: deletes handled records of the mailbox;
+    /// how many there were.
+    pub fn delete_mailbox(&self, token: &Secret, ids: &[String]) -> Result<u64, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            deleted: u64,
+        }
+        let response = self
+            .agent
+            .post(self.url.api("library/mailbox/delete"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "ids": ids }))
+            .map_err(transport)?;
+        Ok(answer::<Body>(response)?.deleted)
+    }
+}
+
+/// A page of the library's mailbox.
+#[derive(Debug, Clone)]
+pub struct MailboxPage {
+    /// The records in `seq` order.
+    pub records: Vec<MailboxRecord>,
+    /// The cursor for the next page.
+    pub seq: i64,
+    /// Whether more records follow.
+    pub more: bool,
+}
+
+/// The sender of a mailbox record, as the hub stamped it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxSender {
+    /// The account's public id.
+    pub account: AccountId,
+    /// Its library's public id.
+    pub library: AccountId,
+    /// Its address at the pull (`name.handle`).
+    pub address: String,
+}
+
+/// A record of the library's mailbox; a tombstone has no data and no sender.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxRecord {
+    /// The client-made id.
+    pub id: String,
+    /// The kind.
+    pub kind: String,
+    /// The sealed record; `None` when it was withdrawn or deleted.
+    pub data: Option<Vec<u8>>,
+    /// When it was written.
+    pub created_at: i64,
+    /// When it expires.
+    pub expires_at: i64,
+    /// Who wrote it.
+    pub sender: Option<MailboxSender>,
 }
 
 /// A page of pulled records.

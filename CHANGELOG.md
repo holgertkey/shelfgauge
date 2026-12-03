@@ -25,6 +25,12 @@ Build numbers (`+NNN`) do not get their own sections.
 - The hub reader gets **Find a library** and links `/to#<address>`: a library's card
   with its address next to its name. The reader remembers the library's keys in your
   personal data and warns when they change without the library's signature.
+- Hubs and libraries get the groundwork for asking other libraries: a mailbox per
+  library on the hub, where a signed-in device leaves a request sealed to the
+  library's key and stamped by the hub with its account, opened by the library on its
+  computer; reply tokens for the library's answers, read tokens and blocks. Nothing in
+  the reader or in Settings uses it yet. Hub operators get a `[lending]` section in
+  `hub.toml` with the mailbox's limits.
 
 ## [0.26.0] - 2026-12-01
 

@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -448,6 +448,103 @@ CREATE TABLE library_cards (
 );
 
 ALTER TABLE libraries ADD COLUMN key_floor INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Version 7 of V3 (Phase 49): libraries' mailboxes, reply and read tokens, blocks.
+///
+/// - `mailbox`: records written to a library by accounts of other libraries, one per
+///   `(library, record_id)` (the client's id, a resend writes nothing twice), the
+///   sender stamped from the device token; `data` NULL a tombstone (withdrawn or
+///   handled), `seq` per library (`libraries.mailbox_seq`); swept after `expires_at`.
+///   At most one open access request per sender and library. `reply_hash` names the
+///   reply token given with the record (withdrawing the record revokes it).
+/// - `reply_tokens`: what a requester gave a library with a request (the SHA-256 of
+///   the token), to write `inbox` records into the requester's account;
+///   `reply_records` the records each token wrote (to count and delete them).
+/// - `read_tokens`: a library's read tokens (one per person granted access).
+/// - `blocks`: accounts a library (later an account) refuses; the pattern stays empty
+///   (S9).
+const V7: &str = r#"
+ALTER TABLE libraries ADD COLUMN mailbox_seq INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE mailbox (
+    library_id        INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    record_id         TEXT    NOT NULL,
+    kind              TEXT    NOT NULL,
+    sender_account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    seq               INTEGER NOT NULL,
+    data              BLOB,
+    created_at        INTEGER NOT NULL,
+    expires_at        INTEGER NOT NULL,
+    reply_hash        BLOB,
+    PRIMARY KEY (library_id, record_id)
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX mailbox_seq ON mailbox (library_id, seq);
+
+CREATE UNIQUE INDEX mailbox_open_request ON mailbox (library_id, sender_account_id)
+    WHERE kind = 'access_request' AND data IS NOT NULL;
+
+CREATE INDEX mailbox_sender ON mailbox (sender_account_id);
+
+CREATE INDEX mailbox_expires ON mailbox (expires_at);
+
+CREATE TRIGGER mailbox_added AFTER INSERT ON mailbox BEGIN
+    UPDATE hub_bytes SET bytes = bytes + coalesce(length(NEW.data), 0) WHERE id = 1;
+END;
+
+CREATE TRIGGER mailbox_changed AFTER UPDATE OF data ON mailbox BEGIN
+    UPDATE hub_bytes
+    SET bytes = bytes - coalesce(length(OLD.data), 0) + coalesce(length(NEW.data), 0)
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER mailbox_removed AFTER DELETE ON mailbox BEGIN
+    UPDATE hub_bytes SET bytes = bytes - coalesce(length(OLD.data), 0) WHERE id = 1;
+END;
+
+CREATE TABLE reply_tokens (
+    hash       BLOB    PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE INDEX reply_tokens_account ON reply_tokens (account_id);
+
+CREATE INDEX reply_tokens_library ON reply_tokens (library_id);
+
+CREATE TABLE reply_records (
+    token_hash BLOB    NOT NULL REFERENCES reply_tokens (hash) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    record_id  TEXT    NOT NULL,
+    PRIMARY KEY (token_hash, record_id)
+) WITHOUT ROWID;
+
+CREATE TABLE read_tokens (
+    hash       BLOB    PRIMARY KEY,
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE INDEX read_tokens_library ON read_tokens (library_id);
+
+CREATE TABLE blocks (
+    id              INTEGER PRIMARY KEY,
+    blocker_library INTEGER REFERENCES libraries (id) ON DELETE CASCADE,
+    blocker_account INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    blocked_account INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    pattern         TEXT    CHECK (pattern IS NULL),
+    created_at      INTEGER NOT NULL,
+    CHECK ((blocker_library IS NULL) <> (blocker_account IS NULL)),
+    CHECK (blocked_account IS NOT NULL OR pattern IS NOT NULL)
+);
+
+CREATE UNIQUE INDEX blocks_by_library ON blocks (blocker_library, blocked_account)
+    WHERE blocker_library IS NOT NULL;
+
+CREATE INDEX blocks_blocked ON blocks (blocked_account);
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
@@ -1892,7 +1989,7 @@ fn name_taken(conn: &Connection, library: i64, name: &str) -> Result<bool, HubEr
 }
 
 /// The hub's secret for fake salts.
-fn hub_key(conn: &Connection) -> Result<Vec<u8>, HubError> {
+pub(crate) fn hub_key(conn: &Connection) -> Result<Vec<u8>, HubError> {
     Ok(conn.query_row("SELECT key FROM hub_secret WHERE id = 1", [], |r| r.get(0))?)
 }
 

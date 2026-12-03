@@ -375,6 +375,7 @@ pub const REFUSAL_CODES: &[&str] = &[
     "registration_paused",
     "invite_limit",
     "invalid_proof",
+    "mailbox_full",
 ];
 
 /// A request refused by a limit, with its error code: set on the response by

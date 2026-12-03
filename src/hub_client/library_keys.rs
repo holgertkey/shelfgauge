@@ -11,8 +11,9 @@
 //!   nothing and marks `keys_differ`: the hub's operator must reset the keys.
 //! - [`change_keys`] (Settings → Hub, **Change library keys**) makes a new generation
 //!   and retires the current one; the next [`publish`] announces it, signed.
-//! - A retired generation is kept [`RETIRED_KEEP_DAYS`] days, so requests sealed to it
-//!   still open, then forgotten.
+//! - A retired generation is kept as long as the hub keeps an access request
+//!   (`[lending] access_request_days`, [`RETIRED_KEEP_DAYS`] without it), so requests
+//!   sealed to it still open, then forgotten.
 //!
 //! Never logged: the seeds, the handle, the card's text.
 
@@ -27,9 +28,9 @@ use super::sync::SyncError;
 use crate::annotations::store::UserData;
 use crate::storage::StorageError;
 
-/// How long a retired generation's private keys are kept (days): requests sealed to
-/// it before the change still open. The hub's `access_request_days` (Phase 49) will
-/// set it.
+/// How long a retired generation's private keys are kept (days) when the hub names
+/// no `access_request_days` (V3 Phase 49): requests sealed to it before the change
+/// still open.
 pub const RETIRED_KEEP_DAYS: i64 = 30;
 
 /// One generation of the library's key pairs. `Debug` shows no key.
@@ -141,8 +142,8 @@ fn highest(conn: &Connection) -> Result<u32, StorageError> {
     )?)
 }
 
-/// **Change library keys**: a new generation; the current one is retired (kept
-/// [`RETIRED_KEEP_DAYS`]). The next [`publish`] announces it, signed by the set the
+/// **Change library keys**: a new generation; the current one is retired (kept as
+/// long as a request may wait on the hub). The next [`publish`] announces it, signed by the set the
 /// hub has. Returns the new generation.
 pub fn change_keys(conn: &Connection, now: i64) -> Result<u32, StorageError> {
     let generation = highest(conn)? + 1;
@@ -150,14 +151,19 @@ pub fn change_keys(conn: &Connection, now: i64) -> Result<u32, StorageError> {
     Ok(generation)
 }
 
-/// Forgets retired generations older than [`RETIRED_KEEP_DAYS`], never `served`:
-/// the generation the hub still publishes (its signing key signs the change to the
+/// Forgets retired generations older than `keep_days`, never `served`: the
+/// generation the hub still publishes (its signing key signs the change to the
 /// current one, and requests are sealed to it until then).
-fn forget_retired(conn: &Connection, now: i64, served: Option<u32>) -> Result<(), StorageError> {
+fn forget_retired(
+    conn: &Connection,
+    now: i64,
+    keep_days: i64,
+    served: Option<u32>,
+) -> Result<(), StorageError> {
     conn.execute(
         "DELETE FROM hub_library_keypairs
          WHERE retired_at IS NOT NULL AND retired_at < ?1 AND generation IS NOT ?2",
-        params![now - RETIRED_KEEP_DAYS * 86_400, served],
+        params![now - keep_days * 86_400, served],
     )?;
     Ok(())
 }
@@ -359,18 +365,22 @@ pub enum Published {
 
 /// Publishes the library's keys and card on its hub as needed (see the module).
 /// Runs blocking HTTP; the database is locked only between the calls.
+/// `keep_days` is the hub's `access_request_days`: how long a retired generation is
+/// kept.
 pub fn publish(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
     library_name: &str,
+    keep_days: u32,
     now: i64,
 ) -> Result<Published, SyncError> {
     let hub = client.library_keys(&library.token)?;
     let mut keys_put = false;
     let local = {
         let conn = userdata.lock();
-        forget_retired(&conn, now, hub.keys.as_ref().map(|k| k.generation))?;
+        let served = hub.keys.as_ref().map(|k| k.generation);
+        forget_retired(&conn, now, i64::from(keep_days), served)?;
         match (current(&conn)?, &hub.keys) {
             // The hub has keys, this library none: lost (or an old backup).
             (None, Some(_)) => {
@@ -456,19 +466,21 @@ mod tests {
         assert_eq!(now.generation, 2);
         assert_ne!(now.public().seal, first.seal);
         assert_eq!(by_generation(&conn, 1).unwrap().unwrap().public(), first);
-        let later = 200 + RETIRED_KEEP_DAYS * 86_400;
-        forget_retired(&conn, later - 1, None).unwrap();
+        // The hub's `access_request_days`, here 10.
+        const KEEP: i64 = 10;
+        let later = 200 + KEEP * 86_400;
+        forget_retired(&conn, later - 1, KEEP, None).unwrap();
         assert!(by_generation(&conn, 1).unwrap().is_some());
         // The generation the hub still publishes is never forgotten.
-        forget_retired(&conn, later + 1, Some(1)).unwrap();
+        forget_retired(&conn, later + 1, KEEP, Some(1)).unwrap();
         assert!(by_generation(&conn, 1).unwrap().is_some());
         retired_now(&conn, 1, later + 1).unwrap();
-        forget_retired(&conn, later + 2, None).unwrap();
+        forget_retired(&conn, later + 2, KEEP, None).unwrap();
         assert!(
             by_generation(&conn, 1).unwrap().is_some(),
             "counted from the change"
         );
-        forget_retired(&conn, later + 2 + RETIRED_KEEP_DAYS * 86_400, None).unwrap();
+        forget_retired(&conn, later + 2 + KEEP * 86_400, KEEP, None).unwrap();
         assert!(by_generation(&conn, 1).unwrap().is_none());
         assert!(
             by_generation(&conn, 2).unwrap().is_some(),

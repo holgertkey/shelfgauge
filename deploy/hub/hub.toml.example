@@ -106,6 +106,21 @@ unknown_per_day = 20
 max_card_bytes = 2048
 max_key_changes = 100
 
+[lending]
+# Libraries' mailboxes (requests from people of other libraries): days an access
+# request waits for its answer, the largest record and mailbox in bytes.
+access_request_days = 30
+max_record_bytes = 4096
+max_mailbox_bytes = 1048576
+# New access requests per day and sender account; writes per day and records kept per
+# reply token; read tokens (people granted access) and blocked accounts per library
+# (0 = no limit).
+access_requests_per_day = 10
+reply_writes_per_day = 50
+reply_records = 20
+max_grants = 500
+max_blocks = 1000
+
 [watch]
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this
 # share of limits.max_total_bytes, in percent...

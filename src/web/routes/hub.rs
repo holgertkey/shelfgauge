@@ -715,6 +715,7 @@ mod tests {
             wait_max: None,
             protocol: Some(crate::hub::PROTOCOLS),
             notice: None,
+            lending: None,
         };
         // One minor version below this build.
         let (major, minor) = major_minor(crate::VERSION).unwrap();

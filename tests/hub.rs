@@ -378,6 +378,10 @@ async fn info_is_public_and_tells_the_limits() {
     assert_eq!(json["limits"]["max_library_accounts"], 16);
     assert_eq!(json["limits"]["member_invite_max_days"], 7);
     assert_eq!(json["quotas"]["max_devices"], 5);
+    assert_eq!(
+        json["lending"],
+        json!({ "access_request_days": 30, "max_record_bytes": 4096 })
+    );
     assert_eq!(json["operator"]["terms_version"], "");
     assert_eq!(
         json["passwords"],
@@ -5927,5 +5931,796 @@ mod lookup {
         assert_eq!(page.status, StatusCode::OK);
         let home = hub.get("/", None).await;
         assert_eq!(page.body, home.body, "the fragment never reaches the hub");
+    }
+}
+
+/// Libraries' mailboxes, the sender stamp, reply and read tokens, blocks (V3 Phase 49).
+mod mailbox {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use shelfgauge_core::card::KeySet;
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+    use shelfgauge_core::mailbox::{ACCESS_REQUEST, Envelope, open, seal};
+
+    const DAY: i64 = 86_400;
+
+    fn id_bytes(hex: &str) -> [u8; 16] {
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    /// The seal key of `generation` of a library whose keys come from `seed`.
+    fn seal_key(seed: u8) -> SealKey {
+        SealKey::from_seed([seed; 32])
+    }
+
+    /// Publishes a first key set of `generation` from `seed` for `lib`.
+    async fn publish_keys(hub: &TestHub, lib: &Lib, generation: u32, seed: u8) {
+        let set = KeySet::of(
+            generation,
+            &seal_key(seed),
+            &MailKey::from_seed([seed; 32]),
+            &SigningKey::from_seed([seed; 32]),
+        );
+        let answer = hub
+            .send(
+                Method::PUT,
+                "/api/library/keys",
+                Some(&lib.token),
+                json!({ "keys": set }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    }
+
+    /// A request's plaintext, 120 bytes (sealed: 174).
+    fn note() -> Vec<u8> {
+        let mut note = b"{\"note\":\"may I?\"}".to_vec();
+        note.resize(120, b' ');
+        note
+    }
+
+    /// An access request of `sender` to `lib`, sealed to its key from `seed` of
+    /// `generation`.
+    fn request(lib: &Lib, sender: &Device, id: &str, seed: u8, generation: u32) -> Vec<u8> {
+        let (library, account) = (id_bytes(&lib.id), id_bytes(&sender.account));
+        let envelope = Envelope {
+            kind: ACCESS_REQUEST,
+            library: &library,
+            sender: &account,
+            record_id: id,
+        };
+        seal(
+            &seal_key(seed).public(),
+            generation,
+            &envelope,
+            &note(),
+            [7; 32],
+        )
+        .unwrap()
+    }
+
+    async fn write(
+        hub: &TestHub,
+        device: &Device,
+        lib: &Lib,
+        id: &str,
+        data: &[u8],
+        reply: Option<&str>,
+    ) -> Answer {
+        let mut body = json!({
+            "library": lib.id, "kind": ACCESS_REQUEST, "id": id, "data": b64(data),
+        });
+        if let Some(token) = reply {
+            body["reply"] = json!(b64(&Sha256::digest(token.as_bytes())));
+        }
+        hub.post("/api/mailbox", Some(&device.token), body).await
+    }
+
+    async fn pull(hub: &TestHub, lib: &Lib, since: i64) -> Value {
+        let answer = hub
+            .get(
+                &format!("/api/library/mailbox?since={since}"),
+                Some(&lib.token),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        answer.json()
+    }
+
+    fn refused(answer: &Answer, status: StatusCode, code: &str) {
+        assert_eq!(
+            (answer.status, answer.error().as_str()),
+            (status, code),
+            "{}",
+            answer.json()
+        );
+    }
+
+    /// Two libraries, `smiths` with keys of generation 1 (seed 1), and `olga` of
+    /// `brothers`.
+    async fn setup(hub: &TestHub) -> (Lib, Lib, Device) {
+        let smiths = hub.library("smiths").await;
+        let brothers = hub.library("brothers").await;
+        publish_keys(hub, &smiths, 1, 1).await;
+        let olga = hub.member(&brothers, "olga", 1).await;
+        (smiths, brothers, olga)
+    }
+
+    #[tokio::test]
+    async fn a_record_is_stamped_kept_once_and_opens_only_under_its_stamp() {
+        let hub = TestHub::open();
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let eve = hub.member(&brothers, "eve", 2).await;
+        let before = hub.get("/api/library/pending", Some(&smiths.token)).await;
+        assert_eq!(before.json()["mailbox"], 0);
+
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        let first = write(&hub, &olga, &smiths, "r1", &data, None).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+        assert_eq!(first.json()["seq"], 1);
+        assert_eq!(first.json()["expires_at"], T0 + 30 * DAY);
+        // A resend (a dropped answer) writes nothing twice.
+        let again = write(&hub, &olga, &smiths, "r1", b"other bytes", None).await;
+        assert_eq!(again.json(), first.json());
+        // The body names no sender: the stamp is the token's.
+        let mut forged = json!({
+            "library": smiths.id, "kind": ACCESS_REQUEST, "id": "r2", "data": b64(&data),
+        });
+        forged["sender"] = json!(olga.account);
+        let answer = hub.post("/api/mailbox", Some(&eve.token), forged).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        // Eve posts Olga's sealed bytes as her own: the hub cannot tell, the library
+        // cannot open it.
+        let copied = write(&hub, &eve, &smiths, "r1-copy", &data, None).await;
+        assert_eq!(copied.status, StatusCode::OK);
+        // Olga's id by another sender is refused.
+        let squat = write(&hub, &eve, &smiths, "r1", &data, None).await;
+        refused(&squat, StatusCode::CONFLICT, "record_id_used");
+
+        let pending = hub.get("/api/library/pending", Some(&smiths.token)).await;
+        assert_eq!(pending.json()["mailbox"], 2);
+        assert_ne!(pending.json()["mark"], before.json()["mark"]);
+        let pulled = pull(&hub, &smiths, 0).await;
+        assert_eq!(pulled["seq"], 2);
+        let records = pulled["records"].as_array().unwrap();
+        assert_eq!(records.len(), 2);
+        let key = seal_key(1);
+        let library = id_bytes(&smiths.id);
+        let mut opened = Vec::new();
+        for record in records {
+            let sender = &record["sender"];
+            assert_eq!(sender["library"], brothers.id);
+            let account = id_bytes(sender["account"].as_str().unwrap());
+            let envelope = Envelope {
+                kind: record["kind"].as_str().unwrap(),
+                library: &library,
+                sender: &account,
+                record_id: record["id"].as_str().unwrap(),
+            };
+            let sealed = URL_SAFE_NO_PAD
+                .decode(record["data"].as_str().unwrap())
+                .unwrap();
+            opened.push((
+                sender["address"].as_str().unwrap().to_owned(),
+                open(&key, &envelope, &sealed).ok(),
+            ));
+        }
+        assert_eq!(opened[0].0, "olga.brothers");
+        assert_eq!(opened[0].1, Some(note()));
+        assert_eq!(opened[1].0, "eve.brothers");
+        assert_eq!(
+            opened[1].1, None,
+            "a copied record does not open under its stamp"
+        );
+        assert_eq!(pull(&hub, &smiths, 2).await["records"], json!([]));
+
+        // The library deletes what it handled: a tombstone with a new number.
+        let deleted = hub
+            .post(
+                "/api/library/mailbox/delete",
+                Some(&smiths.token),
+                json!({ "ids": ["r1-copy", "nothing"] }),
+            )
+            .await;
+        assert_eq!(deleted.json()["deleted"], 1);
+        let pulled = pull(&hub, &smiths, 2).await;
+        assert_eq!(
+            pulled["records"],
+            json!([{ "id": "r1-copy", "kind": ACCESS_REQUEST, "seq": 3, "data": null,
+                     "created_at": T0, "expires_at": T0 + 30 * DAY, "sender": null }])
+        );
+        // Only the library reads its mailbox, only devices write.
+        let answer = hub.get("/api/library/mailbox", Some(&olga.token)).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        let by_library = write(&hub, &olga, &smiths, "r3", &data, None).await;
+        refused(&by_library, StatusCode::CONFLICT, "request_open");
+        let answer = hub
+            .post(
+                "/api/mailbox",
+                Some(&brothers.token),
+                json!({ "library": smiths.id, "kind": ACCESS_REQUEST, "id": "x", "data": b64(&data) }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn the_hub_refuses_what_a_mailbox_does_not_take() {
+        let hub = TestHub::new(|c| {
+            c.lending.max_mailbox_bytes = 300;
+            c.lending.max_record_bytes = 256;
+            c.lending.access_requests_per_day = 3;
+        });
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let unkeyed = hub.library("unkeyed").await;
+        let data = request(&smiths, &olga, "r1", 1, 1);
+
+        let own = hub.member(&smiths, "anna", 3).await;
+        let answer = write(
+            &hub,
+            &own,
+            &smiths,
+            "r1",
+            &request(&smiths, &own, "r1", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::BAD_REQUEST, "own_library");
+        let answer = write(&hub, &olga, &unkeyed, "r1", &data, None).await;
+        refused(&answer, StatusCode::CONFLICT, "no_keys");
+        let stale = request(&smiths, &olga, "r1", 1, 2);
+        let answer = write(&hub, &olga, &smiths, "r1", &stale, None).await;
+        refused(&answer, StatusCode::CONFLICT, "stale_keys");
+        let answer = write(&hub, &olga, &smiths, "r1", b"not sealed", None).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "bad_request");
+        let answer = write(&hub, &olga, &smiths, "r1", &[1; 257], None).await;
+        refused(&answer, StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        let ghost = Lib {
+            id: "00112233445566778899aabbccddeeff".into(),
+            ..smiths.clone()
+        };
+        let answer = write(&hub, &olga, &ghost, "r1", &data, None).await;
+        refused(&answer, StatusCode::NOT_FOUND, "no_such_address");
+        let answer = hub
+            .post(
+                "/api/mailbox",
+                Some(&olga.token),
+                json!({ "library": smiths.id, "kind": "letter", "id": "r1", "data": b64(&data) }),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            StatusCode::BAD_REQUEST,
+            "only access requests now"
+        );
+
+        // One open request per sender and library.
+        let answer = write(&hub, &olga, &smiths, "r1", &data, None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r2",
+            &request(&smiths, &olga, "r2", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::CONFLICT, "request_open");
+        // The mailbox is full (300 bytes) for the next sender.
+        let ivan = hub.member(&brothers, "ivan", 4).await;
+        let answer = write(
+            &hub,
+            &ivan,
+            &smiths,
+            "i1",
+            &request(&smiths, &ivan, "i1", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::PAYLOAD_TOO_LARGE, "mailbox_full");
+
+        // Withdrawn, the request makes room; the library learns of it.
+        let answer = hub
+            .post(
+                "/api/mailbox/withdraw",
+                Some(&olga.token),
+                json!({ "library": smiths.id, "id": "r1" }),
+            )
+            .await;
+        assert_eq!(answer.json()["withdrawn"], true);
+        let tombstone = &pull(&hub, &smiths, 0).await["records"][0];
+        assert_eq!(
+            (tombstone["id"].as_str(), tombstone["data"].is_null()),
+            (Some("r1"), true)
+        );
+        let answer = write(
+            &hub,
+            &ivan,
+            &smiths,
+            "i1",
+            &request(&smiths, &ivan, "i1", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        // A withdrawn id is not written again.
+        let answer = write(&hub, &olga, &smiths, "r1", &data, None).await;
+        refused(&answer, StatusCode::CONFLICT, "record_id_used");
+
+        // A suspended library has no mailbox.
+        let id = hub.state.hub().libraries().unwrap()[0].id;
+        hub.state
+            .hub()
+            .set_library_suspended(id, true, "spam", hub.now())
+            .unwrap();
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r9",
+            &request(&smiths, &olga, "r9", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::NOT_FOUND, "no_such_address");
+    }
+
+    #[tokio::test]
+    async fn new_requests_per_sender_and_day_are_limited() {
+        let hub = TestHub::new(|c| c.lending.access_requests_per_day = 2);
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let mut targets = vec![smiths];
+        for handle in ["jones", "taylor"] {
+            let lib = hub.library(handle).await;
+            publish_keys(&hub, &lib, 1, 1).await;
+            targets.push(lib);
+        }
+        for lib in &targets[..2] {
+            let answer = write(&hub, &olga, lib, "r", &request(lib, &olga, "r", 1, 1), None).await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        }
+        // A resend is no new request, also after the day's are used up.
+        let resend = write(&hub, &olga, &targets[0], "r", b"", None).await;
+        assert_eq!(resend.status, StatusCode::OK);
+        let third = &targets[2];
+        let answer = write(
+            &hub,
+            &olga,
+            third,
+            "r",
+            &request(third, &olga, "r", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        // Another sender has a day of its own.
+        let ivan = hub.member(&brothers, "ivan", 4).await;
+        let answer = write(
+            &hub,
+            &ivan,
+            third,
+            "r",
+            &request(third, &ivan, "r", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_library_in_probation_writes_to_no_mailbox() {
+        let hub = TestHub::new(|c| c.libraries.probation_days = 14);
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        let answer = write(&hub, &olga, &smiths, "r1", &data, None).await;
+        refused(&answer, StatusCode::FORBIDDEN, "probation");
+        hub.advance(15 * DAY);
+        let answer = write(&hub, &olga, &smiths, "r1", &data, None).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    }
+
+    #[tokio::test]
+    async fn expired_records_are_left_out_and_swept() {
+        // Unused libraries stay (they are deleted by the same sweep).
+        let hub = TestHub::new(|c| c.libraries.unused_library_days = 0);
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r1",
+            &request(&smiths, &olga, "r1", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let bytes = hub.state.hub().total_bytes().unwrap();
+        assert!(bytes > 0, "counted in the hub's total");
+        hub.advance(30 * DAY);
+        assert_eq!(pull(&hub, &smiths, 0).await["records"], json!([]));
+        hub.state.hub().expire(hub.now()).unwrap();
+        assert_eq!(hub.state.hub().total_bytes().unwrap(), 0);
+        // Expired, it holds no request open (also before the sweep).
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r2",
+            &request(&smiths, &olga, "r2", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        hub.advance(30 * DAY);
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r3",
+            &request(&smiths, &olga, "r3", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    }
+
+    #[tokio::test]
+    async fn a_blocked_sender_is_refused_and_its_records_go() {
+        let hub = TestHub::new(|c| c.lending.max_blocks = 1);
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r1",
+            &request(&smiths, &olga, "r1", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+
+        let path = format!("/api/library/blocks/{}", olga.account);
+        let answer = hub
+            .send(Method::PUT, &path, Some(&smiths.token), json!({}))
+            .await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let tombstone = &pull(&hub, &smiths, 1).await["records"][0];
+        assert_eq!(
+            (tombstone["id"].as_str(), tombstone["data"].is_null()),
+            (Some("r1"), true)
+        );
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r2",
+            &request(&smiths, &olga, "r2", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::FORBIDDEN, "blocked");
+        let list = hub.get("/api/library/blocks", Some(&smiths.token)).await;
+        assert_eq!(
+            list.json()["blocks"],
+            json!([{ "account": olga.account, "address": "olga.brothers", "created_at": T0 }])
+        );
+        // Again: nothing new; a second account over `max_blocks`; its own, nobody.
+        let answer = hub
+            .send(Method::PUT, &path, Some(&smiths.token), json!({}))
+            .await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let ivan = hub.member(&brothers, "ivan", 4).await;
+        let answer = hub
+            .send(
+                Method::PUT,
+                &format!("/api/library/blocks/{}", ivan.account),
+                Some(&smiths.token),
+                json!({}),
+            )
+            .await;
+        refused(&answer, StatusCode::FORBIDDEN, "quota_exceeded");
+        let answer = hub
+            .send(
+                Method::PUT,
+                &format!("/api/library/blocks/{}", smiths.owner),
+                Some(&smiths.token),
+                json!({}),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let answer = hub
+            .send(
+                Method::PUT,
+                "/api/library/blocks/00112233445566778899aabbccddeeff",
+                Some(&smiths.token),
+                json!({}),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        // A member's device does not block for its library.
+        let answer = hub
+            .send(Method::PUT, &path, Some(&olga.token), json!({}))
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+
+        let answer = hub.delete(&path, &smiths.token).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r2",
+            &request(&smiths, &olga, "r2", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    }
+
+    async fn reply(hub: &TestHub, token: &str, id: &str, data: &[u8]) -> Answer {
+        hub.post(
+            "/api/reply",
+            Some(token),
+            json!({ "id": id, "data": b64(data) }),
+        )
+        .await
+    }
+
+    async fn inbox(hub: &TestHub, device: &Device) -> Vec<Value> {
+        let answer = hub.get("/api/sync", Some(&device.token)).await;
+        let records = answer.json()["records"].as_array().unwrap().clone();
+        records
+            .into_iter()
+            .filter(|r| r["kind"] == "inbox")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_reply_token_writes_only_inbox_records_into_its_account() {
+        let hub = TestHub::new(|c| {
+            c.lending.reply_records = 2;
+            c.lending.reply_writes_per_day = 8;
+        });
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let ivan = hub.member(&brothers, "ivan", 4).await;
+        let (olgas, ivans) = ("o".repeat(43), "i".repeat(43));
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        let answer = write(&hub, &olga, &smiths, "r1", &data, Some(&olgas)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let answer = write(
+            &hub,
+            &ivan,
+            &smiths,
+            "i1",
+            &request(&smiths, &ivan, "i1", 1, 1),
+            Some(&ivans),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        // A token's hash is used once.
+        let jones = hub.library("jones").await;
+        publish_keys(&hub, &jones, 1, 1).await;
+        let answer = write(
+            &hub,
+            &olga,
+            &jones,
+            "r1",
+            &request(&jones, &olga, "r1", 1, 1),
+            Some(&olgas),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+
+        // Written with Olga's token, it lands in Olga's account as `inbox`.
+        let answer = reply(&hub, &olgas, "grant", b"sealed grant").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let olga_inbox = inbox(&hub, &olga).await;
+        assert_eq!(olga_inbox.len(), 1);
+        let stored = olga_inbox[0]["id"].as_str().unwrap().to_owned();
+        assert_ne!(stored, "grant", "the stored id tells nothing of the writer");
+        assert_eq!(olga_inbox[0]["data"], b64(b"sealed grant"));
+        assert!(inbox(&hub, &ivan).await.is_empty());
+        // The same id overwrites its own record; Ivan's token with the same id writes
+        // another one.
+        reply(&hub, &olgas, "grant", b"sealed grant 2").await;
+        let olga_inbox = inbox(&hub, &olga).await;
+        assert_eq!(olga_inbox.len(), 1);
+        assert_eq!(
+            (olga_inbox[0]["id"].as_str(), &olga_inbox[0]["data"]),
+            (Some(stored.as_str()), &json!(b64(b"sealed grant 2")))
+        );
+        reply(&hub, &ivans, "grant", b"ivan's").await;
+        let ivan_inbox = inbox(&hub, &ivan).await;
+        assert_ne!(ivan_inbox[0]["id"].as_str(), Some(stored.as_str()));
+
+        // Its limits: the size and the records kept at once.
+        let answer = reply(&hub, &olgas, "big", &[0; 4097]).await;
+        refused(&answer, StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        assert_eq!(
+            reply(&hub, &olgas, "second", b"2").await.status,
+            StatusCode::OK
+        );
+        let answer = reply(&hub, &olgas, "third", b"3").await;
+        refused(&answer, StatusCode::FORBIDDEN, "quota_exceeded");
+        // It deletes what it wrote, and only that.
+        let answer = hub
+            .post("/api/reply/delete", Some(&olgas), json!({ "id": "second" }))
+            .await;
+        assert_eq!(answer.json()["deleted"], true);
+        let answer = hub
+            .post("/api/reply/delete", Some(&ivans), json!({ "id": "second" }))
+            .await;
+        assert_eq!(answer.json()["deleted"], false);
+        assert_eq!(
+            reply(&hub, &olgas, "third", b"3").await.status,
+            StatusCode::OK
+        );
+
+        // The account's devices delete `inbox` records and write none; the library's
+        // token does neither.
+        let push = |token: String, record: Value| {
+            let hub = &hub;
+            async move {
+                hub.post("/api/sync", Some(&token), json!({ "records": [record] }))
+                    .await
+            }
+        };
+        let answer = push(
+            olga.token.clone(),
+            json!({ "kind": "inbox", "id": "x", "data": b64(b"x") }),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        let answer = hub
+            .sync_as(
+                &brothers,
+                &olga.account,
+                Some(json!({ "records": [{ "kind": "inbox", "id": stored, "data": null }] })),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        let answer = push(
+            olga.token.clone(),
+            json!({ "kind": "inbox", "id": stored, "data": null }),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+
+        // A suspended lending library only reads: its reply tokens write nothing.
+        let id = hub.state.hub().libraries().unwrap()[0].id;
+        let h = hub.state.hub();
+        h.set_library_suspended(id, true, "spam", hub.now())
+            .unwrap();
+        let answer = reply(&hub, &olgas, "grant", b"while suspended").await;
+        refused(&answer, StatusCode::FORBIDDEN, "suspended");
+        h.set_library_suspended(id, false, "cleared", hub.now())
+            .unwrap();
+        assert_eq!(
+            reply(&hub, &olgas, "grant", b"again").await.status,
+            StatusCode::OK
+        );
+
+        // Revoked, it writes nothing; a device revokes only its account's tokens.
+        let hash = b64(&Sha256::digest(olgas.as_bytes()));
+        let answer = hub
+            .post(
+                "/api/tokens/revoke",
+                Some(&ivan.token),
+                json!({ "hash": hash }),
+            )
+            .await;
+        assert_eq!(answer.json()["revoked"], false);
+        let answer = hub
+            .post(
+                "/api/tokens/revoke",
+                Some(&olga.token),
+                json!({ "hash": hash }),
+            )
+            .await;
+        assert_eq!(answer.json()["revoked"], true);
+        let answer = reply(&hub, &olgas, "grant", b"again").await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        // Withdrawing the request revokes the token given with it.
+        let answer = hub
+            .post(
+                "/api/mailbox/withdraw",
+                Some(&ivan.token),
+                json!({ "library": smiths.id, "id": "i1" }),
+            )
+            .await;
+        assert_eq!(answer.json()["withdrawn"], true);
+        assert_eq!(
+            reply(&hub, &ivans, "x", b"x").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        // Neither a device token nor nothing is a reply token.
+        assert_eq!(
+            reply(&hub, &olga.token, "x", b"x").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        let answer = hub
+            .post("/api/reply", None, json!({ "id": "x", "data": "eA" }))
+            .await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_reply_token_expires_with_its_request_and_is_limited_per_day() {
+        let hub = TestHub::new(|c| c.lending.reply_writes_per_day = 2);
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let token = "t".repeat(43);
+        let answer = write(
+            &hub,
+            &olga,
+            &smiths,
+            "r1",
+            &request(&smiths, &olga, "r1", 1, 1),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(reply(&hub, &token, "a", b"1").await.status, StatusCode::OK);
+        assert_eq!(reply(&hub, &token, "a", b"2").await.status, StatusCode::OK);
+        let answer = reply(&hub, &token, "a", b"3").await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        hub.advance(30 * DAY);
+        assert_eq!(
+            reply(&hub, &token, "a", b"4").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        hub.state.hub().expire(hub.now()).unwrap();
+        // The record it wrote stays the account's.
+        assert_eq!(inbox(&hub, &olga).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn read_tokens_are_registered_and_deleted_by_their_library() {
+        let hub = TestHub::new(|c| c.lending.max_grants = 1);
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let (first, second) = (b64(&[1; 32]), b64(&[2; 32]));
+        let path = |hash: &str| format!("/api/library/read-tokens/{hash}");
+        let put = |token: String, hash: String| {
+            let hub = &hub;
+            async move {
+                hub.send(Method::PUT, &path(&hash), Some(&token), json!({}))
+                    .await
+            }
+        };
+        assert_eq!(
+            put(smiths.token.clone(), first.clone()).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            put(smiths.token.clone(), first.clone()).await.status,
+            StatusCode::NO_CONTENT,
+            "again: no error"
+        );
+        let answer = put(smiths.token.clone(), second.clone()).await;
+        refused(&answer, StatusCode::FORBIDDEN, "quota_exceeded");
+        assert_eq!(
+            put(brothers.token.clone(), first.clone()).await.status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put(olga.token.clone(), second.clone()).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            put(smiths.token.clone(), "short".into()).await.status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            hub.delete(&path(&first), &brothers.token).await.status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            hub.delete(&path(&first), &smiths.token).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            put(smiths.token.clone(), second).await.status,
+            StatusCode::NO_CONTENT
+        );
     }
 }

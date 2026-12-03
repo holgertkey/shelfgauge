@@ -7,7 +7,8 @@
 //! (`refresh_library`), then a full sync of every account ([`sync::sync_once`]):
 //! library keys, push, finish removals, pull and merge, expiry. At every tick it also
 //! asks the hub which accounts have new requests (`GET /api/library/pending`), pulls
-//! those, and serves the members' requests (`serve_requests`) before the accounts'
+//! those and then the library's mailbox when it moved ([`mailbox::pull`], V3 Phase
+//! 49), and serves the members' requests (`serve_requests`) before the accounts'
 //! full syncs: one session in a fixed order (V3 Phase 45), so a library back after
 //! days serves what waited first. The library's catalog (its Showcase) is rebuilt and
 //! its changes uploaded after the requests, at a tick after the Showcase, a
@@ -26,7 +27,7 @@ use crate::annotations::attach::export_key;
 use crate::annotations::now;
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Removal};
 use crate::hub_client::sync::{self, Report, SyncError, Target};
-use crate::hub_client::{HubClient, catalog_sync, library_keys};
+use crate::hub_client::{HubClient, catalog_sync, library_keys, mailbox};
 use crate::profiles::ProfileId;
 use crate::storage::books::live_books_by_key;
 
@@ -126,7 +127,13 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     // The library's keys and card (V3 Phase 48): a failure here (an older hub without
     // the routes, a refused card) holds nothing else back.
     let name = super::routes::hub::device_name(state);
-    match library_keys::publish(state.userdata(), &client, library, &name, now()) {
+    // Retired keys are kept as long as a request sealed to them may wait on the hub.
+    let keep_days = match client.info() {
+        Ok(info) => info.lending.map(|l| l.access_request_days),
+        Err(_) => None,
+    }
+    .unwrap_or(library_keys::RETIRED_KEEP_DAYS as u32);
+    match library_keys::publish(state.userdata(), &client, library, &name, keep_days, now()) {
         Ok(library_keys::Published::KeysDiffer) => tracing::warn!(
             "the hub holds other keys of this library than this computer has; ask the \
              hub's operator to reset them (Settings, Hub)"
@@ -1023,15 +1030,47 @@ async fn pull_requests(
         let library = library.clone();
         let online = state.config().hub.show_online;
         let client = state.hub_client(&library.hub_url);
-        blocking(move || client.pending_requests(&library.token, online)).await?
+        blocking(move || client.pending_held(&library.token, online, None, 0)).await?
     };
-    let pending = match pending {
-        Ok(pending) => pending,
+    let (pending, mailbox) = match pending {
+        Ok(pending) => (pending.accounts, pending.mailbox),
         Err(e) => {
             tracing::debug!(error = %e, "the hub's pending requests could not be read");
             return Ok(());
         }
     };
+    pull_accounts(state, library, skip, pending).await?;
+    // Then the mailbox (V3 Phase 49), when it moved past the last record pulled.
+    let pulled = user(state, |conn| Ok(mailbox::mailbox_seq(conn)?)).await?;
+    if mailbox.is_some_and(|seq| seq > pulled) {
+        let (state, library) = (state.clone(), library.clone());
+        let done = blocking(move || {
+            let client = state.hub_client(&library.hub_url);
+            mailbox::pull(state.userdata(), &client, &library, now())
+        })
+        .await?;
+        match done {
+            Ok(done) if done != mailbox::Pulled::default() => tracing::info!(
+                opened = done.opened,
+                refused = done.refused,
+                removed = done.removed,
+                "the library's mailbox pulled"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::info!(error = %e, "pulling the library's mailbox failed"),
+        }
+    }
+    Ok(())
+}
+
+/// Pulls the accounts whose request records moved in `pending` (the hub's answer),
+/// except those in `skip`.
+async fn pull_accounts(
+    state: &AppState,
+    library: &HubLibrary,
+    skip: &[ProfileId],
+    pending: Vec<(crate::hub::AccountId, i64)>,
+) -> Result<(), super::AppError> {
     if pending.is_empty() {
         return Ok(());
     }
@@ -1211,18 +1250,22 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                 seen = Some(mark);
                 if moved {
                     let pending = answer.accounts;
+                    let mailbox = answer.mailbox;
                     let due = user(&state, move |conn| {
                         let unknown = unknown_accounts(conn, &pending)?;
-                        Ok((due_accounts(conn, &pending, &[])?, unknown))
+                        let mail = mailbox.is_some_and(|seq| {
+                            mailbox::mailbox_seq(conn).is_ok_and(|pulled| seq > pulled)
+                        });
+                        Ok((due_accounts(conn, &pending, &[])?, unknown, mail))
                     })
                     .await;
                     match due {
-                        Ok((_, true)) => {
+                        Ok((_, true, _)) => {
                             // A member who joined since the last list: read it now.
                             state.ask_library_refresh();
                             wake.notify_one();
                         }
-                        Ok((due, false)) if !due.is_empty() => wake.notify_one(),
+                        Ok((due, false, mail)) if !due.is_empty() || mail => wake.notify_one(),
                         _ => {}
                     }
                 }

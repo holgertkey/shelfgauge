@@ -1703,3 +1703,196 @@ async fn looked_up_addresses_cards_and_keys_are_never_logged() {
         assert!(!log.contains(secret), "{secret} logged:\n{log}");
     }
 }
+
+/// The mailbox (V3 Phase 49): a write logs nothing of the library written to (the
+/// request span names the sender's account: both would be the mail graph); tokens,
+/// their hashes, record ids, ids and addresses are never logged.
+#[tokio::test]
+async fn mailbox_records_and_tokens_are_never_logged() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use sha2::{Digest, Sha256};
+    use shelfgauge::hub::config::{HubConfig, Registration};
+    use shelfgauge::hub::{Hub, HubState};
+    use shelfgauge_core::card::KeySet;
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+    use shelfgauge_core::mailbox::{ACCESS_REQUEST, Envelope, seal};
+
+    let capture = Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=trace",
+        LogFormat::Text,
+        false,
+    ));
+    let data = tempfile::tempdir().unwrap();
+    let mut config = HubConfig::default();
+    config.libraries.registration = Registration::Open;
+    config.libraries.registration_pow = 0;
+    config.libraries.probation_days = 0;
+    let state = HubState::new(Hub::with_config(data.path(), config).unwrap());
+    let app = common::local(shelfgauge::hub::router(state.clone()));
+    let call = |method: Method, uri: String, token: Option<String>, body: String| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8743")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let app = app.clone();
+        let request = request.body(Body::from(body)).unwrap();
+        async move {
+            let answer = app.oneshot(request).await.unwrap();
+            let status = answer.status();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+            )
+        }
+    };
+    let mut libraries = Vec::new();
+    for handle in ["targetlibrary", "senderlibrary"] {
+        let (status, created) = call(
+            Method::POST,
+            "/api/libraries".into(),
+            None,
+            format!(r#"{{"handle":"{handle}","owner_name":"ownername"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        libraries.push((
+            created["token"].as_str().unwrap().to_owned(),
+            created["library"].as_str().unwrap().to_owned(),
+            created["owner"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let (target_token, target_id, _) = libraries[0].clone();
+    let (sender_token, _, sender_account) = libraries[1].clone();
+    let (_, pairing) = call(
+        Method::POST,
+        "/api/pairings".into(),
+        Some(sender_token),
+        r#"{"payload":"c2xvdHM"}"#.into(),
+    )
+    .await;
+    let secret = pairing["secret"].as_str().unwrap().to_owned();
+    let (_, paired) = call(
+        Method::POST,
+        "/api/pair".into(),
+        None,
+        format!(r#"{{"secret":"{secret}"}}"#),
+    )
+    .await;
+    let device = paired["token"].as_str().unwrap().to_owned();
+    let seal_key = SealKey::from_seed([1; 32]);
+    let keys = KeySet::of(
+        1,
+        &seal_key,
+        &MailKey::from_seed([2; 32]),
+        &SigningKey::from_seed([3; 32]),
+    );
+    let keys_json = serde_json::to_string(&keys).unwrap();
+    let (status, _) = call(
+        Method::PUT,
+        "/api/library/keys".into(),
+        Some(target_token.clone()),
+        format!(r#"{{"keys":{keys_json}}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let bytes = |hex: &str| -> [u8; 16] {
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    };
+    let (library, sender) = (bytes(&target_id), bytes(&sender_account));
+    let record_id = "recordidmarker";
+    let envelope = Envelope {
+        kind: ACCESS_REQUEST,
+        library: &library,
+        sender: &sender,
+        record_id,
+    };
+    let sealed = seal(&seal_key.public(), 1, &envelope, b"may I?", [4; 32]).unwrap();
+    let reply_token = "replytokenmarker".repeat(3);
+    let reply_hash = URL_SAFE_NO_PAD.encode(Sha256::digest(reply_token.as_bytes()));
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mailbox".into(),
+        Some(device.clone()),
+        serde_json::json!({
+            "library": target_id, "kind": ACCESS_REQUEST, "id": record_id,
+            "data": URL_SAFE_NO_PAD.encode(&sealed), "reply": reply_hash,
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _) = call(
+        Method::GET,
+        "/api/library/mailbox".into(),
+        Some(target_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        Method::POST,
+        "/api/reply".into(),
+        Some(reply_token.clone()),
+        r#"{"id":"replyidmarker","data":"c2VhbGVk"}"#.into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let read_hash = URL_SAFE_NO_PAD.encode([9; 32]);
+    let (status, _) = call(
+        Method::PUT,
+        format!("/api/library/read-tokens/{read_hash}"),
+        Some(target_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        Method::PUT,
+        format!("/api/library/blocks/{sender_account}"),
+        Some(target_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let log = capture.text();
+    for line in [
+        "mailbox record written",
+        "mailbox pulled",
+        "reply record written",
+        "an account blocked",
+    ] {
+        assert!(log.contains(line), "{line} missing:\n{log}");
+    }
+    // The target is library 1, the sender library 2: the write names only the sender.
+    let written = (log.lines())
+        .filter(|l| l.contains("mailbox record written"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(written.contains("library=2"), "{written}");
+    assert!(!written.contains("library=1"), "{written}");
+    for secret in [
+        "targetlibrary",
+        "senderlibrary",
+        "ownername",
+        record_id,
+        "replyidmarker",
+        "replytokenmarker",
+        reply_hash.as_str(),
+        read_hash.as_str(),
+        target_id.as_str(),
+        sender_account.as_str(),
+        device.as_str(),
+        &target_token,
+    ] {
+        assert!(!log.contains(secret), "{secret} logged:\n{log}");
+    }
+}

@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -690,6 +690,28 @@ CREATE TABLE hub_card (
     published_hash BLOB
 );
 ALTER TABLE hub_library ADD COLUMN keys_differ INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Version 19 (V3 Phase 49): the library's mailbox.
+///
+/// - `hub_mailbox`: the records of the library's mailbox on the hub that it opened,
+///   with the sender as the hub stamped it (account and library public ids, the
+///   address at the pull) and the opened plaintext; kept until handled (Phase 50),
+///   withdrawn or expired ([`crate::hub_client::mailbox`]).
+/// - `hub_library.mailbox_seq`: the last mailbox sequence number pulled.
+const V19: &str = r#"
+CREATE TABLE hub_mailbox (
+    record_id      TEXT    PRIMARY KEY,
+    kind           TEXT    NOT NULL,
+    sender_account TEXT    NOT NULL,
+    sender_library TEXT    NOT NULL,
+    sender_address TEXT    NOT NULL,
+    generation     INTEGER NOT NULL,
+    plain          BLOB    NOT NULL,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+ALTER TABLE hub_library ADD COLUMN mailbox_seq INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// The schema version this build creates and understands.

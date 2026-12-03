@@ -592,6 +592,21 @@ look-up of that account is refused for a day, so guessing handles stops),
 is refused). 0 means no limit, except for the card. The journal never names what was
 looked up.
 
+**Libraries' mailboxes** (`[lending]`): a signed-in reader writes to another library
+on this hub (for now a request for access to its catalog, sealed to the library's
+key; the hub stamps the sender from the device's token). `access_request_days` (30)
+is how long a request waits for its answer (and how long libraries keep keys they
+replaced); `max_record_bytes` (4096) the largest record and `max_mailbox_bytes`
+(1048576) the most a library's mailbox holds (counted in `max_total_bytes`, not in
+the library's quota); `access_requests_per_day` (10) the new requests per account and
+day, besides one open request per account and library. A request carries a reply
+token, with which the library writes its answers into the requester's account:
+`reply_writes_per_day` (50) and `reply_records` (20, kept at once) per token, in the
+requester's library's quota. `max_grants` (500) read tokens and `max_blocks` (1000)
+blocked accounts per library. 0 means no limit for the counts. A library in
+probation writes to no other library; a suspended one has no mailbox. The journal
+never names who wrote to whom.
+
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
 paragraph) that the libraries show on **Settings → Hub** and the reader on
 **My account** and once at its start; `--clear` removes it, and readers see the change

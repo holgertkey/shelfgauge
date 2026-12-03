@@ -1312,6 +1312,64 @@ otherwise.
   key changes and cards (public by design). Never logged: looked-up addresses and
   handles, keys, fingerprints, card text; a look-up logs only the found library's
   internal number at debug level.
+- **The library's mailbox, the sender stamp, tokens (V3 Phase 49, for 0.27.0;
+  `shelfgauge_core::mailbox`, `hub::mailbox`, `hub_client::mailbox`):** the hub's
+  plumbing for what crosses between a person and another library. **The mailbox**
+  (hub schema V7 `mailbox`) holds records a signed-in device writes to another
+  library (`POST /api/mailbox`; never the library's own token, never one's own
+  library: members ask through their account); kinds: `access_request` only for now.
+  The hub **stamps** the record with the device's account (the body has no sender
+  field) and keeps one record per `(library, record id)`: a resend writes nothing
+  twice. The record is sealed to the library's current seal key (HPKE Base mode,
+  label `access_request`) with the context `library id ‖ sender account id ‖ record
+  id`, so a record copied under another account, id or library does not open: the
+  library opens with the context built from the hub's stamp. The hub refuses an
+  unknown or suspended library (`no_such_address`), one without keys (`no_keys`), a
+  record not sealed to its current generation (`stale_keys`), a sender whose library
+  is in probation (`probation`) or that the library blocked (`blocked`), a second
+  open access request of a sender to a library (`request_open`), a full mailbox
+  (`mailbox_full`) and more new requests per sender and day than `[lending]
+  access_requests_per_day`. A record lives `access_request_days`; the library pulls
+  its mailbox by sequence number (`GET /api/library/mailbox`, the sender as account
+  and library public ids and the address at the pull), deletes what it handled, the
+  sender withdraws its own; both leave tombstones, swept daily with expired records.
+  The mailbox's sequence number is part of the library's held pending check, so a
+  write wakes it. Mailbox bytes count in the hub's total and the mailbox cap, not in
+  the library's quota. **Reply tokens** (32 random bytes made by the requester's
+  device, the hub keeping their SHA-256, given with a request, expiring with it,
+  revoked by the account or by withdrawing; the registered hash is the SHA-256 of the
+  bearer text exactly as sent) let the library they were given to write `inbox`
+  records into the requester's account (`POST /api/reply`, `/api/reply/delete`, the
+  token as bearer, `reply_writes_per_day` and `reply_records` per token, in the
+  requester's library's quota; refused while that library or the account is
+  suspended); the stored id is an HMAC of the token's hash and the
+  writer's id under the hub's secret, so writers never overwrite each other and the
+  home library cannot group them by lender; what a reply is (grant, receipt, …) is
+  sealed inside (Phase 50); the account's devices delete `inbox` records, the library
+  never writes them and its merge and backup ignore them. **Read tokens** are
+  registered and deleted by their library (`PUT|DELETE
+  /api/library/read-tokens/{hash}`, at most `max_grants`); nothing is read through
+  them before the audience catalog (Phase 51). **Blocks** (`PUT|DELETE|GET
+  /api/library/blocks`, by the account's public id, at most `max_blocks`; a pattern
+  column kept empty, S9): a block turns the account's open records into tombstones
+  and refuses its next write. **The library** (`userdata.sqlite` v19 `hub_mailbox`,
+  `hub_library.mailbox_seq`) pulls its mailbox in its session after its own
+  accounts' requests, opens each record with the generation it names (a retired
+  generation is kept as long as the hub's `access_request_days`, published in
+  `/api/info` under `lending`), keeps what opened until handled, withdrawn or
+  expired, and deletes on the hub what does not open. Nothing is shown yet (Phase 50).
+  Not yet: the mailbox takes requests also for a library whose card says `closed`
+  (Phase 50 gates it with the mode `on_request`).
+  Interop vector in `tests/fixtures/mailbox/`.
+- **What the hub sees, Phase 49 additions:** which account writes to which library's
+  mailbox and when, the records' sizes (never their content); which library a reply
+  token was given to and when it writes, sizes and times of `inbox` records; how many
+  read tokens a library has; whom a library blocks, by account id (S13). The home
+  library of a requester sees that `inbox` records come and go in the account
+  (count, size, time), never from which library or what they are. Never logged:
+  tokens and their hashes, record ids, senders' addresses; a mailbox write names no
+  target library (the request span names the sender's account; both together would
+  be the graph of who writes to whom), the library's pull logs its number and counts.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -2100,7 +2158,9 @@ The repository is a Cargo workspace of three crates with one version
   Auth mode for letters, Ed25519 signatures; one key type per use, each derived from
   its seed by kind, a label per use in `info`, the interop vectors in
   `tests/fixtures/crypto/`), and `card` (V3 Phase 48: a library's key sets, signed key
-  changes, the card, pins and the verdict of a look-up). It does no IO, parses no
+  changes, the card, pins and the verdict of a look-up), and `mailbox` (V3 Phase 49:
+  the kinds of a library's mailbox and the context that binds a record to its
+  library, stamped sender and id). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

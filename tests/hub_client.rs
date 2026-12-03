@@ -3979,3 +3979,162 @@ async fn the_library_publishes_its_keys_and_card_and_changes_them_signed() {
     assert!(page.body.contains("reset-keys"), "{}", page.body);
     assert!(page.body.contains(&format!("/to#{handle}")));
 }
+
+/// The library's mailbox (V3 Phase 49): in its session the library opens what people
+/// of other libraries wrote to it, with the generation the record names (a retired one
+/// too), deletes on the hub what does not open under its stamp, and forgets what was
+/// withdrawn.
+#[tokio::test]
+async fn the_library_opens_its_mailbox_in_its_session() {
+    use shelfgauge::hub_client::mailbox;
+    use shelfgauge_core::card::Found;
+    use shelfgauge_core::mailbox::{ACCESS_REQUEST, Envelope, seal};
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+
+    // Someone of another library, with a device.
+    let (status, created) = hub
+        .api(
+            Method::POST,
+            "libraries",
+            None,
+            Some(serde_json::json!({
+                "handle": "brothers", "owner_name": "olga", "invite": hub.invite(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let brothers = created["token"].as_str().unwrap().to_owned();
+    let (_, pairing) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(&brothers),
+            Some(serde_json::json!({ "payload": "c2xvdHM" })),
+        )
+        .await;
+    let (status, paired) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": pairing["secret"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{paired}");
+    let olga = paired["token"].as_str().unwrap().to_owned();
+    let account: shelfgauge::hub::AccountId = paired["account"].as_str().unwrap().parse().unwrap();
+
+    let (_, found) = hub
+        .api(
+            Method::POST,
+            "lookup",
+            Some(&olga),
+            Some(serde_json::json!({ "address": "home" })),
+        )
+        .await;
+    let keys = serde_json::from_value::<Found>(found)
+        .unwrap()
+        .keys
+        .unwrap();
+    let sealed_as = |record_id: &str, plain: &[u8]| {
+        let envelope = Envelope {
+            kind: ACCESS_REQUEST,
+            library: library.as_bytes(),
+            sender: account.as_bytes(),
+            record_id,
+        };
+        let mut ephemeral = [0u8; 32];
+        getrandom::fill(&mut ephemeral).unwrap();
+        seal(&keys.seal.0, keys.generation, &envelope, plain, ephemeral).unwrap()
+    };
+    let write = |id: &str, data: Vec<u8>| {
+        let body = serde_json::json!({
+            "library": library.to_string(), "kind": ACCESS_REQUEST, "id": id,
+            "data": URL_SAFE_NO_PAD.encode(data),
+        });
+        let (hub, olga) = (&hub, olga.clone());
+        async move {
+            let (status, json) = hub
+                .api(Method::POST, "mailbox", Some(&olga), Some(body))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+        }
+    };
+
+    // Sealed for another record id: it does not open, and goes from the hub.
+    write("copy", sealed_as("r1", b"may I?")).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(
+        mailbox::kept(&lib.userdata.lock(), shelfgauge::annotations::now())
+            .unwrap()
+            .is_empty()
+    );
+    let (_, pulled) = hub
+        .api(
+            Method::GET,
+            "library/mailbox",
+            Some(lib.hub_library().token.as_str()),
+            None,
+        )
+        .await;
+    assert!(pulled["records"][0]["data"].is_null(), "{pulled}");
+
+    // Written before a change of the library's keys, opened with the retired ones.
+    write("r1", sealed_as("r1", b"may I?")).await;
+    let changed = lib
+        .post("/settings/hub", &[("action", "change_keys")])
+        .await;
+    assert_eq!(changed.location(), "/settings/hub?done=keys");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let kept = mailbox::kept(&lib.userdata.lock(), shelfgauge::annotations::now()).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (
+            kept[0].record_id.as_str(),
+            kept[0].sender_account,
+            kept[0].sender_address.as_str(),
+            kept[0].generation,
+            kept[0].plain.as_slice()
+        ),
+        ("r1", account, "olga.brothers", 1, &b"may I?"[..])
+    );
+    // Kept on the hub too until handled: the sender's one open request.
+    let (status, _) = hub
+        .api(
+            Method::POST,
+            "mailbox",
+            Some(&olga),
+            Some(serde_json::json!({
+                "library": library.to_string(), "kind": ACCESS_REQUEST, "id": "r2",
+                "data": URL_SAFE_NO_PAD.encode(sealed_as("r2", b"again")),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Withdrawn by its sender, forgotten here.
+    let (status, json) = hub
+        .api(
+            Method::POST,
+            "mailbox/withdraw",
+            Some(&olga),
+            Some(serde_json::json!({ "library": library.to_string(), "id": "r1" })),
+        )
+        .await;
+    assert_eq!(
+        (status, &json["withdrawn"]),
+        (StatusCode::OK, &serde_json::json!(true))
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(
+        mailbox::kept(&lib.userdata.lock(), shelfgauge::annotations::now())
+            .unwrap()
+            .is_empty()
+    );
+    let seq: i64 = lib.value("SELECT mailbox_seq FROM hub_library");
+    assert_eq!(seq, 4, "copy, its deletion, r1, its withdrawal");
+}

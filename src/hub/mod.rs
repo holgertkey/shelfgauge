@@ -31,6 +31,7 @@ mod client_log;
 mod held;
 mod library_keys;
 mod limits;
+mod mailbox;
 mod shell;
 mod store;
 
@@ -251,6 +252,31 @@ pub enum HubError {
     /// A library card refused (its signature, binding or a field).
     #[error("{0}")]
     InvalidCard(&'static str),
+    /// A record for one's own library's mailbox: members ask through their account.
+    #[error("members ask their own library through their account, not its mailbox")]
+    OwnLibrary,
+    /// The library has published no keys: nothing can be sealed to it yet.
+    #[error("the library has published no keys yet")]
+    NoKeys,
+    /// The record is sealed to keys the library no longer has as its current ones:
+    /// look the library up again.
+    #[error("the library's keys changed; look it up again")]
+    StaleKeys,
+    /// The library's mailbox holds as many bytes as the hub allows.
+    #[error("the library's mailbox is full")]
+    MailboxFull,
+    /// The sender's library is in probation: it writes nothing to other libraries.
+    #[error("a library in probation writes nothing to other libraries")]
+    Probation,
+    /// The library blocked the sender.
+    #[error("this library does not take requests from this account")]
+    Blocked,
+    /// The sender has an open request in this library's mailbox already.
+    #[error("a request to this library is open already")]
+    RequestOpen,
+    /// The record id was used before (by another sender, or withdrawn).
+    #[error("this record id was used before")]
+    RecordIdUsed,
     /// The request body is larger than allowed.
     #[error("the request body is too large")]
     TooLarge,
@@ -300,6 +326,14 @@ impl HubError {
             Self::OtherHub => (StatusCode::BAD_REQUEST, "other_hub"),
             Self::KeyChange(_) => (StatusCode::CONFLICT, "key_change"),
             Self::InvalidCard(_) => (StatusCode::BAD_REQUEST, "invalid_card"),
+            Self::OwnLibrary => (StatusCode::BAD_REQUEST, "own_library"),
+            Self::NoKeys => (StatusCode::CONFLICT, "no_keys"),
+            Self::StaleKeys => (StatusCode::CONFLICT, "stale_keys"),
+            Self::MailboxFull => (StatusCode::PAYLOAD_TOO_LARGE, "mailbox_full"),
+            Self::Probation => (StatusCode::FORBIDDEN, "probation"),
+            Self::Blocked => (StatusCode::FORBIDDEN, "blocked"),
+            Self::RequestOpen => (StatusCode::CONFLICT, "request_open"),
+            Self::RecordIdUsed => (StatusCode::CONFLICT, "record_id_used"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
@@ -992,6 +1026,15 @@ impl Hub {
             tracing::info!(count = unused, "unused libraries deleted");
         }
         self.sweep_standing(now)?;
+        // Mailbox records, tombstones and reply tokens past their time (Phase 49).
+        let swept = mailbox::sweep(&self.lock(), now)?;
+        if swept.records > 0 || swept.reply_tokens > 0 {
+            tracing::info!(
+                records = swept.records,
+                reply_tokens = swept.reply_tokens,
+                "expired mailbox records and reply tokens removed"
+            );
+        }
         Ok((publications, libraries + accounts + deleted + unused))
     }
 
@@ -1545,6 +1588,10 @@ struct Inner {
     /// day (V3 Phase 48, by internal account id).
     lookups: WindowLimiter<i64>,
     unknown_lookups: WindowLimiter<i64>,
+    /// New access requests per sender account and day, and writes per reply token
+    /// (its SHA-256) and day (V3 Phase 49).
+    access_requests: WindowLimiter<i64>,
+    reply_writes: WindowLimiter<[u8; 32]>,
     logins: LoginLimiter,
     trusted_proxies: Vec<IpRange>,
     /// The `Host` names already logged as refused (`None`: no readable `Host`), at most
@@ -1609,6 +1656,8 @@ impl HubState {
             new_libraries,
             lookups: WindowLimiter::new(config.lookup.per_hour, HOUR),
             unknown_lookups: WindowLimiter::new(config.lookup.unknown_per_day, DAY),
+            access_requests: WindowLimiter::new(config.lending.access_requests_per_day, DAY),
+            reply_writes: WindowLimiter::new(config.lending.reply_writes_per_day, DAY),
             logins: LoginLimiter::default(),
             trusted_proxies,
             refused_hosts: Mutex::new(HashSet::new()),
@@ -1655,6 +1704,8 @@ impl HubState {
         (self.0.new_libraries).set_limit(config.libraries.new_libraries_per_address_per_day);
         self.0.lookups.set_limit(config.lookup.per_hour);
         (self.0.unknown_lookups).set_limit(config.lookup.unknown_per_day);
+        (self.0.access_requests).set_limit(config.lending.access_requests_per_day);
+        (self.0.reply_writes).set_limit(config.lending.reply_writes_per_day);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
             limits.max_held_calls as usize,

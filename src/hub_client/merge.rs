@@ -688,6 +688,12 @@ mod tests {
         assert_eq!(apply(&wrong), Applied::Kept);
         // Deleted annotations and positions on the hub never touch local data.
         assert_eq!(apply(&record("p", "a1", None)), Applied::Kept);
+        // What another library wrote with a reply token (V3 Phase 49) is the person's:
+        // the library leaves it alone.
+        assert_eq!(
+            apply(&record("inbox", "i1", Some(b"sealed".to_vec()))),
+            Applied::Kept
+        );
 
         let count: i64 = conn
             .query_row("SELECT (SELECT count(*) FROM annotations) + (SELECT count(*) FROM reading_positions)", [], |r| r.get(0))

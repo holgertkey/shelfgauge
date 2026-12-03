@@ -91,7 +91,16 @@ const KINDS: &[&str] = &[
     RECOVERY_CODE_KIND,
     store::REQUEST_KINDS[0],
     store::REQUEST_KINDS[1],
+    INBOX_KIND,
 ];
+
+/// The kind of what a library writes into an account with a reply token (V3 Phase
+/// 49): what it is (a grant, a receipt, …) is sealed inside.
+const INBOX_KIND: &str = super::mailbox::INBOX_KIND;
+
+/// The body limit of the mailbox and reply routes (a record of at most
+/// `[lending] max_record_bytes`, at most 64 KiB, in base64url).
+const MAILBOX_BODY_LIMIT: usize = 128 * 1024;
 
 /// The kind of a personal record (sealed under the person's personal key; its kind,
 /// book and content are hidden from the hub and the library).
@@ -116,7 +125,8 @@ const RECOVERY_CODE_KIND: &str = "recovery_code";
 /// library's computer is one of them (V3 S6), for a member never (its one way in is
 /// the restore of a backup, a separate route). Deliveries and library keys are the
 /// library's, a release and the profile the devices'; the library deletes a release
-/// it handled. Requests are written by both (a refusal is the library's).
+/// it handled. Requests are written by both (a refusal is the library's). `inbox`
+/// records come through a reply token; a device only deletes them.
 fn may_write(kind: &str, by_library: bool, owner: bool, delete: bool) -> bool {
     match kind {
         PERSONAL_KIND => !by_library || owner,
@@ -125,6 +135,9 @@ fn may_write(kind: &str, by_library: bool, owner: bool, delete: bool) -> bool {
         // The recovery code a person trusts to their library (V3 Phase 43): written by
         // the devices, read by the library.
         "profile" | RECOVERY_CODE_KIND => !by_library,
+        // Written through a reply token only; the account's devices delete them once
+        // moved into personal records.
+        INBOX_KIND => !by_library && delete,
         _ => store::REQUEST_KINDS.contains(&kind),
     }
 }
@@ -152,7 +165,32 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/recover"), post(recover))
         .layer(small())
         .route_layer(public());
+    let mailbox_limit = || DefaultBodyLimit::max(MAILBOX_BODY_LIMIT);
+    let reply = Router::new()
+        .route(&state.path("/api/reply"), post(reply_write))
+        .route(&state.path("/api/reply/delete"), post(reply_delete))
+        .layer(mailbox_limit());
     let authenticated = Router::new()
+        .route(
+            &state.path("/api/mailbox"),
+            post(mailbox_write.layer(mailbox_limit())),
+        )
+        .route(&state.path("/api/mailbox/withdraw"), post(mailbox_withdraw))
+        .route(&state.path("/api/tokens/revoke"), post(revoke_reply_token))
+        .route(&state.path("/api/library/mailbox"), get(mailbox_pull))
+        .route(
+            &state.path("/api/library/mailbox/delete"),
+            post(mailbox_delete),
+        )
+        .route(
+            &state.path("/api/library/read-tokens/{hash}"),
+            put(add_read_token).delete(delete_read_token),
+        )
+        .route(&state.path("/api/library/blocks"), get(blocks))
+        .route(
+            &state.path("/api/library/blocks/{account}"),
+            put(block).delete(unblock),
+        )
         .route(&state.path("/api/account"), get(account).delete(leave))
         .route(&state.path("/api/bundle"), get(bundle))
         .route(&state.path("/api/password"), post(change_password))
@@ -230,7 +268,9 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         )
         .layer(small())
         .route_layer(token());
-    open.merge(unauthenticated).merge(authenticated)
+    open.merge(unauthenticated)
+        .merge(authenticated)
+        .merge(reply)
 }
 
 /// Middleware: the library or device token of `Authorization: Bearer`; records
@@ -288,6 +328,9 @@ const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     (Method::PUT, "/api/library/owner/password"),
     (Method::DELETE, "/api/library/owner/devices/{id}"),
     (Method::DELETE, "/api/library/accounts/{id}/devices"),
+    // Taking back what one gave another library (V3 Phase 49).
+    (Method::POST, "/api/mailbox/withdraw"),
+    (Method::POST, "/api/tokens/revoke"),
 ];
 
 /// Whether `req` may be made by a suspended library or account.
@@ -524,6 +567,10 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "probation_days": config.libraries.probation_days,
             "unused_library_days": config.libraries.unused_library_days,
             "established_active_days": config.libraries.established_active_days,
+        },
+        "lending": {
+            "access_request_days": config.lending.access_request_days,
+            "max_record_bytes": config.lending.max_record_bytes,
         },
         "quotas": {
             "max_bytes": config.quotas.max_bytes,
@@ -2386,13 +2433,16 @@ struct PendingQuery {
 }
 
 /// The `mark` of a pending answer: the first 16 bytes of the SHA-256 of its
-/// `(id, seq)` list, as hex. It changes with every request record pushed or answered.
-fn pending_mark(pending: &[(AccountId, i64)]) -> String {
+/// `(id, seq)` list and the mailbox's sequence number, as hex. It changes with every
+/// request record pushed or answered and every change of the mailbox.
+fn pending_mark(pending: &[(AccountId, i64)], mailbox: i64) -> String {
     let mut hash = Sha256::new();
     for (id, seq) in pending {
         hash.update(id.as_bytes());
         hash.update(seq.to_le_bytes());
     }
+    hash.update(b"mailbox");
+    hash.update(mailbox.to_le_bytes());
     hash.finalize()[..16]
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -2401,9 +2451,10 @@ fn pending_mark(pending: &[(AccountId, i64)]) -> String {
 
 /// `GET /api/library/pending?online=1&wait=25&seen=<mark>`: per account of the
 /// library holding request records (`book_request`, `cover_request`), the highest
-/// sequence number among them, as `{"accounts": [{"id", "seq"}], "mark"}`: the
-/// library's check, after which it syncs the accounts whose number grew (see
-/// [`store::pending_requests`]). With `wait` and `seen` the hub holds the answer
+/// sequence number among them, and the mailbox's sequence number, as `{"accounts":
+/// [{"id", "seq"}], "mailbox", "mark"}`: the library's check, after which it syncs the
+/// accounts whose number grew (see [`store::pending_requests`]) and pulls its mailbox
+/// when its number grew. With `wait` and `seen` the hub holds the answer
 /// while its `mark` is still `seen`, until a device of the library pushes a request
 /// record or `wait` seconds pass; without them it answers at once.
 /// With `online=1` the hub notes the time (in memory, to the minute) for the
@@ -2423,9 +2474,16 @@ async fn pending(
     let mut slot = (wait > 0 && query.seen.is_some())
         .then(|| state.0.held.hold(bucket(&auth), Topic::Requests(library)))
         .flatten();
-    let read = || state.db(move |conn| store::pending_requests(conn, library));
-    let mut pending = read().await?;
-    let mut mark = pending_mark(&pending);
+    let read = || {
+        state.db(move |conn| {
+            Ok((
+                store::pending_requests(conn, library)?,
+                super::mailbox::current_seq(conn, library)?,
+            ))
+        })
+    };
+    let (mut pending, mut mailbox) = read().await?;
+    let mut mark = pending_mark(&pending, mailbox);
     let mut held = Duration::ZERO;
     if let Some(slot) = slot.as_mut()
         && query.seen.as_deref() == Some(mark.as_str())
@@ -2433,8 +2491,8 @@ async fn pending(
         let started = Instant::now();
         slot.wait(Duration::from_secs(wait.into())).await;
         held = started.elapsed();
-        pending = read().await?;
-        mark = pending_mark(&pending);
+        (pending, mailbox) = read().await?;
+        mark = pending_mark(&pending, mailbox);
         state.set_online(library, online);
     }
     drop(slot);
@@ -2443,7 +2501,7 @@ async fn pending(
         .map(|(id, seq)| json!({ "id": id.to_string(), "seq": seq }))
         .collect();
     Ok(held_response(
-        json!({ "accounts": accounts, "mark": mark }),
+        json!({ "accounts": accounts, "mailbox": mailbox, "mark": mark }),
         held,
     ))
 }
@@ -2607,6 +2665,421 @@ async fn push(
     tracing::debug!(account, count, "records pushed");
     let seq = seqs.last().copied();
     Ok(Json(json!({ "seqs": seqs, "seq": seq })))
+}
+
+/// A SHA-256 hash sent as base64url (a reply or read token's).
+fn token_hash(text: &str) -> Result<[u8; 32], HubError> {
+    decode(text, 32, "invalid token hash")?
+        .try_into()
+        .map_err(|_| HubError::BadRequest("invalid token hash"))
+}
+
+/// The body of `POST /api/mailbox`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailboxBody {
+    /// The library's public id (from the lookup).
+    library: String,
+    kind: String,
+    id: String,
+    data: String,
+    /// The SHA-256 of the reply token given with the record (base64url).
+    reply: Option<String>,
+}
+
+/// `POST /api/mailbox` (a signed-in device only): writes a sealed record into another
+/// library's mailbox, stamped with the device's account; answers `{seq, expires_at}`.
+/// A resend of the same `(library, id)` answers the record kept and writes nothing.
+/// Refused: an unknown or suspended library (`no_such_address`), one's own
+/// (`own_library`), one without keys (`no_keys`), a record sealed to keys that are not
+/// its current ones (`stale_keys`), a sender's library in probation (`probation`), a
+/// blocked sender (`blocked`), a second open access request (`request_open`), a full
+/// mailbox (`mailbox_full`), and per sender `[lending] access_requests_per_day` new
+/// records. Logs nothing about the library written to.
+async fn mailbox_write(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<MailboxBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    if !shelfgauge_core::mailbox::KINDS.contains(&body.kind.as_str()) {
+        return Err(HubError::BadRequest("not a kind of the mailbox"));
+    }
+    if !shelfgauge_core::mailbox::valid_record_id(&body.id) {
+        return Err(HubError::BadRequest("invalid record id"));
+    }
+    let config = state.config();
+    let max = config.lending.max_record_bytes as usize;
+    let data = decode(&body.data, max, "invalid record data")?;
+    let reply = body.reply.as_deref().map(token_hash).transpose()?;
+    let record = super::mailbox::NewRecord {
+        library: body.library.parse().map_err(|_| HubError::NoSuchAddress)?,
+        kind: body.kind,
+        id: body.id,
+        data,
+        reply,
+    };
+    let account = device.account;
+    // A resend is answered also after the day's new records are used up.
+    let limited = state.0.access_requests.check(account, Instant::now()).err();
+    let library = device.library;
+    let now = state.now();
+    let new_allowed = limited.is_none();
+    let written = state
+        .db(move |conn| {
+            super::mailbox::write(conn, account, library, &record, new_allowed, &config, now)
+        })
+        .await
+        .map_err(|e| match (e, limited) {
+            (HubError::RateLimited(_), Some(wait)) => {
+                tracing::debug!("refused a mailbox record: the day's requests are used up");
+                HubError::RateLimited(wait)
+            }
+            (e, _) => e,
+        })?;
+    if written.new {
+        state.0.access_requests.count(account);
+        state.0.held.signal(Topic::Requests(written.library));
+    }
+    tracing::debug!("mailbox record written");
+    Ok(Json(
+        json!({ "seq": written.seq, "expires_at": written.expires_at }),
+    ))
+}
+
+/// The body of `POST /api/mailbox/withdraw`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithdrawBody {
+    library: String,
+    id: String,
+}
+
+/// `POST /api/mailbox/withdraw` (a signed-in device only): withdraws a record the
+/// device's account wrote into a library's mailbox, and the reply token given with it;
+/// `{withdrawn}` tells whether there was such an open record.
+async fn mailbox_withdraw(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<WithdrawBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    let Ok(library) = body.library.parse::<AccountId>() else {
+        return Ok(Json(json!({ "withdrawn": false })));
+    };
+    let days = state.config().lending.access_request_days;
+    let now = state.now();
+    let account = device.account;
+    let id = body.id;
+    let withdrawn = state
+        .db(move |conn| super::mailbox::withdraw(conn, account, &library, &id, days, now))
+        .await?;
+    if let Some(library) = withdrawn {
+        state.0.held.signal(Topic::Requests(library));
+    }
+    tracing::debug!("mailbox record withdrawn");
+    Ok(Json(json!({ "withdrawn": withdrawn.is_some() })))
+}
+
+/// The body of `POST /api/tokens/revoke`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeBody {
+    /// The SHA-256 of the reply token (base64url).
+    hash: String,
+}
+
+/// `POST /api/tokens/revoke` (a signed-in device only): revokes a reply token of the
+/// device's account; `{revoked}` tells whether it was one.
+async fn revoke_reply_token(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<RevokeBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let hash = token_hash(&json_body(body)?.hash)?;
+    let account = device.account;
+    let revoked = state
+        .db(move |conn| super::mailbox::revoke(conn, account, &hash))
+        .await?;
+    Ok(Json(json!({ "revoked": revoked })))
+}
+
+/// The query of `GET /api/library/mailbox`.
+#[derive(Debug, Deserialize)]
+struct MailboxQuery {
+    since: Option<i64>,
+    limit: Option<u32>,
+}
+
+/// `GET /api/library/mailbox?since=N&limit=M` (the library's token only): the
+/// mailbox's records changed after `since`, in sequence order, as `/api/sync` pages
+/// them: `{records: [{id, kind, seq, data, created_at, expires_at, sender: {account,
+/// library, address}}], seq, more}`; a tombstone has neither `data` nor `sender`.
+async fn mailbox_pull(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    query: Result<Query<MailboxQuery>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let Query(query) = query.map_err(|_| HubError::BadRequest("invalid query"))?;
+    let since = query.since.unwrap_or(0).max(0);
+    let limit = query.limit.unwrap_or(SYNC_PAGE).clamp(1, SYNC_PAGE_MAX);
+    let now = state.now();
+    let (records, more, current) = state
+        .db(move |conn| super::mailbox::pull(conn, library, since, limit, now))
+        .await?;
+    let seq = match records.last() {
+        Some(last) if more => last.seq,
+        _ => current.max(since),
+    };
+    let count = records.len();
+    let records: Vec<_> = records
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "kind": r.kind,
+                "seq": r.seq,
+                "data": r.data.as_deref().map(encode),
+                "created_at": r.created_at,
+                "expires_at": r.expires_at,
+                "sender": r.sender.map(|s| json!({
+                    "account": s.account.to_string(),
+                    "library": s.library.to_string(),
+                    "address": s.address,
+                })),
+            })
+        })
+        .collect();
+    tracing::debug!(count, "mailbox pulled");
+    Ok(Json(
+        json!({ "records": records, "seq": seq, "more": more }),
+    ))
+}
+
+/// The body of `POST /api/library/mailbox/delete`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MailboxDeleteBody {
+    ids: Vec<String>,
+}
+
+/// `POST /api/library/mailbox/delete` (the library's token only): deletes records of
+/// its mailbox it handled (at most [`MAX_SYNC_RECORDS`]); `{deleted}` counts them.
+async fn mailbox_delete(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<MailboxDeleteBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let ids = json_body(body)?.ids;
+    if ids.len() > MAX_SYNC_RECORDS {
+        return Err(HubError::TooLarge);
+    }
+    let days = state.config().lending.access_request_days;
+    let now = state.now();
+    let deleted = state
+        .db(move |conn| super::mailbox::delete(conn, library, &ids, days, now))
+        .await?;
+    tracing::debug!(count = deleted, "mailbox records deleted");
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+/// `PUT /api/library/read-tokens/{hash}` (the library's token only): registers a read
+/// token by its SHA-256 (base64url), at most `[lending] max_grants`.
+async fn add_read_token(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(hash): Path<String>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let hash = token_hash(&hash)?;
+    let max = state.config().lending.max_grants;
+    let now = state.now();
+    state
+        .db(move |conn| super::mailbox::add_read_token(conn, library, &hash, max, now))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/library/read-tokens/{hash}` (the library's token only): deletes one
+/// of its read tokens.
+async fn delete_read_token(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(hash): Path<String>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let hash = token_hash(&hash)?;
+    let deleted = state
+        .db(move |conn| super::mailbox::delete_read_token(conn, library, &hash))
+        .await?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(HubError::NotFound)
+    }
+}
+
+/// `GET /api/library/blocks` (the library's token only): the accounts it blocks,
+/// newest first, with their addresses now.
+async fn blocks(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let list = state
+        .db(move |conn| super::mailbox::blocks(conn, library))
+        .await?;
+    let blocks: Vec<_> = list
+        .into_iter()
+        .map(|b| {
+            json!({
+                "account": b.account.to_string(),
+                "address": b.address,
+                "created_at": b.created_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "blocks": blocks })))
+}
+
+/// `PUT /api/library/blocks/{account}` (the library's token only): blocks an account
+/// of another library (its public id, as a mailbox record's sender names it), at most
+/// `[lending] max_blocks`: its open records in the mailbox go, its next write is
+/// refused (`blocked`).
+async fn block(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(account): Path<String>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let account = public_id(&account)?;
+    let config = state.config();
+    let (max, days) = (
+        config.lending.max_blocks,
+        config.lending.access_request_days,
+    );
+    let now = state.now();
+    let new = state
+        .db(move |conn| super::mailbox::block(conn, library, &account, max, days, now))
+        .await?;
+    if new {
+        state.0.held.signal(Topic::Requests(library));
+        tracing::debug!("an account blocked");
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/library/blocks/{account}` (the library's token only): no longer
+/// blocks the account.
+async fn unblock(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(account): Path<String>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let account = public_id(&account)?;
+    let removed = state
+        .db(move |conn| super::mailbox::unblock(conn, library, &account))
+        .await?;
+    if removed {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(HubError::NotFound)
+    }
+}
+
+/// The reply token of `Authorization: Bearer`, valid now, after its daily limit
+/// (`[lending] reply_writes_per_day`).
+async fn reply_auth(
+    state: &HubState,
+    headers: &HeaderMap,
+) -> Result<super::mailbox::ReplyToken, HubError> {
+    let token = bearer(headers).ok_or(HubError::Unauthorized)?;
+    let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
+    let now = state.now();
+    let found = state
+        .db(move |conn| super::mailbox::reply_token(conn, &hash, now))
+        .await?;
+    if let Err(wait) = state.0.reply_writes.begin(hash, Instant::now()) {
+        tracing::debug!("refused a reply write: the token's day is used up");
+        return Err(HubError::RateLimited(wait));
+    }
+    Ok(found)
+}
+
+/// The body of `POST /api/reply`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyBody {
+    /// The writer's own id of the record.
+    id: String,
+    data: String,
+}
+
+/// `POST /api/reply` with `Authorization: Bearer <reply token>`: writes an `inbox`
+/// record (sealed by the writer under the grant key, opaque to the hub) into the
+/// token's account, at most `[lending] max_record_bytes`, `reply_records` live per
+/// token, in the account's library's quota; the same `id` again overwrites it.
+/// Answers `{seq}`.
+async fn reply_write(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Result<Json<ReplyBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let token = reply_auth(&state, &headers).await?;
+    let body = json_body(body)?;
+    if !valid_record_id(&body.id) {
+        return Err(HubError::BadRequest("invalid record id"));
+    }
+    let config = state.config();
+    let data = decode(
+        &body.data,
+        config.lending.max_record_bytes as usize,
+        "invalid record data",
+    )?;
+    let now = state.now();
+    let id = body.id;
+    let seq = state
+        .db(move |conn| super::mailbox::reply_write(conn, &token, &id, Some(data), &config, now))
+        .await?;
+    state.0.held.signal(Topic::Account(token.account));
+    tracing::debug!("reply record written");
+    Ok(Json(json!({ "seq": seq })))
+}
+
+/// The body of `POST /api/reply/delete`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyDeleteBody {
+    id: String,
+}
+
+/// `POST /api/reply/delete` with `Authorization: Bearer <reply token>`: deletes an
+/// `inbox` record the token wrote; `{deleted}` tells whether it was there.
+async fn reply_delete(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    body: Result<Json<ReplyDeleteBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let token = reply_auth(&state, &headers).await?;
+    let id = json_body(body)?.id;
+    if !valid_record_id(&id) {
+        return Err(HubError::BadRequest("invalid record id"));
+    }
+    let config = state.config();
+    let now = state.now();
+    let seq = state
+        .db(move |conn| super::mailbox::reply_write(conn, &token, &id, None, &config, now))
+        .await?;
+    if seq.is_some() {
+        state.0.held.signal(Topic::Account(token.account));
+    }
+    Ok(Json(json!({ "deleted": seq.is_some() })))
 }
 
 #[cfg(test)]

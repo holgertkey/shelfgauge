@@ -185,6 +185,10 @@ mod tests {
         let mut other = record("c", Some(b"x"));
         other.kind = "profile".into();
         keep(&conn, &olga, &other).unwrap();
+        // Nor what another library wrote with a reply token (V3 Phase 49).
+        let mut inbox = record("d", Some(b"y"));
+        inbox.kind = "inbox".into();
+        keep(&conn, &olga, &inbox).unwrap();
         assert_eq!(
             records(&conn, &olga).unwrap(),
             [
