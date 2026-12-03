@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
 use crate::hub::address::normalize_label;
 use crate::hub_client::keys::AccountKey;
+use crate::hub_client::library_keys;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
 use crate::hub_client::{ClientError, HubUrl};
 use crate::profiles::ProfileId;
@@ -50,6 +51,19 @@ struct LibraryView {
     created: String,
     /// How every member's address ends: `.handle@hub`.
     address_end: String,
+    /// The library's own address and its `/to#` link (V3 Phase 48).
+    address: String,
+    to_link: String,
+    /// The card's text as written.
+    card_name: String,
+    card_description: String,
+    card_languages: String,
+    /// The library's name, the card's name when none is written.
+    default_name: String,
+    /// The current key generation (none yet: published at the next round).
+    key_generation: Option<u32>,
+    /// The hub holds other keys of the library than this computer.
+    keys_differ: bool,
 }
 
 /// What the form that creates the library needs.
@@ -126,6 +140,15 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "deleted" => {
                 "The library was deleted on the hub. Your marks and positions here are \
                  unchanged."
+            }
+            "card" => {
+                "The card is saved; the hub shows it with the library's next sync (within \
+                 a minute or so)."
+            }
+            "keys" => {
+                "The library has new keys. They reach the hub with its next sync, signed \
+                 by the old ones, so everyone who looked the library up sees a signed \
+                 change. Requests sealed to the old keys still open for 30 days."
             }
             "rotated" => {
                 "The library has a new key: books sent from now on use it, and it reaches \
@@ -263,12 +286,10 @@ async fn page_response(
         show_online: config.hub.show_online,
         images: config.hub.images.as_str(),
         handle_held: on_hub.as_ref().is_some_and(|v| v.handle_held),
-        library: library.map(|l| LibraryView {
-            address_end: format!(".{}@{}", l.handle, l.hub_url.address_host()),
-            hub_url: l.hub_url.to_string(),
-            handle: l.handle,
-            created: date(l.created_at),
-        }),
+        library: match library {
+            Some(l) => Some(library_view(state, l).await?),
+            None => None,
+        },
         create,
         on_hub,
         action: urls.settings_hub(),
@@ -282,6 +303,33 @@ async fn page_response(
         render(&page)?,
     )
         .into_response())
+}
+
+/// The library as the page shows it, with its card and keys.
+async fn library_view(state: &AppState, l: HubLibrary) -> Result<LibraryView, AppError> {
+    let (text, generation, differ) = super::profiles::user(state, |_, conn| {
+        Ok((
+            library_keys::card_text(conn)?,
+            library_keys::current(conn)?.map(|k| k.generation),
+            library_keys::keys_differ(conn)?,
+        ))
+    })
+    .await?;
+    let host = l.hub_url.address_host().to_owned();
+    Ok(LibraryView {
+        address_end: format!(".{}@{host}", l.handle),
+        address: format!("{}@{host}", l.handle),
+        to_link: l.hub_url.page(&format!("/to#{}", l.handle)),
+        hub_url: l.hub_url.to_string(),
+        handle: l.handle,
+        created: date(l.created_at),
+        card_name: text.name,
+        card_description: text.description,
+        card_languages: text.languages.join(", "),
+        default_name: super::hub::device_name(state),
+        key_generation: generation,
+        keys_differ: differ,
+    })
 }
 
 /// `GET /settings/hub` (admin).
@@ -328,6 +376,12 @@ pub(crate) struct HubSettingsForm {
     invite: String,
     #[serde(default)]
     confirm: String,
+    #[serde(default)]
+    card_name: String,
+    #[serde(default)]
+    card_description: String,
+    #[serde(default)]
+    card_languages: String,
 }
 
 /// `POST /settings/hub` (admin): `address` writes the hub's address and `save` the
@@ -387,7 +441,31 @@ pub(crate) async fn save(
                 delete_library(&state, library).await?
             }
         }
-        ("handle" | "rotate" | "delete", None) => {
+        ("card", Some(_)) => match library_keys::CardText::from_form(
+            &form.card_name,
+            &form.card_description,
+            &form.card_languages,
+        ) {
+            Ok(text) => {
+                super::profiles::user(&state, move |_, conn| {
+                    Ok(library_keys::set_card_text(conn, &text)?)
+                })
+                .await?;
+                state.ask_library_refresh();
+                Outcome::Done("card")
+            }
+            Err(e) => Outcome::Refused(e.to_string()),
+        },
+        ("change_keys", Some(_)) => {
+            let generation = super::profiles::user(&state, |_, conn| {
+                Ok(library_keys::change_keys(conn, now())?)
+            })
+            .await?;
+            tracing::info!(generation, "library keys changed");
+            state.ask_library_refresh();
+            Outcome::Done("keys")
+        }
+        ("handle" | "rotate" | "delete" | "card" | "change_keys", None) => {
             Outcome::Refused("The library is not on the hub yet.".to_owned())
         }
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
@@ -616,6 +694,10 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
              changed again, and is held again after another month online."
                 .to_owned()
         }
+        "keys_reset" => "The hub's operator removed the library's keys and card, as asked: the \
+                         library published new ones; people who looked the library up before \
+                         are warned that its keys changed."
+            .to_owned(),
         other => format!("The hub's operator: {other}."),
     }
 }

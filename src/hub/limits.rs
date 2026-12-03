@@ -209,16 +209,17 @@ struct Window {
     requests: u32,
 }
 
-/// A fixed window per client address (`None`: the shared budget of loopback peers).
+/// A fixed window per key: a client address (`None`: the shared budget of loopback
+/// peers), or an account (the lookups of V3 Phase 48).
 #[derive(Debug)]
-pub(crate) struct WindowLimiter {
+pub(crate) struct WindowLimiter<K = Option<IpAddr>> {
     /// 0 = no limit; changed by a reload ([`set_limit`](Self::set_limit)).
     per_window: AtomicU32,
     length: Duration,
-    windows: Mutex<HashMap<Option<IpAddr>, Window>>,
+    windows: Mutex<HashMap<K, Window>>,
 }
 
-impl WindowLimiter {
+impl<K: Eq + std::hash::Hash + Copy> WindowLimiter<K> {
     /// Allows `per_window` events per address in each window of `length` (0 = no
     /// limit).
     pub(crate) fn new(per_window: u32, length: Duration) -> Self {
@@ -237,30 +238,25 @@ impl WindowLimiter {
 
     /// Counts an event of `address` at `now`: `Err` with the wait when its window is
     /// used up (nothing is counted then).
-    pub(crate) fn begin(&self, address: Option<IpAddr>, now: Instant) -> Result<(), Duration> {
+    pub(crate) fn begin(&self, address: K, now: Instant) -> Result<(), Duration> {
         self.with_window(address, now, true)
     }
 
     /// Like [`begin`](Self::begin) without counting: for events counted only when
     /// they succeed ([`count`](Self::count)).
-    pub(crate) fn check(&self, address: Option<IpAddr>, now: Instant) -> Result<(), Duration> {
+    pub(crate) fn check(&self, address: K, now: Instant) -> Result<(), Duration> {
         self.with_window(address, now, false)
     }
 
     /// Counts an event of `address` in the window a [`check`](Self::check) opened.
-    pub(crate) fn count(&self, address: Option<IpAddr>) {
+    pub(crate) fn count(&self, address: K) {
         let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(window) = map.get_mut(&address) {
             window.requests = window.requests.saturating_add(1);
         }
     }
 
-    fn with_window(
-        &self,
-        address: Option<IpAddr>,
-        now: Instant,
-        count: bool,
-    ) -> Result<(), Duration> {
+    fn with_window(&self, address: K, now: Instant, count: bool) -> Result<(), Duration> {
         let per_window = self.per_window.load(Ordering::Relaxed);
         if per_window == 0 {
             return Ok(());
@@ -413,7 +409,7 @@ mod tests {
         assert!(limiter.take(1, start).is_err());
         assert!(limiter.take(1, start + Duration::from_millis(200)).is_ok());
         let window = WindowLimiter::new(1, HOUR);
-        let ip = Some("192.0.2.1".parse().unwrap());
+        let ip: Option<IpAddr> = Some("192.0.2.1".parse().unwrap());
         window.begin(ip, start).unwrap();
         assert!(window.begin(ip, start).is_err());
         window.set_limit(2);
@@ -427,7 +423,7 @@ mod tests {
     fn public_windows_are_per_address_and_reset() {
         let limiter = WindowLimiter::new(2, HOUR);
         let start = Instant::now();
-        let ip = Some("192.0.2.1".parse().unwrap());
+        let ip: Option<IpAddr> = Some("192.0.2.1".parse().unwrap());
         limiter.begin(ip, start).unwrap();
         limiter.begin(ip, start).unwrap();
         assert!(limiter.begin(ip, start).is_err());
@@ -442,7 +438,7 @@ mod tests {
     fn checked_windows_count_only_successes() {
         let limiter = WindowLimiter::new(1, DAY);
         let start = Instant::now();
-        let ip = Some("192.0.2.1".parse().unwrap());
+        let ip: Option<IpAddr> = Some("192.0.2.1".parse().unwrap());
         limiter.check(ip, start).unwrap();
         limiter.check(ip, start).unwrap();
         limiter.count(ip);

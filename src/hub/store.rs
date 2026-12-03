@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -408,6 +408,46 @@ WHERE first_used_at IS NULL
   AND (EXISTS (SELECT 1 FROM devices d JOIN accounts a ON a.id = d.account_id
                WHERE a.library_id = libraries.id)
        OR EXISTS (SELECT 1 FROM publications p WHERE p.library_id = libraries.id));
+"#;
+
+/// Version 6 of V3 (Phase 48): library keys, their changes and the card.
+///
+/// - `library_keys`: the library's current public key set (seal, mail, signing; S33)
+///   and its generation; none until the library publishes one.
+/// - `library_key_changes`: every signed announcement of a new set, kept while the
+///   library exists (a reader may have pinned any earlier generation, S14).
+/// - `library_cards`: the signed card, exactly as uploaded; dropped with a change of
+///   keys or handle (it names both), until the library signs it again.
+/// - `libraries.key_floor`: a new first set must have a higher generation (raised by
+///   the operator's `reset-keys`, so a reset set never repeats a pinned generation).
+const V6: &str = r#"
+CREATE TABLE library_keys (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    seal       BLOB    NOT NULL,
+    mail       BLOB    NOT NULL,
+    signing    BLOB    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE library_key_changes (
+    library_id      INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    to_generation   INTEGER NOT NULL,
+    from_generation INTEGER NOT NULL,
+    data            BLOB    NOT NULL,
+    signature       BLOB    NOT NULL,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (library_id, to_generation)
+) WITHOUT ROWID;
+
+CREATE TABLE library_cards (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    data       BLOB    NOT NULL,
+    signature  BLOB    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+ALTER TABLE libraries ADD COLUMN key_floor INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
@@ -1279,6 +1319,8 @@ pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), H
          WHERE id = ?1",
         params![library, handle, handle_skeleton(handle)],
     )?;
+    // The card names the handle (V3 Phase 48): the library signs it again.
+    conn.execute("DELETE FROM library_cards WHERE library_id = ?1", [library])?;
     Ok(())
 }
 

@@ -143,6 +143,9 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/invite"), get(page))
         // The recovery code's page: a new password without the old one (V3 Phase 43).
         .route(&state.path("/recover"), get(page))
+        // A library's address passed on as a link, `/to#smiths` (V3 Phase 48): the
+        // fragment never reaches the hub, which serves the same page for every address.
+        .route(&state.path("/to"), get(page))
         .route(&state.path("/terms"), get(terms))
         .route(&state.path("/assets/{*path}"), get(asset))
         .route(&state.path("/sw.js"), get(service_worker))

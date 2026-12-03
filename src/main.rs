@@ -193,6 +193,21 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         }
         HubAction::Library {
             library,
+            change: Some(StateCommand::ResetKeys { reason }),
+        } => {
+            let reason = reason_text(&reason)?;
+            match hub.reset_library_keys(library, &reason, now)? {
+                None => {
+                    anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)")
+                }
+                Some(false) => println!("Library {library} has published no keys."),
+                Some(true) => println!(
+                    "Removed the keys and the card of library {library}: it publishes new ones                      at its next contact; readers who pinned the old keys are warned. Its                      admin is told the reason."
+                ),
+            }
+        }
+        HubAction::Library {
+            library,
             change: Some(change),
         } => {
             let (suspend, reason) = match change {

@@ -149,6 +149,20 @@ public_requests_per_hour = 60
 max_held_calls = 4096
 max_held_calls_per_token = 2
 
+[lookup]
+# Looking a library up by its address (signed-in devices only): lookups per hour and
+# account (0 = no limit)...
+per_hour = 60
+# ...and answers "no such address" per day and account (0 = no limit), so guessing
+# addresses costs an account its budget.
+unknown_per_day = 20
+# The largest signed library card a library may publish, in bytes (256 to 16384).
+max_card_bytes = 2048
+# Signed changes of its keys a library keeps on the hub (each a few hundred bytes;
+# readers follow them from the keys they pinned); beyond it, Change library keys is
+# refused (0 = no limit).
+max_key_changes = 100
+
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
 # when the stored bytes reach this share of `limits.max_total_bytes`, in percent.
@@ -190,6 +204,8 @@ pub struct HubConfig {
     pub limits: LimitsConfig,
     /// The `[passwords]` section.
     pub passwords: PasswordsConfig,
+    /// The `[lookup]` section.
+    pub lookup: LookupConfig,
     /// The `[watch]` section.
     pub watch: WatchConfig,
 }
@@ -464,6 +480,37 @@ impl Default for LimitsConfig {
     }
 }
 
+/// The `[lookup]` section: looking libraries up by address (V3 Phase 48, S34).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookupConfig {
+    /// Lookups per hour and account; 0 = no limit.
+    pub per_hour: u32,
+    /// Answers "no such address" per day and account; 0 = no limit.
+    pub unknown_per_day: u32,
+    /// The largest signed card in bytes ([`MIN_CARD_BYTES`] to [`MAX_CARD_BYTES`]).
+    pub max_card_bytes: u32,
+    /// Key changes a library keeps; 0 = no limit.
+    pub max_key_changes: u32,
+}
+
+/// The smallest `lookup.max_card_bytes`.
+pub const MIN_CARD_BYTES: u32 = 256;
+
+/// The largest `lookup.max_card_bytes` (what a reader reads of a document).
+pub const MAX_CARD_BYTES: u32 = shelfgauge_core::card::MAX_DOCUMENT_BYTES as u32;
+
+impl Default for LookupConfig {
+    fn default() -> Self {
+        Self {
+            per_hour: 60,
+            unknown_per_day: 20,
+            max_card_bytes: 2048,
+            max_key_changes: 100,
+        }
+    }
+}
+
 /// The `[watch]` section: when `shelfgauge hub status` warns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -645,6 +692,12 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "limits.public_requests_per_hour",
                 "must be at least 1",
+            ));
+        }
+        if !(MIN_CARD_BYTES..=MAX_CARD_BYTES).contains(&self.lookup.max_card_bytes) {
+            return Err(ConfigError::new(
+                "lookup.max_card_bytes",
+                format!("must be between {MIN_CARD_BYTES} and {MAX_CARD_BYTES}"),
             ));
         }
         if !(1..=MAX_LIBRARY_ACCOUNTS).contains(&self.libraries.max_members) {

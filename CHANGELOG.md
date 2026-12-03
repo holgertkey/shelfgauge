@@ -14,6 +14,14 @@ Build numbers (`+NNN`) do not get their own sections.
   mail (module `crypto`): sealing to a public key and letters between two keys with
   HPKE (RFC 9180, X25519 and AES-256-GCM), and Ed25519 signatures, checked against the
   standards' test vectors. Nothing uses it yet.
+- Libraries get public keys and a card: a library on a hub makes its key pairs and
+  publishes them with a signed card (name, description, languages), edited in
+  Settings → Hub, where **Change library keys** gives it new keys signed by the old
+  ones. Signed-in devices can look a library up by its address on the same hub
+  (`POST /api/lookup`); an unknown address is answered as such, and each account has
+  a small daily budget of unknown answers. Hub operators get a `[lookup]` section in
+  `hub.toml` and `shelfgauge hub library <n> reset-keys` for a library that lost its
+  keys.
 
 ## [0.26.0] - 2026-12-01
 

@@ -1573,3 +1573,133 @@ async fn recovery_codes_their_keys_and_copies_are_never_logged() {
         }
     }
 }
+
+/// V3 Phase 48: a looked-up address is never logged (a found library only by its
+/// number, an unknown one not at all), nor the card's text or the published keys.
+#[tokio::test]
+async fn looked_up_addresses_cards_and_keys_are_never_logged() {
+    use shelfgauge::hub::config::{HubConfig, Registration};
+    use shelfgauge::hub::{Hub, HubState};
+    use shelfgauge_core::card::{Card, KeySet, SignedJson};
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+
+    let capture = Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=trace",
+        LogFormat::Text,
+        false,
+    ));
+    let data = tempfile::tempdir().unwrap();
+    let mut config = HubConfig::default();
+    config.libraries.registration = Registration::Open;
+    config.libraries.registration_pow = 0;
+    let state = HubState::new(Hub::with_config(data.path(), config).unwrap());
+    let app = common::local(shelfgauge::hub::router(state.clone()));
+    let call = |method: Method, uri: &str, token: Option<&str>, body: String| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8743")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let app = app.clone();
+        let request = request.body(Body::from(body)).unwrap();
+        async move {
+            let answer = app.oneshot(request).await.unwrap();
+            let status = answer.status();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+            )
+        }
+    };
+    let (status, created) = call(
+        Method::POST,
+        "/api/libraries",
+        None,
+        r#"{"handle":"secretlibrary","owner_name":"ownername"}"#.into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let token = created["token"].as_str().unwrap().to_owned();
+    let library = created["library"].as_str().unwrap().to_owned();
+    let (_, pairing) = call(
+        Method::POST,
+        "/api/pairings",
+        Some(&token),
+        r#"{"payload":"c2xvdHM"}"#.into(),
+    )
+    .await;
+    let secret = pairing["secret"].as_str().unwrap().to_owned();
+    let (_, paired) = call(
+        Method::POST,
+        "/api/pair",
+        None,
+        format!(r#"{{"secret":"{secret}"}}"#),
+    )
+    .await;
+    let device = paired["token"].as_str().unwrap().to_owned();
+
+    let signing = SigningKey::from_seed([3; 32]);
+    let keys = KeySet::of(
+        1,
+        &SealKey::from_seed([1; 32]),
+        &MailKey::from_seed([2; 32]),
+        &signing,
+    );
+    let keys_json = serde_json::to_string(&keys).unwrap();
+    let (status, _) = call(
+        Method::PUT,
+        "/api/library/keys",
+        Some(&token),
+        format!(r#"{{"keys":{keys_json}}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let card = Card {
+        at: 1,
+        generation: 1,
+        handle: "secretlibrary".into(),
+        hub: "localhost:8743".into(),
+        library: library.clone(),
+        mode: "closed".into(),
+        name: "cardname-marker".into(),
+        description: "carddescription-marker".into(),
+        ..Card::default()
+    };
+    let signed = serde_json::to_string(&SignedJson::from(&card.sign(&signing))).unwrap();
+    let (status, _) = call(Method::PUT, "/api/library/card", Some(&token), signed).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for address in [
+        "secretlibrary",
+        "@secretlibrary",
+        "unknownmarker",
+        "olga.secretlibrary",
+    ] {
+        call(
+            Method::POST,
+            "/api/lookup",
+            Some(&device),
+            format!(r#"{{"address":"{address}"}}"#),
+        )
+        .await;
+    }
+    let log = capture.text();
+    assert!(log.contains("library looked up"), "{log}");
+    assert!(log.contains("library card published"), "{log}");
+    for secret in [
+        "secretlibrary",
+        "unknownmarker",
+        "olga",
+        "cardname-marker",
+        "carddescription-marker",
+        library.as_str(),
+        &keys_json[20..40],
+        device.as_str(),
+    ] {
+        assert!(!log.contains(secret), "{secret} logged:\n{log}");
+    }
+}

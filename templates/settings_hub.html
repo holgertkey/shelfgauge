@@ -107,6 +107,31 @@
   {%- endif %}
 </section>
 
+<section class="settings-section" id="hub-card">
+  <h2>The library's card</h2>
+  <p class="muted">What anyone who knows the library's address <code>{{ library.address }}</code> sees, also while this computer is off: people of this hub who look it up, or open the link <a href="{{ library.to_link }}" rel="noopener"><code>{{ library.to_link }}</code></a>. It is public: the hub reads it too. The library answers no one but its own members for now.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="card">
+    <div class="field">
+      <label for="card-name">Name</label>
+      <input type="text" id="card-name" name="card_name" value="{{ library.card_name }}" maxlength="64" placeholder="{{ library.default_name }}" aria-describedby="card-name-hint">
+      <p class="hint" id="card-name-hint">Empty: the library's name on the devices{% if library.default_name.is_empty() %} (none yet: the card then shows only the address){% endif %}.</p>
+    </div>
+    <div class="field">
+      <label for="card-description">Description</label>
+      <textarea id="card-description" name="card_description" maxlength="500" rows="3">{{ library.card_description }}</textarea>
+    </div>
+    <div class="field">
+      <label for="card-languages">Languages</label>
+      <input type="text" id="card-languages" name="card_languages" value="{{ library.card_languages }}" maxlength="120" autocomplete="off" spellcheck="false" placeholder="en, ru" aria-describedby="card-languages-hint">
+      <p class="hint" id="card-languages-hint">Codes such as <code>en</code>, <code>ru</code> or <code>pt-BR</code>, at most 8.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Save the card</button>
+    </div>
+  </form>
+</section>
+
 {%- else %}
 {%- if let Some(registering) = registering %}
 <section class="settings-section" id="hub-registering">
@@ -207,6 +232,18 @@
   <form action="{{ action }}" method="post">
     <input type="hidden" name="action" value="rotate">
     <button type="submit">Change library key</button>
+  </form>
+</section>
+
+<section class="settings-section" id="hub-keys">
+  <h2>The library's public keys</h2>
+  {%- if library.keys_differ %}
+  <div class="notice settings-notice error" role="alert"><span>The hub holds other keys of this library than this computer has (lost with an old computer, or this is an older copy of the library's folder). The library cannot change them by itself: ask the hub's operator to reset its keys (<code>shelfgauge hub library &lt;number&gt; reset-keys</code>); people who looked it up are then warned that its keys changed.</span></div>
+  {%- endif %}
+  <p class="muted">The library's public keys go with its address: people who look it up keep them and notice if the hub ever serves others. Change them if this computer or a copy of the library's folder may be in the wrong hands; the new keys are signed by the old ones, so nobody is alarmed.{% if let Some(generation) = library.key_generation %} Now: generation {{ generation }}.{% endif %}</p>
+  <form action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="change_keys">
+    <button type="submit">Change library keys</button>
   </form>
 </section>
 

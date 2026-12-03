@@ -3427,7 +3427,7 @@ async fn book_files_open_through_the_installed_app() {
         assert!(page.contains(r#"id="hub-app""#), "{page}");
         let sw = String::from_utf8(hub.get(&format!("{prefix}/sw.js"), None).await.body).unwrap();
         assert!(
-            sw.contains("pair|open|device|signin|invite|recover|showcase|r"),
+            sw.contains("pair|open|device|signin|invite|recover|showcase|to|r"),
             "{sw}"
         );
         assert!(sw.contains("`${BASE}/share`"), "{sw}");
@@ -5454,4 +5454,443 @@ async fn the_operator_sees_the_limits_in_force_during_probation() {
     assert_eq!(state["quotas"]["max_accounts"], accounts);
     let (quotas, accounts) = summary.limits(&config, hub.now() + 14 * DAY);
     assert_eq!((quotas.max_bytes, accounts), (1 << 20, 16));
+}
+
+// V3 Phase 48: library keys, address lookup, the card.
+
+mod lookup {
+    use super::*;
+    use shelfgauge_core::card::{
+        Card, Found, KeyChange, KeySet, Signed, SignedJson, Verdict, judge,
+    };
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+
+    /// The hub's name as the test requests give it.
+    const HUB: &str = "localhost:8743";
+
+    /// A key set of `generation` made from `seed`, with its signing key.
+    fn keys(generation: u32, seed: u8) -> (KeySet, SigningKey) {
+        let signing = SigningKey::from_seed([seed; 32]);
+        let set = KeySet::of(
+            generation,
+            &SealKey::from_seed([seed; 32]),
+            &MailKey::from_seed([seed; 32]),
+            &signing,
+        );
+        (set, signing)
+    }
+
+    fn card(lib: &Lib, generation: u32) -> Card {
+        Card {
+            at: T0,
+            generation,
+            handle: lib.handle.clone(),
+            hub: HUB.into(),
+            library: lib.id.clone(),
+            mode: "closed".into(),
+            name: "The Smiths".into(),
+            description: "Old books of a family.".into(),
+            languages: vec!["en".into()],
+            ..Card::default()
+        }
+    }
+
+    fn signed(card: &Card, signing: &SigningKey) -> Value {
+        serde_json::to_value(SignedJson::from(&card.sign(signing))).unwrap()
+    }
+
+    fn binding(lib: &Lib) -> shelfgauge_core::card::Binding<'_> {
+        shelfgauge_core::card::Binding {
+            library: &lib.id,
+            hub: HUB,
+        }
+    }
+
+    async fn put_keys(hub: &TestHub, lib: &Lib, set: &KeySet, change: Option<&Signed>) -> Answer {
+        let mut body = json!({ "keys": set });
+        if let Some(change) = change {
+            body["change"] = serde_json::to_value(SignedJson::from(change)).unwrap();
+        }
+        hub.send(Method::PUT, "/api/library/keys", Some(&lib.token), body)
+            .await
+    }
+
+    async fn put_card(hub: &TestHub, lib: &Lib, body: Value) -> Answer {
+        hub.send(Method::PUT, "/api/library/card", Some(&lib.token), body)
+            .await
+    }
+
+    async fn lookup(hub: &TestHub, device: &Device, address: &str, since: Option<u32>) -> Answer {
+        let mut body = json!({ "address": address });
+        if let Some(since) = since {
+            body["since"] = json!(since);
+        }
+        hub.post("/api/lookup", Some(&device.token), body).await
+    }
+
+    fn found(answer: &Answer) -> Found {
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        serde_json::from_slice(&answer.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_library_publishes_its_keys_and_card_and_is_looked_up() {
+        let hub = TestHub::open();
+        let smiths = hub.library("smiths").await;
+        let brothers = hub.library("brothers").await;
+        let olga = hub.member(&brothers, "olga", 1).await;
+
+        // Before its keys: found, but it cannot be asked yet.
+        let early = found(&lookup(&hub, &olga, "smiths", None).await);
+        assert_eq!(early.library, smiths.id);
+        assert_eq!((early.keys, early.card), (None, None));
+        let answer = put_card(&hub, &smiths, json!({ "data": "AQ", "signature": "AA" })).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.json());
+        let (set, signing) = keys(1, 1);
+        let answer = put_card(&hub, &smiths, signed(&card(&smiths, 1), &signing)).await;
+        assert_eq!(
+            (answer.status, answer.error().as_str()),
+            (StatusCode::CONFLICT, "key_change"),
+            "a card before the keys"
+        );
+
+        let first = put_keys(&hub, &smiths, &set, None).await;
+        assert_eq!(first.json()["put"], "first");
+        let again = put_keys(&hub, &smiths, &set, None).await;
+        assert_eq!(again.json()["put"], "same", "a resend writes nothing");
+        let state = hub.get("/api/library/keys", Some(&smiths.token)).await;
+        assert_eq!(state.json()["keys"]["generation"], 1);
+        assert_eq!(state.json()["floor"], 0);
+        let answer = put_card(&hub, &smiths, signed(&card(&smiths, 1), &signing)).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.json());
+
+        for form in [
+            "smiths",
+            "@smiths",
+            "Smiths@localhost:8743",
+            "@smiths@localhost:8743",
+        ] {
+            let looked = found(&lookup(&hub, &olga, form, None).await);
+            assert_eq!(looked.keys.as_ref(), Some(&set), "{form}");
+            let judged = judge(&looked, "smiths@localhost:8743", HUB, None, T0);
+            assert_eq!(judged.verdict, Verdict::New, "{form}");
+            assert_eq!(judged.card.unwrap().name, "The Smiths");
+        }
+
+        // A library's token and a request without a token do not look up (S34).
+        let by_library = hub
+            .post(
+                "/api/lookup",
+                Some(&smiths.token),
+                json!({ "address": "brothers" }),
+            )
+            .await;
+        assert_eq!(by_library.status, StatusCode::FORBIDDEN);
+        let anonymous = hub
+            .post("/api/lookup", None, json!({ "address": "brothers" }))
+            .await;
+        assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+        // Members may not publish keys or cards.
+        let answer = hub
+            .send(
+                Method::PUT,
+                "/api/library/keys",
+                Some(&olga.token),
+                json!({ "keys": set }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn unknown_addresses_are_told_honestly_and_cost_the_account() {
+        let hub = TestHub::new(|c| c.lookup.unknown_per_day = 2);
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let anna = hub.member(&smiths, "anna", 2).await;
+
+        // Not libraries of this hub: refused without a lookup, not counted.
+        for (address, code) in [
+            ("olga.smiths", "not_a_library"),
+            ("*.smiths", "not_a_library"),
+            ("smiths@other.example.org", "other_hub"),
+            ("olga.smiths@other.example.org", "other_hub"),
+            ("two@@ats", "bad_request"),
+        ] {
+            let answer = lookup(&hub, &olga, address, None).await;
+            assert_eq!(answer.error(), code, "{address}");
+        }
+        for handle in ["nobody", "noone"] {
+            let answer = lookup(&hub, &olga, handle, None).await;
+            assert_eq!(
+                (answer.status, answer.error().as_str()),
+                (StatusCode::NOT_FOUND, "no_such_address")
+            );
+        }
+        // The day's unknown answers are used up: every lookup of this account waits,
+        // so a found library tells nothing a 404 would not.
+        let answer = lookup(&hub, &olga, "smiths", None).await;
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(answer.headers.contains_key(header::RETRY_AFTER));
+        // Another account has its own budget.
+        found(&lookup(&hub, &anna, "smiths", None).await);
+
+        // A suspended library is not found, and its accounts look nothing up (a
+        // suspended library only reads).
+        let brothers = hub.library("brothers").await;
+        let ivan = hub.member(&brothers, "ivan", 3).await;
+        let hub_ref = hub.state.hub();
+        let id = hub_ref.libraries().unwrap()[0].id;
+        hub_ref
+            .set_library_suspended(id, true, "a complaint", hub.now())
+            .unwrap();
+        let answer = lookup(&hub, &ivan, "smiths", None).await;
+        assert_eq!(answer.error(), "no_such_address");
+        let answer = lookup(&hub, &anna, "brothers", None).await;
+        assert_eq!(answer.error(), "suspended");
+    }
+
+    #[tokio::test]
+    async fn lookups_per_hour_are_a_setting() {
+        let hub = TestHub::new(|c| c.lookup.per_hour = 2);
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        found(&lookup(&hub, &olga, "smiths", None).await);
+        found(&lookup(&hub, &olga, "smiths", None).await);
+        let answer = lookup(&hub, &olga, "smiths", None).await;
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn new_keys_need_a_change_signed_by_the_current_ones() {
+        let hub = TestHub::new(|c| c.lookup.max_key_changes = 2);
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let (k1, s1) = keys(1, 1);
+        let (k2, s2) = keys(2, 2);
+        let (k3, s3) = keys(3, 3);
+        let (k4, _) = keys(4, 4);
+        put_keys(&hub, &smiths, &k1, None).await;
+        put_card(&hub, &smiths, signed(&card(&smiths, 1), &s1)).await;
+        let pin = judge(
+            &found(&lookup(&hub, &olga, "smiths", None).await),
+            "smiths@localhost:8743",
+            HUB,
+            None,
+            T0,
+        )
+        .pin
+        .unwrap();
+
+        // Unsigned, signed by another key, or naming other keys: refused (S35).
+        let refused = |answer: Answer| {
+            assert_eq!(
+                (answer.status, answer.error()),
+                (StatusCode::CONFLICT, "key_change".to_owned())
+            )
+        };
+        refused(put_keys(&hub, &smiths, &k2, None).await);
+        let forged = KeyChange::sign(&s2, &k1, &k2, &binding(&smiths), T0);
+        refused(put_keys(&hub, &smiths, &k2, Some(&forged)).await);
+        let to_k3 = KeyChange::sign(&s1, &k1, &k3, &binding(&smiths), T0);
+        refused(put_keys(&hub, &smiths, &k2, Some(&to_k3)).await);
+        let elsewhere = shelfgauge_core::card::Binding {
+            library: &olga.account,
+            hub: HUB,
+        };
+        let other_library = KeyChange::sign(&s1, &k1, &k2, &elsewhere, T0);
+        refused(put_keys(&hub, &smiths, &k2, Some(&other_library)).await);
+
+        let change = KeyChange::sign(&s1, &k1, &k2, &binding(&smiths), T0 + 5);
+        let answer = put_keys(&hub, &smiths, &k2, Some(&change)).await;
+        assert_eq!(answer.json()["put"], "changed");
+        // The card named the old generation: gone until signed again.
+        let looked = found(&lookup(&hub, &olga, "smiths", Some(1)).await);
+        assert_eq!((looked.card, looked.changes.len()), (None, 1));
+        let answer = put_card(&hub, &smiths, signed(&card(&smiths, 1), &s2)).await;
+        assert_eq!(answer.error(), "invalid_card", "the old generation's card");
+        put_card(&hub, &smiths, signed(&card(&smiths, 2), &s2)).await;
+        let change = KeyChange::sign(&s2, &k2, &k3, &binding(&smiths), T0 + 9);
+        put_keys(&hub, &smiths, &k3, Some(&change)).await;
+        put_card(&hub, &smiths, signed(&card(&smiths, 3), &s3)).await;
+
+        // A reader that pinned generation 1 follows both changes.
+        let looked = found(&lookup(&hub, &olga, "smiths", Some(1)).await);
+        assert_eq!(looked.changes.len(), 2);
+        let judged = judge(&looked, "smiths@localhost:8743", HUB, Some(&pin), T0 + 10);
+        assert_eq!(judged.verdict, Verdict::SignedChange { at: T0 + 9 });
+        assert_eq!(judged.card.unwrap().generation, 3);
+        let since_2 = found(&lookup(&hub, &olga, "smiths", Some(2)).await);
+        assert_eq!(since_2.changes.len(), 1);
+
+        // At most `max_key_changes` are kept.
+        let change = KeyChange::sign(&s3, &k3, &k4, &binding(&smiths), T0 + 20);
+        let answer = put_keys(&hub, &smiths, &k4, Some(&change)).await;
+        assert_eq!(answer.error(), "quota_exceeded");
+    }
+
+    #[tokio::test]
+    async fn a_card_must_verify_name_its_library_and_keep_to_the_policy() {
+        let hub = TestHub::new(|c| c.lookup.max_card_bytes = 400);
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let (k1, s1) = keys(1, 1);
+        let (_, other) = keys(1, 2);
+        put_keys(&hub, &smiths, &k1, None).await;
+        let bad = |answer: Answer| {
+            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.json());
+            assert_eq!(answer.error(), "invalid_card");
+        };
+        bad(put_card(&hub, &smiths, signed(&card(&smiths, 1), &other)).await);
+        let mut flipped = card(&smiths, 1).sign(&s1);
+        flipped.data[5] ^= 1;
+        bad(put_card(
+            &hub,
+            &smiths,
+            serde_json::to_value(SignedJson::from(&flipped)).unwrap(),
+        )
+        .await);
+        bad(put_card(
+            &hub,
+            &smiths,
+            signed(
+                &Card {
+                    handle: "brothers".into(),
+                    ..card(&smiths, 1)
+                },
+                &s1,
+            ),
+        )
+        .await);
+        bad(put_card(
+            &hub,
+            &smiths,
+            signed(
+                &Card {
+                    library: olga.account.clone(),
+                    ..card(&smiths, 1)
+                },
+                &s1,
+            ),
+        )
+        .await);
+        // S7: no contact window and no break on the card.
+        bad(put_card(
+            &hub,
+            &smiths,
+            signed(
+                &Card {
+                    window: Some(json!("19-23")),
+                    ..card(&smiths, 1)
+                },
+                &s1,
+            ),
+        )
+        .await);
+        bad(put_card(
+            &hub,
+            &smiths,
+            signed(
+                &Card {
+                    mode: "on_request".into(),
+                    ..card(&smiths, 1)
+                },
+                &s1,
+            ),
+        )
+        .await);
+        let large = Card {
+            description: "x".repeat(400),
+            ..card(&smiths, 1)
+        };
+        let answer = put_card(&hub, &smiths, signed(&large, &s1)).await;
+        assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(
+            found(&lookup(&hub, &olga, "smiths", None).await)
+                .card
+                .is_none()
+        );
+
+        // A changed handle drops the card (it names the handle).
+        put_card(&hub, &smiths, signed(&card(&smiths, 1), &s1)).await;
+        let answer = hub
+            .post(
+                "/api/library/handle",
+                Some(&smiths.token),
+                json!({ "handle": "smithies" }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let looked = found(&lookup(&hub, &olga, "smithies", None).await);
+        assert!(looked.card.is_none() && looked.keys.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_operator_resets_lost_keys_and_readers_are_warned() {
+        let hub = TestHub::open();
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let (k1, s1) = keys(1, 1);
+        let (k2, s2) = keys(2, 2);
+        put_keys(&hub, &smiths, &k1, None).await;
+        let pin = judge(
+            &found(&lookup(&hub, &olga, "smiths", None).await),
+            "smiths@localhost:8743",
+            HUB,
+            None,
+            T0,
+        )
+        .pin
+        .unwrap();
+        let change = KeyChange::sign(&s1, &k1, &k2, &binding(&smiths), T0);
+        put_keys(&hub, &smiths, &k2, Some(&change)).await;
+
+        let hub_ref = hub.state.hub();
+        let id = hub_ref.libraries().unwrap()[0].id;
+        assert_eq!(
+            hub_ref.reset_library_keys(id, "lost computer", T0).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            hub_ref.reset_library_keys(id, "again", T0).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            hub_ref.reset_library_keys(id + 99, "none", T0).unwrap(),
+            None
+        );
+        let state = hub.get("/api/library/keys", Some(&smiths.token)).await;
+        assert_eq!(state.json()["keys"], Value::Null);
+        assert_eq!(state.json()["floor"], 2);
+
+        // A first set again, above every generation it had.
+        let (k2x, s2x) = keys(2, 7);
+        let answer = put_keys(&hub, &smiths, &k2x, None).await;
+        assert_eq!(answer.error(), "key_change");
+        let (k3x, s3x) = keys(3, 7);
+        assert_eq!(
+            put_keys(&hub, &smiths, &k3x, None).await.json()["put"],
+            "first"
+        );
+        put_card(&hub, &smiths, signed(&card(&smiths, 3), &s3x)).await;
+        let looked = found(&lookup(&hub, &olga, "smiths", Some(1)).await);
+        let judged = judge(&looked, "smiths@localhost:8743", HUB, Some(&pin), T0);
+        assert_eq!(judged.verdict, Verdict::Changed, "an unsigned change warns");
+        let _ = (s2, s2x);
+
+        let notices = hub_ref.notices(id).unwrap();
+        assert_eq!(notices[0].kind, "keys_reset");
+        assert_eq!(notices[0].reason, "lost computer");
+        let log = hub_ref.log_entries(Some(id), 10).unwrap();
+        assert_eq!(log[0].action, "reset-keys");
+    }
+
+    #[tokio::test]
+    async fn the_to_page_is_one_static_page() {
+        let hub = TestHub::open();
+        let page = hub.get("/to", None).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let home = hub.get("/", None).await;
+        assert_eq!(page.body, home.body, "the fragment never reaches the hub");
+    }
 }

@@ -167,6 +167,12 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/devices/{id}/name"), put(rename_device))
         .route(&state.path("/api/library"), delete(delete_library))
         .route(&state.path("/api/library/handle"), post(change_handle))
+        .route(
+            &state.path("/api/library/keys"),
+            get(get_library_keys).put(put_library_keys),
+        )
+        .route(&state.path("/api/library/card"), put(put_library_card))
+        .route(&state.path("/api/lookup"), post(lookup))
         .route(&state.path("/api/library/accounts"), get(members))
         .route(
             &state.path("/api/library/accounts/{id}"),
@@ -1545,6 +1551,161 @@ async fn change_handle(
         .await?;
     tracing::info!(library, "handle changed");
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/library/keys` (the library's token): its published key set, if any, the
+/// generation a first set must exceed, and whether it has a card.
+async fn get_library_keys(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let (keys, floor, card) = state
+        .db(move |conn| {
+            Ok((
+                super::library_keys::current(conn, library)?,
+                super::library_keys::floor(conn, library)?,
+                super::library_keys::card(conn, library)?.is_some(),
+            ))
+        })
+        .await?;
+    Ok(Json(json!({ "keys": keys, "floor": floor, "card": card })))
+}
+
+/// The body of `PUT /api/library/keys`.
+#[derive(Deserialize)]
+struct KeysBody {
+    keys: shelfgauge_core::card::KeySet,
+    #[serde(default)]
+    change: Option<shelfgauge_core::card::SignedJson>,
+}
+
+/// `PUT /api/library/keys` (the library's token): publishes its key set, the first
+/// as it comes, a later one with a change signed by the current set (S35).
+async fn put_library_keys(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<KeysBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let body = json_body(body)?;
+    let change = (body.change.as_ref())
+        .map(|c| c.decode(shelfgauge_core::card::MAX_DOCUMENT_BYTES))
+        .transpose()
+        .map_err(|_| HubError::KeyChange("the change is not readable"))?;
+    let max_changes = state.config().lookup.max_key_changes;
+    let now = state.now();
+    let put = state
+        .db(move |conn| {
+            super::library_keys::put_keys(
+                conn,
+                library,
+                &body.keys,
+                change.as_ref(),
+                max_changes,
+                now,
+            )
+        })
+        .await?;
+    let put = match put {
+        super::library_keys::Put::Same => "same",
+        super::library_keys::Put::First => "first",
+        super::library_keys::Put::Changed => "changed",
+    };
+    if put != "same" {
+        tracing::info!(library, put, "library keys published");
+    }
+    Ok(Json(json!({ "put": put })))
+}
+
+/// `PUT /api/library/card` (the library's token): publishes its signed card, checked
+/// against its current keys, its handle and the hub's policy (S7).
+async fn put_library_card(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<shelfgauge_core::card::SignedJson>, JsonRejection>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let max = state.config().lookup.max_card_bytes as usize;
+    let signed = json_body(body)?.decode(max).map_err(|e| match e {
+        shelfgauge_core::card::CardError::Policy(_) => HubError::TooLarge,
+        _ => HubError::InvalidCard("the card is not readable"),
+    })?;
+    let now = state.now();
+    state
+        .db(move |conn| super::library_keys::put_card(conn, library, &signed, max, now))
+        .await?;
+    tracing::info!(library, "library card published");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The body of `POST /api/lookup`.
+#[derive(Deserialize)]
+struct LookupBody {
+    address: String,
+    /// The generation the reader pinned: the answer brings the changes after it.
+    #[serde(default)]
+    since: Option<u32>,
+}
+
+/// `POST /api/lookup` (a signed-in device, S34): the library at an address on this
+/// hub, its keys, card and key changes; `404 no_such_address` honestly otherwise. The
+/// address is in the body, never in a URL; it is not logged (a found library by its
+/// number). Per account `[lookup] per_hour` lookups and `unknown_per_day` unknown
+/// answers; once the latter are used up every lookup waits, so guessing costs.
+async fn lookup(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    headers: HeaderMap,
+    body: Result<Json<LookupBody>, JsonRejection>,
+) -> Result<Json<shelfgauge_core::card::Found>, HubError> {
+    use shelfgauge_core::address::{Address, Bare, Here, normalize_hub, parse};
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    if body.address.len() > 300 {
+        return Err(HubError::BadRequest("invalid address"));
+    }
+    let host = (headers.get(header::HOST))
+        .and_then(|h| h.to_str().ok())
+        .and_then(normalize_hub)
+        .unwrap_or_default();
+    let here = Here {
+        hub: &host,
+        library: None,
+    };
+    let handle = match parse(&body.address, here, Bare::Library) {
+        Ok(Address::Library { hub, .. }) if hub != host => return Err(HubError::OtherHub),
+        Ok(Address::Library { handle, .. }) => handle,
+        Ok(Address::Person { hub, .. } | Address::Pattern { hub, .. }) if hub != host => {
+            return Err(HubError::OtherHub);
+        }
+        Ok(_) => return Err(HubError::NotALibrary),
+        Err(_) => return Err(HubError::BadRequest("invalid address")),
+    };
+    let now = Instant::now();
+    let account = device.account;
+    if let Err(wait) = state.0.unknown_lookups.check(account, now) {
+        tracing::debug!("refused a lookup: no unknown lookups left today");
+        return Err(HubError::RateLimited(wait));
+    }
+    if let Err(wait) = state.0.lookups.begin(account, now) {
+        tracing::debug!("refused a lookup: the hour's lookups are used up");
+        return Err(HubError::RateLimited(wait));
+    }
+    let since = body.since;
+    let looked = state
+        .db(move |conn| super::library_keys::lookup(conn, &handle, since))
+        .await?;
+    match looked {
+        Some(looked) => {
+            tracing::debug!(found = looked.library, "library looked up");
+            Ok(Json(looked.found))
+        }
+        None => {
+            state.0.unknown_lookups.count(account);
+            Err(HubError::NoSuchAddress)
+        }
+    }
 }
 
 /// `GET /api/library/accounts`: the library's accounts with their addresses' names,

@@ -3864,3 +3864,118 @@ async fn a_library_back_after_days_serves_requests_before_the_catalog() {
         "the catalog names the publication made before it"
     );
 }
+
+/// V3 Phase 48: the library makes its key pairs, publishes them and its card with its
+/// round, announces a change signed by the old keys, starts again above the floor
+/// after the operator's reset, and refuses to overwrite keys it does not hold.
+#[tokio::test]
+async fn the_library_publishes_its_keys_and_card_and_changes_them_signed() {
+    use shelfgauge_core::card::{Found, Verdict, judge};
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let handle = lib.hub_library().handle;
+    let host = hub.url.trim_start_matches("http://").to_owned();
+    let address = format!("{handle}@{host}");
+    let lookup = |since: Option<u32>| {
+        let mut body = serde_json::json!({ "address": handle });
+        if let Some(since) = since {
+            body["since"] = serde_json::json!(since);
+        }
+        let (hub, token) = (&hub, phone.token.clone());
+        async move {
+            let (status, json) = hub
+                .api(Method::POST, "lookup", Some(&token), Some(body))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            serde_json::from_value::<Found>(json).unwrap()
+        }
+    };
+
+    // A card text that breaks the limits is refused on the page.
+    let refused = lib
+        .post(
+            "/settings/hub",
+            &[("action", "card"), ("card_languages", "en_US")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let saved = lib
+        .post(
+            "/settings/hub",
+            &[
+                ("action", "card"),
+                ("card_name", "The Smiths"),
+                ("card_description", "Old books."),
+                ("card_languages", "en, ru"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.location(), "/settings/hub?done=card");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let found = lookup(None).await;
+    assert_eq!(found.keys.as_ref().unwrap().generation, 1);
+    let first = judge(&found, &address, &host, None, 0);
+    assert_eq!(first.verdict, Verdict::New);
+    let card = first.card.unwrap();
+    assert_eq!(
+        (card.name.as_str(), card.languages.clone()),
+        ("The Smiths", vec!["en".to_owned(), "ru".to_owned()])
+    );
+    let pin = first.pin.unwrap();
+    // Another round publishes nothing new.
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(
+        judge(&lookup(Some(1)).await, &address, &host, Some(&pin), 0).verdict,
+        Verdict::Same
+    );
+
+    // Change library keys: signed by the old ones.
+    let changed = lib
+        .post("/settings/hub", &[("action", "change_keys")])
+        .await;
+    assert_eq!(changed.location(), "/settings/hub?done=keys");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let found = lookup(Some(1)).await;
+    let judged = judge(&found, &address, &host, Some(&pin), 0);
+    assert!(
+        matches!(judged.verdict, Verdict::SignedChange { .. }),
+        "{judged:?}"
+    );
+    assert_eq!(
+        judged.card.unwrap().generation,
+        2,
+        "the card was signed again"
+    );
+    let kept: i64 = lib.value("SELECT count(*) FROM hub_library_keypairs");
+    assert_eq!(
+        kept, 2,
+        "the retired generation is kept for requests in flight"
+    );
+
+    // The operator's reset (the library lost its keys): a first set above the floor.
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    hub.state
+        .hub()
+        .reset_library_keys(id, "asked", shelfgauge::annotations::now())
+        .unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let found = lookup(Some(1)).await;
+    assert_eq!(found.keys.as_ref().unwrap().generation, 3);
+    assert!(found.card.is_some());
+    assert_eq!(
+        judge(&found, &address, &host, Some(&pin), 0).verdict,
+        Verdict::Changed,
+        "readers are warned of an unsigned change"
+    );
+
+    // Keys this computer does not hold (an old copy of the folder): nothing is
+    // overwritten, and the page says to ask the operator.
+    lib.sql("DELETE FROM hub_library_keypairs");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(lib.value::<i64>("SELECT keys_differ FROM hub_library"), 1);
+    assert_eq!(lookup(None).await.keys.unwrap().generation, 3);
+    let page = lib.get("/settings/hub").await;
+    assert!(page.body.contains("reset-keys"), "{}", page.body);
+    assert!(page.body.contains(&format!("/to#{handle}")));
+}

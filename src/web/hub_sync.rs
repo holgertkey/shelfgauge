@@ -26,7 +26,7 @@ use crate::annotations::attach::export_key;
 use crate::annotations::now;
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Removal};
 use crate::hub_client::sync::{self, Report, SyncError, Target};
-use crate::hub_client::{HubClient, catalog_sync};
+use crate::hub_client::{HubClient, catalog_sync, library_keys};
 use crate::profiles::ProfileId;
 use crate::storage::books::live_books_by_key;
 
@@ -122,6 +122,17 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     let changed = store::apply_account_list(&mut state.userdata().lock(), &listed, now())?;
     if !changed.is_empty() {
         tracing::info!(count = changed.len(), "hub accounts joined or left");
+    }
+    // The library's keys and card (V3 Phase 48): a failure here (an older hub without
+    // the routes, a refused card) holds nothing else back.
+    let name = super::routes::hub::device_name(state);
+    match library_keys::publish(state.userdata(), &client, library, &name, now()) {
+        Ok(library_keys::Published::KeysDiffer) => tracing::warn!(
+            "the hub holds other keys of this library than this computer has; ask the \
+             hub's operator to reset them (Settings, Hub)"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::info!(error = %e, "the library's keys and card were not published"),
     }
     // The profiles the admin deleted go once the hub deleted their accounts (V3 S5).
     let due = store::deleted_with_hub(&state.userdata().lock())?;

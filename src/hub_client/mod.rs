@@ -17,6 +17,7 @@ pub mod book_file;
 pub mod catalog;
 pub mod catalog_sync;
 pub mod keys;
+pub mod library_keys;
 pub mod merge;
 pub mod presence;
 pub mod records;
@@ -410,6 +411,17 @@ pub struct HubNotice {
     pub text: String,
     /// When it was set (Unix seconds).
     pub at: i64,
+}
+
+/// What the hub publishes of the library's keys (`GET /api/library/keys`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct HubKeys {
+    /// The current set, if one was published.
+    pub keys: Option<shelfgauge_core::card::KeySet>,
+    /// A first set must have a higher generation (after the operator's reset).
+    pub floor: u32,
+    /// Whether the hub has a card of the library.
+    pub card: bool,
 }
 
 /// What `GET /api/library/state` says: the library on its hub as the operator sees it.
@@ -897,6 +909,54 @@ impl HubClient {
             .post(self.url.api("library/handle"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "handle": handle }))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `GET /api/library/keys`: the key set the hub publishes for the library, the
+    /// generation a first set must exceed, and whether it has a card.
+    pub fn library_keys(&self, token: &Secret) -> Result<HubKeys, ClientError> {
+        let response = self
+            .agent
+            .get(self.url.api("library/keys"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        answer(response)
+    }
+
+    /// `PUT /api/library/keys`: publishes `keys`, with `change` signed by the current
+    /// set when the hub has one.
+    pub fn put_library_keys(
+        &self,
+        token: &Secret,
+        keys: &shelfgauge_core::card::KeySet,
+        change: Option<&shelfgauge_core::card::Signed>,
+    ) -> Result<(), ClientError> {
+        let mut body = json!({ "keys": keys });
+        if let Some(change) = change {
+            body["change"] = json!(shelfgauge_core::card::SignedJson::from(change));
+        }
+        let response = self
+            .agent
+            .put(self.url.api("library/keys"))
+            .header("Authorization", bearer(token))
+            .send_json(body)
+            .map_err(transport)?;
+        answer::<serde_json::Value>(response).map(|_| ())
+    }
+
+    /// `PUT /api/library/card`: publishes the signed card.
+    pub fn put_library_card(
+        &self,
+        token: &Secret,
+        card: &shelfgauge_core::card::Signed,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .put(self.url.api("library/card"))
+            .header("Authorization", bearer(token))
+            .send_json(json!(shelfgauge_core::card::SignedJson::from(card)))
             .map_err(transport)?;
         empty(response)
     }

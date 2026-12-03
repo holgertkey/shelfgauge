@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -661,6 +661,35 @@ CREATE TABLE hub_presence (
 DELETE FROM hub_catalog_chunks;
 DELETE FROM hub_catalog_covers;
 UPDATE hub_catalog SET index_hash = NULL;
+"#;
+
+/// Version 18 (V3 Phase 48): the library's key pairs and its card.
+///
+/// - `hub_library_keypairs`: the seeds of the library's seal, mail and signing key
+///   pairs per generation (S33), in the clear like the token (the library has no
+///   password; the data folder is the OS account's); a retired generation is kept a
+///   while to open requests sealed to it ([`crate::hub_client::library_keys`]).
+/// - `hub_card`: the card's text as the admin wrote it, and the hash of what was
+///   last published.
+/// - `hub_library.keys_differ`: the hub holds other keys of this library than these
+///   (keys lost, or an old backup of the data folder): the operator must reset them.
+const V18: &str = r#"
+CREATE TABLE hub_library_keypairs (
+    generation INTEGER PRIMARY KEY,
+    seal       BLOB    NOT NULL,
+    mail       BLOB    NOT NULL,
+    signing    BLOB    NOT NULL,
+    created_at INTEGER NOT NULL,
+    retired_at INTEGER
+);
+CREATE TABLE hub_card (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    name           TEXT    NOT NULL DEFAULT '',
+    description    TEXT    NOT NULL DEFAULT '',
+    languages      TEXT    NOT NULL DEFAULT '',
+    published_hash BLOB
+);
+ALTER TABLE hub_library ADD COLUMN keys_differ INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// The schema version this build creates and understands.

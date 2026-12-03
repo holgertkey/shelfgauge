@@ -29,6 +29,7 @@ mod api;
 mod blobs;
 mod client_log;
 mod held;
+mod library_keys;
 mod limits;
 mod shell;
 mod store;
@@ -235,6 +236,21 @@ pub enum HubError {
     /// retry after the duration.
     #[error("the library created as many invites today as the hub allows")]
     InviteLimit(Duration),
+    /// No library has this address (or it is suspended).
+    #[error("no library has this address")]
+    NoSuchAddress,
+    /// The address is a person's or a pattern: only libraries are looked up for now.
+    #[error("only a library's address can be looked up")]
+    NotALibrary,
+    /// The address is on another hub (not looked up before Stage 3).
+    #[error("the address is on another hub")]
+    OtherHub,
+    /// New keys of a library refused (unsigned, not following the current ones).
+    #[error("{0}")]
+    KeyChange(&'static str),
+    /// A library card refused (its signature, binding or a field).
+    #[error("{0}")]
+    InvalidCard(&'static str),
     /// The request body is larger than allowed.
     #[error("the request body is too large")]
     TooLarge,
@@ -279,6 +295,11 @@ impl HubError {
             Self::InvalidProof => (StatusCode::FORBIDDEN, "invalid_proof"),
             Self::HandleHeld => (StatusCode::CONFLICT, "handle_held"),
             Self::InviteLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "invite_limit"),
+            Self::NoSuchAddress => (StatusCode::NOT_FOUND, "no_such_address"),
+            Self::NotALibrary => (StatusCode::BAD_REQUEST, "not_a_library"),
+            Self::OtherHub => (StatusCode::BAD_REQUEST, "other_hub"),
+            Self::KeyChange(_) => (StatusCode::CONFLICT, "key_change"),
+            Self::InvalidCard(_) => (StatusCode::BAD_REQUEST, "invalid_card"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
@@ -1166,6 +1187,31 @@ impl Hub {
         Ok(changed)
     }
 
+    /// Removes the keys and card of the library `library` (it lost its keys, S35), with
+    /// an operator log entry and a notice to the library. `None`: no such library;
+    /// `Some(false)`: it has no keys.
+    pub fn reset_library_keys(
+        &self,
+        library: i64,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<bool>, HubError> {
+        let mut conn = self.lock();
+        let reset = library_keys::reset(&mut conn, library)?;
+        if reset == Some(true) {
+            let entry = operator::Action {
+                action: "reset-keys",
+                library: Some(library),
+                reason,
+                ..Default::default()
+            };
+            operator::log(&conn, &entry, now)?;
+            operator::add_notice(&conn, library, "keys_reset", None, "", reason, now)?;
+            tracing::info!(library, "library keys reset by the operator");
+        }
+        Ok(reset)
+    }
+
     /// Deletes the library with the internal id `library` and everything it stores;
     /// returns whether it existed.
     pub fn delete_library(&self, library: i64, now: i64) -> Result<bool, HubError> {
@@ -1495,6 +1541,10 @@ struct Inner {
     devices: DeviceLimiter,
     public: WindowLimiter,
     new_libraries: WindowLimiter,
+    /// Lookups per account and hour, and "no such address" answers per account and
+    /// day (V3 Phase 48, by internal account id).
+    lookups: WindowLimiter<i64>,
+    unknown_lookups: WindowLimiter<i64>,
     logins: LoginLimiter,
     trusted_proxies: Vec<IpRange>,
     /// The `Host` names already logged as refused (`None`: no readable `Host`), at most
@@ -1557,6 +1607,8 @@ impl HubState {
             devices,
             public,
             new_libraries,
+            lookups: WindowLimiter::new(config.lookup.per_hour, HOUR),
+            unknown_lookups: WindowLimiter::new(config.lookup.unknown_per_day, DAY),
             logins: LoginLimiter::default(),
             trusted_proxies,
             refused_hosts: Mutex::new(HashSet::new()),
@@ -1601,6 +1653,8 @@ impl HubState {
         self.0.devices.set_rate(limits.requests_per_minute);
         self.0.public.set_limit(limits.public_requests_per_hour);
         (self.0.new_libraries).set_limit(config.libraries.new_libraries_per_address_per_day);
+        self.0.lookups.set_limit(config.lookup.per_hour);
+        (self.0.unknown_lookups).set_limit(config.lookup.unknown_per_day);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
             limits.max_held_calls as usize,

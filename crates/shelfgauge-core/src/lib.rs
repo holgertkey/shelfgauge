@@ -14,6 +14,7 @@
 
 pub mod address;
 pub mod annotations;
+pub mod card;
 pub mod catalog;
 pub mod config;
 pub mod crypto;

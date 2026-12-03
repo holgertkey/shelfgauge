@@ -157,8 +157,8 @@ pub enum HubCommand {
     /// usage against the quota, own quotas (no handles, names or secrets).
     Libraries,
     /// Show one library in detail (the number from `hub libraries`) with the operator
-    /// log's entries about it; `suspend` or `resume` it, or `establish` or
-    /// `unestablish` its hold on its handle.
+    /// log's entries about it; `suspend` or `resume` it, `establish` or
+    /// `unestablish` its hold on its handle, or `reset-keys` (it lost its keys).
     Library {
         /// The library's internal number.
         library: i64,
@@ -297,6 +297,14 @@ pub enum StateCommand {
     },
     /// Take the hold on its handle away; it counts its days online from 0 again.
     Unestablish {
+        /// Why (told to the library's admin).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Remove the keys and the card of a library that lost its keys (a lost computer
+    /// without a backup), so it can publish new ones: readers who pinned the old keys
+    /// see an unsigned change and are warned. Only when its admin asks.
+    ResetKeys {
         /// Why (told to the library's admin).
         #[arg(long)]
         reason: String,
