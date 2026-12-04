@@ -4347,7 +4347,7 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body
-            .contains("Olga</strong> <span class=\"muted\">&lt;olga.brothers&gt;"),
+            .contains("Olga</strong> <span class=\"muted\">&lt;olga.brothers@127.0.0.1:"),
         "{}",
         page.body
     );

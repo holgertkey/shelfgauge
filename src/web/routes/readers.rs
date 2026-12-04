@@ -100,7 +100,14 @@ pub(crate) async fn page(
     query: Query<ReadersDone>,
 ) -> Result<Response, AppError> {
     let mode = SidebarMode::from_headers(&headers);
-    let on_hub = super::hub::hub_library(&state).await?.is_some();
+    let library = super::hub::hub_library(&state).await?;
+    let on_hub = library.is_some();
+    // The hub names a sender `name.handle`; on the page it is the full address (S18).
+    let host = library.map(|l| l.hub_url.address_host().to_owned());
+    let full = |address: String| match &host {
+        Some(host) if !address.contains('@') => format!("{address}@{host}"),
+        _ => address,
+    };
     let (on_request, requests, grants, blocks) = super::profiles::user(&state, |_, conn| {
         Ok((
             library_keys::card_text(conn)?.on_request,
@@ -115,7 +122,7 @@ pub(crate) async fn page(
         .map(|r| RequestView {
             id: r.record_id,
             name: r.name,
-            address: r.address,
+            address: full(r.address),
             message: r.message,
             written: date(r.created_at),
             expires: date(r.expires_at),
@@ -138,14 +145,14 @@ pub(crate) async fn page(
                 _ => "Allowing: waiting for the next sync.".to_owned(),
             },
             name: g.name,
-            address: g.address,
+            address: full(g.address),
         })
         .collect();
     let blocks = blocks
         .into_iter()
         .map(|b| BlockView {
             account: b.account.to_string(),
-            address: b.address,
+            address: full(b.address),
             since: date(b.created_at),
             unblocking: b.state == "unblocking",
         })

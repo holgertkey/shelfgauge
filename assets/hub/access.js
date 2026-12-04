@@ -392,7 +392,7 @@ export async function panel(p, ui, library, keys, redraw) {
     el("label", { for: "hub-access-name" }, "Your name, as the library sees it"), who,
     el("label", { for: "hub-access-message" }, "Who you are (optional)"), message,
     el("p", { class: "hint", id: "hub-access-hint" },
-      `${name} sees your address ${p.name}.${p.handle} and what you write here. The hub sees that you asked ${name} and when, not what you wrote. Without an answer the request expires after a while.`),
+      `${name} sees your address ${p.name}.${p.handle}@${account.hubName()} and what you write here. The hub sees that you asked ${name} and when, not what you wrote. Without an answer the request expires after a while.`),
     el("button", { type: "submit", class: "primary" }, "Ask for the catalog"),
     line);
   form.addEventListener("submit", async (event) => {
