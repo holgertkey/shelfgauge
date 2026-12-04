@@ -459,6 +459,12 @@ impl Urls {
         self.path("/settings/hub")
     }
 
+    /// Settings → Readers from other libraries (V3 Phase 50): requests for the catalog,
+    /// the people with access, the blocked (`GET`; `POST` decides, removes, unblocks).
+    pub fn settings_readers(&self) -> String {
+        self.path("/settings/readers")
+    }
+
     /// A book's place on the hub shelf (`POST`: publish or remove).
     pub fn book_hub(&self, id: i64) -> String {
         self.path(&format!("/book/{id}/hub"))

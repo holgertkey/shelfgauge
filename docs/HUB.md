@@ -603,8 +603,13 @@ day, besides one open request per account and library. A request carries a reply
 token, with which the library writes its answers into the requester's account:
 `reply_writes_per_day` (50) and `reply_records` (20, kept at once) per token, in the
 requester's library's quota. `max_grants` (500) read tokens and `max_blocks` (1000)
-blocked accounts per library. 0 means no limit for the counts. A library in
-probation writes to no other library; a suspended one has no mailbox. The journal
+blocked accounts per library. 0 means no limit for the counts.
+`grant_reply_days` (365, at least 60) is how long a library may keep the reply token
+of a person it gave access to: it renews it while the access lasts and releases it
+when the access ends. A library takes requests only when its card says so (*On
+request* in Settings → Hub); others answer `closed`. A library in
+probation takes no requests and writes to no other library; a suspended one has no
+mailbox. The journal
 never names who wrote to whom.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one

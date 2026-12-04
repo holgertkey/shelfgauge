@@ -12,6 +12,7 @@
 
 #![warn(missing_docs)]
 
+pub mod access;
 pub mod address;
 pub mod annotations;
 pub mod card;

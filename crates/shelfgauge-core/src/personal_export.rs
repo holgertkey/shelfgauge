@@ -27,9 +27,10 @@ pub const FORMAT: &str = "shelfgauge-personal-export";
 /// The version this build writes and the newest it reads.
 pub const VERSION: u32 = 1;
 
-/// The record kinds of version 1 (`pin`, a library's pinned keys, since V3 Phase 48:
-/// an older Import skips it as a newer build's kind).
-pub const KINDS: [&str; 4] = ["annotation", "pin", "position", "shelf_item"];
+/// The record kinds of version 1 (`pin`, a library's pinned keys, since V3 Phase 48;
+/// `access`, a request for another library's catalog and its grant, since V3 Phase
+/// 50: an older Import skips them as a newer build's kinds).
+pub const KINDS: [&str; 5] = ["access", "annotation", "pin", "position", "shelf_item"];
 
 /// The largest file read (bytes): far above a person's notes, small enough for a
 /// phone's memory.
@@ -90,8 +91,8 @@ pub struct Parsed {
 }
 
 /// The inner id of `record` of `kind`, or `None` if the kind is unknown or the record
-/// lacks it (a non-empty `id` for an annotation, `library` for a pin, `content_key`
-/// otherwise).
+/// lacks it (a non-empty `id` for an annotation, `library` for a pin or an access,
+/// `content_key` otherwise).
 ///
 /// # Examples
 ///
@@ -107,7 +108,7 @@ pub struct Parsed {
 pub fn inner_id(kind: &str, record: &Value) -> Option<String> {
     let field = match kind {
         "annotation" => "id",
-        "pin" => "library",
+        "pin" | "access" => "library",
         "position" | "shelf_item" => "content_key",
         _ => return None,
     };

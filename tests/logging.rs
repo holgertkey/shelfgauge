@@ -1802,6 +1802,25 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    // It takes requests (V3 Phase 50).
+    let card = shelfgauge_core::card::Card {
+        at: 1,
+        generation: 1,
+        handle: "targetlibrary".into(),
+        hub: "localhost:8743".into(),
+        library: target_id.clone(),
+        mode: "on_request".into(),
+        ..Default::default()
+    }
+    .sign(&SigningKey::from_seed([3; 32]));
+    let (status, answer) = call(
+        Method::PUT,
+        "/api/library/card".into(),
+        Some(target_token.clone()),
+        serde_json::to_string(&shelfgauge_core::card::SignedJson::from(&card)).unwrap(),
+    )
+    .await;
+    assert!(status.is_success(), "{answer}");
 
     let bytes = |hex: &str| -> [u8; 16] {
         std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
@@ -1845,6 +1864,19 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    // The library keeps, lists and releases the tokens given to it (V3 Phase 50).
+    for (method, uri, body) in [
+        (Method::GET, "/api/library/reply-tokens", String::new()),
+        (
+            Method::POST,
+            "/api/library/reply-tokens/keep",
+            format!(r#"{{"hashes":["{reply_hash}"]}}"#),
+        ),
+        (Method::GET, "/api/library/read-tokens", String::new()),
+    ] {
+        let (status, answer) = call(method, uri.into(), Some(target_token.clone()), body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
     let read_hash = URL_SAFE_NO_PAD.encode([9; 32]);
     let (status, _) = call(
         Method::PUT,
@@ -1862,6 +1894,14 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        Method::POST,
+        "/api/library/reply-tokens/release".into(),
+        Some(target_token.clone()),
+        format!(r#"{{"hashes":["{reply_hash}"]}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 
     let log = capture.text();
     for line in [
@@ -1869,6 +1909,8 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         "mailbox pulled",
         "reply record written",
         "an account blocked",
+        "reply tokens kept",
+        "reply tokens released",
     ] {
         assert!(log.contains(line), "{line} missing:\n{log}");
     }

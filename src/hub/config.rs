@@ -183,6 +183,9 @@ reply_records = 20
 # (0 = no limit).
 max_grants = 500
 max_blocks = 1000
+# Days a granted person's reply token lives after the library last renewed it (a
+# library renews it while online; 60 to 3650).
+grant_reply_days = 365
 
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
@@ -557,7 +560,17 @@ pub struct LendingConfig {
     pub max_grants: u32,
     /// Blocked accounts per library; 0 = no limit.
     pub max_blocks: u32,
+    /// Days a granted reply token lives after the lending library last kept it
+    /// ([`MIN_GRANT_REPLY_DAYS`] to [`MAX_GRANT_REPLY_DAYS`]): a library gone longer
+    /// loses its writing rights (V3 Phase 50).
+    pub grant_reply_days: u32,
 }
+
+/// The shortest `lending.grant_reply_days` (more than the library's renewal margin).
+pub const MIN_GRANT_REPLY_DAYS: u32 = 60;
+
+/// The longest `lending.grant_reply_days`.
+pub const MAX_GRANT_REPLY_DAYS: u32 = 3650;
 
 /// The shortest `lending.access_request_days`.
 pub const MIN_REQUEST_DAYS: u32 = 1;
@@ -582,6 +595,7 @@ impl Default for LendingConfig {
             reply_records: 20,
             max_grants: 500,
             max_blocks: 1000,
+            grant_reply_days: 365,
         }
     }
 }
@@ -786,6 +800,12 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "lending.max_record_bytes",
                 format!("must be between {MIN_RECORD_BYTES} and {MAX_RECORD_BYTES}"),
+            ));
+        }
+        if !(MIN_GRANT_REPLY_DAYS..=MAX_GRANT_REPLY_DAYS).contains(&lending.grant_reply_days) {
+            return Err(ConfigError::new(
+                "lending.grant_reply_days",
+                format!("must be between {MIN_GRANT_REPLY_DAYS} and {MAX_GRANT_REPLY_DAYS}"),
             ));
         }
         if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
@@ -1074,6 +1094,10 @@ mod tests {
         assert_eq!(
             key("[lending]\nmax_mailbox_bytes = 1000"),
             "lending.max_mailbox_bytes"
+        );
+        assert_eq!(
+            key("[lending]\ngrant_reply_days = 30"),
+            "lending.grant_reply_days"
         );
         assert_eq!(
             key("[operator]\nterms_file = \"../etc/passwd\""),

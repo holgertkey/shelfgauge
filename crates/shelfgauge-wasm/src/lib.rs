@@ -14,6 +14,7 @@
 
 #![warn(missing_docs)]
 
+pub mod access;
 pub mod book;
 pub mod card;
 pub mod catalog;

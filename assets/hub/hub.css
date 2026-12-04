@@ -670,6 +670,35 @@
 .hub-card-description {
   white-space: pre-line;
 }
+/* Asking a library for its catalog (V3 Phase 50). */
+.hub-access {
+  margin: 1rem 0;
+}
+.hub-access-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-width: 32rem;
+}
+.hub-access-form p,
+.hub-access-form .hint {
+  margin: 0;
+}
+.hub-access-form button {
+  align-self: flex-start;
+}
+.hub-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.hub-access-list {
+  padding-left: 1.2rem;
+  overflow-wrap: anywhere;
+}
+.hub-access-list li {
+  margin: 0 0 0.5rem;
+}
 .hub-find-result .notice button {
   margin-left: 0.5rem;
 }

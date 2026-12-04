@@ -8,6 +8,7 @@
 // binding `judgeLookup` (shelfgauge_core::card::judge) compares the hub's answer with
 // the pin: the same keys, a change signed by the pinned ones (a quiet line), or a
 // warning with Continue and Cancel (S14). Text from the hub goes in as text only.
+import * as access from "./access.js";
 import * as account from "./account.js";
 import * as store from "./store.js";
 
@@ -119,7 +120,7 @@ function cardNode(full, card) {
   if (card && card.languages && card.languages.length) {
     facts.push(`Languages: ${card.languages.join(", ")}`);
   }
-  facts.push("Answers only its own members for now.");
+  facts.push(card && card.mode === "on_request" ? "Takes requests for its catalog." : "Answers only its own members.");
   nodes.push(el("p", { class: "muted" }, facts.join(" · ")));
   if (!card) {
     nodes.push(el("p", { class: "hint" }, "This library shows no card: only its address is known."));
@@ -165,6 +166,20 @@ async function answerNodes(p, parsed, response, redraw) {
   const now = Math.floor(Date.now() / 1000);
   const judged = JSON.parse(wasm.judgeLookup(found, parsed.full, await hubName(), kept ? JSON.stringify(kept.value) : "", now));
   const card = cardNode(parsed.full, judged.card);
+  // The catalog's part (V3 Phase 50): asked with the keys just accepted.
+  const catalogPart = async () => {
+    const keys = JSON.parse(found).keys;
+    const library = {
+      library: judged.pin.library, address: parsed.full,
+      name: judged.card && judged.card.name ? judged.card.name : "",
+      mode: judged.card ? judged.card.mode : "closed",
+    };
+    try {
+      return await access.panel(p, ui, library, keys, () => redraw(parsed.full));
+    } catch (e) {
+      return el("p", { role: "alert" }, e && e.message ? e.message : "The catalog's part could not be shown.");
+    }
+  };
   switch (judged.verdict) {
     case "no_keys":
       return [card, el("p", { class: "hint" }, `${parsed.full} exists, but its library runs an older shelfgauge: it cannot be asked yet.`)];
@@ -179,6 +194,7 @@ async function answerNodes(p, parsed, response, redraw) {
       if (!pinned) {
         nodes.push(el("p", { class: "hint" }, "This device does not hold your personal key, so it cannot remember this library's keys."));
       }
+      nodes.push(await catalogPart());
       return nodes;
     }
     default: {
@@ -192,7 +208,7 @@ async function answerNodes(p, parsed, response, redraw) {
         el("span", {}, text, " Continue only if you trust it, e.g. the library told you so."), go, stop);
       go.addEventListener("click", async () => {
         await keepPin(p, judged.pin, kept);
-        warning.replaceWith(card);
+        warning.replaceWith(card, await catalogPart());
       });
       stop.addEventListener("click", () => redraw(""));
       return [warning];

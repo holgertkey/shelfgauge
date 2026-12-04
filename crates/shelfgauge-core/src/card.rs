@@ -45,9 +45,16 @@ pub const MAX_DESCRIPTION_CHARS: usize = 500;
 /// The most languages a card names.
 pub const MAX_LANGUAGES: usize = 8;
 
-/// The modes a card may carry today (*strict for now*: only `closed` until requests
-/// come, Phase 50).
-pub const MODES: &[&str] = &["closed"];
+/// A library that answers only its own accounts (the default).
+pub const CLOSED: &str = "closed";
+
+/// A library that takes requests for its catalog, each decided by its admin (V3
+/// Phase 50).
+pub const ON_REQUEST: &str = "on_request";
+
+/// The modes a card may carry today (*strict for now*, S9: no automatic mode for
+/// patterns).
+pub const MODES: &[&str] = &[CLOSED, ON_REQUEST];
 
 /// Why a key set, change or card is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -382,7 +389,7 @@ pub struct Card {
     pub languages: Vec<String>,
     /// The library's public id (32 hex digits).
     pub library: String,
-    /// How it answers others: `closed` (only its own accounts).
+    /// How it answers others: [`CLOSED`] (only its own accounts) or [`ON_REQUEST`].
     pub mode: String,
     /// The display name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -876,8 +883,16 @@ mod tests {
             break_until: Some(Value::from(1)),
             ..card(1)
         });
+        assert_eq!(
+            Card {
+                mode: ON_REQUEST.into(),
+                ..card(1)
+            }
+            .check_policy(),
+            Ok(())
+        );
         refused(Card {
-            mode: "on_request".into(),
+            mode: "automatic".into(),
             ..card(1)
         });
         refused(Card {

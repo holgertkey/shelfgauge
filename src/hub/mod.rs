@@ -271,6 +271,10 @@ pub enum HubError {
     /// The library blocked the sender.
     #[error("this library does not take requests from this account")]
     Blocked,
+    /// The library takes no requests: its card says `closed`, it has no card, or it is
+    /// in probation (V3 Phase 50).
+    #[error("this library takes no requests")]
+    Closed,
     /// The sender has an open request in this library's mailbox already.
     #[error("a request to this library is open already")]
     RequestOpen,
@@ -332,6 +336,7 @@ impl HubError {
             Self::MailboxFull => (StatusCode::PAYLOAD_TOO_LARGE, "mailbox_full"),
             Self::Probation => (StatusCode::FORBIDDEN, "probation"),
             Self::Blocked => (StatusCode::FORBIDDEN, "blocked"),
+            Self::Closed => (StatusCode::FORBIDDEN, "closed"),
             Self::RequestOpen => (StatusCode::CONFLICT, "request_open"),
             Self::RecordIdUsed => (StatusCode::CONFLICT, "record_id_used"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),

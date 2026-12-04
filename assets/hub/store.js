@@ -47,7 +47,12 @@ const REGISTRY = "shelfgauge-reader";
 const REGISTRY_VERSION = 1;
 const ACCOUNT_VERSION = 3;
 // The record kinds sealed under the personal key (inside hub kind "p").
-export const PERSONAL_KINDS = ["annotation", "pin", "position", "shelf_item"];
+// What other libraries write into the account through a reply token (V3 Phase 50),
+// sealed to a request's one-time key or under a grant key, opaque to the hub and to
+// the home library.
+export const INBOX_KIND = "inbox";
+
+export const PERSONAL_KINDS = ["access", "annotation", "pin", "position", "shelf_item"];
 // The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
 export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.
@@ -710,6 +715,11 @@ export async function remoteWins(p, remote, local) {
   if (!remote.data) {
     return true;
   }
+  if (remote.kind === INBOX_KIND) {
+    // Written by another library through a reply token (V3 Phase 50): kept as it is,
+    // opened by access.js.
+    return true;
+  }
   if (remote.kind === c.PERSONAL_KIND && remote.hub_kind === c.PERSONAL_KIND) {
     // Of another generation: kept as the hub has it.
     return true;
@@ -1147,6 +1157,13 @@ export async function get(p, kind, id) {
   } catch (e) {
     return null;
   }
+}
+
+/** The `inbox` records kept here, sealed: `[{ id, data }]` (V3 Phase 50). */
+export async function inbox(p) {
+  const all = await tx(p, ["records"], "readonly", (t) =>
+    done(t.objectStore("records").getAll(IDBKeyRange.bound([INBOX_KIND, ""], [INBOX_KIND, "￿"]))));
+  return all.filter((r) => r.data).map((r) => ({ id: r.id, data: r.data }));
 }
 
 /** The opened records of `kind` (deleted and unreadable ones left out). */

@@ -187,20 +187,25 @@ pub struct CardText {
     pub description: String,
     /// Languages (BCP 47 tags).
     pub languages: Vec<String>,
+    /// Whether the library takes requests for its catalog (`on_request`, V3 Phase 50)
+    /// or answers only its own accounts (`closed`, the default); set on its own
+    /// ([`set_card_mode`]), not by [`set_card_text`].
+    pub on_request: bool,
 }
 
 /// The card's text (empty when never written).
 pub fn card_text(conn: &Connection) -> Result<CardText, StorageError> {
-    let row: Option<(String, String, String)> = conn
+    let row: Option<(String, String, String, String)> = conn
         .query_row(
-            "SELECT name, description, languages FROM hub_card WHERE id = 1",
+            "SELECT name, description, languages, mode FROM hub_card WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
     Ok(
-        row.map_or_else(CardText::default, |(name, description, languages)| {
+        row.map_or_else(CardText::default, |(name, description, languages, mode)| {
             CardText {
+                on_request: mode == shelfgauge_core::card::ON_REQUEST,
                 name,
                 description,
                 languages: languages
@@ -238,6 +243,7 @@ impl CardText {
     ) -> Result<Self, CardTextError> {
         use shelfgauge_core::card as core;
         let text = Self {
+            on_request: false,
             name: name.trim().to_owned(),
             description: description.trim().replace("\r\n", "\n"),
             languages: languages
@@ -272,6 +278,22 @@ pub fn set_card_text(conn: &Connection, text: &CardText) -> Result<(), StorageEr
          ON CONFLICT (id) DO UPDATE SET name = excluded.name,
              description = excluded.description, languages = excluded.languages",
         params![text.name, text.description, text.languages.join(",")],
+    )?;
+    Ok(())
+}
+
+/// Sets whether the library takes requests for its catalog (V3 Phase 50); the card
+/// is published again at the library's next round.
+pub fn set_card_mode(conn: &Connection, on_request: bool) -> Result<(), StorageError> {
+    let mode = if on_request {
+        shelfgauge_core::card::ON_REQUEST
+    } else {
+        shelfgauge_core::card::CLOSED
+    };
+    conn.execute(
+        "INSERT INTO hub_card (id, mode) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode",
+        [mode],
     )?;
     Ok(())
 }
@@ -333,7 +355,12 @@ fn card(
         handle: library.handle.clone(),
         hub: library.hub_url.address_host().to_owned(),
         library: library.library_id.to_string(),
-        mode: "closed".into(),
+        mode: if text.on_request {
+            shelfgauge_core::card::ON_REQUEST
+        } else {
+            shelfgauge_core::card::CLOSED
+        }
+        .into(),
         name,
         description: text.description.clone(),
         languages: text.languages.clone(),

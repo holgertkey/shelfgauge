@@ -28,9 +28,19 @@ Build numbers (`+NNN`) do not get their own sections.
 - Hubs and libraries get the groundwork for asking other libraries: a mailbox per
   library on the hub, where a signed-in device leaves a request sealed to the
   library's key and stamped by the hub with its account, opened by the library on its
-  computer; reply tokens for the library's answers, read tokens and blocks. Nothing in
-  the reader or in Settings uses it yet. Hub operators get a `[lending]` section in
-  `hub.toml` with the mailbox's limits.
+  computer; reply tokens for the library's answers, read tokens and blocks. Hub
+  operators get a `[lending]` section in `hub.toml` with the mailbox's limits.
+- People can ask another library for its catalog: on a library's page in the hub
+  reader (**Find a library**), **Ask for the catalog** sends a request with a name and
+  an optional message, sealed to the library's key. A library chooses in Settings →
+  Hub whether it takes requests (closed by default); its admin allows, declines or
+  blocks each one on the new page **Settings → Readers from other libraries**, and
+  can remove access later. The answer comes back to the person's devices sealed: the
+  person's own library learns nothing of it, and the hub cannot read it (it can tell
+  only from how long the library keeps the request's reply token). The reader shows the
+  request's state, with Cancel, Leave and Ask again, and lists other libraries in My
+  account. Reading the catalog itself comes later. Hub operators get
+  `grant_reply_days` in `[lending]`.
 
 ## [0.26.0] - 2026-12-01
 

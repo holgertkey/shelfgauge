@@ -226,11 +226,18 @@ pub(crate) fn put_card(
         _ => HubError::InvalidCard("the card is refused"),
     })?;
     conn.execute(
-        "INSERT INTO library_cards (library_id, data, signature, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO library_cards (library_id, data, signature, updated_at, mode)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (library_id) DO UPDATE SET data = excluded.data,
-             signature = excluded.signature, updated_at = excluded.updated_at",
-        params![library, signed.data, signed.signature.as_slice(), now],
+             signature = excluded.signature, updated_at = excluded.updated_at,
+             mode = excluded.mode",
+        params![
+            library,
+            signed.data,
+            signed.signature.as_slice(),
+            now,
+            card.mode
+        ],
     )?;
     Ok(())
 }

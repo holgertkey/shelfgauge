@@ -27,7 +27,7 @@ use crate::annotations::attach::export_key;
 use crate::annotations::now;
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Removal};
 use crate::hub_client::sync::{self, Report, SyncError, Target};
-use crate::hub_client::{HubClient, catalog_sync, library_keys, mailbox};
+use crate::hub_client::{HubClient, access, catalog_sync, library_keys, mailbox};
 use crate::profiles::ProfileId;
 use crate::storage::books::live_books_by_key;
 
@@ -1042,6 +1042,7 @@ async fn pull_requests(
     pull_accounts(state, library, skip, pending).await?;
     // Then the mailbox (V3 Phase 49), when it moved past the last record pulled.
     let pulled = user(state, |conn| Ok(mailbox::mailbox_seq(conn)?)).await?;
+    let mut opened = false;
     if mailbox.is_some_and(|seq| seq > pulled) {
         let (state, library) = (state.clone(), library.clone());
         let done = blocking(move || {
@@ -1050,14 +1051,41 @@ async fn pull_requests(
         })
         .await?;
         match done {
-            Ok(done) if done != mailbox::Pulled::default() => tracing::info!(
-                opened = done.opened,
-                refused = done.refused,
-                removed = done.removed,
-                "the library's mailbox pulled"
-            ),
+            Ok(done) if done != mailbox::Pulled::default() => {
+                opened = done.opened > 0;
+                tracing::info!(
+                    opened = done.opened,
+                    refused = done.refused,
+                    removed = done.removed,
+                    "the library's mailbox pulled"
+                )
+            }
             Ok(_) => {}
             Err(e) => tracing::info!(error = %e, "pulling the library's mailbox failed"),
+        }
+    }
+    // Then the admin's decisions on requests for the catalog (V3 Phase 50); new
+    // requests are screened too (one answered before is not shown again).
+    let work = opened || user(state, |conn| Ok(access::has_work(conn, now())?)).await?;
+    if work {
+        let (state, library) = (state.clone(), library.clone());
+        let done = blocking(move || {
+            let client = state.hub_client(&library.hub_url);
+            access::carry_out(state.userdata(), &client, &library, now())
+        })
+        .await?;
+        match done {
+            Ok(done) if done != access::Done::default() => tracing::info!(
+                granted = done.granted,
+                declined = done.declined,
+                blocked = done.blocked,
+                removed = done.removed,
+                dropped = done.dropped,
+                reconciled = done.reconciled,
+                "requests for the catalog handled"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::info!(error = %e, "handling requests for the catalog failed"),
         }
     }
     Ok(())

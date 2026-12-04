@@ -18,8 +18,16 @@
 //!   (base64url of the 32-byte hash). A suspended lending library writes nothing. The stored record id is derived from the token and the writer's id
 //!   ([`inbox_id`]), so writers never overwrite each other and the account's library
 //!   cannot tell which records came from the same lender.
-//! - Read tokens are registered and deleted by a library ([`add_read_token`]); nothing
-//!   is read through them before the audience catalog (Phase 51).
+//! - Only a library whose card says `on_request` and that is not in probation takes
+//!   access requests (V3 Phase 50); the mode is kept with the card
+//!   (`library_cards.mode`).
+//! - The library lists the reply tokens given to it ([`given_tokens`]), keeps a
+//!   grant's for `[lending] grant_reply_days` ([`keep_tokens`]) and gives up those it
+//!   no longer needs ([`release_tokens`]): a decline, a block, a removed access, or a
+//!   token it holds no grant for (its reconciliation).
+//! - Read tokens are registered, listed and deleted by a library ([`add_read_token`],
+//!   [`read_tokens`]); nothing is read through them before the audience catalog
+//!   (Phase 51).
 //! - A library blocks an account ([`block`]): its open records there go, its next
 //!   write is refused.
 //!
@@ -81,6 +89,29 @@ fn target(conn: &Connection, id: &AccountId) -> Result<i64, HubError> {
         Some((library, state)) if state == "active" => Ok(library),
         _ => Err(HubError::NoSuchAddress),
     }
+}
+
+/// Whether `library` takes access requests at `now` (V3 Phase 50): its card says
+/// `on_request` and it is not in probation (*strict for now*: a library in probation
+/// counts as closed).
+fn takes_requests(
+    conn: &Connection,
+    library: i64,
+    config: &HubConfig,
+    now: i64,
+) -> Result<bool, HubError> {
+    let mode: Option<String> = conn
+        .query_row(
+            "SELECT mode FROM library_cards WHERE library_id = ?1",
+            [library],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if mode.as_deref() != Some(shelfgauge_core::card::ON_REQUEST) {
+        return Ok(false);
+    }
+    let standing = store::standing(conn, library, &config.libraries)?.ok_or(HubError::NotFound)?;
+    Ok(config.libraries.probation_days == 0 || !standing.in_probation(now))
 }
 
 /// Gives the next mailbox sequence number of `library`.
@@ -162,6 +193,11 @@ pub fn write(
         .map_err(|_| HubError::BadRequest("not a sealed record"))?;
     if key_id != keys.generation {
         return Err(HubError::StaleKeys);
+    }
+    if record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST
+        && !takes_requests(&tx, library, config, now)?
+    {
+        return Err(HubError::Closed);
     }
     // What expired goes first: it holds no request open and no room.
     tx.execute(
@@ -575,6 +611,107 @@ pub fn revoke(conn: &Connection, account: i64, hash: &[u8; 32]) -> Result<bool, 
         "DELETE FROM reply_tokens WHERE hash = ?1 AND account_id = ?2",
         params![hash.as_slice(), account],
     )? > 0)
+}
+
+/// A reply token given to a library, as the library lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GivenToken {
+    /// The SHA-256 of the token.
+    pub hash: [u8; 32],
+    /// When it expires.
+    pub expires_at: i64,
+}
+
+/// The reply tokens given to `library` that are valid at `now` (V3 Phase 50: the
+/// library reconciles them with what it holds).
+pub fn given_tokens(
+    conn: &Connection,
+    library: i64,
+    now: i64,
+) -> Result<Vec<GivenToken>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT hash, expires_at FROM reply_tokens
+         WHERE library_id = ?1 AND expires_at > ?2 ORDER BY created_at, hash",
+    )?;
+    let rows = stmt.query_map(params![library, now], |r| {
+        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut tokens = Vec::new();
+    for row in rows {
+        let (hash, expires_at) = row?;
+        if let Ok(hash) = <[u8; 32]>::try_from(hash) {
+            tokens.push(GivenToken { hash, expires_at });
+        }
+    }
+    Ok(tokens)
+}
+
+/// Keeps the reply tokens `hashes` given to `library` until `now + days` (never
+/// shortened): a grant's tokens live as long as the grant, renewed by the library
+/// (`[lending] grant_reply_days`). The tokens kept, with their expiry; a hash that is
+/// not one of `library`'s valid tokens is left out.
+pub fn keep_tokens(
+    conn: &mut Connection,
+    library: i64,
+    hashes: &[[u8; 32]],
+    days: u32,
+    now: i64,
+) -> Result<Vec<GivenToken>, HubError> {
+    let until = now + i64::from(days) * DAY;
+    let tx = conn.transaction()?;
+    let mut kept = Vec::new();
+    for hash in hashes {
+        let expires_at: Option<i64> = tx
+            .query_row(
+                "UPDATE reply_tokens SET expires_at = max(expires_at, ?3)
+                 WHERE hash = ?1 AND library_id = ?2 AND expires_at > ?4
+                 RETURNING expires_at",
+                params![hash.as_slice(), library, until, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(expires_at) = expires_at {
+            kept.push(GivenToken {
+                hash: *hash,
+                expires_at,
+            });
+        }
+    }
+    tx.commit()?;
+    Ok(kept)
+}
+
+/// Gives up the reply tokens `hashes` given to `library` (a decline, a block, a
+/// removed access); how many there were. What they wrote stays in the accounts.
+pub fn release_tokens(
+    conn: &mut Connection,
+    library: i64,
+    hashes: &[[u8; 32]],
+) -> Result<usize, HubError> {
+    let tx = conn.transaction()?;
+    let mut released = 0;
+    for hash in hashes {
+        released += tx.execute(
+            "DELETE FROM reply_tokens WHERE hash = ?1 AND library_id = ?2",
+            params![hash.as_slice(), library],
+        )?;
+    }
+    tx.commit()?;
+    Ok(released)
+}
+
+/// The SHA-256 hashes of `library`'s read tokens.
+pub fn read_tokens(conn: &Connection, library: i64) -> Result<Vec<[u8; 32]>, HubError> {
+    let mut stmt = conn
+        .prepare("SELECT hash FROM read_tokens WHERE library_id = ?1 ORDER BY created_at, hash")?;
+    let rows = stmt.query_map([library], |r| r.get::<_, Vec<u8>>(0))?;
+    let mut hashes = Vec::new();
+    for row in rows {
+        if let Ok(hash) = <[u8; 32]>::try_from(row?) {
+            hashes.push(hash);
+        }
+    }
+    Ok(hashes)
 }
 
 /// Registers the read token with the SHA-256 `hash` for `library`, at most

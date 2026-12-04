@@ -96,6 +96,11 @@ fn vectors() -> Value {
         ..card(1)
     }
     .sign(&s1);
+    let on_request1 = Card {
+        mode: "on_request".into(),
+        ..card(1)
+    }
+    .sign(&s1);
     let card3 = card(3).sign(&s3);
     let card3x = card(3).sign(&s3x);
     let c12 = KeyChange::sign(&s1, &k1, &k2, &here, 1_800_000_100);
@@ -114,6 +119,11 @@ fn vectors() -> Value {
         (
             "same_renamed",
             found(Some(&k1), Some(&renamed1), &[]),
+            Some(&pin1),
+        ),
+        (
+            "same_on_request",
+            found(Some(&k1), Some(&on_request1), &[]),
             Some(&pin1),
         ),
         (
@@ -183,6 +193,7 @@ fn the_card_and_key_change_vectors_hold() {
         verdicts,
         [
             "new",
+            "same",
             "same",
             "same",
             "signed_change",

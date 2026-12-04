@@ -1,0 +1,239 @@
+//! Settings → Readers from other libraries (V3 Phase 50): the requests for the
+//! library's catalog with **Allow**, **Decline** and **Block**, the people with access
+//! and **Remove access**, the blocked accounts and **Unblock**. A click only records
+//! the decision; the library's next round carries it out on the hub
+//! ([`crate::hub_client::access`]). The requester's address is always shown next to
+//! the name they gave (S18); their message is shown as text.
+
+use askama::Template;
+use axum::extract::rejection::FormRejection;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
+
+use super::{date, render};
+use crate::annotations::now;
+use crate::hub::AccountId;
+use crate::hub_client::access::{self, Decision};
+use crate::hub_client::library_keys;
+use crate::web::layout::{Layout, SidebarMode};
+use crate::web::profile::CurrentProfile;
+use crate::web::sidebar::{self, Focus};
+use crate::web::{AppError, AppState};
+
+const TITLE: &str = "Readers from other libraries";
+
+/// A request as the page shows it.
+struct RequestView {
+    id: String,
+    name: String,
+    address: String,
+    message: Option<String>,
+    written: String,
+    expires: String,
+    /// What waits to be carried out ("Allowing…").
+    pending: Option<&'static str>,
+    has_access: bool,
+}
+
+/// A person with access.
+struct GrantView {
+    account: String,
+    name: String,
+    address: String,
+    /// "since 3 Dec 2026", or what waits.
+    state: String,
+    /// Remove access is offered.
+    removable: bool,
+}
+
+/// A blocked account.
+struct BlockView {
+    account: String,
+    address: String,
+    since: String,
+    unblocking: bool,
+}
+
+#[derive(Template)]
+#[template(path = "settings_readers.html")]
+struct ReadersPage {
+    layout: Layout,
+    notice: Option<String>,
+    /// The library is on a hub.
+    on_hub: bool,
+    on_request: bool,
+    requests: Vec<RequestView>,
+    grants: Vec<GrantView>,
+    blocks: Vec<BlockView>,
+    action: String,
+    hub_settings_action: String,
+}
+
+/// The query of `GET /settings/readers`: what was just done.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ReadersDone {
+    done: Option<String>,
+}
+
+fn done_text(done: Option<&str>) -> Option<String> {
+    Some(
+        match done? {
+            "decided" => {
+                "Noted: the library sends the answer with its next sync (within a minute or \
+                 so)."
+            }
+            "removed" => "Noted: the access ends with the library's next sync; the person is told.",
+            "unblocked" => "Noted: the hub takes their requests again after the next sync.",
+            _ => return None,
+        }
+        .to_owned(),
+    )
+}
+
+/// `GET /settings/readers` (admin).
+pub(crate) async fn page(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+    headers: HeaderMap,
+    query: Query<ReadersDone>,
+) -> Result<Response, AppError> {
+    let mode = SidebarMode::from_headers(&headers);
+    let on_hub = super::hub::hub_library(&state).await?.is_some();
+    let (on_request, requests, grants, blocks) = super::profiles::user(&state, |_, conn| {
+        Ok((
+            library_keys::card_text(conn)?.on_request,
+            access::waiting(conn, now())?,
+            access::grants(conn)?,
+            access::blocks(conn)?,
+        ))
+    })
+    .await?;
+    let requests = requests
+        .into_iter()
+        .map(|r| RequestView {
+            id: r.record_id,
+            name: r.name,
+            address: r.address,
+            message: r.message,
+            written: date(r.created_at),
+            expires: date(r.expires_at),
+            pending: r.decision.map(|d| match d {
+                Decision::Allow => "Allowing: waiting for the next sync.",
+                Decision::Decline => "Declining: waiting for the next sync.",
+                Decision::Block => "Blocking: waiting for the next sync.",
+            }),
+            has_access: r.has_access,
+        })
+        .collect();
+    let grants = grants
+        .into_iter()
+        .map(|g| GrantView {
+            account: g.account.to_string(),
+            removable: g.state == "granted",
+            state: match (g.state.as_str(), g.granted_at) {
+                ("granted", Some(at)) => format!("since {}", date(at)),
+                ("removing", _) => "Removing: waiting for the next sync.".to_owned(),
+                _ => "Allowing: waiting for the next sync.".to_owned(),
+            },
+            name: g.name,
+            address: g.address,
+        })
+        .collect();
+    let blocks = blocks
+        .into_iter()
+        .map(|b| BlockView {
+            account: b.account.to_string(),
+            address: b.address,
+            since: date(b.created_at),
+            unblocking: b.state == "unblocking",
+        })
+        .collect();
+    let urls = state.urls();
+    let s = state.clone();
+    let current_ = current.clone();
+    let layout = state
+        .db(move |conn| {
+            Ok(Layout::new(
+                &s,
+                &current_,
+                TITLE,
+                sidebar::build(conn, &s, mode, &Focus::None)?,
+            ))
+        })
+        .await?;
+    let page = ReadersPage {
+        layout,
+        notice: done_text(query.done.as_deref()),
+        on_hub,
+        on_request,
+        requests,
+        grants,
+        blocks,
+        action: urls.settings_readers(),
+        hub_settings_action: urls.settings_hub(),
+    };
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        render(&page)?,
+    )
+        .into_response())
+}
+
+/// The form of `POST /settings/readers`: `action` is `allow`, `decline` or `block`
+/// (with `request`), `remove` or `unblock` (with `account`). Never logged.
+#[derive(Default, Deserialize)]
+pub(crate) struct ReadersForm {
+    #[serde(default)]
+    action: String,
+    #[serde(default)]
+    request: String,
+    #[serde(default)]
+    account: String,
+}
+
+/// `POST /settings/readers` (admin): records a decision for the next round.
+pub(crate) async fn save(
+    State(state): State<AppState>,
+    form: Result<Form<ReadersForm>, FormRejection>,
+) -> Result<Response, AppError> {
+    let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
+    let done = match form.action.as_str() {
+        name @ ("allow" | "decline" | "block") => {
+            let decision = Decision::from_name(name).expect("one of the three");
+            let request = form.request;
+            let found = super::profiles::user(&state, move |_, conn| {
+                Ok(access::decide(conn, &request, decision)?)
+            })
+            .await?;
+            if !found {
+                return Err(AppError::NotFound);
+            }
+            "decided"
+        }
+        "remove" | "unblock" => {
+            let account: AccountId = form
+                .account
+                .parse()
+                .map_err(|_| AppError::BadRequest("not an account".to_owned()))?;
+            let remove = form.action == "remove";
+            let found = super::profiles::user(&state, move |_, conn| {
+                Ok(if remove {
+                    access::remove_access(conn, &account)?
+                } else {
+                    access::unblock(conn, &account)?
+                })
+            })
+            .await?;
+            if !found {
+                return Err(AppError::NotFound);
+            }
+            if remove { "removed" } else { "unblocked" }
+        }
+        _ => return Err(AppError::BadRequest("unknown action".to_owned())),
+    };
+    tracing::info!(action = form.action.as_str(), "a reader decision noted");
+    Ok(Redirect::to(&format!("{}?done={done}", state.urls().settings_readers())).into_response())
+}

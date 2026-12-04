@@ -3992,6 +3992,8 @@ async fn the_library_opens_its_mailbox_in_its_session() {
 
     let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
     let lib = Lib::registered(&hub).await;
+    // It takes requests (V3 Phase 50): published with its card in the round.
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     let library = lib.hub_library().library_id;
 
@@ -4040,6 +4042,18 @@ async fn the_library_opens_its_mailbox_in_its_session() {
         .unwrap()
         .keys
         .unwrap();
+    // A readable request (V3 Phase 50: one that is not is deleted unanswered).
+    let request_plain = {
+        let request = shelfgauge_core::access::Request::new(
+            &[5; 32],
+            &shelfgauge_core::access::token_text(&[6; 32]),
+            "Olga",
+            None,
+        );
+        let mut plain = vec![shelfgauge_core::access::REQUEST_VERSION];
+        plain.extend(serde_json::to_vec(&request).unwrap());
+        shelfgauge_core::publication::pad(&plain)
+    };
     let sealed_as = |record_id: &str, plain: &[u8]| {
         let envelope = Envelope {
             kind: ACCESS_REQUEST,
@@ -4066,7 +4080,7 @@ async fn the_library_opens_its_mailbox_in_its_session() {
     };
 
     // Sealed for another record id: it does not open, and goes from the hub.
-    write("copy", sealed_as("r1", b"may I?")).await;
+    write("copy", sealed_as("r1", &request_plain)).await;
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     assert!(
         mailbox::kept(&lib.userdata.lock(), shelfgauge::annotations::now())
@@ -4084,7 +4098,7 @@ async fn the_library_opens_its_mailbox_in_its_session() {
     assert!(pulled["records"][0]["data"].is_null(), "{pulled}");
 
     // Written before a change of the library's keys, opened with the retired ones.
-    write("r1", sealed_as("r1", b"may I?")).await;
+    write("r1", sealed_as("r1", &request_plain)).await;
     let changed = lib
         .post("/settings/hub", &[("action", "change_keys")])
         .await;
@@ -4100,7 +4114,7 @@ async fn the_library_opens_its_mailbox_in_its_session() {
             kept[0].generation,
             kept[0].plain.as_slice()
         ),
-        ("r1", account, "olga.brothers", 1, &b"may I?"[..])
+        ("r1", account, "olga.brothers", 1, request_plain.as_slice())
     );
     // Kept on the hub too until handled: the sender's one open request.
     let (status, _) = hub
@@ -4110,7 +4124,7 @@ async fn the_library_opens_its_mailbox_in_its_session() {
             Some(&olga),
             Some(serde_json::json!({
                 "library": library.to_string(), "kind": ACCESS_REQUEST, "id": "r2",
-                "data": URL_SAFE_NO_PAD.encode(sealed_as("r2", b"again")),
+                "data": URL_SAFE_NO_PAD.encode(sealed_as("r2", &request_plain)),
             })),
         )
         .await;
@@ -4137,4 +4151,358 @@ async fn the_library_opens_its_mailbox_in_its_session() {
     );
     let seq: i64 = lib.value("SELECT mailbox_seq FROM hub_library");
     assert_eq!(seq, 4, "copy, its deletion, r1, its withdrawal");
+}
+
+/// An outsider of the library `handle` (its owner `name`, with a paired device): the
+/// device's token and the account's public id.
+async fn outsider(hub: &TestHub, handle: &str, name: &str) -> (String, shelfgauge::hub::AccountId) {
+    let (status, created) = hub
+        .api(
+            Method::POST,
+            "libraries",
+            None,
+            Some(serde_json::json!({
+                "handle": handle, "owner_name": name, "invite": hub.invite(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let owner = created["token"].as_str().unwrap().to_owned();
+    let (_, pairing) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(&owner),
+            Some(serde_json::json!({ "payload": "c2xvdHM" })),
+        )
+        .await;
+    let (status, paired) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": pairing["secret"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{paired}");
+    (
+        paired["token"].as_str().unwrap().to_owned(),
+        paired["account"].as_str().unwrap().parse().unwrap(),
+    )
+}
+
+/// A person asking a library for its catalog, as the reader does (V3 Phase 50).
+struct Asker {
+    token: String,
+    account: shelfgauge::hub::AccountId,
+    one_time: shelfgauge_core::crypto::SealKey,
+    reply: String,
+    request_id: String,
+}
+
+impl Asker {
+    fn new(token: &str, account: shelfgauge::hub::AccountId, request_id: &str) -> Self {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).unwrap();
+        let mut reply = [0u8; 32];
+        getrandom::fill(&mut reply).unwrap();
+        Self {
+            token: token.to_owned(),
+            account,
+            one_time: shelfgauge_core::crypto::SealKey::from_seed(seed),
+            reply: shelfgauge_core::access::token_text(&reply),
+            request_id: request_id.to_owned(),
+        }
+    }
+
+    fn binding<'a>(
+        &'a self,
+        library: &'a shelfgauge::hub::AccountId,
+    ) -> shelfgauge_core::access::Binding<'a> {
+        shelfgauge_core::access::Binding {
+            library: library.as_bytes(),
+            requester: self.account.as_bytes(),
+            request_id: &self.request_id,
+        }
+    }
+
+    /// Writes the request into `library`'s mailbox; the hub's status and answer.
+    async fn ask(
+        &self,
+        hub: &TestHub,
+        library: &shelfgauge::hub::AccountId,
+        name: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        use shelfgauge_core::access::{Request, seal_request, token_hash};
+        let (_, found) = hub
+            .api(
+                Method::POST,
+                "lookup",
+                Some(&self.token),
+                Some(serde_json::json!({ "address": "home" })),
+            )
+            .await;
+        let keys = serde_json::from_value::<shelfgauge_core::card::Found>(found)
+            .unwrap()
+            .keys
+            .unwrap();
+        let request = Request::new(
+            &self.one_time.public(),
+            &self.reply,
+            name,
+            Some("From the circle"),
+        );
+        let mut ephemeral = [0u8; 32];
+        getrandom::fill(&mut ephemeral).unwrap();
+        let sealed = seal_request(
+            &keys.seal.0,
+            keys.generation,
+            &self.binding(library),
+            &request,
+            ephemeral,
+        )
+        .unwrap();
+        hub.api(
+            Method::POST,
+            "mailbox",
+            Some(&self.token),
+            Some(serde_json::json!({
+                "library": library.to_string(), "kind": "access_request",
+                "id": self.request_id, "data": URL_SAFE_NO_PAD.encode(sealed),
+                "reply": URL_SAFE_NO_PAD.encode(token_hash(&self.reply)),
+            })),
+        )
+        .await
+    }
+
+    /// The `inbox` records of the account, sealed.
+    async fn inbox(&self, hub: &TestHub) -> Vec<Vec<u8>> {
+        let (_, synced) = hub.api(Method::GET, "sync", Some(&self.token), None).await;
+        (synced["records"].as_array().unwrap().iter())
+            .filter(|r| r["kind"] == "inbox" && !r["data"].is_null())
+            .map(|r| URL_SAFE_NO_PAD.decode(r["data"].as_str().unwrap()).unwrap())
+            .collect()
+    }
+}
+
+/// Requests for the catalog (V3 Phase 50): written while the library is off, decided
+/// by its admin, answered in its next round through the reply token: Allow (a grant
+/// with a registered read token and a kept reply token), Decline, Block (the next
+/// request refused by the hub, until Unblock), Remove access (a message under the
+/// grant key, the tokens gone); a closed library takes none, and the reconciliation
+/// removes tokens the library holds no grant for.
+#[tokio::test]
+async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_rounds() {
+    use shelfgauge::hub_client::access::{self, Decision};
+    use shelfgauge_core::access::{
+        DECLINED, GRANTED, REMOVED, open_answer, open_message, token_hash,
+    };
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let token = lib.hub_library().token.as_str().to_owned();
+    let now = shelfgauge::annotations::now;
+    let (olga_token, olga_account) = outsider(&hub, "brothers", "olga").await;
+    let (ivan_token, ivan_account) = outsider(&hub, "jones", "ivan").await;
+    let olga = Asker::new(&olga_token, olga_account, "o1");
+
+    // Closed (the default): the hub refuses.
+    let (status, json) = olga.ask(&hub, &library, "Olga").await;
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("closed"))
+    );
+
+    // On request, from the settings page; the card goes out in the round.
+    let saved = lib
+        .post(
+            "/settings/hub",
+            &[("action", "mode"), ("mode", "on_request")],
+        )
+        .await;
+    assert_eq!(saved.location(), "/settings/hub?done=mode");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (status, json) = olga.ask(&hub, &library, "Olga").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+
+    // The library pulls it and shows it; nothing is answered before a decision.
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(
+        (
+            waiting[0].account,
+            waiting[0].address.as_str(),
+            waiting[0].name.as_str()
+        ),
+        (olga_account, "olga.brothers", "Olga")
+    );
+    assert_eq!(waiting[0].message.as_deref(), Some("From the circle"));
+    assert!(olga.inbox(&hub).await.is_empty());
+
+    // The admin's page shows it with the address beside the name (S18).
+    let page = lib.get("/settings/readers").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(
+        page.body
+            .contains("Olga</strong> <span class=\"muted\">&lt;olga.brothers&gt;"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("From the circle"));
+
+    // Allow, on the page: the grant reaches Olga through her reply token.
+    let decided = lib
+        .post(
+            "/settings/readers",
+            &[("action", "allow"), ("request", "o1")],
+        )
+        .await;
+    assert_eq!(decided.location(), "/settings/readers?done=decided");
+    let page = lib.get("/settings/readers").await;
+    assert!(page.body.contains("Allowing: waiting for the next sync."));
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let inbox = olga.inbox(&hub).await;
+    assert_eq!(inbox.len(), 1);
+    let answer = open_answer(&olga.one_time, &olga.binding(&library), &inbox[0]).unwrap();
+    assert_eq!(answer.answer, GRANTED);
+    let grant = answer.grant.unwrap();
+    let grant_key = grant.key().unwrap();
+    assert!(
+        access::waiting(&lib.userdata.lock(), now())
+            .unwrap()
+            .is_empty()
+    );
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        (
+            grants.len(),
+            grants[0].state.as_str(),
+            grants[0].address.as_str()
+        ),
+        (1, "granted", "olga.brothers")
+    );
+    let (_, reads) = hub
+        .api(Method::GET, "library/read-tokens", Some(&token), None)
+        .await;
+    assert_eq!(
+        reads["hashes"],
+        serde_json::json!([URL_SAFE_NO_PAD.encode(token_hash(&grant.read_token))])
+    );
+    let (_, given) = hub
+        .api(Method::GET, "library/reply-tokens", Some(&token), None)
+        .await;
+    let expires = given["tokens"][0]["expires_at"].as_i64().unwrap();
+    assert!(
+        expires > now() + 300 * 86_400,
+        "kept for the grant: {given}"
+    );
+
+    // Decline: Ivan learns it, and may ask again.
+    let ivan = Asker::new(&ivan_token, ivan_account, "i1");
+    let (status, _) = ivan.ask(&hub, &library, "Ivan").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "i1", Decision::Decline).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let inbox = ivan.inbox(&hub).await;
+    let answer = open_answer(&ivan.one_time, &ivan.binding(&library), &inbox[0]).unwrap();
+    assert_eq!((answer.answer.as_str(), answer.grant), (DECLINED, None));
+    let (_, given) = hub
+        .api(Method::GET, "library/reply-tokens", Some(&token), None)
+        .await;
+    assert_eq!(
+        given["tokens"].as_array().unwrap().len(),
+        1,
+        "Ivan's released: {given}"
+    );
+
+    // Block: answered as declined; the hub refuses Ivan's next request.
+    let ivan2 = Asker::new(&ivan_token, ivan_account, "i2");
+    let (status, _) = ivan2.ask(&hub, &library, "Ivan").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "i2", Decision::Block).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let inbox = ivan2.inbox(&hub).await;
+    assert_eq!(inbox.len(), 2);
+    assert!(inbox.iter().any(|d| {
+        open_answer(&ivan2.one_time, &ivan2.binding(&library), d)
+            .is_ok_and(|a| a.answer == DECLINED)
+    }));
+    let ivan3 = Asker::new(&ivan_token, ivan_account, "i3");
+    let (status, json) = ivan3.ask(&hub, &library, "Ivan").await;
+    assert_eq!(
+        (status, json["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("blocked"))
+    );
+    let blocks = access::blocks(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        (blocks.len(), blocks[0].address.as_str()),
+        (1, "ivan.jones")
+    );
+    // Unblocked in the next round.
+    assert!(access::unblock(&lib.userdata.lock(), &ivan_account).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (status, _) = ivan3.ask(&hub, &library, "Ivan").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(access::blocks(&lib.userdata.lock()).unwrap().is_empty());
+
+    // A request answered before, come back under another id, is not answered twice.
+    let (_, _) = hub
+        .api(
+            Method::POST,
+            "mailbox/withdraw",
+            Some(&ivan_token),
+            Some(serde_json::json!({ "library": library.to_string(), "id": "i3" })),
+        )
+        .await;
+    // Ivan's blocked request's one-time key, with a new id and reply token.
+    let replayed = Asker {
+        one_time: shelfgauge_core::crypto::SealKey::from_seed(*ivan2.one_time.seed()),
+        ..Asker::new(&ivan_token, ivan_account, "i4")
+    };
+    let (status, json) = replayed.ask(&hub, &library, "Ivan").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(
+        access::waiting(&lib.userdata.lock(), now())
+            .unwrap()
+            .is_empty()
+    );
+
+    // A stray read token (a library restored from an old copy) goes at the
+    // reconciliation that follows any work.
+    let stray = URL_SAFE_NO_PAD.encode([7u8; 32]);
+    let (status, _) = hub
+        .api(
+            Method::PUT,
+            &format!("library/read-tokens/{stray}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert!(status.is_success());
+
+    // Remove access: Olga gets `removed` under the grant key; the tokens go.
+    assert!(access::remove_access(&lib.userdata.lock(), &olga_account).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let removed = (olga.inbox(&hub).await.iter())
+        .filter_map(|d| {
+            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(removed.len(), 1);
+    assert_eq!((removed[0].kind.as_str(), removed[0].n), (REMOVED, 1));
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+    let (_, reads) = hub
+        .api(Method::GET, "library/read-tokens", Some(&token), None)
+        .await;
+    assert_eq!(reads["hashes"], serde_json::json!([]));
+    let (_, given) = hub
+        .api(Method::GET, "library/reply-tokens", Some(&token), None)
+        .await;
+    assert_eq!(given["tokens"], serde_json::json!([]));
 }

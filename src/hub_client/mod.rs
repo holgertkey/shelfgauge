@@ -12,6 +12,7 @@
 //! handles, public ids and publication ids (also not inside URLs: client errors never
 //! carry the request URL).
 
+pub mod access;
 pub mod backup;
 pub mod book_file;
 pub mod catalog;
@@ -263,6 +264,14 @@ impl ClientError {
     pub fn code(&self) -> Option<&str> {
         match self {
             Self::Hub { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    /// The HTTP status, if the hub answered with an error.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Hub { status, .. } => Some(*status),
             _ => None,
         }
     }
@@ -1622,6 +1631,178 @@ impl HubClient {
             .map_err(transport)?;
         Ok(answer::<Body>(response)?.deleted)
     }
+
+    /// `POST /api/reply` with the reply token `reply` (bearer text): writes the sealed
+    /// record `id` into the requester's account (V3 Phase 50: an answer, a message
+    /// under the grant key).
+    pub fn reply_write(&self, reply: &str, id: &str, data: &[u8]) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .post(self.url.api("reply"))
+            .header("Authorization", format!("Bearer {reply}"))
+            .send_json(json!({ "id": id, "data": URL_SAFE_NO_PAD.encode(data) }))
+            .map_err(transport)?;
+        answer::<serde_json::Value>(response).map(|_| ())
+    }
+
+    /// `GET /api/library/reply-tokens`: the reply tokens given to the library, valid
+    /// now, by hash with their expiry.
+    pub fn reply_tokens(&self, token: &Secret) -> Result<Vec<GivenToken>, ClientError> {
+        let response = self
+            .agent
+            .get(self.url.api("library/reply-tokens"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        given_tokens(answer(response)?)
+    }
+
+    /// `POST /api/library/reply-tokens/keep`: keeps the tokens `hashes` for the hub's
+    /// `grant_reply_days`; those kept, with their new expiry.
+    pub fn keep_reply_tokens(
+        &self,
+        token: &Secret,
+        hashes: &[[u8; 32]],
+    ) -> Result<Vec<GivenToken>, ClientError> {
+        let hashes: Vec<String> = hashes.iter().map(|h| URL_SAFE_NO_PAD.encode(h)).collect();
+        let response = self
+            .agent
+            .post(self.url.api("library/reply-tokens/keep"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "hashes": hashes }))
+            .map_err(transport)?;
+        given_tokens(answer(response)?)
+    }
+
+    /// `POST /api/library/reply-tokens/release`: gives up the tokens `hashes`.
+    pub fn release_reply_tokens(
+        &self,
+        token: &Secret,
+        hashes: &[[u8; 32]],
+    ) -> Result<(), ClientError> {
+        let hashes: Vec<String> = hashes.iter().map(|h| URL_SAFE_NO_PAD.encode(h)).collect();
+        let response = self
+            .agent
+            .post(self.url.api("library/reply-tokens/release"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "hashes": hashes }))
+            .map_err(transport)?;
+        answer::<serde_json::Value>(response).map(|_| ())
+    }
+
+    /// `GET /api/library/read-tokens`: the hashes of the library's read tokens.
+    pub fn read_tokens(&self, token: &Secret) -> Result<Vec<[u8; 32]>, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            hashes: Vec<String>,
+        }
+        let response = self
+            .agent
+            .get(self.url.api("library/read-tokens"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        (body.hashes.iter()).map(|h| hash_bytes(h)).collect()
+    }
+
+    /// `PUT /api/library/read-tokens/{hash}`: registers a read token by its hash.
+    pub fn add_read_token(&self, token: &Secret, hash: &[u8; 32]) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .put(self.url.api(&format!(
+                "library/read-tokens/{}",
+                URL_SAFE_NO_PAD.encode(hash)
+            )))
+            .header("Authorization", bearer(token))
+            .send_empty()
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `DELETE /api/library/read-tokens/{hash}`: deletes a read token (one already
+    /// gone is no error).
+    pub fn delete_read_token(&self, token: &Secret, hash: &[u8; 32]) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .delete(self.url.api(&format!(
+                "library/read-tokens/{}",
+                URL_SAFE_NO_PAD.encode(hash)
+            )))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        gone_is_fine(empty(response))
+    }
+
+    /// `PUT /api/library/blocks/{account}`: blocks an account of another library.
+    pub fn block(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .put(self.url.api(&format!("library/blocks/{account}")))
+            .header("Authorization", bearer(token))
+            .send_empty()
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `DELETE /api/library/blocks/{account}`: no longer blocks the account (one not
+    /// blocked is no error).
+    pub fn unblock(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .delete(self.url.api(&format!("library/blocks/{account}")))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        gone_is_fine(empty(response))
+    }
+}
+
+/// A `404` answer is what was wanted: the thing is gone.
+fn gone_is_fine(result: Result<(), ClientError>) -> Result<(), ClientError> {
+    match result {
+        Err(e) if e.status() == Some(404) => Ok(()),
+        other => other,
+    }
+}
+
+/// A token hash sent as base64url.
+fn hash_bytes(text: &str) -> Result<[u8; 32], ClientError> {
+    (URL_SAFE_NO_PAD.decode(text).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or(ClientError::BadAnswer)
+}
+
+/// The tokens of an answer `{tokens: [{hash, expires_at}]}`.
+fn given_tokens(body: serde_json::Value) -> Result<Vec<GivenToken>, ClientError> {
+    #[derive(Deserialize)]
+    struct Item {
+        hash: String,
+        expires_at: i64,
+    }
+    #[derive(Deserialize)]
+    struct Body {
+        tokens: Vec<Item>,
+    }
+    let body: Body = serde_json::from_value(body).map_err(|_| ClientError::BadAnswer)?;
+    (body.tokens.iter())
+        .map(|t| {
+            Ok(GivenToken {
+                hash: hash_bytes(&t.hash)?,
+                expires_at: t.expires_at,
+            })
+        })
+        .collect()
+}
+
+/// A reply token given to the library, as the hub lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GivenToken {
+    /// The SHA-256 of the token's bearer text.
+    pub hash: [u8; 32],
+    /// When it expires on the hub.
+    pub expires_at: i64,
 }
 
 /// A page of the library's mailbox.

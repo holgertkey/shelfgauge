@@ -1,0 +1,659 @@
+//! Access to another library's catalog (V3 Phase 50, concept section 4): the request a
+//! person writes into a library's mailbox, the library's answer, and what it sends
+//! later under the grant key. Both sides use these formats: the library (Rust) and the
+//! hub's reader app (through the WASM binding).
+//!
+//! - **The request** ([`Request`]): the public half of a one-time X25519 key made for
+//!   this request alone, the reply token's bearer text (the hub got its SHA-256 as the
+//!   mailbox record's `reply`), the person's display name and an optional short
+//!   message. Encoded as `[version u8 = 1]` ‖ compact JSON, [`pad`]ded, then sealed as
+//!   a mailbox record of kind `access_request` ([`mailbox::seal`]: the context binds
+//!   the library, the stamped sender and the record id). The requester's address is
+//!   the hub's stamp, never a field of the request.
+//! - **The answer** ([`Answer`]): `granted` with a [`Grant`] or `declined`, sealed by
+//!   HPKE (label `grant`, `key_id` 0) to the one-time key with the request's own
+//!   context, and written into the requester's account through the reply token (an
+//!   `inbox` record). A block answers `declined`.
+//! - **Later messages** ([`Message`]) under the grant key: `[2][nonce 12][ciphertext +
+//!   tag]`, AES-256-GCM over the [`pad`]ded JSON, the associated data `"sg-grant"` ‖
+//!   2 ‖ 0 ‖ the library's id ‖ the requester's id. Each carries a counter `n` per
+//!   grant: a reader acts only on a higher one than it has, so a record the hub plays
+//!   back again changes nothing. Kinds: `removed` (Phase 50); `audience_key`,
+//!   `receipt`, `lent_book` reserved for Phases 51 and 52.
+//!
+//! The first byte tells an answer (1, the sealed format's version) from a later
+//! message (2) ([`form`]); the requester's home library, which sees the `inbox`
+//! records, learns no more from it than from the timing.
+//!
+//! As everywhere in this crate the caller supplies the randomness: the one-time seed,
+//! the ephemeral seed of a seal, the grant key, tokens and nonces. Never logged: any of
+//! them, the message, the name.
+
+use std::collections::BTreeMap;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::crypto::{
+    self, CryptoError, PUBLIC_KEY_LEN, SEALED_VERSION, SEED_LEN, SealKey, SealLabel,
+};
+use crate::mailbox::{self, ACCESS_REQUEST, Envelope, ID_LEN, MailboxError};
+use crate::publication::{NONCE_LEN, TAG_LEN, pad, unpad};
+
+/// The version byte of a request's plaintext.
+pub const REQUEST_VERSION: u8 = 1;
+
+/// The version byte of an answer's plaintext.
+pub const ANSWER_VERSION: u8 = 1;
+
+/// The version byte of a later message (also its first byte on the hub).
+pub const MESSAGE_VERSION: u8 = 2;
+
+/// The length of a grant key.
+pub const GRANT_KEY_LEN: usize = 32;
+
+/// The length of a token's random bytes (a reply or read token).
+pub const TOKEN_LEN: usize = 32;
+
+/// The most characters of the name in a request.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// The most characters of a request's message.
+pub const MAX_MESSAGE_CHARS: usize = 300;
+
+/// The answer that grants access.
+pub const GRANTED: &str = "granted";
+
+/// The answer that declines (also a block's).
+pub const DECLINED: &str = "declined";
+
+/// The kind of the message that tells a person their access was removed.
+pub const REMOVED: &str = "removed";
+
+/// The kinds of later messages: `removed` now, the others reserved (Phases 51, 52).
+pub const MESSAGE_KINDS: &[&str] = &[REMOVED, "audience_key", "receipt", "lent_book"];
+
+/// Why a request, an answer or a message is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AccessError {
+    /// Not of a known version, not its JSON, or a field out of its bounds.
+    #[error("not an access record of this version: {0}")]
+    Format(&'static str),
+    /// The mailbox refused the envelope (a bad record id).
+    #[error(transparent)]
+    Mailbox(#[from] MailboxError),
+    /// Sealing failed, or it does not open (another key, library, person or id).
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    /// A later message that does not open under this grant key.
+    #[error("the message does not open")]
+    Open,
+}
+
+/// The form of an `inbox` record from a lending library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// The answer to a request, sealed to its one-time key.
+    Answer,
+    /// A later message under a grant key.
+    Message,
+}
+
+/// The form of `data` by its first byte; `None` for anything else (a letter of a later
+/// phase, junk).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{form, Form};
+///
+/// assert_eq!(form(&[2, 0]), Some(Form::Message));
+/// assert_eq!(form(&[9]), None);
+/// ```
+pub fn form(data: &[u8]) -> Option<Form> {
+    match data.first() {
+        Some(&SEALED_VERSION) => Some(Form::Answer),
+        Some(&MESSAGE_VERSION) => Some(Form::Message),
+        _ => None,
+    }
+}
+
+/// A token's bearer text: base64url (no padding) of its random bytes.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::token_text;
+///
+/// assert_eq!(token_text(&[0; 32]).len(), 43);
+/// ```
+pub fn token_text(bytes: &[u8; TOKEN_LEN]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The SHA-256 of a token's bearer text exactly as sent: what the hub keeps of it.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{token_hash, token_text};
+///
+/// let text = token_text(&[7; 32]);
+/// assert_eq!(token_hash(&text).len(), 32);
+/// assert_ne!(token_hash(&text), token_hash("other"));
+/// ```
+pub fn token_hash(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+fn decode_exact<const N: usize>(text: &str, what: &'static str) -> Result<[u8; N], AccessError> {
+    URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+        .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+        .ok_or(AccessError::Format(what))
+}
+
+fn json_record<T: Serialize>(version: u8, value: &T) -> Vec<u8> {
+    let mut plain = vec![version];
+    plain.extend(serde_json::to_vec(value).expect("serializable"));
+    pad(&plain)
+}
+
+fn read_record<T: for<'de> Deserialize<'de>>(
+    version: u8,
+    padded: &[u8],
+    what: &'static str,
+) -> Result<T, AccessError> {
+    let plain = unpad(padded).map_err(|_| AccessError::Format(what))?;
+    match plain.split_first() {
+        Some((&v, json)) if v == version => {
+            serde_json::from_slice(json).map_err(|_| AccessError::Format(what))
+        }
+        _ => Err(AccessError::Format(what)),
+    }
+}
+
+/// A request for access to a library's catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The one-time X25519 public key (base64url) the answer is sealed to.
+    pub one_time: String,
+    /// The reply token's bearer text.
+    pub reply: String,
+    /// The person's display name (at most [`MAX_NAME_CHARS`]).
+    pub name: String,
+    /// Who they are, in their own words (at most [`MAX_MESSAGE_CHARS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl Request {
+    /// A request with the one-time public key `one_time`, the reply token's bearer text
+    /// `reply`, `name` and `message`.
+    pub fn new(
+        one_time: &[u8; PUBLIC_KEY_LEN],
+        reply: &str,
+        name: &str,
+        message: Option<&str>,
+    ) -> Self {
+        Request {
+            one_time: URL_SAFE_NO_PAD.encode(one_time),
+            reply: reply.to_owned(),
+            name: name.to_owned(),
+            message: message.filter(|m| !m.trim().is_empty()).map(str::to_owned),
+        }
+    }
+
+    /// The one-time public key.
+    pub fn one_time_key(&self) -> Result<[u8; PUBLIC_KEY_LEN], AccessError> {
+        decode_exact(&self.one_time, "one_time")
+    }
+
+    /// Checks the bounds: a 32-byte one-time key, a reply token of [`TOKEN_LEN`] bytes,
+    /// a name of 1 to [`MAX_NAME_CHARS`] characters, a message of at most
+    /// [`MAX_MESSAGE_CHARS`].
+    pub fn check(&self) -> Result<(), AccessError> {
+        self.one_time_key()?;
+        decode_exact::<TOKEN_LEN>(&self.reply, "reply")?;
+        let name = self.name.chars().count();
+        if name == 0 || name > MAX_NAME_CHARS {
+            return Err(AccessError::Format("name"));
+        }
+        if (self.message.as_ref()).is_some_and(|m| m.chars().count() > MAX_MESSAGE_CHARS) {
+            return Err(AccessError::Format("message"));
+        }
+        Ok(())
+    }
+}
+
+/// The ids a request and its answer are bound to: the library, the requester's account
+/// (as the hub stamps it) and the request's record id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding<'a> {
+    /// The library's public id.
+    pub library: &'a [u8; ID_LEN],
+    /// The requester's account public id.
+    pub requester: &'a [u8; ID_LEN],
+    /// The request's record id in the library's mailbox.
+    pub request_id: &'a str,
+}
+
+impl Binding<'_> {
+    fn envelope(&self) -> Envelope<'_> {
+        Envelope {
+            kind: ACCESS_REQUEST,
+            library: self.library,
+            sender: self.requester,
+            record_id: self.request_id,
+        }
+    }
+}
+
+/// Seals `request` (checked first) to the library's seal key `library_key` of
+/// `generation`, as the mailbox record `binding`; `ephemeral` is a fresh random seed.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{open_request, seal_request, token_text, Binding, Request};
+/// use shelfgauge_core::crypto::SealKey;
+///
+/// let library = SealKey::from_seed([1; 32]);
+/// let one_time = SealKey::from_seed([2; 32]);
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1" };
+/// let request = Request::new(&one_time.public(), &token_text(&[5; 32]), "Olga", Some("Hi"));
+/// let sealed = seal_request(&library.public(), 1, &binding, &request, [6; 32]).unwrap();
+/// assert_eq!(open_request(&library, &binding, &sealed).unwrap(), request);
+/// ```
+pub fn seal_request(
+    library_key: &[u8; PUBLIC_KEY_LEN],
+    generation: u32,
+    binding: &Binding<'_>,
+    request: &Request,
+    ephemeral: [u8; SEED_LEN],
+) -> Result<Vec<u8>, AccessError> {
+    request.check()?;
+    let plain = json_record(REQUEST_VERSION, request);
+    Ok(mailbox::seal(
+        library_key,
+        generation,
+        &binding.envelope(),
+        &plain,
+        ephemeral,
+    )?)
+}
+
+/// Opens the request `sealed` of `binding` (the sender as the hub stamped it) with the
+/// library's seal key of the generation it names, and checks its bounds.
+pub fn open_request(
+    key: &SealKey,
+    binding: &Binding<'_>,
+    sealed: &[u8],
+) -> Result<Request, AccessError> {
+    let plain = mailbox::open(key, &binding.envelope(), sealed)?;
+    read_plain_request(&plain)
+}
+
+/// Reads a request from its opened (padded) plaintext, as the library keeps it after
+/// [`mailbox::open`].
+pub fn read_plain_request(plain: &[u8]) -> Result<Request, AccessError> {
+    let request: Request = read_record(REQUEST_VERSION, plain, "request")?;
+    request.check()?;
+    Ok(request)
+}
+
+/// What a grant gives: the grant key, the read token, and (later) the audience key
+/// generations and the library's rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// The grant key (base64url of [`GRANT_KEY_LEN`] bytes).
+    pub grant_key: String,
+    /// The read token's bearer text.
+    pub read_token: String,
+    /// The audience key generations (empty until Phase 51).
+    #[serde(default)]
+    pub audience: Vec<Value>,
+    /// The library's rules for this grant (empty until Phase 52).
+    #[serde(default)]
+    pub rules: BTreeMap<String, Value>,
+    /// A pattern the grant was given to; always `None` (*strict for now*, S9).
+    #[serde(default)]
+    pub pattern: Option<String>,
+}
+
+impl Grant {
+    /// A grant of `grant_key` and the read token `read_token` (bearer text).
+    pub fn new(grant_key: &[u8; GRANT_KEY_LEN], read_token: &str) -> Self {
+        Grant {
+            grant_key: URL_SAFE_NO_PAD.encode(grant_key),
+            read_token: read_token.to_owned(),
+            audience: Vec::new(),
+            rules: BTreeMap::new(),
+            pattern: None,
+        }
+    }
+
+    /// The grant key's bytes.
+    pub fn key(&self) -> Result<[u8; GRANT_KEY_LEN], AccessError> {
+        decode_exact(&self.grant_key, "grant_key")
+    }
+}
+
+/// A library's answer to a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    /// [`GRANTED`] or [`DECLINED`].
+    pub answer: String,
+    /// When it was answered (Unix seconds).
+    pub at: i64,
+    /// What a grant gives; only with [`GRANTED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+impl Answer {
+    /// Checks the policy: `granted` with a grant (a 32-byte key, a token, no pattern),
+    /// `declined` without one.
+    pub fn check(&self) -> Result<(), AccessError> {
+        match (self.answer.as_str(), &self.grant) {
+            (GRANTED, Some(grant)) => {
+                grant.key()?;
+                decode_exact::<TOKEN_LEN>(&grant.read_token, "read_token")?;
+                if grant.pattern.is_some() {
+                    return Err(AccessError::Format("pattern"));
+                }
+                Ok(())
+            }
+            (DECLINED, None) => Ok(()),
+            _ => Err(AccessError::Format("answer")),
+        }
+    }
+}
+
+/// Seals `answer` (checked first) to the request's one-time key `one_time`, bound to
+/// the request `binding`; `ephemeral` is a fresh random seed.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{open_answer, seal_answer, Answer, Binding, DECLINED};
+/// use shelfgauge_core::crypto::SealKey;
+///
+/// let one_time = SealKey::from_seed([2; 32]);
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1" };
+/// let answer = Answer { answer: DECLINED.into(), at: 1, grant: None };
+/// let sealed = seal_answer(&one_time.public(), &binding, &answer, [6; 32]).unwrap();
+/// assert_eq!(open_answer(&one_time, &binding, &sealed).unwrap(), answer);
+/// ```
+pub fn seal_answer(
+    one_time: &[u8; PUBLIC_KEY_LEN],
+    binding: &Binding<'_>,
+    answer: &Answer,
+    ephemeral: [u8; SEED_LEN],
+) -> Result<Vec<u8>, AccessError> {
+    answer.check()?;
+    let context = mailbox::context(binding.library, binding.requester, binding.request_id)?;
+    let plain = json_record(ANSWER_VERSION, answer);
+    Ok(crypto::seal(
+        one_time,
+        0,
+        SealLabel::Grant,
+        &context,
+        &plain,
+        ephemeral,
+    )?)
+}
+
+/// Opens the answer `sealed` to the request `binding` with its one-time key.
+pub fn open_answer(
+    one_time: &SealKey,
+    binding: &Binding<'_>,
+    sealed: &[u8],
+) -> Result<Answer, AccessError> {
+    let context = mailbox::context(binding.library, binding.requester, binding.request_id)?;
+    let plain = crypto::open(one_time, SealLabel::Grant, &context, sealed)?;
+    let answer: Answer = read_record(ANSWER_VERSION, &plain, "answer")?;
+    answer.check()?;
+    Ok(answer)
+}
+
+/// A message a lending library sends under a grant key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    /// One of [`MESSAGE_KINDS`] (a reader keeps one of a kind it does not know).
+    pub kind: String,
+    /// The grant's message counter: higher than every message before.
+    pub n: u64,
+    /// When it was sent (Unix seconds).
+    pub at: i64,
+    /// The kind's own fields.
+    #[serde(flatten)]
+    pub fields: BTreeMap<String, Value>,
+}
+
+/// The associated data of a message under the grant key between `library` and
+/// `requester`.
+fn message_associated_data(library: &[u8; ID_LEN], requester: &[u8; ID_LEN]) -> Vec<u8> {
+    let mut ad = b"sg-grant".to_vec();
+    ad.push(MESSAGE_VERSION);
+    ad.push(0);
+    ad.extend_from_slice(library);
+    ad.extend_from_slice(requester);
+    ad
+}
+
+/// Seals `message` under `grant_key` between `library` and `requester`; `nonce` must
+/// never be used twice with one grant key (a random one per message).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{open_message, seal_message, Message, REMOVED};
+///
+/// let message = Message { kind: REMOVED.into(), n: 1, at: 5, fields: Default::default() };
+/// let sealed = seal_message(&[1; 32], &[3; 16], &[4; 16], &message, [7; 12]);
+/// assert_eq!(open_message(&[1; 32], &[3; 16], &[4; 16], &sealed).unwrap(), message);
+/// assert!(open_message(&[1; 32], &[3; 16], &[5; 16], &sealed).is_err());
+/// ```
+pub fn seal_message(
+    grant_key: &[u8; GRANT_KEY_LEN],
+    library: &[u8; ID_LEN],
+    requester: &[u8; ID_LEN],
+    message: &Message,
+    nonce: [u8; NONCE_LEN],
+) -> Vec<u8> {
+    let plain = pad(&serde_json::to_vec(message).expect("serializable"));
+    let ciphertext = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*grant_key))
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: &plain,
+                aad: &message_associated_data(library, requester),
+            },
+        )
+        .expect("AES-GCM encrypts any message below 64 GiB");
+    let mut out = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
+    out.push(MESSAGE_VERSION);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    out
+}
+
+/// Opens the message `sealed` under `grant_key` between `library` and `requester`.
+pub fn open_message(
+    grant_key: &[u8; GRANT_KEY_LEN],
+    library: &[u8; ID_LEN],
+    requester: &[u8; ID_LEN],
+    sealed: &[u8],
+) -> Result<Message, AccessError> {
+    if sealed.len() < 1 + NONCE_LEN + TAG_LEN || sealed[0] != MESSAGE_VERSION {
+        return Err(AccessError::Format("message"));
+    }
+    let nonce: [u8; NONCE_LEN] = sealed[1..1 + NONCE_LEN].try_into().expect("nonce length");
+    let plain = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*grant_key))
+        .decrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: &sealed[1 + NONCE_LEN..],
+                aad: &message_associated_data(library, requester),
+            },
+        )
+        .map_err(|_| AccessError::Open)?;
+    let json = unpad(&plain).map_err(|_| AccessError::Format("message"))?;
+    serde_json::from_slice(json).map_err(|_| AccessError::Format("message"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIBRARY: [u8; 16] = [1; 16];
+    const PERSON: [u8; 16] = [2; 16];
+
+    fn binding(id: &str) -> Binding<'_> {
+        Binding {
+            library: &LIBRARY,
+            requester: &PERSON,
+            request_id: id,
+        }
+    }
+
+    fn request(name: &str, message: Option<&str>) -> Request {
+        Request::new(
+            &SealKey::from_seed([5; 32]).public(),
+            &token_text(&[6; 32]),
+            name,
+            message,
+        )
+    }
+
+    #[test]
+    fn a_request_opens_only_with_its_binding_and_is_padded() {
+        let library = SealKey::from_seed([9; 32]);
+        let req = request("Olga", Some("from the book club"));
+        let sealed = seal_request(&library.public(), 4, &binding("a"), &req, [3; 32]).unwrap();
+        assert_eq!(crypto::sealed_key_id(&sealed), Ok(4));
+        assert_eq!(open_request(&library, &binding("a"), &sealed).unwrap(), req);
+        assert!(open_request(&library, &binding("b"), &sealed).is_err());
+        // A short and a longer message give the same size.
+        let short = seal_request(
+            &library.public(),
+            4,
+            &binding("a"),
+            &request("O", None),
+            [3; 32],
+        )
+        .unwrap();
+        assert_eq!(short.len(), sealed.len());
+    }
+
+    #[test]
+    fn requests_out_of_bounds_are_refused() {
+        let library = SealKey::from_seed([9; 32]);
+        for bad in [
+            request("", None),
+            request(&"n".repeat(MAX_NAME_CHARS + 1), None),
+            request("Olga", Some(&"m".repeat(MAX_MESSAGE_CHARS + 1))),
+            Request {
+                reply: "short".into(),
+                ..request("Olga", None)
+            },
+            Request {
+                one_time: "AAAA".into(),
+                ..request("Olga", None)
+            },
+        ] {
+            assert!(matches!(
+                seal_request(&library.public(), 1, &binding("a"), &bad, [3; 32]),
+                Err(AccessError::Format(_))
+            ));
+        }
+        // An empty message is no message.
+        assert_eq!(request("Olga", Some("  ")).message, None);
+        assert!(
+            request("я".repeat(MAX_NAME_CHARS).as_str(), None)
+                .check()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_answer_opens_with_the_one_time_key_and_its_request_only() {
+        let one_time = SealKey::from_seed([5; 32]);
+        let granted = Answer {
+            answer: GRANTED.into(),
+            at: 10,
+            grant: Some(Grant::new(&[8; 32], &token_text(&[9; 32]))),
+        };
+        let sealed = seal_answer(&one_time.public(), &binding("a"), &granted, [4; 32]).unwrap();
+        assert_eq!(form(&sealed), Some(Form::Answer));
+        let opened = open_answer(&one_time, &binding("a"), &sealed).unwrap();
+        assert_eq!(opened.grant.unwrap().key().unwrap(), [8; 32]);
+        assert!(open_answer(&one_time, &binding("b"), &sealed).is_err());
+        assert!(open_answer(&SealKey::from_seed([6; 32]), &binding("a"), &sealed).is_err());
+    }
+
+    #[test]
+    fn answers_against_the_policy_are_refused() {
+        let one_time = SealKey::from_seed([5; 32]).public();
+        let mut patterned = Grant::new(&[8; 32], &token_text(&[9; 32]));
+        patterned.pattern = Some("*.mylib".into());
+        for bad in [
+            Answer {
+                answer: GRANTED.into(),
+                at: 1,
+                grant: None,
+            },
+            Answer {
+                answer: DECLINED.into(),
+                at: 1,
+                grant: Some(Grant::new(&[8; 32], &token_text(&[9; 32]))),
+            },
+            Answer {
+                answer: "maybe".into(),
+                at: 1,
+                grant: None,
+            },
+            Answer {
+                answer: GRANTED.into(),
+                at: 1,
+                grant: Some(patterned),
+            },
+        ] {
+            assert!(seal_answer(&one_time, &binding("a"), &bad, [4; 32]).is_err());
+        }
+    }
+
+    #[test]
+    fn messages_are_bound_to_both_ids_and_keep_unknown_fields() {
+        let mut fields = BTreeMap::new();
+        fields.insert("later".into(), Value::from(3));
+        let message = Message {
+            kind: "audience_key".into(),
+            n: 2,
+            at: 7,
+            fields,
+        };
+        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
+        assert_eq!(form(&sealed), Some(Form::Message));
+        assert_eq!(
+            open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap(),
+            message
+        );
+        assert_eq!(
+            open_message(&[1; 32], &PERSON, &LIBRARY, &sealed),
+            Err(AccessError::Open)
+        );
+        assert_eq!(
+            open_message(&[2; 32], &LIBRARY, &PERSON, &sealed),
+            Err(AccessError::Open)
+        );
+        assert!(open_message(&[1; 32], &LIBRARY, &PERSON, &sealed[..20]).is_err());
+    }
+}

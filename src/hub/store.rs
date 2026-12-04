@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -545,6 +545,13 @@ CREATE UNIQUE INDEX blocks_by_library ON blocks (blocker_library, blocked_accoun
     WHERE blocker_library IS NOT NULL;
 
 CREATE INDEX blocks_blocked ON blocks (blocked_account);
+"#;
+
+/// Version 8 of V3 (Phase 50): the mode of a library's card, kept when the card is
+/// accepted (`closed` or `on_request`), so a mailbox write reads a column instead of
+/// the signed card. Every card before was `closed`.
+const V8: &str = r#"
+ALTER TABLE library_cards ADD COLUMN mode TEXT NOT NULL DEFAULT 'closed';
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).

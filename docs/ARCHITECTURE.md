@@ -1357,10 +1357,8 @@ otherwise.
   accounts' requests, opens each record with the generation it names (a retired
   generation is kept as long as the hub's `access_request_days`, published in
   `/api/info` under `lending`), keeps what opened until handled, withdrawn or
-  expired, and deletes on the hub what does not open. Nothing is shown yet (Phase 50).
-  Not yet: the mailbox takes requests also for a library whose card says `closed`
-  (Phase 50 gates it with the mode `on_request`).
-  Interop vector in `tests/fixtures/mailbox/`.
+  expired, and deletes on the hub what does not open. Phase 50 shows them and gates
+  the mailbox with the card's mode. Interop vector in `tests/fixtures/mailbox/`.
 - **What the hub sees, Phase 49 additions:** which account writes to which library's
   mailbox and when, the records' sizes (never their content); which library a reply
   token was given to and when it writes, sizes and times of `inbox` records; how many
@@ -1370,6 +1368,67 @@ otherwise.
   tokens and their hashes, record ids, senders' addresses; a mailbox write names no
   target library (the request span names the sender's account; both together would
   be the graph of who writes to whom), the library's pull logs its number and counts.
+- **Access to a catalog: requests, approvals, grants (V3 Phase 50, for 0.27.0;
+  `shelfgauge_core::access`, `hub_client::access`, `web::routes::readers`,
+  `assets/hub/access.js`):** a person asks another library for its catalog and its
+  admin decides. **The card's mode** is `closed` (the default) or `on_request`
+  (Settings → Hub, *Who may ask for the catalog*; signed in the card, the hub keeps it
+  in `library_cards.mode`, schema V8); there is no automatic mode (S9). The hub takes
+  an `access_request` only for a library `on_request` and not in probation, else
+  `403 closed` (after the key checks, so a library without keys still answers
+  `no_keys`). **The request** (`[1]` + JSON, padded to the publication buckets,
+  sealed as a Phase 49 mailbox record): a one-time X25519 public key made for this
+  request, the reply token's bearer text, the name the person gives (at most 64
+  characters) and an optional message (300). The person's device keeps the request
+  as a personal record `access` per library (under the personal key, so the home
+  library reads none of it: the one-time seed until the answer, the reply token, the
+  grant), written before it is sent: a resend uses the same record id. **The
+  answer** (`granted` or `declined`, with the time) is HPKE-sealed to the one-time key
+  (label `grant`, the mailbox context of library, requester and request id) and
+  written as an `inbox` record with the reply token; **a grant** in it carries a grant
+  key (32 random bytes), the read token's bearer text, and fields kept for later
+  (`audience`, `rules`; a `pattern` is refused). **Later messages** under the grant
+  key (`[2]` ‖ nonce ‖ AES-256-GCM, AD `sg-grant` ‖ version ‖ library ‖ requester,
+  numbered `n`; for now `removed`) go the same way. The reader takes `inbox` records
+  after each pull (`access.absorb`): it tries each pending one-time key and each grant
+  key, acts only on a higher `n`, deletes what it took and leaves alone what opens
+  with no key held here (a later shelfgauge's letter). **The library**
+  (`userdata.sqlite` v20: `hub_card.mode`, `hub_mailbox.decision`, `hub_grants`,
+  `hub_blocks`, `hub_answered`, `hub_library.reconciled_at`) lists the requests on
+  **Settings → Readers from other libraries** (the name next to the address the hub
+  stamped, the message as text) with **Allow**, **Decline** and **Block** (Block
+  answers `declined` and blocks the account on the hub); people with access with
+  **Remove access** (a `removed` message, the read token deleted, the reply token
+  released); blocked accounts with **Unblock**. A click records the decision; the
+  library's next round carries it out (`access::carry_out`, every tick when there is
+  work or a mailbox record opened). A request whose one-time key was answered before
+  (`hub_answered`, kept `ANSWERED_KEEP_DAYS`) or that is not a readable request is
+  deleted unanswered. **Reconciliation** (after work, else every 6 hours): the hub's
+  lists of reply tokens given to the library (`GET /api/library/reply-tokens`) and of
+  its read tokens are compared with `hub_grants` (the token list read before the
+  mailbox is pulled, so a request not yet pulled keeps its token): unknown reply
+  tokens are released (`POST /api/library/reply-tokens/release`), unknown read tokens
+  deleted, a grant whose reply token is gone (revoked by the person: *Leave*) ends,
+  and kept tokens are renewed within 30 days of their end (`POST
+  /api/library/reply-tokens/keep`, to `[lending] grant_reply_days`, 365). Grants are
+  not in the sealed `backup.sqlite`: after a restore the reconciliation releases the
+  tokens the library no longer knows, and those people ask again. **The reader**: the
+  library's page (`/to#…`) shows *Its catalog*: closed, the form *Ask for the
+  catalog* (with what the hub sees), or the request's state with **Cancel the
+  request** (`/api/mailbox/withdraw`), **Leave** (`/api/tokens/revoke`), **Ask again**
+  and **Forget**; My account lists *Other libraries*. Nothing is read with a grant
+  yet (the audience catalog, Phase 51). Interop vector in `tests/fixtures/access/`;
+  browser check `.debug/TESTS/access_smoke.mjs`.
+- **What the hub sees, Phase 50 additions:** whether a library takes requests (its
+  card's mode); that a reply token given to a library is kept for a year or released
+  by it, and when; which read tokens a library has registered. The answer and the
+  grant are sealed: the hub sees an `inbox` record's size and time and cannot read
+  it, but it can infer the outcome: a reply token kept for `grant_reply_days` and a
+  read token registered mean a grant, a token released or left to expire a refusal
+  (S13-like: hiding it would take fake keeps). The home library still sees only
+  `inbox` records coming and going.
+  Never logged: tokens and their hashes, names, messages, request ids; a library's
+  round logs only the counts of what it carried out.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -2160,7 +2219,8 @@ The repository is a Cargo workspace of three crates with one version
   `tests/fixtures/crypto/`), and `card` (V3 Phase 48: a library's key sets, signed key
   changes, the card, pins and the verdict of a look-up), and `mailbox` (V3 Phase 49:
   the kinds of a library's mailbox and the context that binds a record to its
-  library, stamped sender and id). It does no IO, parses no
+  library, stamped sender and id), and `access` (V3 Phase 50: requests for a catalog,
+  answers and grants, messages under a grant key, the token hash). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

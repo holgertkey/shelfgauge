@@ -16,6 +16,7 @@ import * as account from "./account.js";
 import * as bookfile from "./bookfile.js";
 import * as c from "./crypto.js";
 import { bookId, cardUrl, inCatalog, isOpenRequest, libraryOnlineAt, libraryWindow, onlineNode, refusalText, requestBook, showcasePage } from "./showcase.js";
+import * as access from "./access.js";
 import { findPage } from "./lookup.js";
 import * as store from "./store.js";
 
@@ -543,6 +544,8 @@ async function syncAccount(p) {
     }
   }
   await store.pull(p);
+  // Answers of other libraries to this person's requests (V3 Phase 50).
+  await access.absorb(p).catch((e) => console.error(e));
   // Notes of an older generation of the personal key held here move to the newest.
   if (await store.moveOlder(p).catch(() => 0)) {
     store.push(p).catch(() => {});
@@ -1381,6 +1384,10 @@ async function accountSection(p) {
   };
   await refreshKeys();
   section.append(keysBox);
+  const others = await access.listSection(p, { el }).catch(() => null);
+  if (others) {
+    section.append(others);
+  }
   const devicesBox = el("div", { class: "hub-devices" }, el("p", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), devicesBox);
   section.append(await addDeviceForm(p));

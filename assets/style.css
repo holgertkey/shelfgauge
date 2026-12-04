@@ -2027,6 +2027,29 @@ svg.qr {
   margin: 0;
 }
 
+/* Settings → Readers from other libraries (V3 Phase 50). */
+.settings-list {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-list li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.settings-list li p {
+  margin: 0 0 0.4rem;
+}
+
+.hub-request-message {
+  white-space: pre-line;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--border);
+}
+
 .field {
   margin: 0 0 1rem;
 }

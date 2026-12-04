@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Readers from other libraries</h1>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote.</p>
+{%- if let Some(notice) = notice %}
+<div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
+{%- endif %}
+{%- if !on_hub %}
+<p>The library is not on a hub yet: put it on one in <a href="{{ hub_settings_action }}">Settings → Hub</a>.</p>
+{%- else %}
+{%- if !on_request %}
+<div class="notice settings-notice" role="note"><span>The library is closed: the hub takes no new requests. Requests received before and the people with access stay below.</span></div>
+{%- endif %}
+
+<section class="settings-section" id="readers-requests">
+  <h2>Requests</h2>
+  {%- if requests.is_empty() %}
+  <p class="muted">No request is waiting.</p>
+  {%- else %}
+  <ul class="settings-list">
+    {%- for r in requests %}
+    <li>
+      <p><strong>{{ r.name }}</strong> <span class="muted">&lt;{{ r.address }}&gt;</span></p>
+      {%- if let Some(message) = r.message %}
+      <p class="hub-request-message">{{ message }}</p>
+      {%- endif %}
+      <p class="muted">Asked on {{ r.written }}; without an answer it expires on {{ r.expires }}.{% if r.has_access %} Has access already: Allow gives a new one in its place.{% endif %}</p>
+      {%- if let Some(pending) = r.pending %}
+      <p role="status">{{ pending }}</p>
+      {%- else %}
+      <form class="inline-form" action="{{ action }}" method="post">
+        <input type="hidden" name="request" value="{{ r.id }}">
+        <button type="submit" name="action" value="allow" class="primary">Allow</button>
+        <button type="submit" name="action" value="decline">Decline</button>
+        <button type="submit" name="action" value="block" title="Decline, and refuse their next requests">Block</button>
+      </form>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+</section>
+
+<section class="settings-section" id="readers-granted">
+  <h2>Have access</h2>
+  {%- if grants.is_empty() %}
+  <p class="muted">No one from another library has access.</p>
+  {%- else %}
+  <ul class="settings-list">
+    {%- for g in grants %}
+    <li>
+      <p><strong>{{ g.name }}</strong> <span class="muted">&lt;{{ g.address }}&gt; · {{ g.state }}</span></p>
+      {%- if g.removable %}
+      <form class="inline-form" action="{{ action }}" method="post">
+        <input type="hidden" name="account" value="{{ g.account }}">
+        <button type="submit" name="action" value="remove">Remove access</button>
+      </form>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  <p class="hint">Remove access ends it on the hub at once; what the person already has on their devices stays there.</p>
+  {%- endif %}
+</section>
+
+<section class="settings-section" id="readers-blocked">
+  <h2>Blocked</h2>
+  {%- if blocks.is_empty() %}
+  <p class="muted">No one is blocked.</p>
+  {%- else %}
+  <ul class="settings-list">
+    {%- for b in blocks %}
+    <li>
+      <p><span>&lt;{{ b.address }}&gt;</span> <span class="muted">· since {{ b.since }}</span></p>
+      {%- if b.unblocking %}
+      <p role="status">Unblocking: waiting for the next sync.</p>
+      {%- else %}
+      <form class="inline-form" action="{{ action }}" method="post">
+        <input type="hidden" name="account" value="{{ b.account }}">
+        <button type="submit" name="action" value="unblock">Unblock</button>
+      </form>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+</section>
+{%- endif %}
+{% endblock %}

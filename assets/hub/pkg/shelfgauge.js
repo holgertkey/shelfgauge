@@ -565,6 +565,51 @@ export class Reader {
 if (Symbol.dispose) Reader.prototype[Symbol.dispose] = Reader.prototype.free;
 
 /**
+ * The form of an `inbox` record: `answer`, `message`, or `""` (something else).
+ * @param {Uint8Array} data
+ * @returns {string}
+ */
+export function accessForm(data) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.accessForm(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred2_0 = r0;
+        deferred2_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * The limits of a request's name and message, as JSON `{name, message}`.
+ * @returns {string}
+ */
+export function accessLimits() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.accessLimits(retptr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred1_0 = r0;
+        deferred1_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Where the central directory of a book file of `file_len` bytes is, from its last
  * 22 bytes: JSON `{offset, size}`.
  * @param {Uint8Array} tail
@@ -913,6 +958,94 @@ export function normalizeSignIn(text, hub) {
 }
 
 /**
+ * Opens the library's answer to the request `request_id` with the request's
+ * one-time seed: JSON `{answer, at, grant?: {grant_key, read_token, audience, rules,
+ * pattern}}`. Throws `open` when it is not that answer.
+ * @param {Uint8Array} one_time_seed
+ * @param {string} library
+ * @param {string} requester
+ * @param {string} request_id
+ * @param {Uint8Array} sealed
+ * @returns {string}
+ */
+export function openAccessAnswer(one_time_seed, library, requester, request_id, sealed) {
+    let deferred7_0;
+    let deferred7_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(one_time_seed, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(requester, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(request_id, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passArray8ToWasm0(sealed, wasm.__wbindgen_export);
+        const len4 = WASM_VECTOR_LEN;
+        wasm.openAccessAnswer(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr6 = r0;
+        var len6 = r1;
+        if (r3) {
+            ptr6 = 0; len6 = 0;
+            throw takeObject(r2);
+        }
+        deferred7_0 = ptr6;
+        deferred7_1 = len6;
+        return getStringFromWasm0(ptr6, len6);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred7_0, deferred7_1, 1);
+    }
+}
+
+/**
+ * Opens a message of the library under the grant key: JSON `{kind, n, at, …}`.
+ * Throws `open` when it is not one under this key.
+ * @param {Uint8Array} grant_key
+ * @param {string} library
+ * @param {string} requester
+ * @param {Uint8Array} sealed
+ * @returns {string}
+ */
+export function openAccessMessage(grant_key, library, requester, sealed) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(grant_key, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(requester, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArray8ToWasm0(sealed, wasm.__wbindgen_export);
+        const len3 = WASM_VECTOR_LEN;
+        wasm.openAccessMessage(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr5 = r0;
+        var len5 = r1;
+        if (r3) {
+            ptr5 = 0; len5 = 0;
+            throw takeObject(r2);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
  * Opens a letter to the mail key of `seed` from the public mail key `sender`.
  * @param {Uint8Array} seed
  * @param {Uint8Array} sender
@@ -1230,6 +1363,61 @@ export function recoveryKeys(code) {
 }
 
 /**
+ * Seals an access request to the library's seal key `library_key` of `generation`:
+ * the library `library` and the requester `requester` (ids), the request's record id,
+ * the one-time public key, the reply token's bearer text, the name and an optional
+ * message (empty for none); `ephemeral` is 32 fresh random bytes. Throws `name` or
+ * `message` when one is too long (or the name empty), `request` otherwise.
+ * @param {Uint8Array} library_key
+ * @param {number} generation
+ * @param {string} library
+ * @param {string} requester
+ * @param {string} request_id
+ * @param {Uint8Array} one_time_public
+ * @param {string} reply
+ * @param {string} name
+ * @param {string} message
+ * @param {Uint8Array} ephemeral
+ * @returns {Uint8Array}
+ */
+export function sealAccessRequest(library_key, generation, library, requester, request_id, one_time_public, reply, name, message, ephemeral) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(library_key, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(requester, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(request_id, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passArray8ToWasm0(one_time_public, wasm.__wbindgen_export);
+        const len4 = WASM_VECTOR_LEN;
+        const ptr5 = passStringToWasm0(reply, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len5 = WASM_VECTOR_LEN;
+        const ptr6 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len6 = WASM_VECTOR_LEN;
+        const ptr7 = passStringToWasm0(message, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len7 = WASM_VECTOR_LEN;
+        const ptr8 = passArray8ToWasm0(ephemeral, wasm.__wbindgen_export);
+        const len8 = WASM_VECTOR_LEN;
+        wasm.sealAccessRequest(retptr, ptr0, len0, generation, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeObject(r2);
+        }
+        var v10 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        return v10;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * Seals a letter from the mail key of `sender_seed` to a public mail key (generation
  * `key_id`) for the use `label`, bound to `context`; `ephemeral` is 32 fresh random
  * bytes of this call alone.
@@ -1394,6 +1582,27 @@ export function signMessage(seed, message) {
         var v3 = getArrayU8FromWasm0(r0, r1).slice();
         wasm.__wbindgen_export2(r0, r1 * 1, 1);
         return v3;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * The SHA-256 of a token's bearer text (what the hub keeps of it).
+ * @param {string} text
+ * @returns {Uint8Array}
+ */
+export function tokenHash(text) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.tokenHash(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v2 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        return v2;
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }

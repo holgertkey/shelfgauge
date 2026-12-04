@@ -167,7 +167,8 @@ pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
          DELETE FROM hub_library_keys; DELETE FROM hub_catalog; DELETE FROM hub_catalog_chunks;
          DELETE FROM hub_catalog_covers; DELETE FROM hub_presence; DELETE FROM hub_library;
          DELETE FROM hub_library_keypairs; UPDATE hub_card SET published_hash = NULL;
-         DELETE FROM hub_mailbox;",
+         DELETE FROM hub_mailbox; DELETE FROM hub_grants; DELETE FROM hub_blocks;
+         DELETE FROM hub_answered;",
     )?;
     super::backup::forget_all(&tx)?;
     tx.commit()?;

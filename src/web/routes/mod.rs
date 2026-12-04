@@ -26,6 +26,7 @@ pub(crate) mod login;
 pub(crate) mod members;
 pub(crate) mod profiles;
 pub(crate) mod read;
+pub(crate) mod readers;
 pub(crate) mod scan;
 pub(crate) mod search;
 pub(crate) mod server_settings;

@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -712,6 +712,53 @@ CREATE TABLE hub_mailbox (
     expires_at     INTEGER NOT NULL
 );
 ALTER TABLE hub_library ADD COLUMN mailbox_seq INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// Version 20 (V3 Phase 50): access to the library's catalog for people of other
+/// libraries ([`crate::hub_client::access`]).
+///
+/// - `hub_card.mode`: `closed` (the default) or `on_request`, published with the card.
+/// - `hub_mailbox.decision`: the admin's `allow`, `decline` or `block`, carried out
+///   at the next round.
+/// - `hub_grants`: one per person granted access (or being granted, or being
+///   removed): the request it answered, its one-time key, the grant key, the read
+///   token, the reply token and its expiry on the hub, the counter of messages sent
+///   under the grant key, the address and name at the request.
+/// - `hub_blocks`: the accounts the library blocks, with the address at the block
+///   (the hub's list has ids).
+/// - `hub_answered`: one-time keys of requests answered, kept `access_request_days`:
+///   a request that comes back with one is not answered twice.
+const V20: &str = r#"
+ALTER TABLE hub_card ADD COLUMN mode TEXT NOT NULL DEFAULT 'closed';
+ALTER TABLE hub_mailbox ADD COLUMN decision TEXT;
+ALTER TABLE hub_library ADD COLUMN reconciled_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE hub_grants (
+    account        TEXT    PRIMARY KEY,
+    sender_library TEXT    NOT NULL,
+    address        TEXT    NOT NULL,
+    name           TEXT    NOT NULL,
+    message        TEXT,
+    request_id     TEXT    NOT NULL,
+    one_time       BLOB    NOT NULL,
+    grant_key      BLOB    NOT NULL,
+    read_token     TEXT    NOT NULL,
+    reply_token    TEXT    NOT NULL,
+    reply_expires  INTEGER,
+    n              INTEGER NOT NULL DEFAULT 0,
+    state          TEXT    NOT NULL,
+    created_at     INTEGER NOT NULL,
+    granted_at     INTEGER
+);
+CREATE TABLE hub_blocks (
+    account    TEXT    PRIMARY KEY,
+    address    TEXT    NOT NULL,
+    state      TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE hub_answered (
+    one_time    BLOB    PRIMARY KEY,
+    answered_at INTEGER NOT NULL
+);
 "#;
 
 /// The schema version this build creates and understands.

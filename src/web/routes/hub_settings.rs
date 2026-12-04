@@ -58,6 +58,8 @@ struct LibraryView {
     card_name: String,
     card_description: String,
     card_languages: String,
+    /// Whether the library takes requests for its catalog (V3 Phase 50).
+    on_request: bool,
     /// The library's name, the card's name when none is written.
     default_name: String,
     /// The current key generation (none yet: published at the next round).
@@ -112,6 +114,8 @@ struct HubSettingsPage {
     settings_action: String,
     profiles_action: String,
     devices_action: String,
+    /// Settings → Readers from other libraries (V3 Phase 50).
+    readers_link: String,
 }
 
 /// The query of `GET /settings/hub`: what was just done.
@@ -144,6 +148,10 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "card" => {
                 "The card is saved; the hub shows it with the library's next sync (within \
                  a minute or so)."
+            }
+            "mode" => {
+                "Saved; the hub learns it with the library's next sync (within a minute or \
+                 so)."
             }
             "keys" => {
                 "The library has new keys. They reach the hub with its next sync, signed \
@@ -296,6 +304,7 @@ async fn page_response(
         settings_action: urls.settings(),
         profiles_action: urls.manage_profiles(),
         devices_action: urls.profile_devices(),
+        readers_link: urls.settings_readers(),
     };
     Ok((
         status,
@@ -326,6 +335,7 @@ async fn library_view(state: &AppState, l: HubLibrary) -> Result<LibraryView, Ap
         card_name: text.name,
         card_description: text.description,
         card_languages: text.languages.join(", "),
+        on_request: text.on_request,
         default_name: super::hub::device_name(state),
         key_generation: generation,
         keys_differ: differ,
@@ -378,6 +388,9 @@ pub(crate) struct HubSettingsForm {
     confirm: String,
     #[serde(default)]
     card_name: String,
+    /// `closed` or `on_request` (V3 Phase 50).
+    #[serde(default)]
+    mode: String,
     #[serde(default)]
     card_description: String,
     #[serde(default)]
@@ -456,6 +469,20 @@ pub(crate) async fn save(
             }
             Err(e) => Outcome::Refused(e.to_string()),
         },
+        ("mode", Some(_)) => {
+            let on_request = match form.mode.as_str() {
+                "on_request" => true,
+                "closed" => false,
+                _ => return Err(AppError::BadRequest("unknown mode".to_owned())),
+            };
+            super::profiles::user(&state, move |_, conn| {
+                Ok(library_keys::set_card_mode(conn, on_request)?)
+            })
+            .await?;
+            tracing::info!(on_request, "the library's mode changed");
+            state.ask_library_refresh();
+            Outcome::Done("mode")
+        }
         ("change_keys", Some(_)) => {
             let generation = super::profiles::user(&state, |_, conn| {
                 Ok(library_keys::change_keys(conn, now())?)
@@ -465,7 +492,7 @@ pub(crate) async fn save(
             state.ask_library_refresh();
             Outcome::Done("keys")
         }
-        ("handle" | "rotate" | "delete" | "card" | "change_keys", None) => {
+        ("handle" | "rotate" | "delete" | "card" | "mode" | "change_keys", None) => {
             Outcome::Refused("The library is not on the hub yet.".to_owned())
         }
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),

@@ -109,7 +109,7 @@
 
 <section class="settings-section" id="hub-card">
   <h2>The library's card</h2>
-  <p class="muted">What anyone who knows the library's address <code>{{ library.address }}</code> sees, also while this computer is off: people of this hub who look it up, or open the link <a href="{{ library.to_link }}" rel="noopener"><code>{{ library.to_link }}</code></a>. It is public: the hub reads it too. The library answers no one but its own members for now.</p>
+  <p class="muted">What anyone who knows the library's address <code>{{ library.address }}</code> sees, also while this computer is off: people of this hub who look it up, or open the link <a href="{{ library.to_link }}" rel="noopener"><code>{{ library.to_link }}</code></a>. It is public: the hub reads it too.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="card">
     <div class="field">
@@ -128,6 +128,22 @@
     </div>
     <div class="form-actions">
       <button type="submit" class="primary">Save the card</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-section" id="hub-mode">
+  <h2>Who may ask for the catalog</h2>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="mode">
+    <fieldset class="field">
+      <legend class="visually-hidden">Who may ask for the catalog</legend>
+      <label class="check"><input type="radio" name="mode" value="closed"{% if !library.on_request %} checked{% endif %}> Closed: only the library's own members</label>
+      <label class="check"><input type="radio" name="mode" value="on_request"{% if library.on_request %} checked{% endif %}> On request: people of other libraries may ask; you allow or decline each one</label>
+    </fieldset>
+    <p class="hint">The card shows it. Requests and the people with access are on <a href="{{ readers_link }}">Readers from other libraries</a>; closing the library keeps both as they are.</p>
+    <div class="form-actions">
+      <button type="submit" class="primary">Save</button>
     </div>
   </form>
 </section>

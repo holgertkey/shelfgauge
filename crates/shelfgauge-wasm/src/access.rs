@@ -1,0 +1,266 @@
+//! Requests for a library's catalog for the hub's reader app (V3 Phase 50), with
+//! [`shelfgauge_core::access`]: sealing a request to the library, opening its answer
+//! with the request's one-time key and the messages under the grant key. Ids are the
+//! 32 hex digits the hub uses; JSON strings out.
+
+use serde_json::json;
+use shelfgauge_core::access::{
+    self as core, Binding, Form, Request, form, open_answer, open_message, seal_request, token_hash,
+};
+use shelfgauge_core::crypto::SealKey;
+use wasm_bindgen::prelude::*;
+
+fn id16(hex: &str) -> Result<[u8; 16], &'static str> {
+    if hex.len() != 32 || !hex.is_ascii() {
+        return Err("not an id");
+    }
+    let mut out = [0; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| "not an id")?;
+    }
+    Ok(out)
+}
+
+fn bytes32(bytes: &[u8], what: &'static str) -> Result<[u8; 32], &'static str> {
+    bytes.try_into().map_err(|_| what)
+}
+
+/// [`js_seal_request`] natively.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::crypto::SealKey;
+///
+/// let library = SealKey::from_seed([1; 32]);
+/// let id = "00112233445566778899aabbccddeeff";
+/// let sealed = shelfgauge_wasm::access::seal_request_bytes(
+///     &library.public(), 1, id, id, "r1", &[2; 32], &"A".repeat(43), "Olga", "", &[3; 32],
+/// )
+/// .unwrap();
+/// assert_eq!(shelfgauge_core::crypto::sealed_key_id(&sealed), Ok(1));
+/// ```
+#[allow(clippy::too_many_arguments)]
+pub fn seal_request_bytes(
+    library_key: &[u8],
+    generation: u32,
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    one_time_public: &[u8],
+    reply: &str,
+    name: &str,
+    message: &str,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let (library, requester) = (id16(library)?, id16(requester)?);
+    let request = Request::new(
+        &bytes32(one_time_public, "one-time key")?,
+        reply,
+        name,
+        Some(message),
+    );
+    let binding = Binding {
+        library: &library,
+        requester: &requester,
+        request_id,
+    };
+    seal_request(
+        &bytes32(library_key, "library key")?,
+        generation,
+        &binding,
+        &request,
+        bytes32(ephemeral, "ephemeral")?,
+    )
+    .map_err(|e| match e {
+        core::AccessError::Format("name") => "name",
+        core::AccessError::Format("message") => "message",
+        _ => "request",
+    })
+}
+
+/// [`js_open_answer`] natively.
+pub fn open_answer_json(
+    one_time_seed: &[u8],
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    sealed: &[u8],
+) -> Result<String, &'static str> {
+    let (library, requester) = (id16(library)?, id16(requester)?);
+    let key = SealKey::from_seed(bytes32(one_time_seed, "seed")?);
+    let binding = Binding {
+        library: &library,
+        requester: &requester,
+        request_id,
+    };
+    let answer = open_answer(&key, &binding, sealed).map_err(|_| "open")?;
+    Ok(serde_json::to_string(&answer).expect("serializable"))
+}
+
+/// [`js_open_message`] natively.
+pub fn open_message_json(
+    grant_key: &[u8],
+    library: &str,
+    requester: &str,
+    sealed: &[u8],
+) -> Result<String, &'static str> {
+    let (library, requester) = (id16(library)?, id16(requester)?);
+    let message = open_message(
+        &bytes32(grant_key, "grant key")?,
+        &library,
+        &requester,
+        sealed,
+    )
+    .map_err(|_| "open")?;
+    Ok(serde_json::to_string(&message).expect("serializable"))
+}
+
+/// Seals an access request to the library's seal key `library_key` of `generation`:
+/// the library `library` and the requester `requester` (ids), the request's record id,
+/// the one-time public key, the reply token's bearer text, the name and an optional
+/// message (empty for none); `ephemeral` is 32 fresh random bytes. Throws `name` or
+/// `message` when one is too long (or the name empty), `request` otherwise.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = sealAccessRequest)]
+pub fn js_seal_request(
+    library_key: &[u8],
+    generation: u32,
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    one_time_public: &[u8],
+    reply: &str,
+    name: &str,
+    message: &str,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    seal_request_bytes(
+        library_key,
+        generation,
+        library,
+        requester,
+        request_id,
+        one_time_public,
+        reply,
+        name,
+        message,
+        ephemeral,
+    )
+    .map_err(JsError::new)
+}
+
+/// Opens the library's answer to the request `request_id` with the request's
+/// one-time seed: JSON `{answer, at, grant?: {grant_key, read_token, audience, rules,
+/// pattern}}`. Throws `open` when it is not that answer.
+#[wasm_bindgen(js_name = openAccessAnswer)]
+pub fn js_open_answer(
+    one_time_seed: &[u8],
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    sealed: &[u8],
+) -> Result<String, JsError> {
+    open_answer_json(one_time_seed, library, requester, request_id, sealed).map_err(JsError::new)
+}
+
+/// Opens a message of the library under the grant key: JSON `{kind, n, at, …}`.
+/// Throws `open` when it is not one under this key.
+#[wasm_bindgen(js_name = openAccessMessage)]
+pub fn js_open_message(
+    grant_key: &[u8],
+    library: &str,
+    requester: &str,
+    sealed: &[u8],
+) -> Result<String, JsError> {
+    open_message_json(grant_key, library, requester, sealed).map_err(JsError::new)
+}
+
+/// The form of an `inbox` record: `answer`, `message`, or `""` (something else).
+#[wasm_bindgen(js_name = accessForm)]
+pub fn js_form(data: &[u8]) -> String {
+    match form(data) {
+        Some(Form::Answer) => "answer",
+        Some(Form::Message) => "message",
+        None => "",
+    }
+    .to_owned()
+}
+
+/// The SHA-256 of a token's bearer text (what the hub keeps of it).
+#[wasm_bindgen(js_name = tokenHash)]
+pub fn js_token_hash(text: &str) -> Vec<u8> {
+    token_hash(text).to_vec()
+}
+
+/// The limits of a request's name and message, as JSON `{name, message}`.
+#[wasm_bindgen(js_name = accessLimits)]
+pub fn js_limits() -> String {
+    json!({ "name": core::MAX_NAME_CHARS, "message": core::MAX_MESSAGE_CHARS }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIB: &str = "000102030405060708090a0b0c0d0e0f";
+    const PERSON: &str = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
+
+    #[test]
+    fn a_request_and_its_answer_round_trip() {
+        let library = SealKey::from_seed([1; 32]);
+        let one_time = SealKey::from_seed([2; 32]);
+        let reply = shelfgauge_core::access::token_text(&[3; 32]);
+        let sealed = seal_request_bytes(
+            &library.public(),
+            4,
+            LIB,
+            PERSON,
+            "r1",
+            &one_time.public(),
+            &reply,
+            "Olga",
+            "",
+            &[5; 32],
+        )
+        .unwrap();
+        let binding = Binding {
+            library: &id16(LIB).unwrap(),
+            requester: &id16(PERSON).unwrap(),
+            request_id: "r1",
+        };
+        let request = shelfgauge_core::access::open_request(&library, &binding, &sealed).unwrap();
+        assert_eq!((request.name.as_str(), request.message), ("Olga", None));
+        let answer = shelfgauge_core::access::Answer {
+            answer: "declined".into(),
+            at: 9,
+            grant: None,
+        };
+        let sealed =
+            shelfgauge_core::access::seal_answer(&one_time.public(), &binding, &answer, [6; 32])
+                .unwrap();
+        assert_eq!(js_form(&sealed), "answer");
+        let json = open_answer_json(&[2; 32], LIB, PERSON, "r1", &sealed).unwrap();
+        assert!(json.contains(r#""answer":"declined""#), "{json}");
+        assert_eq!(
+            open_answer_json(&[2; 32], LIB, PERSON, "r2", &sealed),
+            Err("open")
+        );
+        assert_eq!(
+            seal_request_bytes(
+                &library.public(),
+                4,
+                LIB,
+                PERSON,
+                "r1",
+                &one_time.public(),
+                &reply,
+                "",
+                "",
+                &[5; 32]
+            ),
+            Err("name")
+        );
+        assert_eq!(id16("xyz"), Err("not an id"));
+    }
+}

@@ -182,9 +182,19 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             &state.path("/api/library/mailbox/delete"),
             post(mailbox_delete),
         )
+        .route(&state.path("/api/library/read-tokens"), get(read_tokens))
         .route(
             &state.path("/api/library/read-tokens/{hash}"),
             put(add_read_token).delete(delete_read_token),
+        )
+        .route(&state.path("/api/library/reply-tokens"), get(reply_tokens))
+        .route(
+            &state.path("/api/library/reply-tokens/keep"),
+            post(keep_reply_tokens),
+        )
+        .route(
+            &state.path("/api/library/reply-tokens/release"),
+            post(release_reply_tokens),
         )
         .route(&state.path("/api/library/blocks"), get(blocks))
         .route(
@@ -2693,7 +2703,8 @@ struct MailboxBody {
 /// Refused: an unknown or suspended library (`no_such_address`), one's own
 /// (`own_library`), one without keys (`no_keys`), a record sealed to keys that are not
 /// its current ones (`stale_keys`), a sender's library in probation (`probation`), a
-/// blocked sender (`blocked`), a second open access request (`request_open`), a full
+/// blocked sender (`blocked`), an access request to a library that takes none (its
+/// card is not `on_request`, it has none, or it is in probation: `closed`), a second open access request (`request_open`), a full
 /// mailbox (`mailbox_full`), and per sender `[lending] access_requests_per_day` new
 /// records. Logs nothing about the library written to.
 async fn mailbox_write(
@@ -2886,6 +2897,98 @@ async fn mailbox_delete(
         .await?;
     tracing::debug!(count = deleted, "mailbox records deleted");
     Ok(Json(json!({ "deleted": deleted })))
+}
+
+/// A token hash as answered: base64url of its 32 bytes.
+fn hash_text(hash: &[u8; 32]) -> String {
+    URL_SAFE_NO_PAD.encode(hash)
+}
+
+/// `GET /api/library/read-tokens` (the library's token only): the hashes of its read
+/// tokens, `{hashes}` (V3 Phase 50: the library deletes those it does not hold).
+async fn read_tokens(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let hashes = state
+        .db(move |conn| super::mailbox::read_tokens(conn, library))
+        .await?;
+    let hashes: Vec<String> = hashes.iter().map(hash_text).collect();
+    Ok(Json(json!({ "hashes": hashes })))
+}
+
+/// The tokens of an answer: `[{hash, expires_at}]`.
+fn given_json(tokens: &[super::mailbox::GivenToken]) -> serde_json::Value {
+    tokens
+        .iter()
+        .map(|t| json!({ "hash": hash_text(&t.hash), "expires_at": t.expires_at }))
+        .collect()
+}
+
+/// `GET /api/library/reply-tokens` (the library's token only): the reply tokens given
+/// to it that are valid now, `{tokens: [{hash, expires_at}]}` (V3 Phase 50).
+async fn reply_tokens(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let now = state.now();
+    let tokens = state
+        .db(move |conn| super::mailbox::given_tokens(conn, library, now))
+        .await?;
+    Ok(Json(json!({ "tokens": given_json(&tokens) })))
+}
+
+/// The body of `POST /api/library/reply-tokens/keep` and `/release`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokensBody {
+    /// SHA-256 hashes (base64url), at most [`MAX_SYNC_RECORDS`].
+    hashes: Vec<String>,
+}
+
+fn token_hashes(body: TokensBody) -> Result<Vec<[u8; 32]>, HubError> {
+    if body.hashes.len() > MAX_SYNC_RECORDS {
+        return Err(HubError::TooLarge);
+    }
+    body.hashes.iter().map(|h| token_hash(h)).collect()
+}
+
+/// `POST /api/library/reply-tokens/keep` (the library's token only): keeps reply tokens
+/// given to it for `[lending] grant_reply_days` from now (a grant's tokens, renewed
+/// while the library is online); `{tokens: [{hash, expires_at}]}` names those kept
+/// (one missing is gone: withdrawn, revoked, expired, or its account deleted).
+async fn keep_reply_tokens(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<TokensBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let hashes = token_hashes(json_body(body)?)?;
+    let days = state.config().lending.grant_reply_days;
+    let now = state.now();
+    let kept = state
+        .db(move |conn| super::mailbox::keep_tokens(conn, library, &hashes, days, now))
+        .await?;
+    tracing::debug!(count = kept.len(), "reply tokens kept");
+    Ok(Json(json!({ "tokens": given_json(&kept) })))
+}
+
+/// `POST /api/library/reply-tokens/release` (the library's token only): gives up
+/// reply tokens given to it (a decline, a block, a removed access); `{released}`.
+async fn release_reply_tokens(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<TokensBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let hashes = token_hashes(json_body(body)?)?;
+    let released = state
+        .db(move |conn| super::mailbox::release_tokens(conn, library, &hashes))
+        .await?;
+    tracing::debug!(count = released, "reply tokens released");
+    Ok(Json(json!({ "released": released })))
 }
 
 /// `PUT /api/library/read-tokens/{hash}` (the library's token only): registers a read

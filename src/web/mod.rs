@@ -832,6 +832,10 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             get(routes::hub_settings::page).post(routes::hub_settings::save),
         ),
         (
+            urls.settings_readers(),
+            get(routes::readers::page).post(routes::readers::save),
+        ),
+        (
             urls.manage_profiles(),
             get(routes::profiles::page).post(routes::profiles::add),
         ),
