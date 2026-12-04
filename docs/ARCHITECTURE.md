@@ -1429,6 +1429,52 @@ otherwise.
   `inbox` records coming and going.
   Never logged: tokens and their hashes, names, messages, request ids; a library's
   round logs only the counts of what it carried out.
+- **The audience catalog (V3 Phase 51, for 0.27.0; `hub_client::audience`,
+  `catalog_sync::sync_audience`, `assets/hub/showcase.js`):** everyone a library gave
+  access reads one copy of its catalog for other libraries. **Marks**: a folder is
+  shown to other libraries by a second checkbox next to the Showcase's (the sidebar
+  and the folder's page, `audience_folders`, the same inheritance as the Showcase's
+  marks, but its own table); shown only while the card says *On request* or someone
+  has access. **The audience key**: generations from 1 (`hub_audience_keys`, states
+  `current`, `sending`, `retired`; at most 4 kept), made with the first grant and
+  carried in every grant (`Grant.audience`). **The catalog**: built from the
+  audience marks as the members' one, with no publication ids (people of other
+  libraries cannot open members' publications), sealed under its own catalog key,
+  which the index header carries sealed under the audience key as a record of kind
+  `audience_catalog_key` (`key_scope` `audience`); its blobs live under `a/` on the
+  hub (`a/index`, `a/c/<n>`, `a/t/<cover>`; the associated data binds the whole path,
+  so an `a/` blob never opens as a members' blob or the other way round;
+  `catalog::ScopedPath`). It exists only while some grant is allowing or granted:
+  without one the library deletes every `a/` blob and forgets its state. Thumbnails
+  are uploaded ahead (at most 100 per round), never asked for by outsiders. Its own
+  tables (`hub_audience_catalog`, `hub_audience_chunks`, `hub_audience_covers`;
+  `userdata.sqlite` v21, with `hub_grants.audience_sent` and
+  `hub_library.audience_change`). **Change audience key** (Settings → Readers from
+  other libraries, suggested after Remove access): a new generation in `sending`
+  goes to every grant as a message `audience_key` under the grant key (its counter
+  written before it is sent), then becomes `current`, the old one `retired`, and the
+  audience catalog is sealed again under it. **The hub**: `GET /api/audience/{*path}`
+  with the read token alone (`Bearer`), only `a/` blobs of the token's own library;
+  an unknown token `401`, a suspended or deleted library `403`, `[lending]
+  reads_per_minute` (120) per token, `429` past it; a member's device token gets
+  `404` for `a/` paths on `/api/catalog/`. **The reader**: *Open its catalog* on the
+  library's page and in My account leads to Explore with `from=<library id>`; a
+  switch at the top leads from the home library to each granted one. The other
+  catalog is kept on the device under `x/<library id>/…` with its own floor, read
+  with plain `fetch` (a `401` is the access's end, the kept copy is dropped, not a
+  sign-out), checked against the pinned library id, the scope and an audience key
+  generation the grant holds (else *Waiting for a new key*). Search and cards as at
+  home; **Ask for this book** disabled until Phase 52; "N new since your last visit"
+  from the last visit kept in the device's catalog store only. A `removed` message,
+  Leave and Forget drop the kept copy. Interop vector
+  `tests/fixtures/catalog/audience.json` and `audience_message` in
+  `tests/fixtures/access/access.json`; browser check `.debug/TESTS/access_smoke.mjs`.
+- **What the hub sees, Phase 51 additions:** that a library has an audience catalog,
+  its blobs' sizes and when they change; which read token fetched which `a/` blob and
+  when (so who of the people with access reads the catalog, and how often), not what
+  is in it; that an `inbox` record went to each person with access at a key change
+  (its size and time). Never logged: read tokens, keys, names, paths beyond the
+  library's number.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -2220,7 +2266,9 @@ The repository is a Cargo workspace of three crates with one version
   changes, the card, pins and the verdict of a look-up), and `mailbox` (V3 Phase 49:
   the kinds of a library's mailbox and the context that binds a record to its
   library, stamped sender and id), and `access` (V3 Phase 50: requests for a catalog,
-  answers and grants, messages under a grant key, the token hash). It does no IO, parses no
+  answers and grants, messages under a grant key, the token hash; Phase 51: audience
+  key generations in grants and `audience_key` messages; the catalog's `Scope` and
+  `ScopedPath` for the audience catalog under `a/`). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

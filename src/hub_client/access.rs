@@ -494,6 +494,14 @@ fn allow(
         }
     };
     client.add_read_token(&library.token, &token_hash(&grant.read_token))?;
+    // The audience key generations the grant carries (V3 Phase 51): the first one is
+    // made now if none exists.
+    let audience = {
+        let conn = userdata.lock();
+        super::audience::ensure_key(&conn, now)?;
+        super::audience::grant_keys(&conn)?
+    };
+    let audience_sent = audience.iter().map(|k| k.key_id).max().unwrap_or(0);
     let binding = Binding {
         library: library.library_id.as_bytes(),
         requester: requester.as_bytes(),
@@ -502,7 +510,7 @@ fn allow(
     let answer = Answer {
         answer: GRANTED.into(),
         at: now,
-        grant: Some(Grant::new(&grant.grant_key, &grant.read_token)),
+        grant: Some(Grant::new(&grant.grant_key, &grant.read_token, audience)),
     };
     let Ok(sealed) = core::seal_answer(one_time, &binding, &answer, random::<32>()?) else {
         // A one-time key nothing can be sealed to: no answer is possible.
@@ -549,9 +557,9 @@ fn allow(
     let expires = kept_tokens.first().map(|t| t.expires_at);
     userdata.lock().execute(
         "UPDATE hub_grants SET state = 'granted', granted_at = coalesce(granted_at, ?2),
-             reply_expires = ?3
+             reply_expires = ?3, audience_sent = max(audience_sent, ?4)
          WHERE account = ?1",
-        params![grant.account, now, expires],
+        params![grant.account, now, expires, audience_sent],
     )?;
     finish(
         userdata,

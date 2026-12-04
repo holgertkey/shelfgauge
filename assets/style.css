@@ -758,6 +758,11 @@ body.sidebar-hidden .sidebar-resizer {
   grid-template-columns: 1.25rem 1.25rem minmax(0, 1fr) auto auto;
 }
 
+/* With the folders shown to other libraries (V3 Phase 51): a sixth column. */
+.showcase-on.audience-on .tree .node {
+  grid-template-columns: 1.25rem 1.25rem minmax(0, 1fr) auto auto auto;
+}
+
 .tree .showcase-mark {
   display: flex;
   align-items: center;
@@ -2861,6 +2866,10 @@ button.danger,
 
   .showcase-on .tree .node {
     grid-template-columns: 2.75rem 1.25rem minmax(0, 1fr) auto auto;
+  }
+
+  .showcase-on.audience-on .tree .node {
+    grid-template-columns: 2.75rem 1.25rem minmax(0, 1fr) auto auto auto;
   }
 
   /* A finger-sized target around the Showcase checkbox. */

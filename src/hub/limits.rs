@@ -197,6 +197,9 @@ fn forwarded_address(entry: &str) -> Option<IpAddr> {
     Some(ip.to_canonical())
 }
 
+/// A minute, the window of an audience catalog's reads per read token.
+pub(crate) const MINUTE: Duration = Duration::from_secs(60);
+
 /// An hour, the window of the public budget.
 pub(crate) const HOUR: Duration = Duration::from_secs(3600);
 

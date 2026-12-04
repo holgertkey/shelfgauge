@@ -4506,3 +4506,183 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
         .await;
     assert_eq!(given["tokens"], serde_json::json!([]));
 }
+
+/// The audience catalog as a person granted access reads it with the read token and
+/// the audience key generations they hold: the index's header, the index and the
+/// entries by title.
+async fn read_audience(
+    hub: &TestHub,
+    library: &shelfgauge::hub::AccountId,
+    read_token: &str,
+    keys: &[shelfgauge_core::access::AudienceKey],
+) -> (
+    shelfgauge_core::catalog::CatalogHeader,
+    shelfgauge_core::catalog::Index,
+    Vec<shelfgauge_core::catalog::Entry>,
+) {
+    use shelfgauge::hub_client::catalog::{open, open_catalog_key};
+    use shelfgauge::hub_client::keys::AccountKey;
+    use shelfgauge_core::catalog::{
+        AUDIENCE_SCOPE, CatalogHeader, CatalogPath, Chunk, Index, MAX_CHUNK_LEN, MAX_INDEX_LEN,
+        ScopedPath, parse_envelope,
+    };
+    let (status, blob) = hub.audience_blob(read_token, "index").await;
+    assert_eq!(status, StatusCode::OK);
+    let header = CatalogHeader::decode(parse_envelope(&blob).unwrap().header).unwrap();
+    assert_eq!(header.key_scope, AUDIENCE_SCOPE);
+    assert_eq!(header.library, library.to_string());
+    let audience = keys
+        .iter()
+        .find(|k| k.key_id == header.key_id)
+        .expect("the generation the index names");
+    let key = open_catalog_key(&header, &AccountKey::new(audience.bytes().unwrap())).unwrap();
+    let index_path = ScopedPath::audience(CatalogPath::Index);
+    let index =
+        Index::decode(&open(library, &key, index_path, &blob, MAX_INDEX_LEN).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for info in &index.chunks {
+        let path = CatalogPath::Chunk(info.number);
+        let (status, sealed) = hub.audience_blob(read_token, &path.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let plain = open(
+            library,
+            &key,
+            ScopedPath::audience(path),
+            &sealed,
+            MAX_CHUNK_LEN,
+        )
+        .unwrap();
+        index.check_chunk(info.number, &plain).unwrap();
+        entries.extend(Chunk::decode(&plain).unwrap().entries);
+    }
+    entries.sort_by(|a, b| a.title.cmp(&b.title));
+    (header, index, entries)
+}
+
+/// The audience catalog (V3 Phase 51): it appears with the first grant, from the
+/// folders shown to other libraries only (separate from the Showcase), sealed under
+/// the audience key the grant carries, without publication ids; the members' clean-up
+/// leaves it alone; **Change audience key** reaches the person before the catalog is
+/// sealed again; it goes with the last grant, and a removed person's reads fail.
+#[tokio::test]
+async fn the_audience_catalog_follows_the_grants_and_the_audience_key() {
+    use shelfgauge::hub_client::{access, audience};
+    use shelfgauge_core::access::{AUDIENCE_KEY, open_answer, open_message};
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = showcase_library(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let library = lib.hub_library().library_id;
+    let token = lib.hub_library().token.as_str().to_owned();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+
+    // The Showcase has `sf`; the folder for other libraries is `closed`.
+    open_folder(&lib, "sf", true).await;
+    // The audience mark is not offered while the library is closed and nobody has
+    // access.
+    let marks = lib.get("/showcase").await;
+    assert!(!marks.body.contains("\"audience\""), "{}", marks.body);
+    let saved = lib
+        .post(
+            "/settings/hub",
+            &[("action", "mode"), ("mode", "on_request")],
+        )
+        .await;
+    assert_eq!(saved.location(), "/settings/hub?done=mode");
+    let marks = lib.get("/showcase").await;
+    assert!(marks.body.contains("\"audience\":[]"), "{}", marks.body);
+    let reply = lib
+        .post(
+            "/showcase",
+            &[("path", "closed"), ("open", "1"), ("scope", "audience")],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    // Nobody has access: no audience catalog on the hub.
+    let (_, listed) = hub.api(Method::GET, "catalog", Some(&token), None).await;
+    assert!(
+        !listed.to_string().contains("\"a/"),
+        "no audience blob yet: {listed}"
+    );
+
+    // Olga of another library asks and is allowed.
+    let (olga_token, olga_account) = outsider(&hub, "brothers", "olga").await;
+    let olga = Asker::new(&olga_token, olga_account, "o1");
+    let (status, json) = olga.ask(&hub, &library, "Olga").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "o1", access::Decision::Allow).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let inbox = olga.inbox(&hub).await;
+    let grant = open_answer(&olga.one_time, &olga.binding(&library), &inbox[0])
+        .unwrap()
+        .grant
+        .unwrap();
+    assert_eq!(grant.audience.len(), 1);
+    assert_eq!(grant.audience[0].key_id, 1);
+    // The grant came in the round; the audience catalog follows by the next.
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (header, _, entries) =
+        read_audience(&hub, &library, &grant.read_token, &grant.audience).await;
+    assert_eq!(header.key_id, 1);
+    // Only the folder shown to other libraries; no publication ids.
+    assert_eq!(titles(&entries), ["Alpha", "Gamma"]);
+    assert!(entries.iter().all(|e| e.publication.is_none()));
+    // The members' catalog is still the Showcase's, and both live side by side.
+    let (_, _, members) = read_catalog(&hub, &lib, &phone.token).await;
+    assert_eq!(titles(&members), ["Alpha", "Beta"]);
+    lib.sync().await;
+    assert_eq!(
+        hub.audience_blob(&grant.read_token, "index").await.0,
+        StatusCode::OK,
+        "the members' clean-up leaves the audience catalog"
+    );
+    // A member's device does not read the audience catalog.
+    assert_eq!(
+        hub.catalog_blob(&phone.token, "a/index").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Change audience key: the person gets the new generation under the grant key,
+    // then the catalog is sealed again under it.
+    let page = lib.get("/settings/readers").await;
+    assert!(page.body.contains("Change audience key"), "{}", page.body);
+    let changed = lib
+        .post("/settings/readers", &[("action", "change-audience-key")])
+        .await;
+    assert_eq!(changed.location(), "/settings/readers?done=audience");
+    assert!(audience::change_pending(&lib.userdata.lock()).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(!audience::change_pending(&lib.userdata.lock()).unwrap());
+    let grant_key = grant.key().unwrap();
+    let messages: Vec<_> = (olga.inbox(&hub).await.iter())
+        .filter_map(|d| {
+            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
+        })
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].kind, AUDIENCE_KEY);
+    let second = messages[0].audience().unwrap();
+    assert_eq!(second.key_id, 2);
+    let mut held = grant.audience.clone();
+    held.push(second);
+    let (header, _, entries) = read_audience(&hub, &library, &grant.read_token, &held).await;
+    assert_eq!(header.key_id, 2);
+    assert_eq!(titles(&entries), ["Alpha", "Gamma"]);
+
+    // Remove access: the read token fails at once, and with the last grant the
+    // audience catalog goes from the hub.
+    assert!(access::remove_access(&lib.userdata.lock(), &olga_account).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(
+        hub.audience_blob(&grant.read_token, "index").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (_, listed) = hub.api(Method::GET, "catalog", Some(&token), None).await;
+    assert!(!listed.to_string().contains("\"a/"), "{listed}");
+    let (_, _, members) = read_catalog(&hub, &lib, &phone.token).await;
+    assert_eq!(titles(&members), ["Alpha", "Beta"]);
+}

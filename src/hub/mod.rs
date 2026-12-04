@@ -59,7 +59,7 @@ use crate::storage::StorageError;
 use crate::web::HostAllowlist;
 use crate::web::security::{request_host, set_hardening_headers};
 use crate::web::trace;
-use limits::{DAY, HOUR};
+use limits::{DAY, HOUR, MINUTE};
 
 use blobs::BlobStore;
 use config::HubConfig;
@@ -1597,6 +1597,9 @@ struct Inner {
     /// (its SHA-256) and day (V3 Phase 49).
     access_requests: WindowLimiter<i64>,
     reply_writes: WindowLimiter<[u8; 32]>,
+    /// Reads of an audience catalog per read token (its SHA-256) and minute (V3
+    /// Phase 51).
+    audience_reads: WindowLimiter<[u8; 32]>,
     logins: LoginLimiter,
     trusted_proxies: Vec<IpRange>,
     /// The `Host` names already logged as refused (`None`: no readable `Host`), at most
@@ -1663,6 +1666,7 @@ impl HubState {
             unknown_lookups: WindowLimiter::new(config.lookup.unknown_per_day, DAY),
             access_requests: WindowLimiter::new(config.lending.access_requests_per_day, DAY),
             reply_writes: WindowLimiter::new(config.lending.reply_writes_per_day, DAY),
+            audience_reads: WindowLimiter::new(config.lending.reads_per_minute, MINUTE),
             logins: LoginLimiter::default(),
             trusted_proxies,
             refused_hosts: Mutex::new(HashSet::new()),
@@ -1711,6 +1715,7 @@ impl HubState {
         (self.0.unknown_lookups).set_limit(config.lookup.unknown_per_day);
         (self.0.access_requests).set_limit(config.lending.access_requests_per_day);
         (self.0.reply_writes).set_limit(config.lending.reply_writes_per_day);
+        (self.0.audience_reads).set_limit(config.lending.reads_per_minute);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
             limits.max_held_calls as usize,

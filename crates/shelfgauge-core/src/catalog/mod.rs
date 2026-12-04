@@ -67,6 +67,19 @@ pub const HOURS_PER_WEEK: usize = 168;
 /// that kind; the id is the library id in hex), so it never opens as a book key.
 pub const CATALOG_KEY_KIND: &str = "catalog_key";
 
+/// The kind under which an audience catalog's key is sealed in its index header,
+/// under the audience key (V3 Phase 51): a key of its own kind, so a catalog key
+/// sealed under the audience key never opens as a members' catalog key or a book key.
+pub const AUDIENCE_CATALOG_KEY_KIND: &str = "audience_catalog_key";
+
+/// The key scope of an audience catalog ([`CatalogHeader::key_scope`]): its catalog
+/// key is sealed under the lending library's audience key (V3 Phase 51), which every
+/// person granted access holds.
+pub const AUDIENCE_SCOPE: &str = "audience";
+
+/// The prefix of an audience catalog's paths on the hub.
+pub const AUDIENCE_PREFIX: &str = "a/";
+
 /// The number of entries a chunk is meant to hold.
 pub const CHUNK_TARGET: u64 = 1000;
 
@@ -310,6 +323,82 @@ impl fmt::Display for CatalogPath {
     }
 }
 
+/// Which of a library's two catalogs a blob belongs to (V3 Phase 51).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The members' catalog (the Showcase): paths as [`CatalogPath`] writes them.
+    Members,
+    /// The catalog for people of other libraries granted access: the same paths after
+    /// [`AUDIENCE_PREFIX`].
+    Audience,
+}
+
+/// A catalog blob's place: its [`Scope`] and its [`CatalogPath`] within it. The text
+/// (`c/3`, `a/c/3`) is what the hub stores and what the associated data binds, so an
+/// audience blob never passes for a members' blob of the same library.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::catalog::{CatalogPath, Scope, ScopedPath};
+///
+/// let members: ScopedPath = CatalogPath::Chunk(3).into();
+/// assert_eq!(members.to_string(), "c/3");
+/// let audience = ScopedPath { scope: Scope::Audience, path: CatalogPath::Index };
+/// assert_eq!(audience.to_string(), "a/index");
+/// assert_eq!("a/index".parse(), Ok(audience));
+/// assert_eq!("c/3".parse(), Ok(members));
+/// assert!("a/a/index".parse::<ScopedPath>().is_err());
+/// assert!("a/".parse::<ScopedPath>().is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopedPath {
+    /// The catalog.
+    pub scope: Scope,
+    /// The path within it.
+    pub path: CatalogPath,
+}
+
+impl ScopedPath {
+    /// `path` in the audience catalog.
+    pub fn audience(path: CatalogPath) -> Self {
+        Self {
+            scope: Scope::Audience,
+            path,
+        }
+    }
+}
+
+impl From<CatalogPath> for ScopedPath {
+    fn from(path: CatalogPath) -> Self {
+        Self {
+            scope: Scope::Members,
+            path,
+        }
+    }
+}
+
+impl fmt::Display for ScopedPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.scope == Scope::Audience {
+            f.write_str(AUDIENCE_PREFIX)?;
+        }
+        self.path.fmt(f)
+    }
+}
+
+impl FromStr for ScopedPath {
+    type Err = ParseCatalogPathError;
+
+    /// Parses the canonical form only.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.strip_prefix(AUDIENCE_PREFIX) {
+            Some(rest) => rest.parse::<CatalogPath>().map(Self::audience),
+            None => s.parse::<CatalogPath>().map(Self::from),
+        }
+    }
+}
+
 /// The error returned when parsing a string that is not a [`CatalogPath`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid catalog path (expected `index`, `c/<n>` or `t/<cover id>`)")]
@@ -345,26 +434,29 @@ impl FromStr for CatalogPath {
 }
 
 /// The AES-GCM associated data of a catalog blob: `"sg-catalog"` ‖ 0 ‖ version (u16
-/// BE) ‖ library id (16 bytes) ‖ path (UTF-8) ‖ 0 ‖ header.
+/// BE) ‖ library id (16 bytes) ‖ path (UTF-8, with the audience prefix in the
+/// audience catalog, [`ScopedPath`]) ‖ 0 ‖ header.
 ///
 /// # Examples
 ///
 /// ```
-/// use shelfgauge_core::catalog::{CatalogPath, associated_data};
+/// use shelfgauge_core::catalog::{CatalogPath, ScopedPath, associated_data};
 ///
 /// let ad = associated_data(1, &[7; 16], CatalogPath::Chunk(2), b"");
 /// assert_eq!(&ad[..11], b"sg-catalog\0");
 /// assert_eq!(&ad[11..13], &[0, 1]);
 /// assert_eq!(&ad[13..29], &[7; 16]);
 /// assert_eq!(&ad[29..], b"c/2\0");
+/// let audience = ScopedPath::audience(CatalogPath::Chunk(2));
+/// assert_eq!(&associated_data(1, &[7; 16], audience, b"")[29..], b"a/c/2\0");
 /// ```
 pub fn associated_data(
     version: u16,
     library: &[u8; 16],
-    path: CatalogPath,
+    path: impl Into<ScopedPath>,
     header: &[u8],
 ) -> Vec<u8> {
-    let path = path.to_string();
+    let path = path.into().to_string();
     let mut ad = Vec::with_capacity(DOMAIN.len() + 1 + 2 + 16 + path.len() + 1 + header.len());
     ad.extend_from_slice(DOMAIN);
     ad.push(0);
@@ -398,7 +490,10 @@ pub fn parse_envelope(blob: &[u8]) -> Result<Envelope<'_>, FormatError> {
 pub struct CatalogHeader {
     /// The public id of the library, hex.
     pub library: String,
-    /// Whose key sealed `catalog_key`: [`LIBRARY_SCOPE`](crate::publication::LIBRARY_SCOPE).
+    /// Whose key sealed `catalog_key`: [`LIBRARY_SCOPE`](crate::publication::LIBRARY_SCOPE)
+    /// (the members' catalog) or [`AUDIENCE_SCOPE`] (the audience catalog, sealed as a
+    /// record of kind [`AUDIENCE_CATALOG_KEY_KIND`] under the audience key of
+    /// generation `key_id`).
     pub key_scope: String,
     /// The public id of the key's owner, hex.
     pub key_owner: String,
@@ -418,6 +513,33 @@ impl CatalogHeader {
     /// Decodes a header; any other JSON is malformed.
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         serde_json::from_slice(bytes).map_err(|e| FormatError::Malformed(e.to_string()))
+    }
+
+    /// The record kind `catalog_key` is sealed as, by the header's scope; `None` for a
+    /// scope this crate does not know (a newer shelfgauge's).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::catalog::{AUDIENCE_CATALOG_KEY_KIND, AUDIENCE_SCOPE, CatalogHeader};
+    ///
+    /// let mut header = CatalogHeader {
+    ///     library: "ab".repeat(16),
+    ///     key_scope: AUDIENCE_SCOPE.into(),
+    ///     key_owner: "ab".repeat(16),
+    ///     key_id: 1,
+    ///     catalog_key: String::new(),
+    /// };
+    /// assert_eq!(header.key_kind(), Some(AUDIENCE_CATALOG_KEY_KIND));
+    /// header.key_scope = "circle".into();
+    /// assert_eq!(header.key_kind(), None);
+    /// ```
+    pub fn key_kind(&self) -> Option<&'static str> {
+        match self.key_scope.as_str() {
+            crate::publication::LIBRARY_SCOPE => Some(CATALOG_KEY_KIND),
+            AUDIENCE_SCOPE => Some(AUDIENCE_CATALOG_KEY_KIND),
+            _ => None,
+        }
     }
 }
 

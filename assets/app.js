@@ -358,7 +358,10 @@ function setupTree(sidebar) {
 // of the folder mode. The same rules as `hub_client::showcase` (Rust): a folder is
 // open when it or a parent is marked; one open through a parent shows checked and
 // disabled.
-const showcase = { url: "", marks: [] };
+// The folders shown to other libraries (V3 Phase 51): a second checkbox, only while
+// the library takes requests for its catalog or someone has access (`audience` in
+// the answer), separate from the Showcase.
+const showcase = { url: "", marks: [], audience: null };
 
 function trimSlashes(text) {
   return (text || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
@@ -389,30 +392,43 @@ function isUnder(mark, folder) {
   return folder.zip !== undefined && mark.zip === folder.zip && isBelow(mark.in, folder.in);
 }
 
-function markState(folder) {
-  if (showcase.marks.some((m) => !sameFolder(m, folder) && isUnder(m, folder))) {
+function markState(marks, folder) {
+  if (marks.some((m) => !sameFolder(m, folder) && isUnder(m, folder))) {
     return "parent";
   }
-  return showcase.marks.some((m) => sameFolder(m, folder)) ? "open" : "closed";
+  return marks.some((m) => sameFolder(m, folder)) ? "open" : "closed";
+}
+
+/** The checkbox of `node` in the column `cls`, made when missing. */
+function markBox(node, cls, label) {
+  let box = node.querySelector(`:scope > .${cls} input`);
+  if (!box) {
+    const wrap = document.createElement("label");
+    wrap.className = `showcase-mark ${cls}`;
+    box = document.createElement("input");
+    box.type = "checkbox";
+    const name = node.querySelector(":scope > a");
+    box.setAttribute("aria-label", `${label}: ${name ? name.textContent : ""}`);
+    wrap.append(box);
+    node.insertBefore(wrap, node.querySelector(":scope > .children"));
+  }
+  return box;
+}
+
+function setBox(box, state, label) {
+  box.checked = state !== "closed";
+  box.disabled = state === "parent";
+  box.title = state === "parent" ? "Shown through its parent folder" : label;
 }
 
 function decorateShowcase(sidebar) {
   for (const node of sidebar.querySelectorAll(".tree .node.folder, .tree .node.archive")) {
-    let box = node.querySelector(":scope > .showcase-mark input");
-    if (!box) {
-      const label = document.createElement("label");
-      label.className = "showcase-mark";
-      box = document.createElement("input");
-      box.type = "checkbox";
-      const name = node.querySelector(":scope > a");
-      box.setAttribute("aria-label", `Show in Explore: ${name ? name.textContent : ""}`);
-      label.append(box);
-      node.insertBefore(label, node.querySelector(":scope > .children"));
+    const folder = folderOfNode(node);
+    setBox(markBox(node, "members-mark", "Show in Explore"), markState(showcase.marks, folder), "Show in Explore");
+    if (showcase.audience) {
+      setBox(markBox(node, "audience-mark", "Show to other libraries"),
+        markState(showcase.audience, folder), "Show to other libraries");
     }
-    const state = markState(folderOfNode(node));
-    box.checked = state !== "closed";
-    box.disabled = state === "parent";
-    box.title = state === "parent" ? "Shown through its parent folder" : "Show in Explore";
   }
 }
 
@@ -420,6 +436,10 @@ async function saveShowcase(sidebar, box) {
   const node = box.closest(".node");
   const folder = folderOfNode(node);
   const body = new URLSearchParams(folder);
+  const audience = !!box.closest(".audience-mark");
+  if (audience) {
+    body.set("scope", "audience");
+  }
   if (box.checked) {
     body.set("open", "1");
   }
@@ -434,13 +454,21 @@ async function saveShowcase(sidebar, box) {
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
-    showcase.marks = (await response.json()).marks;
-    showNotice(box.checked
-      ? "Shown in Explore. The hub’s catalog changes at the next sync."
-      : "No longer in Explore. The hub’s catalog changes at the next sync.");
+    const data = await response.json();
+    showcase.marks = data.marks;
+    showcase.audience = data.audience || null;
+    if (audience) {
+      showNotice(box.checked
+        ? "Shown to other libraries. Their catalog changes at the next sync."
+        : "No longer shown to other libraries. Their catalog changes at the next sync.");
+    } else {
+      showNotice(box.checked
+        ? "Shown in Explore. The hub’s catalog changes at the next sync."
+        : "No longer in Explore. The hub’s catalog changes at the next sync.");
+    }
   } catch (e) {
     console.error(e);
-    showNotice("Show in Explore could not be saved.");
+    showNotice(audience ? "Show to other libraries could not be saved." : "Show in Explore could not be saved.");
   }
   decorateShowcase(sidebar);
 }
@@ -461,11 +489,15 @@ async function setupShowcase(sidebar) {
     }
     showcase.url = url;
     showcase.marks = data.marks;
+    showcase.audience = data.audience || null;
   } catch (e) {
     console.error(e);
     return;
   }
   sidebar.classList.add("showcase-on");
+  if (showcase.audience) {
+    sidebar.classList.add("audience-on");
+  }
   decorateShowcase(sidebar);
   // Levels fetched later (expanding, paging) get their checkboxes too; only nodes are
   // added here when missing, so the observer settles.

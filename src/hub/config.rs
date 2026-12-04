@@ -186,6 +186,9 @@ max_blocks = 1000
 # Days a granted person's reply token lives after the library last renewed it (a
 # library renews it while online; 60 to 3650).
 grant_reply_days = 365
+# Reads of a library's catalog for other libraries per read token and minute (the
+# catalog's parts and thumbnails; 0 = no limit).
+reads_per_minute = 120
 
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
@@ -564,6 +567,9 @@ pub struct LendingConfig {
     /// ([`MIN_GRANT_REPLY_DAYS`] to [`MAX_GRANT_REPLY_DAYS`]): a library gone longer
     /// loses its writing rights (V3 Phase 50).
     pub grant_reply_days: u32,
+    /// Reads of an audience catalog per read token and minute; 0 = no limit (V3
+    /// Phase 51).
+    pub reads_per_minute: u32,
 }
 
 /// The shortest `lending.grant_reply_days` (more than the library's renewal margin).
@@ -596,6 +602,7 @@ impl Default for LendingConfig {
             max_grants: 500,
             max_blocks: 1000,
             grant_reply_days: 365,
+            reads_per_minute: 120,
         }
     }
 }

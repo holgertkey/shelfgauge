@@ -59,7 +59,18 @@
     </li>
     {%- endfor %}
   </ul>
-  <p class="hint">Remove access ends it on the hub with the library's next sync, and the person is told; what they already have on their devices stays there.</p>
+  <p class="hint">Remove access ends it on the hub with the library's next sync, and the person is told; what they already have on their devices stays there. They see the books of the folders you show to other libraries (the second checkbox next to each folder, or the folder's page).</p>
+  {%- endif %}
+  {%- if audience_changing %}
+  <p role="status">Changing the audience key: waiting for the next sync to send it to everyone with access.</p>
+  {%- else if audience_changeable %}
+  {%- if suggest_change %}
+  <div class="notice settings-notice" role="note"><span>Also change the audience key? Needed only if you think the removed person's access token may have leaked, or the hub may be compromised: the hub already refuses them the catalog.</span></div>
+  {%- endif %}
+  <form class="inline-form" action="{{ action }}" method="post" id="audience-key">
+    <button type="submit" name="action" value="change-audience-key">Change audience key</button>
+  </form>
+  <p class="hint">Everyone with access gets the new key in a small message, sent while this computer is on; their catalog of this library is then sealed again under it.</p>
   {%- endif %}
 </section>
 

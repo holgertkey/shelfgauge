@@ -275,6 +275,126 @@ fn a_whole_sealed_catalog_vector_opens() {
     );
 }
 
+const AUDIENCE_KEY: [u8; 32] = [0x35; 32];
+const AUDIENCE_CATALOG_KEY: [u8; 32] = [0x53; 32];
+
+#[test]
+fn an_audience_catalog_vector_opens_with_the_audience_key_only() {
+    // V3 Phase 51: one chunk and the index under `a/`, its header naming the audience
+    // scope and generation 2 of the audience key, the catalog key sealed as a record
+    // of kind `audience_catalog_key`. The person granted access gets the catalog key
+    // from the header with the audience key alone.
+    use shelfgauge::hub_client::catalog::format::{
+        AUDIENCE_CATALOG_KEY_KIND, AUDIENCE_SCOPE, ScopedPath,
+    };
+    let library = AccountId::new(LIBRARY);
+    let key = CatalogKey::new(AUDIENCE_CATALOG_KEY);
+    let audience_key = AccountKey::new(AUDIENCE_KEY);
+    let mut chunk = Chunk {
+        entries: entries(&AUDIENCE_CATALOG_KEY)
+            .into_iter()
+            .map(|mut e| {
+                // Never a members' publication id in the audience catalog.
+                e.publication = None;
+                e
+            })
+            .collect(),
+    };
+    chunk.entries.sort_by_key(|e| e.id);
+    let plains = [chunk.encode()];
+    let index = Index::new(5, 2, &plains);
+    if writing() {
+        let sealed_key = encrypt_record(
+            &audience_key,
+            AUDIENCE_CATALOG_KEY_KIND,
+            &library.to_string(),
+            key.as_bytes(),
+            [0x6c; 12],
+        );
+        let header = CatalogHeader {
+            library: library.to_string(),
+            key_scope: AUDIENCE_SCOPE.into(),
+            key_owner: library.to_string(),
+            key_id: 2,
+            catalog_key: URL_SAFE_NO_PAD.encode(&sealed_key),
+        }
+        .encode();
+        let mut blobs = serde_json::Map::new();
+        let mut put = |n: u8, path: CatalogPath, header: &[u8], plain: &[u8]| {
+            let nonce: [u8; 12] = std::array::from_fn(|i| 0x80 + n * 16 + i as u8);
+            let path = ScopedPath::audience(path);
+            let blob = encrypt_padded(&library, &key, path, header, &pad(&compress(plain)), nonce);
+            blobs.insert(path.to_string(), hex(&blob).into());
+        };
+        put(0, CatalogPath::Index, &header, &index.encode());
+        put(1, CatalogPath::Chunk(0), b"", &plains[0]);
+        check_vector(
+            "audience.json",
+            &serde_json::json!({
+                "description": "an audience catalog (V3 Phase 51) of one chunk at paths a/index and a/c/0 (the hub serves them to a read token as /api/audience/index and /api/audience/c/0; the associated data binds the full path with a/): the index's header (key_scope audience, key_id the audience key's generation) holds the catalog key sealed as an audience_catalog_key record (id: the library id) under the audience key; no entry carries a publication",
+                "library_id": library.to_string(),
+                "audience_key": hex(&AUDIENCE_KEY),
+                "audience_key_id": 2,
+                "catalog_key": hex(key.as_bytes()),
+                "generation": 5,
+                "titles": chunk.entries.iter().map(|e| e.title.clone()).collect::<Vec<_>>(),
+                "blobs": blobs,
+            }),
+        );
+    }
+    let vector = read_vector("audience.json");
+    let blob = |path: &str| unhex(vector["blobs"][path].as_str().unwrap());
+    let index_blob = blob("a/index");
+    let header = CatalogHeader::decode(parse_envelope(&index_blob).unwrap().header).unwrap();
+    assert_eq!(
+        (header.key_scope.as_str(), header.key_id),
+        (AUDIENCE_SCOPE, 2)
+    );
+    assert_eq!(open_catalog_key(&header, &audience_key), Some(key.clone()));
+    // Not with the library key, nor as a members' catalog key.
+    assert_eq!(
+        open_catalog_key(&header, &AccountKey::new(LIBRARY_KEY)),
+        None
+    );
+    let mut as_members = header.clone();
+    as_members.key_scope = LIBRARY_SCOPE.into();
+    assert_eq!(open_catalog_key(&as_members, &audience_key), None);
+    let decoded = Index::decode(
+        &open(
+            &library,
+            &key,
+            ScopedPath::audience(CatalogPath::Index),
+            &index_blob,
+            MAX_INDEX_LEN,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decoded, index);
+    let chunk_blob = blob("a/c/0");
+    let plain = open(
+        &library,
+        &key,
+        ScopedPath::audience(CatalogPath::Chunk(0)),
+        &chunk_blob,
+        MAX_CHUNK_LEN,
+    )
+    .unwrap();
+    decoded.check_chunk(0, &plain).unwrap();
+    assert_eq!(Chunk::decode(&plain).unwrap(), chunk);
+    // The same blob at the members' path does not open.
+    assert!(
+        open(
+            &library,
+            &key,
+            CatalogPath::Chunk(0),
+            &chunk_blob,
+            MAX_CHUNK_LEN
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn sealed_blobs_round_trip_with_fresh_nonces() {
     let library = AccountId::new([9; 16]);

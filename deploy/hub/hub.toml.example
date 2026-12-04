@@ -123,6 +123,9 @@ max_blocks = 1000
 # Days a granted person's reply token lives after the library last renewed it (a
 # library renews it while online; 60 to 3650).
 grant_reply_days = 365
+# Reads of a library's catalog for other libraries per read token and minute (the
+# catalog's parts and thumbnails; 0 = no limit).
+reads_per_minute = 120
 
 [watch]
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this

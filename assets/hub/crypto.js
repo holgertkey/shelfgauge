@@ -21,6 +21,10 @@ export const PERSONAL_SLOT = 2;
 const MAX_SLOTS = 64;
 // The key scope this reader knows; another one needs a newer shelfgauge.
 export const LIBRARY_SCOPE = "library";
+// The key scope of a library's catalog for people of other libraries (V3 Phase 51):
+// its catalog key is sealed under the audience key, as a record of its own kind.
+export const AUDIENCE_SCOPE = "audience";
+const KEY_KINDS = { [LIBRARY_SCOPE]: "catalog_key", [AUDIENCE_SCOPE]: "audience_catalog_key" };
 // The catalog format version this reader opens (a library's Showcase; its own
 // versions, the same envelope).
 export const CATALOG_FORMAT_VERSION = 3;
@@ -193,11 +197,17 @@ export function catalogHeader(index) {
 }
 
 /**
- * The catalog key (an AES key) from an index header, with the library key generation
- * (an AES key) the header names: a record of kind "catalog_key", id the library id.
+ * The catalog key (an AES key) from an index header, with the key generation (an AES
+ * key) the header names: the library key for the members' catalog (a record of kind
+ * "catalog_key"), the audience key for the audience's ("audience_catalog_key"); id the
+ * library id. A scope this reader does not know throws.
  */
-export async function catalogKeyFromHeader(header, libraryKey) {
-  const raw = await openRecord(libraryKey, "catalog_key", header.library, unbase64url(header.catalog_key));
+export async function catalogKeyFromHeader(header, key) {
+  const kind = KEY_KINDS[header.key_scope];
+  if (!kind) {
+    throw new Error("a catalog of a newer shelfgauge");
+  }
+  const raw = await openRecord(key, kind, header.library, unbase64url(header.catalog_key));
   return aesKey(raw);
 }
 

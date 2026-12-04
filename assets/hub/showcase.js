@@ -24,6 +24,16 @@
 // asking on a timer, and lets go of it while hidden. "Download book file" makes a
 // book file here from a published book's blobs (bookfile.js). Text from the catalog
 // goes into the page as text only (`textContent`), never as markup.
+//
+// Other libraries (V3 Phase 51): with `from=<library id>`, the page shows the catalog
+// a library that granted this account access shows to other libraries (`a/` on the
+// hub), read with the grant's read token alone (`/api/audience/…`, no device token)
+// and opened with the audience key the grant and later `audience_key` messages carry
+// (access.js). It is kept here under `x/<library id>/…` with its own floor, and
+// forgotten when the access ends. A switch at the top leads from one library to
+// another; such a catalog has no "Get this book" yet (Phase 52), no thumbnails asked
+// for, and says what is new since the last visit on this device.
+import * as access from "./access.js";
 import * as bookfile from "./bookfile.js";
 import * as c from "./crypto.js";
 import * as store from "./store.js";
@@ -65,6 +75,44 @@ let onlineAt = null;
 const ONLINE_WITHIN_S = 150;
 
 const encoder = new TextEncoder();
+
+// The other library shown (V3 Phase 51): `{ library, name, address, readToken, keys,
+// since }` (`since`: the last visit on this device, ms, or 0), or null for the home
+// library's Showcase.
+let other = null;
+
+/** The keys of the catalog shown in the account's `catalog` store: a prefix. */
+function keep(path) {
+  return other ? `x/${other.library}/${path}` : path;
+}
+
+/**
+ * Forgets the catalog of library `library` kept here for account `account` (its access
+ * ended, was given up, or forgotten).
+ */
+export async function forgetOther(account, library) {
+  const prefix = `x/${library}/`;
+  const drop = (await store.catalogKeys(account)).filter((k) => String(k).startsWith(prefix));
+  if (drop.length) {
+    await store.catalogWrite(account, [], drop);
+  }
+}
+
+/**
+ * Fetches `path` of the audience catalog of the library shown with the grant's read
+ * token alone. A 401 means the access ended (`removed`), not that this device is
+ * signed out.
+ */
+async function audienceFetch(path) {
+  const response = await fetch(`${base}/api/audience/${path}`, {
+    headers: { Authorization: `Bearer ${other.readToken}` },
+    cache: "no-store",
+  });
+  if ((response.headers.get("Content-Type") || "").startsWith("text/html") || response.status >= 500) {
+    throw new store.Unreachable(`The hub is not available (${response.status}).`);
+  }
+  return response;
+}
 
 /** The catalog book id of a content key: SHA-256("sg-catalog book" ‖ 0 ‖ key), 16 bytes, hex. */
 export async function bookId(contentKey) {
@@ -128,7 +176,7 @@ export async function cardUrl(account, item) {
 
 /** The catalog this device keeps, or null (none, or broken). */
 async function localCatalog(account) {
-  const index = await store.catalogGet(account, "index");
+  const index = await store.catalogGet(account, keep("index"));
   if (!index) {
     return null;
   }
@@ -136,7 +184,7 @@ async function localCatalog(account) {
   try {
     const summary = JSON.parse(cat.setIndex(index.plain, 0));
     for (let n = 0; n < summary.chunks.length; n++) {
-      const chunk = await store.catalogGet(account, `c/${n}`);
+      const chunk = await store.catalogGet(account, keep(`c/${n}`));
       if (!chunk) {
         throw new Error(`chunk ${n} is missing`);
       }
@@ -158,7 +206,13 @@ async function localCatalog(account) {
  * not match its index: the library is uploading) or `{ message }`.
  */
 async function hubCatalog(account, lowest) {
-  const response = await store.api("catalog/index", {}, account.token);
+  const fetchBlob = (path) => (other ? audienceFetch(path) : store.api(`catalog/${path}`, {}, account.token));
+  // The path the blob is bound to (the audience's under `a/`).
+  const place = (path) => (other ? `a/${path}` : path);
+  const response = await fetchBlob("index");
+  if (other && response.status === 401) {
+    return { removed: true };
+  }
   if (response.status === 404) {
     return { none: true };
   }
@@ -172,19 +226,34 @@ async function hubCatalog(account, lowest) {
   } catch (e) {
     return { message: /newer shelfgauge/.test(e.message) ? "This library's catalog needs a newer shelfgauge reader." : "The hub sent a broken catalog." };
   }
-  if (header.library !== account.library) {
+  const owner = other ? other.library : account.library;
+  if (header.library !== owner) {
     return { message: "The hub sent another library's catalog." };
   }
-  if (header.key_scope !== c.LIBRARY_SCOPE) {
+  if (header.key_scope !== (other ? c.AUDIENCE_SCOPE : c.LIBRARY_SCOPE)) {
     return { message: "This library's catalog needs a newer shelfgauge reader." };
   }
-  const libraryKey = store.libraryKey(account, header.key_id);
-  if (!libraryKey) {
-    return { message: "This catalog needs a newer library key: connect to the internet and open it again." };
+  let sealingKey;
+  if (other) {
+    const generation = other.keys.find((k) => k.key_id === header.key_id);
+    if (!generation) {
+      return { message: `Waiting for a new key from ${other.name}: it sends it while its computer is on.` };
+    }
+    sealingKey = await c.aesKey(c.unbase64url(generation.key));
+  } else {
+    sealingKey = store.libraryKey(account, header.key_id);
+    if (!sealingKey) {
+      return { message: "This catalog needs a newer library key: connect to the internet and open it again." };
+    }
   }
-  const key = await c.catalogKeyFromHeader(header, libraryKey);
-  const libraryId = c.unhex(account.library);
-  const plain = await c.openCatalogBlob(key, libraryId, "index", blob, c.MAX_INDEX_LEN);
+  let key;
+  try {
+    key = await c.catalogKeyFromHeader(header, sealingKey);
+  } catch (e) {
+    return { message: "The hub sent a catalog that does not open." };
+  }
+  const libraryId = c.unhex(owner);
+  const plain = await c.openCatalogBlob(key, libraryId, place("index"), blob, c.MAX_INDEX_LEN);
   const cat = new wasm.LibraryCatalog();
   let summary;
   try {
@@ -195,10 +264,10 @@ async function hubCatalog(account, lowest) {
   }
   // `kept_at`: when the hub last gave it (the offline line names the day).
   const keptAt = Date.now();
-  const put = [["index", { generation: summary.generation, plain, kept_at: keptAt, window: summary.window || null }]];
+  const put = [[keep("index"), { generation: summary.generation, plain, kept_at: keptAt, window: summary.window || null }]];
   for (let n = 0; n < summary.chunks.length; n++) {
     const hash = summary.chunks[n];
-    const local = await store.catalogGet(account, `c/${n}`);
+    const local = await store.catalogGet(account, keep(`c/${n}`));
     if (local && local.hash === hash) {
       try {
         cat.setKeptChunk(n, local.plain, hash);
@@ -207,13 +276,17 @@ async function hubCatalog(account, lowest) {
         // Fetched again below.
       }
     }
-    const answer = await store.api(`catalog/c/${n}`, {}, account.token);
+    const answer = await fetchBlob(`c/${n}`);
+    if (other && answer.status === 401) {
+      cat.free();
+      return { removed: true };
+    }
     if (!answer.ok) {
       cat.free();
       return { changing: true };
     }
-    const chunk = await c.openCatalogBlob(key, libraryId, `c/${n}`, new Uint8Array(await answer.arrayBuffer()), c.MAX_CHUNK_LEN);
-    put.push([`c/${n}`, { hash, plain: chunk }]);
+    const chunk = await c.openCatalogBlob(key, libraryId, place(`c/${n}`), new Uint8Array(await answer.arrayBuffer()), c.MAX_CHUNK_LEN);
+    put.push([keep(`c/${n}`), { hash, plain: chunk }]);
     try {
       cat.setChunk(n, chunk);
     } catch (e) {
@@ -221,8 +294,9 @@ async function hubCatalog(account, lowest) {
       return { changing: true };
     }
   }
+  const chunkPrefix = keep("c/");
   const drop = (await store.catalogKeys(account))
-    .filter((k) => k.startsWith("c/") && Number(k.slice(2)) >= summary.chunks.length);
+    .filter((k) => String(k).startsWith(chunkPrefix) && Number(String(k).slice(chunkPrefix.length)) >= summary.chunks.length);
   await store.catalogWrite(account, put, drop);
   return { catalog: { cat, generation: summary.generation, entries: summary.entries, key, keptAt, window: summary.window || null } };
 }
@@ -231,8 +305,19 @@ async function hubCatalog(account, lowest) {
 async function refreshCatalog() {
   try {
     // The floor is the generation kept here, even when its chunks did not load.
-    const kept = await store.catalogGet(p, "index").catch(() => null);
+    const kept = await store.catalogGet(p, keep("index")).catch(() => null);
     const got = await hubCatalog(p, kept ? kept.generation : 0);
+    if (got.removed) {
+      // The read token is gone: the library removed the access (its message may
+      // still be on the way), or the person left it on another device.
+      if (shown) {
+        shown.cat.free();
+        shown = null;
+      }
+      await forgetOther(p, other.library).catch(() => {});
+      status = "removed";
+      return;
+    }
     if (got.catalog) {
       if (shown) {
         shown.cat.free();
@@ -244,7 +329,7 @@ async function refreshCatalog() {
     } else if (got.older) {
       status = "The hub sent an older catalog than this device has: showing the one kept here.";
     } else if (got.changing) {
-      status = `${ui.libraryName(p)} is updating its catalog: showing the one kept here.`;
+      status = `${shownName()} is updating its catalog: showing the one kept here.`;
     } else {
       status = got.message;
     }
@@ -298,7 +383,17 @@ function ago(seconds) {
 
 /** A line on the library's computer: online, last online, or nothing when unknown. */
 function onlineLine() {
+  if (other) {
+    // Another library: only when it is usually online (S7: shown once granted).
+    const when = windowText(shown ? shown.window : null);
+    return when ? ui.el("p", { class: "muted hub-online" }, `${other.name} is ${when}.`) : null;
+  }
   return onlineNode(ui.el, ui.libraryName(p), onlineAt, shown ? shown.window : null);
+}
+
+/** How the library shown is called. */
+function shownName() {
+  return other ? other.name : ui.libraryName(p);
 }
 
 /**
@@ -415,8 +510,11 @@ function params() {
 /** The Showcase URL with `fields` (null values left out). */
 function url(fields = {}) {
   const q = new URLSearchParams();
-  if (lib) {
-    q.set("lib", lib);
+  if (lib || other) {
+    q.set("lib", p.account);
+  }
+  if (other) {
+    q.set("from", other.library);
   }
   for (const [name, value] of Object.entries(fields)) {
     if (value !== null && value !== undefined && value !== "") {
@@ -446,6 +544,10 @@ function bookState(entry) {
   if (own) {
     return { state: "shelf", publication: own };
   }
+  if (other) {
+    // Asking another library for a book comes later (Phase 52).
+    return { state: "none" };
+  }
   const request = requests.get(entry.id);
   if (isOpenRequest(request)) {
     return { state: "pending", seen: request.state === "seen" };
@@ -457,7 +559,7 @@ function bookState(entry) {
 }
 
 function refusal(reason) {
-  return refusalText(ui.libraryName(p), reason);
+  return refusalText(shownName(), reason);
 }
 
 /** Why library `name` refused a book request, from its `reason`. */
@@ -594,6 +696,11 @@ function actions(entry) {
     nodes.push(row, ui.el("p", { class: "muted" }, "On your shelf."));
     return nodes;
   }
+  if (other) {
+    row.append(ui.el("button", { type: "button", disabled: "" }, "Ask for this book"));
+    nodes.push(row, ui.el("p", { class: "muted" }, "Asking other libraries for books comes later."));
+    return nodes;
+  }
   if (state === "published") {
     row.append(ui.el("a", { class: "button primary", href: `${base}/r/${entry.publication}` }, "Open"), " ");
   }
@@ -624,7 +731,7 @@ function actions(entry) {
 function bookCard(id) {
   const json = shown.cat.get(id);
   if (!json) {
-    return [ui.el("p", { class: "empty" }, "This book is not in Explore (any more)."), ui.el("p", {}, link("Back to Explore", {}))];
+    return [ui.el("p", { class: "empty" }, other ? `This book is not in ${other.name}'s catalog (any more).` : "This book is not in Explore (any more)."), ui.el("p", {}, link(other ? `Back to ${other.name}'s catalog` : "Back to Explore", {}))];
   }
   const entry = JSON.parse(json);
   const info = ui.el("div", { class: "info" }, ui.el("h1", {}, entry.title || "Untitled"));
@@ -691,15 +798,16 @@ const coversAsked = new Set();
  */
 async function showCover(entry, placeholder, ask = true) {
   try {
-    let image = await store.catalogGet(p, `t/${entry.cover}`);
+    let image = await store.catalogGet(p, keep(`t/${entry.cover}`));
     if (!image && shown.key) {
-      const response = await store.api(`catalog/t/${entry.cover}`, {}, p.token);
+      const path = `t/${entry.cover}`;
+      const response = other ? await audienceFetch(path) : await store.api(`catalog/${path}`, {}, p.token);
       if (response.ok) {
         const sealed = new Uint8Array(await response.arrayBuffer());
-        const plain = await c.openCatalogBlob(shown.key, c.unhex(p.library), `t/${entry.cover}`, sealed, MAX_THUMBNAIL);
+        const plain = await c.openCatalogBlob(shown.key, c.unhex(other ? other.library : p.library), other ? `a/${path}` : path, sealed, MAX_THUMBNAIL);
         image = new Blob([plain], { type: "image/jpeg" });
-        await store.catalogWrite(p, [[`t/${entry.cover}`, image]]);
-      } else if (response.status === 404 && ask && (await askCover(entry.cover))) {
+        await store.catalogWrite(p, [[keep(path), image]]);
+      } else if (!other && response.status === 404 && ask && (await askCover(entry.cover))) {
         coversWaiting.set(entry.cover, [entry, placeholder]);
         poll();
       }
@@ -766,6 +874,9 @@ function authorKey(name) {
 }
 
 function emptyShowcase() {
+  if (other) {
+    return [ui.el("p", { class: "empty" }, `${other.name} shows no books to other libraries yet.`)];
+  }
   const name = ui.libraryName(p);
   const nodes = [ui.el("p", { class: "empty" }, `${name} hasn't shown any books in Explore yet.`)];
   nodes.push(ui.el("p", { class: "hint" }, p.role === "owner"
@@ -790,15 +901,75 @@ function heading() {
     : "";
   // Some locales end the date with a dot of their own ("1 ноября 2026 г."): no second one.
   const updated = day ? ` Updated ${day}${day.endsWith(".") ? "" : "."}` : "";
-  const nodes = [...showcaseTabs(), ui.el("p", { class: "muted" }, `The books of ${name}: get any of them onto your shelf.${updated}`)];
+  const nodes = [...showcaseTabs()];
+  if (switchNode) {
+    nodes.push(switchNode);
+  }
+  if (other) {
+    nodes.push(ui.el("p", { class: "muted" }, `The books ${other.name} `, ui.el("span", { class: "muted" }, `<${other.address}>`), ` shows to other libraries.${updated}`));
+    const fresh = newSince();
+    if (fresh) {
+      nodes.push(ui.el("p", { class: "hub-new-since" }, link(fresh.text, { view: "new" })));
+    }
+  } else {
+    nodes.push(ui.el("p", { class: "muted" }, `The books of ${name}: get any of them onto your shelf.${updated}`));
+  }
   const online = onlineLine();
   if (online) {
     nodes.push(online);
   }
-  if (status && status !== "none" && status !== "offline") {
+  if (status && status !== "none" && status !== "offline" && status !== "removed") {
     nodes.push(ui.el("p", { class: "muted hub-sync", role: "status" }, status));
   }
   return nodes;
+}
+
+// The switch between the home library and the libraries this account has access to
+// (null: none granted), made when the page opens.
+let switchNode = null;
+
+/** The switch for the granted libraries `grants` (their `access` records). */
+function librarySwitch(grants) {
+  if (!grants.length) {
+    return null;
+  }
+  const nav = ui.el("nav", { class: "hub-showcase-tabs hub-library-switch", "aria-label": "Libraries" });
+  const home = ui.el("a", { href: `${base}/showcase?${new URLSearchParams({ lib: p.account })}` }, ui.libraryName(p));
+  if (!other) {
+    home.className = "active";
+    home.setAttribute("aria-current", "page");
+  }
+  nav.append(home);
+  for (const value of grants) {
+    const a = ui.el("a", { href: access.otherCatalogUrl(p, value), title: value.address }, value.name || value.address);
+    if (other && other.library === value.library) {
+      a.className = "active";
+      a.setAttribute("aria-current", "page");
+    }
+    nav.append(a);
+  }
+  return nav;
+}
+
+/** The books added since the last visit on this device (at most 200), or null. */
+function newBooks() {
+  if (!other || !other.since || !shown || !shown.entries) {
+    return null;
+  }
+  const since = other.since / 1000;
+  const page = JSON.parse(shown.cat.list("recent", "", 0, 200));
+  return page.entries.filter((e) => Number(e.added) > since);
+}
+
+/** "3 new since 3 Dec 2026", or null. */
+function newSince() {
+  const fresh = newBooks();
+  if (!fresh || !fresh.length) {
+    return null;
+  }
+  const date = new Date(other.since).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const count = fresh.length >= 200 ? "200+" : String(fresh.length);
+  return { text: `${count} new since your last visit on ${date}` };
 }
 
 function searchForm(query) {
@@ -830,8 +1001,10 @@ function render() {
   const q = params();
   if (!shown) {
     const nodes = heading();
-    if (status === "none") {
-      nodes.push(ui.el("p", { class: "empty" }, `${ui.libraryName(p)} has not sent its catalog to the hub yet. It does when its computer is on.`));
+    if (status === "removed") {
+      nodes.push(ui.el("p", { class: "empty" }, `Your access to ${other.name}'s catalog has ended.`));
+    } else if (status === "none") {
+      nodes.push(ui.el("p", { class: "empty" }, `${shownName()} has not sent its catalog to the hub yet. It does when its computer is on.`));
     } else if (status === "offline") {
       nodes.push(ui.el("p", { class: "empty" }, "Offline: Explore opens once this device has downloaded the catalog with a connection."));
     } else if (status) {
@@ -871,6 +1044,9 @@ function render() {
       nodes.push(...names("genres", "genre"));
     } else if (view === "all") {
       nodes.push(...books("all", "", { view: "all" }, null));
+    } else if (view === "new" && other) {
+      const fresh = newBooks() || [];
+      nodes.push(ui.el("h2", {}, "New since your last visit"), ...bookList({ entries: fresh }));
     } else {
       nodes.push(...books("recent", "", {}, null));
     }
@@ -997,6 +1173,33 @@ export async function showcasePage(helpers) {
   }
   ui.show(...showcaseTabs(), ui.el("p", { class: "muted", role: "status" }, "Opening…"));
   await loadWasm();
+  await access.absorb(p).catch(() => 0);
+  const grants = await access.granted(p).catch(() => []);
+  const from = params().get("from");
+  if (from) {
+    const value = grants.find((v) => v.library === from);
+    if (!value) {
+      const kept = await access.accessOf(p, from);
+      const name = (kept && (kept.name || kept.address)) || "This library";
+      ui.show(...showcaseTabs(), ui.el("p", { class: "empty" }, kept && access.stateOf(kept) === "removed"
+        ? `${name} removed your access to its catalog.`
+        : `You have no access to ${name === "This library" ? "this library" : name}'s catalog.`));
+      return;
+    }
+    // The last visit, kept on this device only (with the catalog, never pushed).
+    const visit = `x/${from}/visit`;
+    const since = Number(await store.catalogGet(p, visit).catch(() => 0)) || 0;
+    await store.catalogWrite(p, [[visit, Date.now()]]).catch(() => {});
+    other = {
+      library: from,
+      name: value.name || value.address,
+      address: value.address,
+      readToken: value.grant.read_token,
+      keys: value.grant.audience || [],
+      since,
+    };
+  }
+  switchNode = librarySwitch(grants);
   shown = await localCatalog(p);
   await readAccount();
   render();

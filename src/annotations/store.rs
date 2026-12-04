@@ -29,7 +29,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// Schema migrations of the user-data database; index `i` upgrades version `i` to
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -758,6 +758,52 @@ CREATE TABLE hub_blocks (
 CREATE TABLE hub_answered (
     one_time    BLOB    PRIMARY KEY,
     answered_at INTEGER NOT NULL
+);
+"#;
+
+/// Version 21 (V3 Phase 51): the audience catalog for people of other libraries
+/// ([`crate::hub_client::audience`], [`crate::hub_client::catalog_sync::sync_audience`]).
+///
+/// - `audience_folders`: the folders shown to other libraries, as `showcase_folders`
+///   (closed by default, separate from the Showcase).
+/// - `hub_audience_keys`: the audience key's generations: `current`, `sending` (a
+///   change under way: sent to every grant before it becomes current) and `retired`.
+/// - `hub_grants.audience_sent`: the highest generation the person was sent.
+/// - `hub_audience_catalog`, `hub_audience_chunks`, `hub_audience_covers`: the
+///   audience catalog's state, as `hub_catalog*` for the members' one.
+/// - `hub_library.audience_change`: the admin asked for **Change audience key**.
+const V21: &str = r#"
+CREATE TABLE audience_folders (
+    kind      TEXT    NOT NULL CHECK (kind IN ('dir', 'zip')),
+    path      TEXT    NOT NULL,
+    inner     TEXT    NOT NULL DEFAULT '',
+    marked_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, path, inner)
+) STRICT;
+CREATE TABLE hub_audience_keys (
+    key_id     INTEGER PRIMARY KEY,
+    key        BLOB    NOT NULL,
+    state      TEXT    NOT NULL CHECK (state IN ('current', 'sending', 'retired')),
+    created_at INTEGER NOT NULL
+);
+ALTER TABLE hub_grants ADD COLUMN audience_sent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_library ADD COLUMN audience_change INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE hub_audience_catalog (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    catalog_key  BLOB    NOT NULL,
+    key_id       INTEGER NOT NULL,
+    generation   INTEGER NOT NULL DEFAULT 0,
+    chunk_count  INTEGER NOT NULL DEFAULT 0,
+    index_hash   BLOB
+);
+CREATE TABLE hub_audience_chunks (
+    number INTEGER PRIMARY KEY,
+    sha256 BLOB    NOT NULL
+);
+CREATE TABLE hub_audience_covers (
+    cover_id    BLOB    PRIMARY KEY,
+    uploaded_at INTEGER NOT NULL,
+    size        INTEGER
 );
 "#;
 

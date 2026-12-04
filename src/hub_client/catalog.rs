@@ -17,8 +17,8 @@ use crate::publication::format::{LIBRARY_SCOPE, NONCE_LEN, pad, unpad};
 use crate::publication::seal::{aes_decrypt, aes_encrypt};
 use crate::publication::{compress, inflate};
 use format::{
-    CATALOG_FORMAT_VERSION, CATALOG_KEY_KIND, CatalogHeader, CatalogPath, associated_data,
-    parse_envelope,
+    AUDIENCE_CATALOG_KEY_KIND, AUDIENCE_SCOPE, CATALOG_FORMAT_VERSION, CATALOG_KEY_KIND,
+    CatalogHeader, ScopedPath, associated_data, parse_envelope,
 };
 pub use shelfgauge_core::catalog as format;
 
@@ -58,7 +58,7 @@ impl fmt::Debug for CatalogKey {
 pub fn encrypt_padded(
     library: &AccountId,
     key: &CatalogKey,
-    path: CatalogPath,
+    path: impl Into<ScopedPath>,
     header: &[u8],
     padded: &[u8],
     nonce: [u8; NONCE_LEN],
@@ -79,7 +79,7 @@ pub fn encrypt_padded(
 pub fn seal(
     library: &AccountId,
     key: &CatalogKey,
-    path: CatalogPath,
+    path: impl Into<ScopedPath>,
     header: &[u8],
     plain: &[u8],
 ) -> Result<Vec<u8>, getrandom::Error> {
@@ -100,7 +100,7 @@ pub fn seal(
 pub fn open(
     library: &AccountId,
     key: &CatalogKey,
-    path: CatalogPath,
+    path: impl Into<ScopedPath>,
     blob: &[u8],
     limit: u64,
 ) -> Result<Vec<u8>, OpenError> {
@@ -135,11 +135,38 @@ pub fn catalog_header(
     .encode())
 }
 
-/// The catalog key out of an index header, with the library key of generation
-/// [`CatalogHeader::key_id`]; `None` if it does not open.
-pub fn open_catalog_key(header: &CatalogHeader, library_key: &AccountKey) -> Option<CatalogKey> {
+/// The index header of `library`'s audience catalog (V3 Phase 51): its catalog key
+/// sealed under generation `key_id` of the audience key, as a record of kind
+/// [`AUDIENCE_CATALOG_KEY_KIND`] with the library id (hex) as its id.
+pub fn audience_catalog_header(
+    library: &AccountId,
+    key_id: u32,
+    audience_key: &AccountKey,
+    catalog_key: &CatalogKey,
+) -> Result<Vec<u8>, getrandom::Error> {
+    let sealed = seal_record(
+        audience_key,
+        AUDIENCE_CATALOG_KEY_KIND,
+        &library.to_string(),
+        catalog_key.as_bytes(),
+    )?;
+    Ok(CatalogHeader {
+        library: library.to_string(),
+        key_scope: AUDIENCE_SCOPE.to_owned(),
+        key_owner: library.to_string(),
+        key_id,
+        catalog_key: URL_SAFE_NO_PAD.encode(sealed),
+    }
+    .encode())
+}
+
+/// The catalog key out of an index header, with the key of generation
+/// [`CatalogHeader::key_id`] of its scope (the library key, or the audience key);
+/// `None` if it does not open or the scope is unknown.
+pub fn open_catalog_key(header: &CatalogHeader, key: &AccountKey) -> Option<CatalogKey> {
+    let kind = header.key_kind()?;
     let sealed = URL_SAFE_NO_PAD.decode(&header.catalog_key).ok()?;
-    let plain = open_record(library_key, CATALOG_KEY_KIND, &header.library, &sealed).ok()?;
+    let plain = open_record(key, kind, &header.library, &sealed).ok()?;
     Some(CatalogKey(plain.try_into().ok()?))
 }
 
@@ -147,7 +174,7 @@ pub fn open_catalog_key(header: &CatalogHeader, library_key: &AccountKey) -> Opt
 mod tests {
     use super::*;
     use crate::hub_client::keys::BOOK_KEY_KIND;
-    use format::{Chunk, MAX_CHUNK_LEN};
+    use format::{CatalogPath, Chunk, MAX_CHUNK_LEN};
 
     #[test]
     fn blobs_open_only_at_their_place() {
@@ -201,5 +228,43 @@ mod tests {
         let sealed = URL_SAFE_NO_PAD.decode(&header.catalog_key).unwrap();
         assert!(open_record(&library_key, BOOK_KEY_KIND, &header.library, &sealed).is_err());
         assert_eq!(format!("{:?}", CatalogKey::new([1; 32])), "CatalogKey(..)");
+    }
+
+    #[test]
+    fn an_audience_catalog_key_opens_only_as_one() {
+        let library = AccountId::new([4; 16]);
+        let audience_key = AccountKey::new([5; 32]);
+        let key = CatalogKey::new([6; 32]);
+        let mut header = CatalogHeader::decode(
+            &audience_catalog_header(&library, 3, &audience_key, &key).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (header.key_scope.as_str(), header.key_id),
+            (AUDIENCE_SCOPE, 3)
+        );
+        assert_eq!(open_catalog_key(&header, &audience_key), Some(key));
+        // The same sealed key under the members' scope, or an unknown one: never.
+        header.key_scope = LIBRARY_SCOPE.into();
+        assert_eq!(open_catalog_key(&header, &audience_key), None);
+        header.key_scope = "circle".into();
+        assert_eq!(open_catalog_key(&header, &audience_key), None);
+    }
+
+    #[test]
+    fn an_audience_blob_never_opens_as_the_members_blob() {
+        let library = AccountId::new([1; 16]);
+        let key = CatalogKey::new([2; 32]);
+        let plain = Chunk::default().encode();
+        let path = ScopedPath::audience(CatalogPath::Chunk(0));
+        let blob = seal(&library, &key, path, b"", &plain).unwrap();
+        assert_eq!(
+            open(&library, &key, path, &blob, MAX_CHUNK_LEN).unwrap(),
+            plain
+        );
+        assert!(matches!(
+            open(&library, &key, CatalogPath::Chunk(0), &blob, MAX_CHUNK_LEN),
+            Err(OpenError::Decrypt)
+        ));
     }
 }

@@ -604,6 +604,8 @@ token, with which the library writes its answers into the requester's account:
 `reply_writes_per_day` (50) and `reply_records` (20, kept at once) per token, in the
 requester's library's quota. `max_grants` (500) read tokens and `max_blocks` (1000)
 blocked accounts per library. 0 means no limit for the counts.
+`reads_per_minute` (120, 0 = no limit) is how many blobs of a library's catalog for
+other libraries one person with access may fetch per minute (`429` past it).
 `grant_reply_days` (365, at least 60) is how long a library may keep the reply token
 of a person it gave access to: it renews it while the access lasts and releases it
 when the access ends. A library takes requests only when its card says so (*On

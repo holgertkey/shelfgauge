@@ -13,6 +13,7 @@
 //! carry the request URL).
 
 pub mod access;
+pub mod audience;
 pub mod backup;
 pub mod book_file;
 pub mod catalog;
@@ -40,7 +41,7 @@ use serde_json::json;
 use crate::hub::{AccountId, Secret};
 use crate::publication::format::{BlobPath, PublicationId, VersionRange};
 use keys::AccountKey;
-use shelfgauge_core::catalog::CatalogPath;
+use shelfgauge_core::catalog::{CatalogPath, Scope, ScopedPath};
 
 /// A hub's base URL: `https://host[:port][/path]`, or `http://` for a loopback host;
 /// lowercase scheme and host, no trailing slash, no query, fragment or user info.
@@ -1305,13 +1306,15 @@ impl HubClient {
         }
     }
 
-    /// `PUT /api/catalog/{path}`: a sealed blob of the library's catalog.
+    /// `PUT /api/catalog/{path}`: a sealed blob of the library's catalog (the members'
+    /// or, under `a/`, the audience's).
     pub fn put_catalog_blob(
         &self,
         token: &Secret,
-        path: CatalogPath,
+        path: impl Into<ScopedPath>,
         blob: &[u8],
     ) -> Result<(), ClientError> {
+        let path = path.into();
         let response = self
             .agent
             .put(self.url.api(&format!("catalog/{path}")))
@@ -1329,8 +1332,9 @@ impl HubClient {
     pub fn delete_catalog_blob(
         &self,
         token: &Secret,
-        path: CatalogPath,
+        path: impl Into<ScopedPath>,
     ) -> Result<(), ClientError> {
+        let path = path.into();
         let response = self
             .agent
             .delete(self.url.api(&format!("catalog/{path}")))
@@ -1343,9 +1347,30 @@ impl HubClient {
         }
     }
 
-    /// `GET /api/catalog`: the paths of the library's catalog blobs on the hub (unknown
-    /// paths are left out).
+    /// `GET /api/catalog`: the paths of the library's members' catalog blobs on the hub
+    /// (unknown paths and the audience catalog's are left out).
     pub fn catalog_paths(&self, token: &Secret) -> Result<Vec<CatalogPath>, ClientError> {
+        Ok(self
+            .scoped_catalog_paths(token)?
+            .into_iter()
+            .filter(|p| p.scope == Scope::Members)
+            .map(|p| p.path)
+            .collect())
+    }
+
+    /// `GET /api/catalog`: the paths of the library's audience catalog blobs on the hub
+    /// (V3 Phase 51), within the audience catalog.
+    pub fn audience_paths(&self, token: &Secret) -> Result<Vec<CatalogPath>, ClientError> {
+        Ok(self
+            .scoped_catalog_paths(token)?
+            .into_iter()
+            .filter(|p| p.scope == Scope::Audience)
+            .map(|p| p.path)
+            .collect())
+    }
+
+    /// `GET /api/catalog`: the paths of all the library's catalog blobs on the hub.
+    fn scoped_catalog_paths(&self, token: &Secret) -> Result<Vec<ScopedPath>, ClientError> {
         #[derive(Deserialize)]
         struct Item {
             path: String,

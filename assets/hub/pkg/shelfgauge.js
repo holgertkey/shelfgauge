@@ -1004,8 +1004,9 @@ export function openAccessAnswer(one_time_seed, library, requester, request_id, 
 }
 
 /**
- * Opens a message of the library under the grant key: JSON `{kind, n, at, …}`.
- * Throws `open` when it is not one under this key.
+ * Opens a message of the library under the grant key: JSON `{kind, n, at, …}`
+ * (`audience_key`: with `key_id` and `key`, checked). Throws `open` when it is not
+ * one under this key, `message` when an `audience_key` carries no valid key.
  * @param {Uint8Array} grant_key
  * @param {string} library
  * @param {string} requester

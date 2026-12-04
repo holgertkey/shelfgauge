@@ -18,8 +18,8 @@
 //!   tag]`, AES-256-GCM over the [`pad`]ded JSON, the associated data `"sg-grant"` ‖
 //!   2 ‖ 0 ‖ the library's id ‖ the requester's id. Each carries a counter `n` per
 //!   grant: a reader acts only on a higher one than it has, so a record the hub plays
-//!   back again changes nothing. Kinds: `removed` (Phase 50); `audience_key`,
-//!   `receipt`, `lent_book` reserved for Phases 51 and 52.
+//!   back again changes nothing. Kinds: `removed` (Phase 50), `audience_key` (a new
+//!   audience key generation, Phase 51); `receipt`, `lent_book` reserved for Phase 52.
 //!
 //! The first byte tells an answer (1, the sealed format's version) from a later
 //! message (2) ([`form`]); the requester's home library, which sees the `inbox`
@@ -75,8 +75,17 @@ pub const DECLINED: &str = "declined";
 /// The kind of the message that tells a person their access was removed.
 pub const REMOVED: &str = "removed";
 
-/// The kinds of later messages: `removed` now, the others reserved (Phases 51, 52).
-pub const MESSAGE_KINDS: &[&str] = &[REMOVED, "audience_key", "receipt", "lent_book"];
+/// The kinds of later messages: `removed`, `audience_key`; the others reserved (Phase 52).
+pub const MESSAGE_KINDS: &[&str] = &[REMOVED, AUDIENCE_KEY, "receipt", "lent_book"];
+
+/// The message kind carrying a new audience key generation (V3 Phase 51).
+pub const AUDIENCE_KEY: &str = "audience_key";
+
+/// The length of an audience key.
+pub const AUDIENCE_KEY_LEN: usize = 32;
+
+/// The most audience key generations a grant carries.
+pub const MAX_AUDIENCE_KEYS: usize = 4;
 
 /// Why a request, an answer or a message is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -308,17 +317,61 @@ pub fn read_plain_request(plain: &[u8]) -> Result<Request, AccessError> {
     Ok(request)
 }
 
-/// What a grant gives: the grant key, the read token, and (later) the audience key
-/// generations and the library's rules.
+/// One generation of a library's audience key (V3 Phase 51): the key its audience
+/// catalog's key is sealed under ([`AUDIENCE_CATALOG_KEY_KIND`]), sent in a grant and
+/// in `audience_key` messages.
+///
+/// [`AUDIENCE_CATALOG_KEY_KIND`]: crate::catalog::AUDIENCE_CATALOG_KEY_KIND
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudienceKey {
+    /// The generation (from 1).
+    pub key_id: u32,
+    /// The key (base64url of [`AUDIENCE_KEY_LEN`] bytes).
+    pub key: String,
+}
+
+impl std::fmt::Debug for AudienceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AudienceKey({}, ..)", self.key_id)
+    }
+}
+
+impl AudienceKey {
+    /// Generation `key_id` with the key `key`.
+    pub fn new(key_id: u32, key: &[u8; AUDIENCE_KEY_LEN]) -> Self {
+        AudienceKey {
+            key_id,
+            key: URL_SAFE_NO_PAD.encode(key),
+        }
+    }
+
+    /// The key's bytes.
+    pub fn bytes(&self) -> Result<[u8; AUDIENCE_KEY_LEN], AccessError> {
+        decode_exact(&self.key, "audience key")
+    }
+
+    /// Checks the policy: a generation from 1 and a key of [`AUDIENCE_KEY_LEN`] bytes.
+    pub fn check(&self) -> Result<(), AccessError> {
+        if self.key_id == 0 {
+            return Err(AccessError::Format("audience key"));
+        }
+        self.bytes().map(|_| ())
+    }
+}
+
+/// What a grant gives: the grant key, the read token, the audience key generations
+/// and (later) the library's rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     /// The grant key (base64url of [`GRANT_KEY_LEN`] bytes).
     pub grant_key: String,
     /// The read token's bearer text.
     pub read_token: String,
-    /// The audience key generations (empty until Phase 51).
+    /// The audience key generations the library uses (V3 Phase 51): the current one,
+    /// and one being sent to everyone granted while the library changes it. Empty
+    /// while the library has none.
     #[serde(default)]
-    pub audience: Vec<Value>,
+    pub audience: Vec<AudienceKey>,
     /// The library's rules for this grant (empty until Phase 52).
     #[serde(default)]
     pub rules: BTreeMap<String, Value>,
@@ -328,12 +381,17 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// A grant of `grant_key` and the read token `read_token` (bearer text).
-    pub fn new(grant_key: &[u8; GRANT_KEY_LEN], read_token: &str) -> Self {
+    /// A grant of `grant_key`, the read token `read_token` (bearer text) and the
+    /// audience key generations `audience`.
+    pub fn new(
+        grant_key: &[u8; GRANT_KEY_LEN],
+        read_token: &str,
+        audience: Vec<AudienceKey>,
+    ) -> Self {
         Grant {
             grant_key: URL_SAFE_NO_PAD.encode(grant_key),
             read_token: read_token.to_owned(),
-            audience: Vec::new(),
+            audience,
             rules: BTreeMap::new(),
             pattern: None,
         }
@@ -368,7 +426,10 @@ impl Answer {
                 if grant.pattern.is_some() {
                     return Err(AccessError::Format("pattern"));
                 }
-                Ok(())
+                if grant.audience.len() > MAX_AUDIENCE_KEYS {
+                    return Err(AccessError::Format("audience"));
+                }
+                grant.audience.iter().try_for_each(AudienceKey::check)
             }
             (DECLINED, None) => Ok(()),
             _ => Err(AccessError::Format("answer")),
@@ -435,6 +496,34 @@ pub struct Message {
     /// The kind's own fields.
     #[serde(flatten)]
     pub fields: BTreeMap<String, Value>,
+}
+
+impl Message {
+    /// A message `audience_key` (V3 Phase 51) with the generation `key`, numbered `n`.
+    pub fn audience_key(n: u64, at: i64, key: &AudienceKey) -> Self {
+        let mut fields = BTreeMap::new();
+        fields.insert("key_id".to_owned(), Value::from(key.key_id));
+        fields.insert("key".to_owned(), Value::from(key.key.clone()));
+        Message {
+            kind: AUDIENCE_KEY.to_owned(),
+            n,
+            at,
+            fields,
+        }
+    }
+
+    /// The generation an `audience_key` message carries, checked; `None` for another
+    /// kind or a bad key.
+    pub fn audience(&self) -> Option<AudienceKey> {
+        if self.kind != AUDIENCE_KEY {
+            return None;
+        }
+        let key = AudienceKey {
+            key_id: u32::try_from(self.fields.get("key_id")?.as_u64()?).ok()?,
+            key: self.fields.get("key")?.as_str()?.to_owned(),
+        };
+        key.check().ok().map(|()| key)
+    }
 }
 
 /// The associated data of a message under the grant key between `library` and
@@ -589,7 +678,11 @@ mod tests {
         let granted = Answer {
             answer: GRANTED.into(),
             at: 10,
-            grant: Some(Grant::new(&[8; 32], &token_text(&[9; 32]))),
+            grant: Some(Grant::new(
+                &[8; 32],
+                &token_text(&[9; 32]),
+                vec![AudienceKey::new(1, &[7; 32])],
+            )),
         };
         let sealed = seal_answer(&one_time.public(), &binding("a"), &granted, [4; 32]).unwrap();
         assert_eq!(form(&sealed), Some(Form::Answer));
@@ -602,7 +695,11 @@ mod tests {
     #[test]
     fn answers_against_the_policy_are_refused() {
         let one_time = SealKey::from_seed([5; 32]).public();
-        let mut patterned = Grant::new(&[8; 32], &token_text(&[9; 32]));
+        let mut patterned = Grant::new(
+            &[8; 32],
+            &token_text(&[9; 32]),
+            vec![AudienceKey::new(1, &[7; 32])],
+        );
         patterned.pattern = Some("*.mylib".into());
         for bad in [
             Answer {
@@ -613,7 +710,11 @@ mod tests {
             Answer {
                 answer: DECLINED.into(),
                 at: 1,
-                grant: Some(Grant::new(&[8; 32], &token_text(&[9; 32]))),
+                grant: Some(Grant::new(
+                    &[8; 32],
+                    &token_text(&[9; 32]),
+                    vec![AudienceKey::new(1, &[7; 32])],
+                )),
             },
             Answer {
                 answer: "maybe".into(),
@@ -625,9 +726,47 @@ mod tests {
                 at: 1,
                 grant: Some(patterned),
             },
+            Answer {
+                answer: GRANTED.into(),
+                at: 1,
+                grant: Some(Grant::new(
+                    &[8; 32],
+                    &token_text(&[9; 32]),
+                    vec![AudienceKey::new(0, &[7; 32])],
+                )),
+            },
+            Answer {
+                answer: GRANTED.into(),
+                at: 1,
+                grant: Some(Grant::new(
+                    &[8; 32],
+                    &token_text(&[9; 32]),
+                    (1..=5).map(|n| AudienceKey::new(n, &[7; 32])).collect(),
+                )),
+            },
         ] {
             assert!(seal_answer(&one_time, &binding("a"), &bad, [4; 32]).is_err());
         }
+    }
+
+    #[test]
+    fn an_audience_key_message_carries_a_checked_generation() {
+        let key = AudienceKey::new(3, &[9; 32]);
+        let message = Message::audience_key(4, 8, &key);
+        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
+        let opened = open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap();
+        assert_eq!(opened.audience(), Some(key));
+        assert_eq!(opened.audience().unwrap().bytes().unwrap(), [9; 32]);
+        let mut bad = message.clone();
+        bad.fields.insert("key".into(), Value::from("short"));
+        assert_eq!(bad.audience(), None);
+        let mut other = message;
+        other.kind = REMOVED.into();
+        assert_eq!(other.audience(), None);
+        assert_eq!(
+            format!("{:?}", AudienceKey::new(2, &[1; 32])),
+            "AudienceKey(2, ..)"
+        );
     }
 
     #[test]

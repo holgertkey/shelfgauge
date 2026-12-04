@@ -113,6 +113,11 @@ pub fn open_message_json(
         sealed,
     )
     .map_err(|_| "open")?;
+    // An `audience_key` message is checked here (a generation from 1, a 32-byte key):
+    // the reader keeps what it carries.
+    if message.kind == shelfgauge_core::access::AUDIENCE_KEY && message.audience().is_none() {
+        return Err("message");
+    }
     Ok(serde_json::to_string(&message).expect("serializable"))
 }
 
@@ -164,8 +169,9 @@ pub fn js_open_answer(
     open_answer_json(one_time_seed, library, requester, request_id, sealed).map_err(JsError::new)
 }
 
-/// Opens a message of the library under the grant key: JSON `{kind, n, at, …}`.
-/// Throws `open` when it is not one under this key.
+/// Opens a message of the library under the grant key: JSON `{kind, n, at, …}`
+/// (`audience_key`: with `key_id` and `key`, checked). Throws `open` when it is not
+/// one under this key, `message` when an `audience_key` carries no valid key.
 #[wasm_bindgen(js_name = openAccessMessage)]
 pub fn js_open_message(
     grant_key: &[u8],

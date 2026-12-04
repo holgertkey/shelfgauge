@@ -177,6 +177,21 @@ impl TestHub {
         (status, bytes.to_vec())
     }
 
+    /// A blob of a library's audience catalog as a person of another library fetches
+    /// it with the read token `read_token` (V3 Phase 51): status and body.
+    #[allow(dead_code)]
+    pub async fn audience_blob(&self, read_token: &str, path: &str) -> (StatusCode, Vec<u8>) {
+        let request = Request::get(format!("/api/audience/{path}"))
+            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::AUTHORIZATION, format!("Bearer {read_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes.to_vec())
+    }
+
     /// All records of the account: `(kind, id, data)`, newest state per record.
     pub async fn records(&self, token: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
         use base64::Engine as _;

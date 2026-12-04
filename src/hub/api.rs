@@ -39,7 +39,7 @@ use super::{AccountId, HubError, HubState, Secret};
 use crate::publication::format::{BlobPath, Envelope, PublicationId, SUPPORTED_VERSIONS};
 use crate::web::security::peer_addr;
 use crate::web::trace::HeldFor;
-use shelfgauge_core::catalog::{self, CatalogPath};
+use shelfgauge_core::catalog::{self, CatalogPath, Scope, ScopedPath};
 
 /// The body limit of the small JSON routes.
 const JSON_BODY_LIMIT: usize = 64 * 1024;
@@ -170,6 +170,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/reply"), post(reply_write))
         .route(&state.path("/api/reply/delete"), post(reply_delete))
         .layer(mailbox_limit());
+    let read = Router::new().route(&state.path("/api/audience/{*path}"), get(audience_read));
     let authenticated = Router::new()
         .route(
             &state.path("/api/mailbox"),
@@ -281,6 +282,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
     open.merge(unauthenticated)
         .merge(authenticated)
         .merge(reply)
+        .merge(read)
 }
 
 /// Middleware: the library or device token of `Authorization: Bearer`; records
@@ -2326,10 +2328,24 @@ async fn sync_account(state: &HubState, auth: Auth, headers: &HeaderMap) -> Resu
     }
 }
 
-/// The path of a catalog blob from the request; an unknown one is "not found".
-fn catalog_path(path: &str) -> Result<String, HubError> {
-    let path: CatalogPath = path.parse().map_err(|_| HubError::NotFound)?;
-    Ok(path.to_string())
+/// The path of a catalog blob from the request (the members' catalog, or the
+/// audience's under `a/`); an unknown one is "not found".
+fn catalog_path(path: &str) -> Result<ScopedPath, HubError> {
+    path.parse().map_err(|_| HubError::NotFound)
+}
+
+/// The headers of a catalog blob's answer.
+fn catalog_blob_headers() -> [(header::HeaderName, HeaderValue); 2] {
+    [
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        ),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ),
+    ]
 }
 
 /// `GET /api/catalog`: the library's catalog blobs `[{path, size, updated_at}]`; only
@@ -2360,7 +2376,7 @@ async fn put_catalog_blob(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
-    let path = catalog_path(&path)?;
+    let path = catalog_path(&path)?.to_string();
     let body = match body {
         Ok(body) => body,
         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
@@ -2390,28 +2406,57 @@ async fn put_catalog_blob(
 }
 
 /// `GET /api/catalog/{path}`: a blob of the catalog of the token's library (its own
-/// token or a device of one of its accounts).
+/// token or a device of one of its accounts). The audience catalog (`a/…`) only to
+/// the library's own token: its members have the Showcase (*strict for now*, V3
+/// Phase 51), and people of other libraries read it with their read token
+/// ([`audience_read`]).
 async fn get_catalog_blob(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     Path(path): Path<String>,
 ) -> Result<Response, HubError> {
     let path = catalog_path(&path)?;
+    if path.scope == Scope::Audience && matches!(auth, Auth::Device(_)) {
+        return Err(HubError::NotFound);
+    }
+    let path = path.to_string();
     let library = auth.library();
     let data = state
         .db(move |conn| store::catalog_blob(conn, library, &path))
         .await?;
-    let headers = [
-        (
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        ),
-        (
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        ),
-    ];
-    Ok((headers, data).into_response())
+    Ok((catalog_blob_headers(), data).into_response())
+}
+
+/// `GET /api/audience/{path}` with `Authorization: Bearer <read token>` (V3 Phase 51):
+/// the blob `a/<path>` of the audience catalog of the library that registered the
+/// token, and of no other. An unknown token (never given, or deleted at **Remove
+/// access**) is `401`; a suspended lending library `403`; at most `[lending]
+/// reads_per_minute` per token. No device token goes with it: the read stands for the
+/// grant alone. Logs the library's number only.
+async fn audience_read(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+) -> Result<Response, HubError> {
+    let token = bearer(&headers).ok_or(HubError::Unauthorized)?;
+    let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
+    let path: CatalogPath = path.parse().map_err(|_| HubError::NotFound)?;
+    let path = ScopedPath::audience(path).to_string();
+    let library = state
+        .db(move |conn| super::mailbox::read_token(conn, &hash))
+        .await?;
+    if let Err(wait) = state.0.audience_reads.begin(hash, Instant::now()) {
+        tracing::debug!(
+            library,
+            "refused an audience read: the token's minute is used up"
+        );
+        return Err(HubError::RateLimited(wait));
+    }
+    let data = state
+        .db(move |conn| store::catalog_blob(conn, library, &path))
+        .await?;
+    tracing::debug!(library, bytes = data.len(), "audience catalog read");
+    Ok((catalog_blob_headers(), data).into_response())
 }
 
 /// `DELETE /api/catalog/{path}`: deletes a blob of the library's catalog (a thumbnail
@@ -2423,7 +2468,7 @@ async fn delete_catalog_blob(
     Path(path): Path<String>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
-    let path = catalog_path(&path)?;
+    let path = catalog_path(&path)?.to_string();
     state
         .db(move |conn| store::delete_catalog_blob(conn, library, &path))
         .await?;

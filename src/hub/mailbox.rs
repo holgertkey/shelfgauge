@@ -700,6 +700,28 @@ pub fn release_tokens(
     Ok(released)
 }
 
+/// The library a read token with the SHA-256 `hash` reads (V3 Phase 51): its internal
+/// id. An unknown token (never registered, or deleted at **Remove access**) is
+/// `Unauthorized`; a suspended library's or one being deleted is refused.
+pub fn read_token(conn: &Connection, hash: &[u8; 32]) -> Result<i64, HubError> {
+    let found: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT l.id, l.state FROM read_tokens t JOIN libraries l ON l.id = t.library_id
+              WHERE t.hash = ?1",
+            [hash.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match found {
+        None => Err(HubError::Unauthorized),
+        Some((library, state)) => match state.as_str() {
+            "active" => Ok(library),
+            "deleting" => Err(HubError::Deleting),
+            _ => Err(HubError::Suspended),
+        },
+    }
+}
+
 /// The SHA-256 hashes of `library`'s read tokens.
 pub fn read_tokens(conn: &Connection, library: i64) -> Result<Vec<[u8; 32]>, HubError> {
     let mut stmt = conn

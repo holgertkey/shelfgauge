@@ -38,6 +38,37 @@
     {%- endfor %}
   </ul>
   {%- endif %}
+  {%- if let Some(audience) = showcase.audience %}
+  <h3 id="audience-title">Other libraries</h3>
+  {%- if audience.state == "parent" %}
+  <p><label class="showcase-check"><input type="checkbox" checked disabled> Show to other libraries</label></p>
+  <p class="muted">Shown through its parent{% if let Some((parent, href)) = audience.parent %} <a href="{{ href }}">{{ parent }}</a>{% endif %}: every folder inside a shown folder is shown too.</p>
+  {%- else %}
+  <form method="post" action="{{ showcase.action }}" class="actions">
+    {%- for (field, value) in showcase.fields %}
+    <input type="hidden" name="{{ field }}" value="{{ value }}">
+    {%- endfor %}
+    <input type="hidden" name="scope" value="audience">
+    <label class="showcase-check"><input type="checkbox" name="open" value="1"{% if audience.state == "open" %} checked{% endif %}> Show to other libraries</label>
+    <button type="submit">Save</button>
+  </form>
+  {%- endif %}
+  <p class="hint">People of other libraries you gave access to (Settings → Readers from other libraries) see the books of these folders in their catalog of this library. Separate from Explore: nothing is shown to them until you check a folder here.</p>
+  {%- if !audience.missing.is_empty() %}
+  <p class="notice settings-notice warn" role="status"><span>These folders were shown to other libraries but are no longer in the library (renamed, moved or deleted). Show the folders again where they are now.</span></p>
+  <ul class="showcase-missing">
+    {%- for (label, fields) in audience.missing %}
+    <li><form method="post" action="{{ showcase.action }}" class="actions">
+      {%- for (field, value) in fields %}
+      <input type="hidden" name="{{ field }}" value="{{ value }}">
+      {%- endfor %}
+      <input type="hidden" name="scope" value="audience">
+      <code>{{ label }}</code> <button type="submit">Forget</button>
+    </form></li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- endif %}
 </section>
 {%- endif %}
 {%- if !folders.is_empty() %}

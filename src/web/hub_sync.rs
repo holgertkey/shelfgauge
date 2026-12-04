@@ -220,7 +220,23 @@ pub(crate) fn upload_catalog(
     let client = state.hub_client(&library.hub_url);
     let window =
         crate::hub_client::presence::window(&state.userdata().lock(), &state.config().hub, now())?;
-    catalog_sync::sync_catalog(state.userdata(), &index, library, &client, window)
+    let outcome =
+        catalog_sync::sync_catalog(state.userdata(), &index, library, &client, window.clone())?;
+    if outcome == catalog_sync::Outcome::Unsupported {
+        return Ok(outcome);
+    }
+    // The catalog for people of other libraries (V3 Phase 51), after the members'.
+    catalog_sync::sync_audience(
+        state.userdata(),
+        &index,
+        library,
+        &client,
+        window,
+        AHEAD_MAX_COUNT,
+        AHEAD_MAX_PERCENT,
+        |book| thumbnail_jpeg(state, &index, book),
+    )?;
+    Ok(outcome)
 }
 
 /// Notes that this computer reached its hub now, for the contact window
@@ -675,6 +691,20 @@ fn answer_request(
     Ok(())
 }
 
+/// The JPEG thumbnail of library book `book`, from its cached cover; `None` when the
+/// book has no cover file or it makes no thumbnail.
+fn thumbnail_jpeg(state: &AppState, index: &rusqlite::Connection, book: i64) -> Option<Vec<u8>> {
+    use crate::cache::covers;
+    let details = crate::storage::books::book_by_id(index, book).ok()??;
+    let mime = details.cover_mime.as_deref().and_then(covers::known_mime)?;
+    let data = std::fs::read(covers::path(&state.library().covers_dir(), book, mime)).ok()?;
+    let jpeg = crate::hub_client::requests::thumbnail(&data);
+    if jpeg.is_none() {
+        tracing::debug!(book_id = book, "a cover does not make a thumbnail");
+    }
+    jpeg
+}
+
 /// The sealed thumbnail `id` of library book `book`, from its cached cover; `None`
 /// when the book has no cover file or it makes no thumbnail.
 fn seal_thumbnail(
@@ -685,15 +715,8 @@ fn seal_thumbnail(
     id: shelfgauge_core::catalog::CoverId,
     book: i64,
 ) -> Option<Vec<u8>> {
-    use crate::cache::covers;
     use shelfgauge_core::catalog::CatalogPath;
-    let details = crate::storage::books::book_by_id(index, book).ok()??;
-    let mime = details.cover_mime.as_deref().and_then(covers::known_mime)?;
-    let data = std::fs::read(covers::path(&state.library().covers_dir(), book, mime)).ok()?;
-    let Some(jpeg) = crate::hub_client::requests::thumbnail(&data) else {
-        tracing::debug!(book_id = book, "a cover does not make a thumbnail");
-        return None;
-    };
+    let jpeg = thumbnail_jpeg(state, index, book)?;
     let path = CatalogPath::Thumbnail(id);
     crate::hub_client::catalog::seal(&library.library_id, key, path, b"", &jpeg).ok()
 }
@@ -1068,14 +1091,14 @@ async fn pull_requests(
     // requests are screened too (one answered before is not shown again).
     let work = opened || user(state, |conn| Ok(access::has_work(conn, now())?)).await?;
     if work {
-        let (state, library) = (state.clone(), library.clone());
+        let (state2, library) = (state.clone(), library.clone());
         let done = blocking(move || {
-            let client = state.hub_client(&library.hub_url);
-            access::carry_out(state.userdata(), &client, &library, now())
+            let client = state2.hub_client(&library.hub_url);
+            access::carry_out(state2.userdata(), &client, &library, now())
         })
         .await?;
-        match done {
-            Ok(done) if done != access::Done::default() => tracing::info!(
+        match &done {
+            Ok(done) if *done != access::Done::default() => tracing::info!(
                 granted = done.granted,
                 declined = done.declined,
                 blocked = done.blocked,
@@ -1086,6 +1109,31 @@ async fn pull_requests(
             ),
             Ok(_) => {}
             Err(e) => tracing::info!(error = %e, "handling requests for the catalog failed"),
+        }
+        if let Ok(done) = done
+            && (done.granted > 0 || done.removed > 0 || done.reconciled > 0)
+        {
+            // The audience catalog exists only while someone has access.
+            state.mark_catalog_dirty();
+        }
+    }
+    // Then the audience key to those granted (V3 Phase 51): the first one to grants
+    // made before it, a changed one to all.
+    if user(state, |conn| {
+        Ok(crate::hub_client::audience::has_work(conn)?)
+    })
+    .await?
+    {
+        let (state2, library) = (state.clone(), library.clone());
+        let sent = blocking(move || {
+            let client = state2.hub_client(&library.hub_url);
+            crate::hub_client::audience::send_keys(state2.userdata(), &client, &library, now())
+        })
+        .await?;
+        match sent {
+            Ok(sent) if sent.changed || sent.ended > 0 => state.mark_catalog_dirty(),
+            Ok(_) => {}
+            Err(e) => tracing::info!(error = %e, "sending the audience key failed"),
         }
     }
     Ok(())

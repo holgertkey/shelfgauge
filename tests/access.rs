@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use shelfgauge_core::access::{
-    Answer, Binding, GRANTED, Grant, Message, REMOVED, Request, open_answer, open_message,
-    open_request, seal_answer, seal_message, seal_request, token_hash, token_text,
+    Answer, AudienceKey, Binding, GRANTED, Grant, Message, REMOVED, Request, open_answer,
+    open_message, open_request, seal_answer, seal_message, seal_request, token_hash, token_text,
 };
 use shelfgauge_core::crypto::SealKey;
 
@@ -71,7 +71,11 @@ fn access_records_match_their_vectors() {
     let answer = Answer {
         answer: GRANTED.into(),
         at: 1_765_000_000,
-        grant: Some(Grant::new(&grant_key, &read_token)),
+        grant: Some(Grant::new(
+            &grant_key,
+            &read_token,
+            vec![AudienceKey::new(1, &seed(8))],
+        )),
     };
     let sealed_answer = seal_answer(&one_time.public(), &binding, &answer, seed(7)).unwrap();
     assert_eq!(
@@ -90,6 +94,22 @@ fn access_records_match_their_vectors() {
     assert_eq!(
         open_message(&grant_key, &library, &requester, &sealed_message).unwrap(),
         message
+    );
+
+    let audience_message = Message::audience_key(2, 1_765_200_000, &AudienceKey::new(2, &seed(9)));
+    let audience_nonce: [u8; 12] = std::array::from_fn(|i| 0x50 + i as u8);
+    let sealed_audience_message = seal_message(
+        &grant_key,
+        &library,
+        &requester,
+        &audience_message,
+        audience_nonce,
+    );
+    assert_eq!(
+        open_message(&grant_key, &library, &requester, &sealed_audience_message)
+            .unwrap()
+            .audience(),
+        Some(AudienceKey::new(2, &seed(9)))
     );
 
     let vectors = json!({
@@ -113,6 +133,9 @@ fn access_records_match_their_vectors() {
         "message": serde_json::to_value(&message).unwrap(),
         "message_nonce": hex(&nonce),
         "sealed_message": hex(&sealed_message),
+        "audience_message": serde_json::to_value(&audience_message).unwrap(),
+        "audience_message_nonce": hex(&audience_nonce),
+        "sealed_audience_message": hex(&sealed_audience_message),
     });
     check_vector("access.json", &vectors);
 }

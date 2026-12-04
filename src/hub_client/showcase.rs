@@ -19,10 +19,34 @@ use crate::storage::books::live_books_by_key;
 use crate::storage::containers::parse_kind;
 use crate::storage::folders::{FolderPath, book_folder};
 
-/// The folders marked open, in a stable order.
+/// Whose folder marks: the Showcase's (the library's members) or the audience's
+/// (people of other libraries granted access, V3 Phase 51: separate, closed by
+/// default).
+pub use shelfgauge_core::catalog::Scope;
+
+fn table(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Members => "showcase_folders",
+        Scope::Audience => "audience_folders",
+    }
+}
+
+/// The folders marked open on the Showcase, in a stable order.
 pub fn marks(conn: &Connection) -> Result<Vec<FolderPath>, StorageError> {
-    let mut stmt =
-        conn.prepare("SELECT kind, path, inner FROM showcase_folders ORDER BY kind, path, inner")?;
+    marks_in(conn, Scope::Members)
+}
+
+/// The folders shown to other libraries (V3 Phase 51), in a stable order.
+pub fn audience_marks(conn: &Connection) -> Result<Vec<FolderPath>, StorageError> {
+    marks_in(conn, Scope::Audience)
+}
+
+/// The folders marked open for `scope`, in a stable order.
+pub fn marks_in(conn: &Connection, scope: Scope) -> Result<Vec<FolderPath>, StorageError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT kind, path, inner FROM {} ORDER BY kind, path, inner",
+        table(scope)
+    ))?;
     let rows = stmt.query_map([], |row| {
         let kind: String = row.get(0)?;
         let path: String = row.get(1)?;
@@ -39,26 +63,40 @@ pub fn marks(conn: &Connection) -> Result<Vec<FolderPath>, StorageError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Marks `folder` open, or forgets its mark; `now` in Unix seconds.
+/// Marks `folder` open on the Showcase, or forgets its mark; `now` in Unix seconds.
 pub fn set_mark(
     conn: &Connection,
     folder: &FolderPath,
     open: bool,
     now: i64,
 ) -> Result<(), StorageError> {
+    set_mark_in(conn, Scope::Members, folder, open, now)
+}
+
+/// Marks `folder` open for `scope`, or forgets its mark; `now` in Unix seconds.
+pub fn set_mark_in(
+    conn: &Connection,
+    scope: Scope,
+    folder: &FolderPath,
+    open: bool,
+    now: i64,
+) -> Result<(), StorageError> {
+    let table = table(scope);
     let (kind, path, inner) = match normalize(folder) {
         FolderPath::Dir(path) => ("dir", path, String::new()),
         FolderPath::Archive { archive, inner } => ("zip", archive, inner),
     };
     if open {
         conn.execute(
-            "INSERT INTO showcase_folders (kind, path, inner, marked_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT DO NOTHING",
+            &format!(
+                "INSERT INTO {table} (kind, path, inner, marked_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT DO NOTHING"
+            ),
             params![kind, path, inner, now],
         )?;
     } else {
         conn.execute(
-            "DELETE FROM showcase_folders WHERE kind = ?1 AND path = ?2 AND inner = ?3",
+            &format!("DELETE FROM {table} WHERE kind = ?1 AND path = ?2 AND inner = ?3"),
             params![kind, path, inner],
         )?;
     }

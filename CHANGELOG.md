@@ -39,8 +39,15 @@ Build numbers (`+NNN`) do not get their own sections.
   person's own library learns nothing of it, and the hub cannot read it (it can tell
   only from how long the library keeps the request's reply token). The reader shows the
   request's state, with Cancel, Leave and Ask again, and lists other libraries in My
-  account. Reading the catalog itself comes later. Hub operators get
-  `grant_reply_days` in `[lending]`.
+  account. Hub operators get `grant_reply_days` in `[lending]`.
+- People with access read the other library's catalog: **Open its catalog** opens it
+  in Explore, with a switch between your own library and the others, search, and
+  what is new since your last visit on this device. A library chooses which folders
+  other libraries see with a second checkbox next to each folder; that catalog has
+  no links to the library's own books and is sealed under a key only the people with
+  access hold. **Change audience key** on Settings → Readers from other libraries
+  gives them a new one. Asking another library for a book comes later. Hub operators
+  get `reads_per_minute` in `[lending]`.
 
 ## [0.26.0] - 2026-12-01
 

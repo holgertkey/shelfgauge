@@ -4,6 +4,10 @@
 //! the decision; the library's next round carries it out on the hub
 //! ([`crate::hub_client::access`]). The requester's address is always shown next to
 //! the name they gave (S18); their message is shown as text.
+//!
+//! **Change audience key** (V3 Phase 51, [`crate::hub_client::audience`]) is offered
+//! with the people with access, and suggested after **Remove access**; it too is
+//! carried out in the next round.
 
 use askama::Template;
 use axum::extract::rejection::FormRejection;
@@ -16,6 +20,7 @@ use super::{date, render};
 use crate::annotations::now;
 use crate::hub::AccountId;
 use crate::hub_client::access::{self, Decision};
+use crate::hub_client::audience;
 use crate::hub_client::library_keys;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
@@ -69,6 +74,12 @@ struct ReadersPage {
     blocks: Vec<BlockView>,
     action: String,
     hub_settings_action: String,
+    /// Change audience key is offered: someone has access and no change waits.
+    audience_changeable: bool,
+    /// A change of the audience key waits or is under way.
+    audience_changing: bool,
+    /// Just removed someone: Change audience key is suggested.
+    suggest_change: bool,
 }
 
 /// The query of `GET /settings/readers`: what was just done.
@@ -85,6 +96,10 @@ fn done_text(done: Option<&str>) -> Option<String> {
                  so)."
             }
             "removed" => "Noted: the access ends with the library's next sync; the person is told.",
+            "audience" => {
+                "Noted: the new audience key goes to everyone with access with the library's \
+                 next sync; their catalog of this library is then sealed again under it."
+            }
             "unblocked" => "Noted: the hub takes their requests again after the next sync.",
             _ => return None,
         }
@@ -108,15 +123,17 @@ pub(crate) async fn page(
         Some(host) if !address.contains('@') => format!("{address}@{host}"),
         _ => address,
     };
-    let (on_request, requests, grants, blocks) = super::profiles::user(&state, |_, conn| {
-        Ok((
-            library_keys::card_text(conn)?.on_request,
-            access::waiting(conn, now())?,
-            access::grants(conn)?,
-            access::blocks(conn)?,
-        ))
-    })
-    .await?;
+    let (on_request, requests, grants, blocks, audience_changing) =
+        super::profiles::user(&state, |_, conn| {
+            Ok((
+                library_keys::card_text(conn)?.on_request,
+                access::waiting(conn, now())?,
+                access::grants(conn)?,
+                access::blocks(conn)?,
+                audience::change_pending(conn)?,
+            ))
+        })
+        .await?;
     let requests = requests
         .into_iter()
         .map(|r| RequestView {
@@ -134,7 +151,7 @@ pub(crate) async fn page(
             has_access: r.has_access,
         })
         .collect();
-    let grants = grants
+    let grants: Vec<GrantView> = grants
         .into_iter()
         .map(|g| GrantView {
             account: g.account.to_string(),
@@ -157,6 +174,8 @@ pub(crate) async fn page(
             unblocking: b.state == "unblocking",
         })
         .collect();
+    let audience_changeable = !audience_changing && grants.iter().any(|g| g.removable);
+    let suggest_change = query.done.as_deref() == Some("removed") && audience_changeable;
     let urls = state.urls();
     let s = state.clone();
     let current_ = current.clone();
@@ -180,6 +199,9 @@ pub(crate) async fn page(
         blocks,
         action: urls.settings_readers(),
         hub_settings_action: urls.settings_hub(),
+        audience_changeable,
+        audience_changing,
+        suggest_change,
     };
     Ok((
         StatusCode::OK,
@@ -238,6 +260,10 @@ pub(crate) async fn save(
                 return Err(AppError::NotFound);
             }
             if remove { "removed" } else { "unblocked" }
+        }
+        "change-audience-key" => {
+            super::profiles::user(&state, |_, conn| Ok(audience::request_change(conn)?)).await?;
+            "audience"
         }
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
     };

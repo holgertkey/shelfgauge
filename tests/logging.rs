@@ -1903,6 +1903,36 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // A person granted access reads the audience catalog with the read token alone
+    // (V3 Phase 51): the log names the library's number, never the token.
+    let read_token = "readtokenmarker".repeat(3);
+    let audience_hash = URL_SAFE_NO_PAD.encode(Sha256::digest(read_token.as_bytes()));
+    let (status, _) = call(
+        Method::PUT,
+        format!("/api/library/read-tokens/{audience_hash}"),
+        Some(target_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut blob = vec![0, 3, 0, 0];
+    blob.extend_from_slice(&[7; 40]);
+    let request = Request::put("/api/catalog/a/index")
+        .header(header::HOST, "localhost:8743")
+        .header(header::AUTHORIZATION, format!("Bearer {target_token}"))
+        .body(Body::from(blob))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let (status, _) = call(
+        Method::GET,
+        "/api/audience/index".into(),
+        Some(read_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
     let log = capture.text();
     for line in [
         "mailbox record written",
@@ -1911,6 +1941,7 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         "an account blocked",
         "reply tokens kept",
         "reply tokens released",
+        "audience catalog read",
     ] {
         assert!(log.contains(line), "{line} missing:\n{log}");
     }
@@ -1930,6 +1961,8 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         "replytokenmarker",
         reply_hash.as_str(),
         read_hash.as_str(),
+        "readtokenmarker",
+        audience_hash.as_str(),
         target_id.as_str(),
         sender_account.as_str(),
         device.as_str(),

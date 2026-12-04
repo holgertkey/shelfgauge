@@ -5930,6 +5930,52 @@ mod lookup {
         assert!(lookup.contains("access.panel(p, ui, library, keys"));
     }
 
+    /// The reader's side of the audience catalog (V3 Phase 51; in a browser by
+    /// `.debug/TESTS/access_smoke.mjs`): what must never change unnoticed.
+    #[tokio::test]
+    async fn the_reader_reads_another_librarys_catalog_with_its_read_token_alone() {
+        let hub = TestHub::open();
+        let text = async |name: &str| {
+            String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        let showcase = text("showcase.js").await;
+        for part in [
+            // The read token alone: no device token goes with the read, and a 401 is
+            // the access's end, not this device's sign-out.
+            "fetch(`${base}/api/audience/${path}`, {",
+            "headers: { Authorization: `Bearer ${other.readToken}` },",
+            "if (other && response.status === 401) {",
+            // Checked against the pinned library and the audience scope, opened with
+            // a generation the grant gave, at the paths under `a/`.
+            "const owner = other ? other.library : account.library;",
+            "header.key_scope !== (other ? c.AUDIENCE_SCOPE : c.LIBRARY_SCOPE)",
+            "other.keys.find((k) => k.key_id === header.key_id)",
+            "const place = (path) => (other ? `a/${path}` : path);",
+            // Kept apart from the home library's catalog, forgotten when access ends.
+            "return other ? `x/${other.library}/${path}` : path;",
+            "export async function forgetOther(account, library) {",
+            // No book requests yet, no thumbnails asked for.
+            "Asking other libraries for books comes later.",
+            "} else if (!other && response.status === 404 && ask",
+        ] {
+            assert!(showcase.contains(part), "{part} missing in showcase.js");
+        }
+        assert!(!showcase.contains("innerHTML"), "text goes in as text only");
+        let access = text("access.js").await;
+        for part in [
+            r#"message.kind === "audience_key""#,
+            "value.grant.audience = keys.slice(-MAX_AUDIENCE_KEYS);",
+            "await forgetOther(p, value.library).catch(() => {});",
+            "the hub also sees when your device fetches parts of its catalog",
+        ] {
+            assert!(access.contains(part), "{part} missing in access.js");
+        }
+        let crypto = text("crypto.js").await;
+        assert!(crypto.contains(r#"[AUDIENCE_SCOPE]: "audience_catalog_key""#));
+    }
+
     /// The reader's side (checked in a browser by `.debug/TESTS/address_smoke.mjs`):
     /// what must never change unnoticed.
     #[tokio::test]
@@ -6559,6 +6605,176 @@ mod mailbox {
             .get("/api/library/read-tokens", Some(&smiths.token))
             .await;
         assert_eq!(listed.json()["hashes"], json!([b]));
+    }
+
+    /// Registers the read token `bearer` for `lib`.
+    async fn add_read_token(hub: &TestHub, lib: &Lib, bearer: &str) {
+        let hash = b64(&Sha256::digest(bearer.as_bytes()));
+        let answer = hub
+            .send(
+                Method::PUT,
+                &format!("/api/library/read-tokens/{hash}"),
+                Some(&lib.token),
+                json!({}),
+            )
+            .await;
+        assert!(answer.status.is_success(), "{}", answer.json());
+    }
+
+    #[tokio::test]
+    async fn a_read_token_reads_its_librarys_audience_catalog_only() {
+        let hub = TestHub::open();
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let jones = hub.library("jones").await;
+        let ann = hub.member(&smiths, "ann", 3).await;
+        for (lib, path, fill) in [
+            (&smiths, "a/index", 1),
+            (&smiths, "a/c/0", 2),
+            (&smiths, "index", 3),
+            (&jones, "a/index", 4),
+        ] {
+            let put = hub
+                .put(
+                    &format!("/api/catalog/{path}"),
+                    &lib.token,
+                    catalog_blob(64, fill),
+                )
+                .await;
+            assert_eq!(put.status, StatusCode::CREATED, "{path}");
+        }
+        let listed = hub.get("/api/catalog", Some(&smiths.token)).await.json();
+        let paths: Vec<&str> = listed["blobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["a/c/0", "a/index", "index"]);
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+
+        // The read token reads `a/` of its own library, without a device token.
+        let read = hub
+            .get("/api/audience/index", Some("olga-reads-smiths"))
+            .await;
+        assert_eq!(read.status, StatusCode::OK);
+        assert_eq!(read.body, catalog_blob(64, 1));
+        assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-store");
+        let chunk = hub
+            .get("/api/audience/c/0", Some("olga-reads-smiths"))
+            .await;
+        assert_eq!(chunk.body, catalog_blob(64, 2));
+        // Never the members' catalog, nor a path that is none.
+        for path in ["a/index", "c/1", "nothing", "../index"] {
+            let answer = hub
+                .get(&format!("/api/audience/{path}"), Some("olga-reads-smiths"))
+                .await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        // A device token, the library's token or an unknown one are no read token.
+        for token in [olga.token.as_str(), smiths.token.as_str(), "guess", ""] {
+            let answer = hub.get("/api/audience/index", Some(token)).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{token}");
+        }
+        assert_eq!(
+            hub.get("/api/audience/index", None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        // A member's device reads the Showcase, not the audience catalog (strict for
+        // now); the library itself reads both.
+        assert_eq!(
+            hub.get("/api/catalog/a/index", Some(&ann.token))
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            hub.get("/api/catalog/index", Some(&ann.token)).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            hub.get("/api/catalog/a/index", Some(&smiths.token))
+                .await
+                .body,
+            catalog_blob(64, 1)
+        );
+        // Another library's devices write no audience blob.
+        assert_eq!(
+            hub.put("/api/catalog/a/c/1", &olga.token, catalog_blob(10, 9))
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        let _ = brothers;
+
+        // A suspended lending library: refused, and back after.
+        let id = hub
+            .state
+            .hub()
+            .libraries()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.id)
+            .min()
+            .unwrap(); // smiths, made first
+        hub.state
+            .hub()
+            .set_library_suspended(id, true, "x", hub.now())
+            .unwrap();
+        let answer = hub
+            .get("/api/audience/index", Some("olga-reads-smiths"))
+            .await;
+        assert_eq!(
+            (answer.status, answer.error().as_str()),
+            (StatusCode::FORBIDDEN, "suspended")
+        );
+        hub.state
+            .hub()
+            .set_library_suspended(id, false, "cleared", hub.now())
+            .unwrap();
+        assert_eq!(
+            hub.get("/api/audience/index", Some("olga-reads-smiths"))
+                .await
+                .status,
+            StatusCode::OK
+        );
+
+        // Remove access deletes the read token: refused at once.
+        let hash = b64(&Sha256::digest(b"olga-reads-smiths"));
+        hub.send(
+            Method::DELETE,
+            &format!("/api/library/read-tokens/{hash}"),
+            Some(&smiths.token),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            hub.get("/api/audience/index", Some("olga-reads-smiths"))
+                .await
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn audience_reads_are_limited_per_read_token() {
+        let hub = TestHub::new(|c| c.lending.reads_per_minute = 2);
+        let (smiths, _brothers, _olga) = setup(&hub).await;
+        hub.put("/api/catalog/a/index", &smiths.token, catalog_blob(64, 1))
+            .await;
+        add_read_token(&hub, &smiths, "first").await;
+        add_read_token(&hub, &smiths, "second").await;
+        for _ in 0..2 {
+            assert_eq!(
+                hub.get("/api/audience/index", Some("first")).await.status,
+                StatusCode::OK
+            );
+        }
+        let answer = hub.get("/api/audience/index", Some("first")).await;
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            hub.get("/api/audience/index", Some("second")).await.status,
+            StatusCode::OK
+        );
     }
 
     #[tokio::test]

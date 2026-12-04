@@ -10,10 +10,18 @@
 // answer, the reply token, the grant. It is written before the request is sent, so a
 // resend uses the same record id (the hub writes it once).
 //
+// Once granted, the grant holds the library's audience key generations (V3 Phase 51),
+// and later `audience_key` messages add new ones; with the grant's read token they
+// open the library's catalog for other libraries in Explore (showcase.js).
+//
 // Text from the hub and from libraries goes in as text only.
 import * as account from "./account.js";
 import * as c from "./crypto.js";
+import { forgetOther, windowText } from "./showcase.js";
 import * as store from "./store.js";
+
+// The most audience key generations kept per library (the core's MAX_AUDIENCE_KEYS).
+const MAX_AUDIENCE_KEYS = 4;
 
 const KIND = "access";
 const DAY_S = 86400;
@@ -54,6 +62,7 @@ async function keep(p, value) {
 async function forget(p, library) {
   await store.remove(p, KIND, library);
   store.push(p).catch(() => {});
+  await forgetOther(p, library).catch(() => {});
 }
 
 /**
@@ -261,6 +270,16 @@ export async function absorb(p) {
           delete value.grant;
           delete value.reply_token;
           await keep(p, value);
+          await forgetOther(p, value.library).catch(() => {});
+          used = true;
+        } else if (message.kind === "audience_key" && Number.isInteger(message.key_id) && typeof message.key === "string") {
+          // A new generation of the library's audience key (checked by the WASM module).
+          value.n = Number(message.n);
+          const keys = (value.grant.audience || []).filter((k) => k.key_id !== message.key_id);
+          keys.push({ key_id: message.key_id, key: message.key });
+          keys.sort((a, b) => a.key_id - b.key_id);
+          value.grant.audience = keys.slice(-MAX_AUDIENCE_KEYS);
+          await keep(p, value);
           used = true;
         }
         // A kind of a later shelfgauge: kept for it.
@@ -278,6 +297,16 @@ export async function absorb(p) {
   return taken;
 }
 
+/** Explore with the catalog of the library of `value`, as account `p`. */
+export function otherCatalogUrl(p, value) {
+  return `${store.base}/showcase?${new URLSearchParams({ lib: p.account, from: value.library })}`;
+}
+
+/** The libraries account `p` has access to (their `access` records). */
+export async function granted(p) {
+  return (await all(p)).filter((v) => stateOf(v) === "granted" && v.grant);
+}
+
 /** The words for a request's state, for `value` (`name` is how the library is called). */
 export function stateText(value, name) {
   switch (stateOf(value)) {
@@ -288,7 +317,7 @@ export function stateText(value, name) {
     case "expired":
       return `No answer from ${name} in ${Math.round(((value.expires_at || 0) - (value.sent_at || 0)) / DAY_S) || 30} days: the request expired.`;
     case "granted":
-      return `You have access to ${name}'s catalog${value.answered_at ? ` since ${day(value.answered_at)}` : ""}. It appears here with a later shelfgauge.`;
+      return `You have access to ${name}'s catalog${value.answered_at ? ` since ${day(value.answered_at)}` : ""}.`;
     case "declined":
       return `${name} declined your request.`;
     case "removed":
@@ -352,6 +381,14 @@ export async function panel(p, ui, library, keys, redraw) {
       }, line));
     }
     if (state === "granted") {
+      actions.append(el("a", { class: "button primary", href: otherCatalogUrl(p, value) }, "Open its catalog"), " ");
+      // When it is usually online: only once access is granted (S7), from its
+      // catalog kept here.
+      const kept = await store.catalogGet(p, `x/${value.library}/index`).catch(() => null);
+      const when = kept && windowText(kept.window);
+      if (when) {
+        box.append(el("p", { class: "muted" }, `${name} is ${when}.`));
+      }
       actions.append(button(ui, "Leave", async () => {
         if (!confirm(`Give up your access to ${name}'s catalog? You can ask again later.`)) {
           return;
@@ -392,7 +429,7 @@ export async function panel(p, ui, library, keys, redraw) {
     el("label", { for: "hub-access-name" }, "Your name, as the library sees it"), who,
     el("label", { for: "hub-access-message" }, "Who you are (optional)"), message,
     el("p", { class: "hint", id: "hub-access-hint" },
-      `${name} sees your address ${p.name}.${p.handle}@${account.hubName()} and what you write here. The hub sees that you asked ${name} and when, not what you wrote. Without an answer the request expires after a while.`),
+      `${name} sees your address ${p.name}.${p.handle}@${account.hubName()} and what you write here. The hub sees that you asked ${name} and when, not what you wrote. Once you have access, the hub also sees when your device fetches parts of its catalog, not what is in them. Without an answer the request expires after a while.`),
     el("button", { type: "submit", class: "primary" }, "Ask for the catalog"),
     line);
   form.addEventListener("submit", async (event) => {
@@ -427,10 +464,14 @@ export async function listSection(p, ui) {
   for (const value of values) {
     const handle = String(value.address || "").split("@")[0];
     const name = value.name || value.address;
-    list.append(el("li", {},
+    const item = el("li", {},
       el("a", { href: `${store.base}/to#${encodeURIComponent(handle)}` }, name), " ",
       el("span", { class: "muted" }, `<${value.address}>`), el("br"),
-      el("span", {}, stateText(value, name))));
+      el("span", {}, stateText(value, name)));
+    if (stateOf(value) === "granted") {
+      item.append(" ", el("a", { href: otherCatalogUrl(p, value) }, "Open its catalog"));
+    }
+    list.append(item);
   }
   return el("section", { class: "hub-access-section" }, el("h3", {}, "Other libraries"), list);
 }
