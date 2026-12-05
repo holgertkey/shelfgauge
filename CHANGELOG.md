@@ -8,6 +8,13 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-05
+
+Asking other libraries by their address, on one hub: people find a library, ask for
+its catalog and read it once the library allows. A 0.27.0 hub keeps working with
+libraries of 0.26.0, which simply do not take part; update the hub first, then the
+libraries. Phones get the new reader from the hub.
+
 ### Added
 
 - `shelfgauge-core` gets public-key cryptography for asking other libraries and for

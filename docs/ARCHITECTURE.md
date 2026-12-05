@@ -11,7 +11,9 @@
 > device and the hub as a mailbox (0.24.0), held calls and faster delivery (0.25.0). V3, the network of
 > libraries, starts with 0.26.0: addresses `name.library@hub`, the personal key,
 > recovery and the account's end, registration and probation, the operator's tools,
-> receipts and the contact window (the "V3 Phase" notes below; the plan is
+> receipts and the contact window; 0.27.0 adds asking a library on the same hub by
+> its address: library keys and cards, mailboxes, access to a catalog and the
+> audience catalog (the "V3 Phase" notes below; the plan is
 > `.debug/docs/sg-v3devplan.md`). OPDS is deferred (see "Crates", "Publication
 > format", "Hub server", "Reader app", "Instance side" and "Book files").
 
