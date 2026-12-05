@@ -131,8 +131,10 @@ reads_per_minute = 120
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this
 # share of limits.max_total_bytes, in percent...
 storage_percent = 80
-# ...or refused this many requests by a limit in the last hour (0 = never).
+# ...or refused this many requests by a limit in the last hour (0 = never)...
 refusals_per_hour = 100
+# ...or a library's mailbox holds this share of lending.max_mailbox_bytes, in percent.
+mailbox_percent = 80
 # The file the hub rewrites every minute with its warnings, for shelfgauge-hub-watch
 # (which may not read the data directory); /run/shelfgauge-hub is the unit's
 # RuntimeDirectory.

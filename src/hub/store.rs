@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -552,6 +552,26 @@ CREATE INDEX blocks_blocked ON blocks (blocked_account);
 /// the signed card. Every card before was `closed`.
 const V8: &str = r#"
 ALTER TABLE library_cards ADD COLUMN mode TEXT NOT NULL DEFAULT 'closed';
+"#;
+
+/// Version 9 of V3 (Phase 56): the operator's tools for Stage 2.
+///
+/// - `library_days`: each library's outward counters of the current UTC day
+///   (`day`: days since 1970) as JSON (`operator::LibraryDay`), rewritten by the
+///   serving hub once a minute; rows of an earlier day are replaced, no history.
+/// - `mail_pause`: the operator's pause of all outward mail (mailbox and reply
+///   writes) until `until`.
+const V9: &str = r#"
+CREATE TABLE library_days (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    day        INTEGER NOT NULL,
+    counters   TEXT    NOT NULL
+);
+
+CREATE TABLE mail_pause (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    until INTEGER NOT NULL
+);
 "#;
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
@@ -1253,6 +1273,41 @@ pub fn registration_paused_until(conn: &Connection, now: i64) -> Result<Option<i
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// Pauses all outward mail until `until` (`None`: lifts the pause; V3 Phase 56).
+pub fn set_mail_pause(conn: &Connection, until: Option<i64>) -> Result<(), HubError> {
+    match until {
+        Some(until) => conn.execute(
+            "INSERT INTO mail_pause (id, until) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET until = excluded.until",
+            [until],
+        )?,
+        None => conn.execute("DELETE FROM mail_pause", [])?,
+    };
+    Ok(())
+}
+
+/// Until when the operator paused outward mail, if the pause lasts at `now`.
+pub fn mail_paused_until(conn: &Connection, now: i64) -> Result<Option<i64>, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT until FROM mail_pause WHERE id = 1 AND until > ?1",
+            [now],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Refuses outward mail while the operator pauses it (`MailPaused` with the time
+/// left).
+pub fn check_mail_pause(conn: &Connection, now: i64) -> Result<(), HubError> {
+    match mail_paused_until(conn, now)? {
+        Some(until) => Err(HubError::MailPaused(std::time::Duration::from_secs(
+            (until - now).max(1) as u64,
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The networks of the deny list (stored forms), sorted.

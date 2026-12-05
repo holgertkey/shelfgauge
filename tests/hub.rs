@@ -7180,4 +7180,241 @@ mod mailbox {
             StatusCode::NO_CONTENT
         );
     }
+
+    /// The internal number of the `nth` library made (from 0; `hub libraries` lists
+    /// them oldest first).
+    fn number(hub: &TestHub, nth: usize) -> i64 {
+        hub.state.hub().libraries().unwrap()[nth].id
+    }
+
+    #[tokio::test]
+    async fn outward_traffic_is_counted_per_library_for_the_day_only() {
+        let hub = TestHub::new(|c| {
+            c.lending.access_requests_per_day = 1;
+            c.lending.reply_writes_per_day = 1;
+        });
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let jones = hub.library("jones").await;
+        publish_keys(&hub, &jones, 1, 3).await;
+        let (s, b) = (number(&hub, 0), number(&hub, 1));
+        let olgas = "o".repeat(43);
+
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        let answer = write(&hub, &olga, &smiths, "r1", &data, Some(&olgas)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        // A resend is not counted again; the day's one request is used up.
+        write(&hub, &olga, &smiths, "r1", &data, Some(&olgas)).await;
+        let answer = write(
+            &hub,
+            &olga,
+            &jones,
+            "j1",
+            &request(&jones, &olga, "j1", 3, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        // The lending library answers with the reply token.
+        assert_eq!(
+            reply(&hub, &olgas, "grant", b"sealed").await.status,
+            StatusCode::OK
+        );
+        // A refused reply is the lending library's refusal.
+        let answer = reply(&hub, &olgas, "more", b"sealed").await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+        // Its audience catalog is read twice; a part that is not there is no read.
+        let put = hub
+            .put("/api/catalog/a/index", &smiths.token, catalog_blob(64, 1))
+            .await;
+        assert_eq!(put.status, StatusCode::CREATED);
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+        for path in ["index", "index", "c/9"] {
+            hub.get(&format!("/api/audience/{path}"), Some("olga-reads-smiths"))
+                .await;
+        }
+
+        hub.state.write_status().unwrap();
+        let days = hub.state.hub().library_days(hub.now()).unwrap();
+        let smiths_day = &days[&s];
+        assert_eq!(
+            (
+                smiths_day.requests_sent,
+                smiths_day.mailbox_received,
+                smiths_day.replies,
+                smiths_day.audience_reads
+            ),
+            (0, 1, 1, 2)
+        );
+        assert_eq!(smiths_day.refused["rate_limited"], 1, "{smiths_day:?}");
+        let brothers_day = &days[&b];
+        assert_eq!(brothers_day.requests_sent, 1);
+        assert_eq!(brothers_day.members_refused["rate_limited"], 1);
+        assert!(brothers_day.refused.is_empty(), "{brothers_day:?}");
+        assert!(!days.contains_key(&number(&hub, 2)), "nothing reached it");
+
+        // The library's admin sees what the library did, never what its people did.
+        let state = hub.get("/api/library/state", Some(&brothers.token)).await;
+        let today = &state.json()["today"];
+        assert_eq!(today["requests_sent"], 0, "{today}");
+        assert_eq!(today["members_refused"], json!({}), "{today}");
+        assert_eq!(today["refused"], json!({}), "{today}");
+        let state = hub.get("/api/library/state", Some(&smiths.token)).await;
+        let today = &state.json()["today"];
+        assert_eq!(today["audience_reads"], 2);
+        assert_eq!(today["mailbox_received"], 1);
+        assert_eq!(today["refused"]["rate_limited"], 1, "its reply token's");
+
+        // The operator sees the hub's sums, and never a person.
+        let dir = hub.dir.path();
+        let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+        assert_eq!(report.today.requests_sent, 1);
+        assert_eq!(report.today.mailbox_received, 1);
+        assert_eq!(report.today.replies, 1);
+        assert_eq!(report.today.audience_reads, 2);
+        assert_eq!(report.counts.mailbox_records, 1);
+        assert_eq!(report.counts.read_tokens, 1);
+        let text = serde_json::to_string(&report).unwrap();
+        for secret in [olga.account.as_str(), "olga", "smiths", "brothers"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+
+        // A restarted hub goes on from the day's counts.
+        let again = HubState::with_clock(
+            Hub::with_config(dir, HubConfig::default()).unwrap(),
+            move || T0 + 60,
+        );
+        again.write_status().unwrap();
+        let days = hub.state.hub().library_days(hub.now()).unwrap();
+        assert_eq!(days[&s].audience_reads, 2);
+
+        // The next day starts empty; yesterday's rows go.
+        hub.advance(DAY);
+        assert!(hub.state.hub().library_days(hub.now()).unwrap().is_empty());
+        hub.state.write_status().unwrap();
+        assert!(
+            hub.state
+                .hub()
+                .library_days(hub.now() - DAY)
+                .unwrap()
+                .is_empty(),
+            "no history"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_operators_mail_pause_refuses_mailbox_and_reply_writes() {
+        let hub = TestHub::open();
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let olgas = "o".repeat(43);
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        let answer = write(&hub, &olga, &smiths, "r1", &data, Some(&olgas)).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let put = hub
+            .put("/api/catalog/a/index", &smiths.token, catalog_blob(64, 1))
+            .await;
+        assert_eq!(put.status, StatusCode::CREATED);
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+
+        let now = hub.now();
+        let operator = hub.state.hub();
+        operator
+            .set_mail_pause(Some(now + 3600), "a wave of spam", now)
+            .unwrap();
+        assert_eq!(operator.mail_paused_until(now).unwrap(), Some(now + 3600));
+        let anna = hub.member(&brothers, "anna", 5).await;
+        let answer = write(
+            &hub,
+            &anna,
+            &smiths,
+            "a1",
+            &request(&smiths, &anna, "a1", 1, 1),
+            None,
+        )
+        .await;
+        refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "mail_paused");
+        assert_eq!(answer.headers[header::RETRY_AFTER], "3600");
+        let answer = reply(&hub, &olgas, "grant", b"sealed").await;
+        refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "mail_paused");
+        // Catalogs are still read; taking back what one sent still works.
+        let read = hub
+            .get("/api/audience/index", Some("olga-reads-smiths"))
+            .await;
+        assert_eq!(read.status, StatusCode::OK);
+        // The operator's own pause is no limit refusal, but a warning while it lasts.
+        assert!(hub.state.counters().refused_today.is_empty());
+        let dir = hub.dir.path();
+        let report = shelfgauge::hub::status_report(operator, dir, hub.now()).unwrap();
+        assert_eq!(report.mail_paused_until, Some(now + 3600));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("paused all mail")),
+            "{:?}",
+            report.warnings
+        );
+        let log = operator.log_entries(None, 5).unwrap();
+        assert_eq!(log[0].action, "mail-pause");
+        assert_eq!(log[0].reason, "a wave of spam");
+
+        // It ends by itself, or the operator lifts it.
+        hub.advance(3600);
+        assert_eq!(
+            reply(&hub, &olgas, "grant", b"sealed").await.status,
+            StatusCode::OK
+        );
+        let now = hub.now();
+        operator
+            .set_mail_pause(Some(now + 60), "again", now)
+            .unwrap();
+        operator.set_mail_pause(None, "all quiet", now).unwrap();
+        assert_eq!(operator.mail_paused_until(now).unwrap(), None);
+        let answer = write(
+            &hub,
+            &anna,
+            &smiths,
+            "a1",
+            &request(&smiths, &anna, "a1", 1, 1),
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(
+            operator.log_entries(None, 1).unwrap()[0].action,
+            "mail-resume"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_filling_mailbox_is_warned_about_by_the_librarys_number() {
+        let hub = TestHub::new(|c| {
+            c.lending.max_mailbox_bytes = 300;
+            c.lending.max_record_bytes = 256;
+            c.watch.mailbox_percent = 50;
+        });
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let dir = hub.dir.path();
+        let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("mailbox")),
+            "{:?}",
+            report.warnings
+        );
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        assert_eq!(
+            write(&hub, &olga, &smiths, "r1", &data, None).await.status,
+            StatusCode::OK
+        );
+        let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+        let s = number(&hub, 0);
+        let warning = (report.warnings.iter())
+            .find(|w| w.contains("mailbox"))
+            .unwrap_or_else(|| panic!("{:?}", report.warnings));
+        assert!(
+            warning.contains(&format!("library {s} holds 58 %")),
+            "{warning}"
+        );
+        assert!(!warning.contains("smiths"), "{warning}");
+        assert_eq!(report.counts.mailbox_bytes, data.len() as u64);
+    }
 }

@@ -95,6 +95,8 @@ function refusal(status, code, name) {
       return "You have asked many libraries today: try again tomorrow.";
     case "mailbox_full":
       return `${name} has too many requests waiting: try again later.`;
+    case "mail_paused":
+      return "The hub's operator has paused requests between libraries for a while: try again later.";
     default:
       return `The hub refused the request (${status}${code ? `, ${code}` : ""}).`;
   }

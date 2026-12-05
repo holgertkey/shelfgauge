@@ -470,6 +470,9 @@ pub struct LibraryState {
     pub quotas: LibraryQuotaLimits,
     /// What the operator did to it or its accounts, oldest first.
     pub notices: Vec<OperatorNotice>,
+    /// Its outward counters of today (V3 Phase 56; empty from an older hub).
+    #[serde(default)]
+    pub today: crate::hub::operator::LibraryDay,
 }
 
 /// The usage in [`LibraryState`].

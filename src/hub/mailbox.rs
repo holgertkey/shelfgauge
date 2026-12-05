@@ -483,6 +483,8 @@ pub struct ReplyToken {
     pub account: i64,
     /// That account's library.
     pub account_library: i64,
+    /// The library it was given to, which writes with it.
+    pub lender: i64,
 }
 
 /// The reply token with the SHA-256 `hash`, valid at `now`; `Unauthorized` when there
@@ -490,18 +492,28 @@ pub struct ReplyToken {
 /// the account's library) takes no writes, `Suspended` when the library it was given
 /// to is suspended (it only reads, as everywhere).
 pub fn reply_token(conn: &Connection, hash: &[u8; 32], now: i64) -> Result<ReplyToken, HubError> {
-    let found: Option<(i64, i64, String, String, String)> = conn
+    let found: Option<(i64, i64, String, String, String, i64)> = conn
         .query_row(
-            "SELECT a.id, a.library_id, a.state, l.state, lender.state FROM reply_tokens t
+            "SELECT a.id, a.library_id, a.state, l.state, lender.state, t.library_id
+             FROM reply_tokens t
              JOIN accounts a ON a.id = t.account_id
              JOIN libraries l ON l.id = a.library_id
              JOIN libraries lender ON lender.id = t.library_id
              WHERE t.hash = ?1 AND t.expires_at > ?2",
             params![hash.as_slice(), now],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((account, account_library, state, library_state, lender_state)) = found else {
+    let Some((account, account_library, state, library_state, lender_state, lender)) = found else {
         return Err(HubError::Unauthorized);
     };
     match (
@@ -513,6 +525,7 @@ pub fn reply_token(conn: &Connection, hash: &[u8; 32], now: i64) -> Result<Reply
             hash: *hash,
             account,
             account_library,
+            lender,
         }),
         ("deleting", _, _) => Err(HubError::Deleting),
         _ => Err(HubError::Suspended),

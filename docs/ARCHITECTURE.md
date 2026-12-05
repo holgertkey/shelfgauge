@@ -1475,6 +1475,29 @@ otherwise.
   is in it; that an `inbox` record went to each person with access at a key change
   (its size and time). Never logged: read tokens, keys, names, paths beyond the
   library's number.
+- **Operator tools for Stage 2 (V3 Phase 56 step 1, for 0.27.0;
+  `hub::operator::{LibraryDay, Outward}`):** each library's outward counters of the
+  current UTC day (access requests its accounts sent, records into its mailbox, its
+  answers by reply token, reads of its audience catalog, its limit refusals by code)
+  are counted in memory (`HubState::count_outward`) and written by the serving hub
+  with its status row into `library_days` (hub schema V9; one row per library, the
+  current day only, rewritten every minute; read back at a start). A refusal is
+  attributed by `operator::RefusedFor` on the response: `require_token` sets the
+  token's library, the reply routes the lending library, an audience read the
+  catalog's library; `count_refusals` counts it per hub and per library. `hub status`
+  shows the day's sums, the mailboxes' records and bytes and the read tokens;
+  `hub libraries` and `hub library <n>` the counters per library;
+  `GET /api/library/state` gives the library what it did itself (`today`,
+  `LibraryDay::library_own`: not its people's requests sent nor the refusals of
+  their devices, `RefusedBy::Member`, which only the operator sees), shown on
+  Settings → Hub. `hub mail pause|resume` (`mail_pause`, V9) makes `POST /api/mailbox`
+  and `POST /api/reply` answer `503 mail_paused` with `Retry-After` (no limit
+  refusal; the library's rounds retry, the reader says it); `[watch]
+  mailbox_percent` warns about a library's mailbox by its number, and a pause is a
+  warning while it lasts.
+- **What the hub sees, Phase 56 additions:** nothing new is learned; the day's
+  counts per library are kept in the database for the day (before, in memory only
+  for the limits). Never per person, no history.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,

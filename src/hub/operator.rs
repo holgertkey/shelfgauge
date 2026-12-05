@@ -1,6 +1,7 @@
 //! The operator's tools (V3 Phase 41, concept 3.6): the append-only operator log, the
 //! status row the serving hub writes for `shelfgauge hub status`, the hub's counts,
-//! and the refusals counted in memory.
+//! the refusals counted in memory, and each library's outward counters of the day
+//! (Phase 56).
 //!
 //! Only metadata the hub already has, and in aggregate: counters per hub (and per
 //! library in the database), never per person. Libraries and accounts appear by their
@@ -23,6 +24,36 @@ pub const STATUS_STALE_SECS: i64 = 180;
 
 /// How often the serving hub writes its status row (seconds).
 pub const STATUS_INTERVAL_SECS: u64 = 60;
+
+/// Unix seconds as `2026-11-24 07:10 UTC` (the operator's commands and warnings).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::operator::time_text;
+///
+/// assert_eq!(time_text(0), "1970-01-01 00:00 UTC");
+/// assert_eq!(time_text(1_795_000_000), "2026-11-18 11:06 UTC");
+/// ```
+pub fn time_text(at: i64) -> String {
+    let days = at.div_euclid(86_400);
+    let secs = at.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        secs / 3600,
+        secs % 3600 / 60
+    )
+}
 
 /// Checks the reason of an operator action: one paragraph of at most
 /// [`MAX_REASON_CHARS`] characters without control characters other than newlines.
@@ -326,6 +357,12 @@ pub struct HubCounts {
     pub publications: u64,
     /// Bytes stored for all libraries.
     pub bytes: u64,
+    /// Records with data in the libraries' mailboxes (V3 Phase 56).
+    pub mailbox_records: u64,
+    /// Their bytes.
+    pub mailbox_bytes: u64,
+    /// Read tokens: people granted access to another library's catalog.
+    pub read_tokens: u64,
 }
 
 /// Counts the hub's libraries and accounts at `now` (probation of `probation_days`).
@@ -342,7 +379,10 @@ pub fn counts(conn: &Connection, now: i64, probation_days: u32) -> Result<HubCou
                 (SELECT count(*) FROM registrations WHERE at > ?2),
                 (SELECT count(*) FROM libraries l
                  WHERE coalesce(l.probation_until, l.created_at + ?4 * 86400) > ?3),
-                (SELECT count(*) FROM libraries WHERE established_at IS NOT NULL)",
+                (SELECT count(*) FROM libraries WHERE established_at IS NOT NULL),
+                (SELECT count(*) FROM mailbox WHERE data IS NOT NULL),
+                (SELECT coalesce(sum(length(data)), 0) FROM mailbox),
+                (SELECT count(*) FROM read_tokens)",
         params![now - 86_400, now - 3600, now, probation_days],
         |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
@@ -358,6 +398,9 @@ pub fn counts(conn: &Connection, now: i64, probation_days: u32) -> Result<HubCou
                 registrations_hour: n(8)?,
                 in_probation: n(9)?,
                 established: n(10)?,
+                mailbox_records: n(11)?,
+                mailbox_bytes: n(12)?,
+                read_tokens: n(13)?,
             })
         },
     )?)
@@ -382,6 +425,35 @@ pub const REFUSAL_CODES: &[&str] = &[
 /// [`HubError`]'s answer, counted by the hub's middleware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) &'static str);
+
+/// Who of a library made a refused request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedBy {
+    /// The library itself: its token, a reply token given to it, a read of its
+    /// audience catalog.
+    Library,
+    /// A device of one of its accounts (shown to the operator only).
+    Member,
+}
+
+/// The library a refused request came from (its token's or its device's, a reply
+/// token's lending library, a read token's library), and who of it: set on the
+/// response beside [`Refused`] when the hub knows it, so the refusal is counted for
+/// that library too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefusedFor(pub(crate) i64, pub(crate) RefusedBy);
+
+/// `response` with [`RefusedFor`] `library` and `by` when it is a refusal by a limit.
+pub(crate) fn refused_for(
+    mut response: axum::response::Response,
+    library: i64,
+    by: RefusedBy,
+) -> axum::response::Response {
+    if response.extensions().get::<Refused>().is_some() {
+        response.extensions_mut().insert(RefusedFor(library, by));
+    }
+    response
+}
 
 /// Refusals counted in memory (gone at a restart): per code for the UTC day, and in
 /// total per minute for the last hour.
@@ -444,6 +516,242 @@ impl Refusals {
             .sum();
         (day, today, hour)
     }
+}
+
+/// One library's outward counters of a UTC day (V3 Phase 56): what it sent to and got
+/// from other libraries, and the requests refused by a limit that the hub could tell
+/// came from it. Counts only, never who wrote to whom.
+///
+/// What its people did (`requests_sent`, `members_refused`) is the operator's only:
+/// the library's admin gets [`LibraryDay::library_own`], so a library learns nothing
+/// of its people's requests to other libraries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryDay {
+    /// Access requests its accounts wrote into other libraries' mailboxes.
+    pub requests_sent: u64,
+    /// Records written into its own mailbox.
+    pub mailbox_received: u64,
+    /// Records it wrote with reply tokens (answers, grants).
+    pub replies: u64,
+    /// Reads of its audience catalog.
+    pub audience_reads: u64,
+    /// Refused by a limit, by error code: requests of the library itself (its token,
+    /// the reply tokens given to it, reads of its audience catalog).
+    pub refused: BTreeMap<String, u64>,
+    /// Refused by a limit, by error code: requests of its accounts' devices.
+    pub members_refused: BTreeMap<String, u64>,
+}
+
+impl LibraryDay {
+    /// Whether nothing was counted.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The refusals counted, the library's and its people's, all codes together.
+    pub fn refused_total(&self) -> u64 {
+        self.refused
+            .values()
+            .chain(self.members_refused.values())
+            .sum()
+    }
+
+    /// The refusals counted, the library's and its people's, by code.
+    pub fn all_refused(&self) -> BTreeMap<String, u64> {
+        let mut all = self.refused.clone();
+        for (code, n) in &self.members_refused {
+            *all.entry(code.clone()).or_insert(0) += n;
+        }
+        all
+    }
+
+    /// What the library's admin may see: the counts of the library itself, without
+    /// what its people did (`requests_sent`, `members_refused` left empty).
+    pub fn library_own(&self) -> Self {
+        Self {
+            requests_sent: 0,
+            members_refused: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Adds `other`'s counts to these (the hub's sums).
+    pub fn add(&mut self, other: &Self) {
+        self.requests_sent += other.requests_sent;
+        self.mailbox_received += other.mailbox_received;
+        self.replies += other.replies;
+        self.audience_reads += other.audience_reads;
+        for (code, n) in &other.refused {
+            *self.refused.entry(code.clone()).or_insert(0) += n;
+        }
+        for (code, n) in &other.members_refused {
+            *self.members_refused.entry(code.clone()).or_insert(0) += n;
+        }
+    }
+}
+
+/// What a library did outward, for [`Outward::count`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutwardEvent {
+    /// One of its accounts wrote an access request into another library's mailbox.
+    RequestSent,
+    /// A record was written into its mailbox.
+    MailboxReceived,
+    /// It wrote a record with a reply token.
+    Reply,
+    /// Its audience catalog was read.
+    AudienceRead,
+}
+
+/// The libraries' outward counters of the current UTC day, in memory; the serving hub
+/// writes them to `library_days` with its status row ([`write_library_days`]) and
+/// reads them back at its start ([`library_days`]), so a restart loses at most a
+/// minute.
+#[derive(Debug, Default)]
+pub(crate) struct Outward {
+    inner: Mutex<(i64, BTreeMap<i64, LibraryDay>)>,
+}
+
+impl Outward {
+    /// The counters of `library` for the day of `now`, a new day starting empty.
+    fn with<R>(&self, library: i64, now: i64, f: impl FnOnce(&mut LibraryDay) -> R) -> R {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let day = now.div_euclid(86_400);
+        if inner.0 != day {
+            *inner = (day, BTreeMap::new());
+        }
+        f(inner.1.entry(library).or_default())
+    }
+
+    /// Counts `event` of `library` at `now`.
+    pub(crate) fn count(&self, library: i64, event: OutwardEvent, now: i64) {
+        self.with(library, now, |d| match event {
+            OutwardEvent::RequestSent => d.requests_sent += 1,
+            OutwardEvent::MailboxReceived => d.mailbox_received += 1,
+            OutwardEvent::Reply => d.replies += 1,
+            OutwardEvent::AudienceRead => d.audience_reads += 1,
+        });
+    }
+
+    /// Counts a request of `library` refused by a limit with `code` at `now` (`by`:
+    /// the library itself or one of its people's devices).
+    pub(crate) fn refused(&self, library: i64, by: RefusedBy, code: &str, now: i64) {
+        self.with(library, now, |d| {
+            let counts = match by {
+                RefusedBy::Library => &mut d.refused,
+                RefusedBy::Member => &mut d.members_refused,
+            };
+            *counts.entry(code.to_owned()).or_insert(0) += 1;
+        });
+    }
+
+    /// Starts from `days` of `day` (read back at the start).
+    pub(crate) fn seed(&self, day: i64, days: BTreeMap<i64, LibraryDay>) {
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = (day, days);
+    }
+
+    /// The day of `now` and its counters (empty when the day changed).
+    pub(crate) fn snapshot(&self, now: i64) -> (i64, BTreeMap<i64, LibraryDay>) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let day = now.div_euclid(86_400);
+        if inner.0 == day {
+            (day, inner.1.clone())
+        } else {
+            (day, BTreeMap::new())
+        }
+    }
+}
+
+/// Replaces `library_days` with the counters of `day` (libraries with nothing
+/// counted are left out; rows of an earlier day go).
+pub fn write_library_days(
+    conn: &mut Connection,
+    day: i64,
+    days: &BTreeMap<i64, LibraryDay>,
+) -> Result<(), HubError> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM library_days", [])?;
+    {
+        // A library deleted since it was counted has no row to refer to.
+        let mut insert = tx.prepare(
+            "INSERT INTO library_days (library_id, day, counters)
+             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM libraries WHERE id = ?1)",
+        )?;
+        for (library, counters) in days.iter().filter(|(_, d)| !d.is_empty()) {
+            let json = serde_json::to_string(counters)
+                .map_err(|e| HubError::Io(std::io::Error::other(e)))?;
+            insert.execute(params![library, day, json])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// The counters of `day` in `library_days`, by library (`only`: of one library).
+pub fn library_days(
+    conn: &Connection,
+    day: i64,
+    only: Option<i64>,
+) -> Result<BTreeMap<i64, LibraryDay>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT library_id, counters FROM library_days
+         WHERE day = ?1 AND (?2 IS NULL OR library_id = ?2)",
+    )?;
+    let rows = stmt.query_map(params![day, only], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut days = BTreeMap::new();
+    for row in rows {
+        let (library, json) = row?;
+        days.insert(library, serde_json::from_str(&json).unwrap_or_default());
+    }
+    Ok(days)
+}
+
+/// The counters of `library` for the day of `now` (empty when nothing was counted).
+pub fn library_day(conn: &Connection, library: i64, now: i64) -> Result<LibraryDay, HubError> {
+    Ok(library_days(conn, now.div_euclid(86_400), Some(library))?
+        .remove(&library)
+        .unwrap_or_default())
+}
+
+/// One library's mailbox now: the records holding data (not the tombstones) and their
+/// bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct MailboxUse {
+    /// Records with data.
+    pub records: u64,
+    /// Their bytes.
+    pub bytes: u64,
+}
+
+/// The mailboxes holding data now, by library.
+pub fn mailboxes(conn: &Connection) -> Result<BTreeMap<i64, MailboxUse>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT library_id, count(*), coalesce(sum(length(data)), 0) FROM mailbox
+         WHERE data IS NOT NULL GROUP BY library_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            MailboxUse {
+                records: r.get::<_, i64>(1)?.max(0) as u64,
+                bytes: r.get::<_, i64>(2)?.max(0) as u64,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The read tokens (people granted access to its catalog) of `library`.
+pub fn read_token_count(conn: &Connection, library: i64) -> Result<u64, HubError> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM read_tokens WHERE library_id = ?1",
+        [library],
+        |r| r.get(0),
+    )?;
+    Ok(n.max(0) as u64)
 }
 
 #[cfg(test)]

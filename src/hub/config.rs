@@ -197,6 +197,9 @@ storage_percent = 80
 # A warning when the hub refused this many requests by a limit in the last hour
 # (0 = never).
 refusals_per_hour = 100
+# A warning when a library's mailbox holds this share of `lending.max_mailbox_bytes`,
+# in percent (1 to 100).
+mailbox_percent = 80
 # A file the serving hub rewrites every minute with its warnings, for a watch script
 # that may not read the data directory (an absolute path, e.g.
 # "/run/shelfgauge-hub/watch.txt"; empty = none).
@@ -616,6 +619,9 @@ pub struct WatchConfig {
     pub storage_percent: u8,
     /// Requests refused by a limit in the last hour that are warned about; 0 = never.
     pub refusals_per_hour: u32,
+    /// The share of `lending.max_mailbox_bytes` held in one library's mailbox that is
+    /// warned about, in percent (1 to 100; V3 Phase 56).
+    pub mailbox_percent: u8,
     /// The file the serving hub rewrites every minute with its warnings (an absolute
     /// path; empty = none).
     pub status_file: String,
@@ -626,6 +632,7 @@ impl Default for WatchConfig {
         Self {
             storage_percent: 80,
             refusals_per_hour: 100,
+            mailbox_percent: 80,
             status_file: String::new(),
         }
     }
@@ -854,6 +861,12 @@ impl HubConfig {
         if !(1..=100).contains(&self.watch.storage_percent) {
             return Err(ConfigError::new(
                 "watch.storage_percent",
+                "must be between 1 and 100",
+            ));
+        }
+        if !(1..=100).contains(&self.watch.mailbox_percent) {
+            return Err(ConfigError::new(
+                "watch.mailbox_percent",
                 "must be between 1 and 100",
             ));
         }
@@ -1141,6 +1154,7 @@ mod tests {
             key("[watch]\nstorage_percent = 101"),
             "watch.storage_percent"
         );
+        assert_eq!(key("[watch]\nmailbox_percent = 0"), "watch.mailbox_percent");
         assert_eq!(
             key("[libraries]\nregistration_pow = 25"),
             "libraries.registration_pow"
@@ -1257,6 +1271,7 @@ mod tests {
         }
         assert!(keys.contains(&"libraries.max_members"));
         assert!(keys.contains(&"watch.refusals_per_hour"));
+        assert!(keys.contains(&"watch.mailbox_percent"));
         // Every key the default file names is listed, and nothing else.
         let named = keys_in(DEFAULT_HUB_TOML);
         assert_eq!(named, keys.iter().map(|k| (*k).to_owned()).collect());

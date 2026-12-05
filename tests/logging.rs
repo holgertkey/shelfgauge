@@ -1933,6 +1933,28 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // The operator pauses mail (V3 Phase 56): a refused write and the day's counters
+    // written log neither the reason nor anything of the record.
+    let now = state.now();
+    state
+        .hub()
+        .set_mail_pause(Some(now + 600), "pausereasonmarker", now)
+        .unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mailbox".into(),
+        Some(device.clone()),
+        serde_json::json!({
+            "library": target_id, "kind": ACCESS_REQUEST, "id": "pausedrecordmarker",
+            "data": URL_SAFE_NO_PAD.encode(&sealed),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(answer["error"], "mail_paused");
+    state.write_status().unwrap();
+
     let log = capture.text();
     for line in [
         "mailbox record written",
@@ -1959,6 +1981,8 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         record_id,
         "replyidmarker",
         "replytokenmarker",
+        "pausereasonmarker",
+        "pausedrecordmarker",
         reply_hash.as_str(),
         read_hash.as_str(),
         "readtokenmarker",

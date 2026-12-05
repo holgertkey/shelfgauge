@@ -35,7 +35,7 @@ mod mailbox;
 mod shell;
 mod store;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -227,6 +227,9 @@ pub enum HubError {
     /// No library may be registered from the client's network.
     #[error("this hub creates no libraries from this network")]
     RegistrationDenied,
+    /// The operator paused all outward mail (V3 Phase 56); retry after the duration.
+    #[error("the hub's operator paused all mail between libraries for now; try again later")]
+    MailPaused(Duration),
     /// The proof of work is missing, wrong, expired or used: get a new challenge.
     #[error("the proof of work is missing, wrong or expired; get a new challenge")]
     InvalidProof,
@@ -322,6 +325,7 @@ impl HubError {
             Self::RegistrationClosed => (StatusCode::FORBIDDEN, "registration_closed"),
             Self::RegistrationPaused(_) => (StatusCode::SERVICE_UNAVAILABLE, "registration_paused"),
             Self::RegistrationDenied => (StatusCode::FORBIDDEN, "registration_denied"),
+            Self::MailPaused(_) => (StatusCode::SERVICE_UNAVAILABLE, "mail_paused"),
             Self::InvalidProof => (StatusCode::FORBIDDEN, "invalid_proof"),
             Self::HandleHeld => (StatusCode::CONFLICT, "handle_held"),
             Self::InviteLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "invite_limit"),
@@ -380,6 +384,7 @@ impl IntoResponse for HubError {
         if let Self::RateLimited(wait)
         | Self::LibraryLimit(wait)
         | Self::RegistrationPaused(wait)
+        | Self::MailPaused(wait)
         | Self::InviteLimit(wait) = self
         {
             // Rounded up: a client that waits this long gets through.
@@ -1090,6 +1095,60 @@ impl Hub {
         store::registration_paused_until(&self.lock(), now)
     }
 
+    /// Pauses all outward mail (mailbox and reply writes) until `until` (`None`: lifts
+    /// the pause) for the operator, logged with `reason` (V3 Phase 56).
+    pub fn set_mail_pause(
+        &self,
+        until: Option<i64>,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), HubError> {
+        let conn = self.lock();
+        store::set_mail_pause(&conn, until)?;
+        let detail = until.map(|u| format!("until={u}")).unwrap_or_default();
+        let action = operator::Action {
+            action: if until.is_some() {
+                "mail-pause"
+            } else {
+                "mail-resume"
+            },
+            detail: &detail,
+            reason,
+            ..Default::default()
+        };
+        operator::log(&conn, &action, now)
+    }
+
+    /// Until when the operator paused outward mail, if the pause lasts at `now`.
+    pub fn mail_paused_until(&self, now: i64) -> Result<Option<i64>, HubError> {
+        store::mail_paused_until(&self.lock(), now)
+    }
+
+    /// The libraries' outward counters of the day of `now`, as the serving hub wrote
+    /// them last (at most a minute old), by internal library id.
+    pub fn library_days(&self, now: i64) -> Result<BTreeMap<i64, operator::LibraryDay>, HubError> {
+        operator::library_days(&self.lock(), now.div_euclid(86_400), None)
+    }
+
+    /// The outward counters of the day of `now`, all libraries together.
+    pub fn status_today(&self, now: i64) -> Result<operator::LibraryDay, HubError> {
+        let mut today = operator::LibraryDay::default();
+        for day in self.library_days(now)?.values() {
+            today.add(day);
+        }
+        Ok(today)
+    }
+
+    /// The mailboxes holding data now, by internal library id.
+    pub fn mailboxes(&self) -> Result<BTreeMap<i64, operator::MailboxUse>, HubError> {
+        operator::mailboxes(&self.lock())
+    }
+
+    /// The read tokens of `library`: the people granted access to its catalog.
+    pub fn read_token_count(&self, library: i64) -> Result<u64, HubError> {
+        operator::read_token_count(&self.lock(), library)
+    }
+
     /// Writes `registration = <mode>` into `hub.toml` (its comments kept) for the
     /// operator, logged with `reason`; the file is checked before it is replaced. A
     /// serving hub reads it at its next reload.
@@ -1370,6 +1429,19 @@ fn build_report(
             }
         ));
     }
+    let mail_paused_until = hub.mail_paused_until(now)?;
+    if let Some(until) = mail_paused_until {
+        warnings.push(format!(
+            "the operator paused all mail between libraries until {} (`shelfgauge hub mail resume` lifts it)",
+            operator::time_text(until)
+        ));
+    }
+    warnings.extend(mailbox_warnings(
+        &hub.mailboxes()?,
+        config.lending.max_mailbox_bytes,
+        config.watch.mailbox_percent,
+    ));
+    let today = hub.status_today(now)?;
     let max_libraries = config.libraries.max_libraries;
     if max_libraries > 0 && counts.libraries >= max_libraries {
         warnings.push(format!(
@@ -1387,7 +1459,9 @@ fn build_report(
         status_age_secs: age,
         registration: config.libraries.registration.as_str(),
         registration_paused_until: hub.registration_paused_until(now)?,
+        mail_paused_until,
         counts,
+        today,
         max_libraries,
         max_total_bytes: max,
         storage_percent,
@@ -1418,8 +1492,13 @@ pub struct StatusReport {
     pub registration: &'static str,
     /// Until when the operator paused registration.
     pub registration_paused_until: Option<i64>,
+    /// Until when the operator paused all outward mail.
+    pub mail_paused_until: Option<i64>,
     /// Libraries, accounts and bytes.
     pub counts: operator::HubCounts,
+    /// The outward counters of today, all libraries together (as the serving hub wrote
+    /// them last).
+    pub today: operator::LibraryDay,
     /// `[libraries] max_libraries` (0 = no limit).
     pub max_libraries: u64,
     /// `[limits] max_total_bytes` (0 = no limit).
@@ -1432,6 +1511,40 @@ pub struct StatusReport {
     pub counters: Option<operator::Counters>,
     /// What needs the operator's attention.
     pub warnings: Vec<String>,
+}
+
+/// The most libraries a mailbox warning names one by one.
+const MAILBOX_WARNINGS: usize = 5;
+
+/// The `[watch]` warnings about mailboxes holding at least `percent` of `max_bytes`:
+/// one per library (by its number), at most [`MAILBOX_WARNINGS`], then one line with
+/// the rest's count.
+fn mailbox_warnings(
+    mailboxes: &BTreeMap<i64, operator::MailboxUse>,
+    max_bytes: u64,
+    percent: u8,
+) -> Vec<String> {
+    if max_bytes == 0 {
+        return Vec::new();
+    }
+    let full: Vec<(i64, f64)> = (mailboxes.iter())
+        .map(|(library, m)| (*library, m.bytes as f64 * 100.0 / max_bytes as f64))
+        .filter(|(_, share)| *share >= f64::from(percent))
+        .collect();
+    let mut warnings: Vec<String> = (full.iter().take(MAILBOX_WARNINGS))
+        .map(|(library, share)| {
+            format!(
+                "the mailbox of library {library} holds {share:.0} % of `lending.max_mailbox_bytes` (`watch.mailbox_percent` = {percent})"
+            )
+        })
+        .collect();
+    if full.len() > MAILBOX_WARNINGS {
+        warnings.push(format!(
+            "{} more libraries' mailboxes hold {percent} % or more of `lending.max_mailbox_bytes`",
+            full.len() - MAILBOX_WARNINGS
+        ));
+    }
+    warnings
 }
 
 /// The first line of a `[watch] status_file`.
@@ -1614,6 +1727,8 @@ struct Inner {
     held: Arc<held::Held>,
     /// Requests refused by a limit, counted for `hub status`.
     refusals: operator::Refusals,
+    /// Each library's outward counters of the day (V3 Phase 56).
+    outward: operator::Outward,
     /// The operator's notice for `GET /api/info`, and when it was read (it is set by
     /// another process, `hub notice`).
     notice: Mutex<Option<CachedNotice>>,
@@ -1655,6 +1770,7 @@ impl HubState {
         let trusted_proxies = (config.server.trusted_proxies.iter())
             .filter_map(|proxy| IpRange::parse(proxy))
             .collect();
+        let outward = seeded_outward(&hub, clock());
         Self(Arc::new(Inner {
             hub,
             hosts,
@@ -1677,6 +1793,7 @@ impl HubState {
                 config.limits.max_held_calls as usize,
             )),
             refusals: operator::Refusals::default(),
+            outward,
             notice: Mutex::new(None),
             started_at: clock(),
             clock,
@@ -1769,8 +1886,14 @@ impl HubState {
         }
     }
 
+    /// Counts `event` of `library` now (V3 Phase 56).
+    pub(crate) fn count_outward(&self, library: i64, event: operator::OutwardEvent) {
+        self.0.outward.count(library, event, self.now());
+    }
+
     /// Writes the status row `hub status` reads: the start, version, the `hub.toml`
-    /// in force and [`counters`](Self::counters).
+    /// in force and [`counters`](Self::counters); and the libraries' outward counters
+    /// of the day.
     pub fn write_status(&self) -> Result<(), HubError> {
         let row = operator::StatusRow {
             started_at: self.0.started_at,
@@ -1779,7 +1902,12 @@ impl HubState {
             config_hash: self.hub().config_hash().to_vec(),
             counters: self.counters(),
         };
-        operator::write_status(&self.hub().lock(), &row)?;
+        let (day, days) = self.0.outward.snapshot(row.written_at);
+        {
+            let mut conn = self.hub().lock();
+            operator::write_status(&conn, &row)?;
+            operator::write_library_days(&mut conn, day, &days)?;
+        }
         let file = self.config().watch.status_file.clone();
         if !file.is_empty() {
             let hub = self.hub();
@@ -1974,11 +2102,29 @@ impl HubState {
     }
 }
 
-/// Middleware: counts the answers refused by a limit ([`operator::Refused`]).
+/// The libraries' outward counters of today as `hub`'s database holds them, for a
+/// hub starting at `now` (empty when it cannot read them: they are only counts).
+fn seeded_outward(hub: &Hub, now: i64) -> operator::Outward {
+    let outward = operator::Outward::default();
+    let day = now.div_euclid(86_400);
+    match operator::library_days(&hub.lock(), day, None) {
+        Ok(days) => outward.seed(day, days),
+        Err(e) => tracing::warn!(error = %e, "cannot read the libraries' counters of today"),
+    }
+    outward
+}
+
+/// Middleware: counts the answers refused by a limit ([`operator::Refused`]), and
+/// for the library the refused request came from ([`operator::RefusedFor`]) when the
+/// hub knows it.
 async fn count_refusals(State(state): State<HubState>, req: Request, next: Next) -> Response {
     let response = next.run(req).await;
     if let Some(operator::Refused(code)) = response.extensions().get() {
-        state.0.refusals.count(code, state.now());
+        let now = state.now();
+        state.0.refusals.count(code, now);
+        if let Some(operator::RefusedFor(library, by)) = response.extensions().get() {
+            state.0.outward.refused(*library, *by, code, now);
+        }
     }
     response
 }
@@ -2098,4 +2244,23 @@ pub async fn serve(
     #[cfg(unix)]
     reload.abort();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_warnings_name_a_few_libraries_then_count_the_rest() {
+        let used = |bytes| operator::MailboxUse { records: 1, bytes };
+        let mut mailboxes: BTreeMap<i64, operator::MailboxUse> =
+            (1..=7).map(|library| (library, used(90))).collect();
+        mailboxes.insert(8, used(10));
+        let warnings = mailbox_warnings(&mailboxes, 100, 80);
+        assert_eq!(warnings.len(), MAILBOX_WARNINGS + 1, "{warnings:?}");
+        assert!(warnings[0].contains("library 1 holds 90 %"), "{warnings:?}");
+        assert!(warnings[5].starts_with("2 more libraries"), "{warnings:?}");
+        assert!(mailbox_warnings(&mailboxes, 0, 80).is_empty(), "no limit");
+        assert!(mailbox_warnings(&mailboxes, 100, 95).is_empty());
+    }
 }

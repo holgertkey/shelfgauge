@@ -209,6 +209,13 @@ pub enum HubCommand {
         #[command(subcommand)]
         change: Option<RegistrationCommand>,
     },
+    /// Show whether mail between libraries (access requests, answers) is paused;
+    /// `pause` all of it for a while (an emergency), or `resume` it.
+    Mail {
+        /// What to do; show it when omitted.
+        #[command(subcommand)]
+        change: Option<MailCommand>,
+    },
     /// List the networks no library may be registered from; `add` or `remove` one.
     Deny {
         /// What to do; list them when omitted.
@@ -333,6 +340,27 @@ pub enum RegistrationCommand {
         reason: String,
     },
     /// Create no libraries for a while (a flood), whatever the setting.
+    Pause {
+        /// How long: a number with s, m, h or d (e.g. 2h).
+        #[arg(long = "for", value_name = "DURATION", value_parser = parse_duration)]
+        duration: i64,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Lift a pause.
+    Resume {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// `shelfgauge hub mail …`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum MailCommand {
+    /// Refuse every record written into a library's mailbox or with a reply token
+    /// for a while; reading catalogs goes on.
     Pause {
         /// How long: a number with s, m, h or d (e.g. 2h).
         #[arg(long = "for", value_name = "DURATION", value_parser = parse_duration)]
@@ -654,6 +682,11 @@ pub enum HubAction {
         /// The change, if any.
         change: Option<RegistrationCommand>,
     },
+    /// Show, pause or resume mail between libraries.
+    Mail {
+        /// The change, if any.
+        change: Option<MailCommand>,
+    },
     /// List or change the deny list.
     Deny {
         /// The change, if any.
@@ -822,6 +855,7 @@ impl Cli {
                     Some(HubCommand::Log { library, limit }) => HubAction::Log { library, limit },
                     Some(HubCommand::Invite) => HubAction::Invite,
                     Some(HubCommand::Registration { change }) => HubAction::Registration { change },
+                    Some(HubCommand::Mail { change }) => HubAction::Mail { change },
                     Some(HubCommand::Deny { change }) => HubAction::Deny { change },
                     Some(HubCommand::Probation { library, change }) => {
                         HubAction::Probation { library, change }
@@ -1053,6 +1087,36 @@ mod tests {
             Mode::Profiles(ProfilesAction::RemovePassword { name: "Me".into() })
         );
         assert!(parse(&["profiles", "add"]).is_err());
+    }
+
+    #[test]
+    fn mail_commands_parse() {
+        let mode = |args: &[&str]| parse(args).unwrap().mode;
+        assert_eq!(
+            mode(&["hub", "mail"]),
+            Mode::Hub(HubAction::Mail { change: None })
+        );
+        assert_eq!(
+            mode(&["hub", "mail", "pause", "--for", "30m", "--reason", "spam"]),
+            Mode::Hub(HubAction::Mail {
+                change: Some(MailCommand::Pause {
+                    duration: 1800,
+                    reason: "spam".into()
+                })
+            })
+        );
+        assert_eq!(
+            mode(&["hub", "mail", "resume", "--reason", "quiet"]),
+            Mode::Hub(HubAction::Mail {
+                change: Some(MailCommand::Resume {
+                    reason: "quiet".into()
+                })
+            })
+        );
+        assert!(
+            parse(&["hub", "mail", "pause", "--for", "1h"]).is_err(),
+            "a reason is needed"
+        );
     }
 
     #[test]

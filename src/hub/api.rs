@@ -32,6 +32,7 @@ use super::address::{account_key, normalize_label, parse_sign_in};
 use super::config::{MIN_PASSWORD_ITERATIONS, MIN_PASSWORD_MEMORY_KIB, Registration};
 use super::held::{Topic, WAIT_MAX};
 use super::limits::{LoginKey, client_key};
+use super::operator::{self, OutwardEvent, RefusedBy};
 use super::store::{
     self, Auth, DeviceAuth, DeviceInfo, Kdf, NewDevice, Password, RecordChange, Redeem, Role,
 };
@@ -308,7 +309,8 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
     }
     if let Err(wait) = state.0.devices.take(bucket(&auth), Instant::now()) {
         tracing::debug!("rate limited a token");
-        return HubError::RateLimited(wait).into_response();
+        let refused = HubError::RateLimited(wait).into_response();
+        return operator::refused_for(refused, auth.library(), refused_by(&auth));
     }
     if read_only && !allowed_read_only(&state, &req) {
         tracing::debug!("refused a change of a suspended library or account");
@@ -325,7 +327,16 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
         return HubError::Deleting.into_response();
     }
     req.extensions_mut().insert(auth);
-    next.run(req).await
+    operator::refused_for(next.run(req).await, auth.library(), refused_by(&auth))
+}
+
+/// Who of its library a token's refused request is counted for: a device is one of
+/// its people (the operator's count only), the library's token the library.
+fn refused_by(auth: &Auth) -> RefusedBy {
+    match auth {
+        Auth::Device(_) => RefusedBy::Member,
+        Auth::Library(_) => RefusedBy::Library,
+    }
 }
 
 /// The changes a suspended library or account may still make (V3 concept 3.6: read,
@@ -593,8 +604,10 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
 }
 
 /// `GET /api/library/state` (the library's token only): whether the operator
-/// suspended it, what it stores against its quotas, and the operator's notices about
-/// it and its accounts (oldest first, the newest 50), with the reasons.
+/// suspended it, what it stores against its quotas, the operator's notices about it
+/// and its accounts (oldest first, the newest 50) with the reasons, and its own
+/// outward counters of today (`today`, [`operator::LibraryDay::library_own`]: never
+/// its people's requests or refusals; at most a minute old).
 async fn library_state(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -604,14 +617,15 @@ async fn library_state(
     let rules = store::QuotaRules::of(&config);
     let libraries = config.libraries.clone();
     let now = state.now();
-    let (suspended, usage, quotas, notices, standing) = state
+    let (suspended, usage, quotas, notices, standing, today) = state
         .db(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
                 store::usage(conn, library)?,
                 store::effective_quotas(conn, library, &rules, now)?,
-                super::operator::notices(conn, library)?,
+                operator::notices(conn, library)?,
                 store::standing(conn, library, &libraries)?.ok_or(HubError::NotFound)?,
+                operator::library_day(conn, library, now)?,
             ))
         })
         .await?;
@@ -651,6 +665,8 @@ async fn library_state(
             "max_accounts": max_accounts,
         },
         "notices": notices,
+        // The library's own counts: nothing of what its people did (V3 Phase 56).
+        "today": today.library_own(),
     })))
 }
 
@@ -2450,11 +2466,13 @@ async fn audience_read(
             library,
             "refused an audience read: the token's minute is used up"
         );
-        return Err(HubError::RateLimited(wait));
+        let refused = HubError::RateLimited(wait).into_response();
+        return Ok(operator::refused_for(refused, library, RefusedBy::Library));
     }
     let data = state
         .db(move |conn| store::catalog_blob(conn, library, &path))
         .await?;
+    state.count_outward(library, OutwardEvent::AudienceRead);
     tracing::debug!(library, bytes = data.len(), "audience catalog read");
     Ok((catalog_blob_headers(), data).into_response())
 }
@@ -2782,8 +2800,10 @@ async fn mailbox_write(
     let library = device.library;
     let now = state.now();
     let new_allowed = limited.is_none();
+    let request = record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST;
     let written = state
         .db(move |conn| {
+            store::check_mail_pause(conn, now)?;
             super::mailbox::write(conn, account, library, &record, new_allowed, &config, now)
         })
         .await
@@ -2797,6 +2817,10 @@ async fn mailbox_write(
     if written.new {
         state.0.access_requests.count(account);
         state.0.held.signal(Topic::Requests(written.library));
+        if request {
+            state.count_outward(library, OutwardEvent::RequestSent);
+        }
+        state.count_outward(written.library, OutwardEvent::MailboxReceived);
     }
     tracing::debug!("mailbox record written");
     Ok(Json(
@@ -3142,10 +3166,12 @@ async fn unblock(
 }
 
 /// The reply token of `Authorization: Bearer`, valid now, after its daily limit
-/// (`[lending] reply_writes_per_day`).
+/// (`[lending] reply_writes_per_day`); sets `lender` to the library it was given to
+/// once it is known (a refusal is counted for it).
 async fn reply_auth(
     state: &HubState,
     headers: &HeaderMap,
+    lender: &mut Option<i64>,
 ) -> Result<super::mailbox::ReplyToken, HubError> {
     let token = bearer(headers).ok_or(HubError::Unauthorized)?;
     let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
@@ -3153,11 +3179,27 @@ async fn reply_auth(
     let found = state
         .db(move |conn| super::mailbox::reply_token(conn, &hash, now))
         .await?;
+    *lender = Some(found.lender);
     if let Err(wait) = state.0.reply_writes.begin(hash, Instant::now()) {
         tracing::debug!("refused a reply write: the token's day is used up");
         return Err(HubError::RateLimited(wait));
     }
     Ok(found)
+}
+
+/// The answer of a reply route: `result`, a refusal counted for the `lender` library
+/// when it is known.
+fn reply_answer(
+    result: Result<Json<serde_json::Value>, HubError>,
+    lender: Option<i64>,
+) -> Response {
+    match (result, lender) {
+        (Ok(json), _) => json.into_response(),
+        (Err(e), Some(library)) => {
+            operator::refused_for(e.into_response(), library, RefusedBy::Library)
+        }
+        (Err(e), None) => e.into_response(),
+    }
 }
 
 /// The body of `POST /api/reply`.
@@ -3173,13 +3215,25 @@ struct ReplyBody {
 /// record (sealed by the writer under the grant key, opaque to the hub) into the
 /// token's account, at most `[lending] max_record_bytes`, `reply_records` live per
 /// token, in the account's library's quota; the same `id` again overwrites it.
-/// Answers `{seq}`.
+/// Answers `{seq}`. Refused while the operator pauses mail (`mail_paused`).
 async fn reply_write(
     State(state): State<HubState>,
     headers: HeaderMap,
     body: Result<Json<ReplyBody>, JsonRejection>,
+) -> Response {
+    let mut lender = None;
+    let result = write_reply(&state, &headers, body, &mut lender).await;
+    reply_answer(result, lender)
+}
+
+/// [`reply_write`]'s work.
+async fn write_reply(
+    state: &HubState,
+    headers: &HeaderMap,
+    body: Result<Json<ReplyBody>, JsonRejection>,
+    lender: &mut Option<i64>,
 ) -> Result<Json<serde_json::Value>, HubError> {
-    let token = reply_auth(&state, &headers).await?;
+    let token = reply_auth(state, headers, lender).await?;
     let body = json_body(body)?;
     if !valid_record_id(&body.id) {
         return Err(HubError::BadRequest("invalid record id"));
@@ -3192,10 +3246,15 @@ async fn reply_write(
     )?;
     let now = state.now();
     let id = body.id;
+    let (account, library) = (token.account, token.lender);
     let seq = state
-        .db(move |conn| super::mailbox::reply_write(conn, &token, &id, Some(data), &config, now))
+        .db(move |conn| {
+            store::check_mail_pause(conn, now)?;
+            super::mailbox::reply_write(conn, &token, &id, Some(data), &config, now)
+        })
         .await?;
-    state.0.held.signal(Topic::Account(token.account));
+    state.0.held.signal(Topic::Account(account));
+    state.count_outward(library, OutwardEvent::Reply);
     tracing::debug!("reply record written");
     Ok(Json(json!({ "seq": seq })))
 }
@@ -3213,19 +3272,32 @@ async fn reply_delete(
     State(state): State<HubState>,
     headers: HeaderMap,
     body: Result<Json<ReplyDeleteBody>, JsonRejection>,
+) -> Response {
+    let mut lender = None;
+    let result = delete_reply(&state, &headers, body, &mut lender).await;
+    reply_answer(result, lender)
+}
+
+/// [`reply_delete`]'s work.
+async fn delete_reply(
+    state: &HubState,
+    headers: &HeaderMap,
+    body: Result<Json<ReplyDeleteBody>, JsonRejection>,
+    lender: &mut Option<i64>,
 ) -> Result<Json<serde_json::Value>, HubError> {
-    let token = reply_auth(&state, &headers).await?;
+    let token = reply_auth(state, headers, lender).await?;
     let id = json_body(body)?.id;
     if !valid_record_id(&id) {
         return Err(HubError::BadRequest("invalid record id"));
     }
     let config = state.config();
     let now = state.now();
+    let account = token.account;
     let seq = state
         .db(move |conn| super::mailbox::reply_write(conn, &token, &id, None, &config, now))
         .await?;
     if seq.is_some() {
-        state.0.held.signal(Topic::Account(token.account));
+        state.0.held.signal(Topic::Account(account));
     }
     Ok(Json(json!({ "deleted": seq.is_some() })))
 }

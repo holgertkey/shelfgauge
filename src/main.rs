@@ -21,8 +21,8 @@ use shelfgauge::scanner::{BackgroundScan, ScanPhase, ScanProgress, Scanner};
 use shelfgauge::web;
 
 use cli::{
-    AccountCommand, Cli, DenyCommand, HubAction, Mode, ProbationCommand, ProfilesAction,
-    RegistrationCommand, StateCommand,
+    AccountCommand, Cli, DenyCommand, HubAction, MailCommand, Mode, ProbationCommand,
+    ProfilesAction, RegistrationCommand, StateCommand,
 };
 
 /// The allocator of the static Linux build (musl's own is slow under many threads).
@@ -156,8 +156,10 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         HubAction::Libraries => {
             let libraries = hub.libraries()?;
             let config = hub.config();
+            let days = hub.library_days(now)?;
             for l in &libraries {
-                println!("{}", library_line(l, &config, now));
+                let today = days.get(&l.id).cloned().unwrap_or_default();
+                println!("{}{}", library_line(l, &config, now), today_text(&today));
             }
             match libraries.len() {
                 1 => println!("1 library."),
@@ -382,6 +384,26 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                     (false, true) => "own, in probation",
                 }
             );
+            let today = hub.library_days(now)?.remove(&library).unwrap_or_default();
+            let mailbox = hub.mailboxes()?.remove(&library).unwrap_or_default();
+            println!(
+                "  mailbox        {} records, {} bytes (of {})",
+                mailbox.records, mailbox.bytes, config.lending.max_mailbox_bytes
+            );
+            println!(
+                "  granted        {} people read its catalog",
+                hub.read_token_count(library)?
+            );
+            println!(
+                "  today          {} access requests sent, {} records into its mailbox, {} \
+                 answers, {} catalog reads",
+                today.requests_sent, today.mailbox_received, today.replies, today.audience_reads
+            );
+            println!(
+                "  refused today  by the library: {}; by its people's devices: {}",
+                refusals_text(&today.refused),
+                refusals_text(&today.members_refused)
+            );
             let entries = hub.log_entries(Some(library), 20)?;
             if entries.is_empty() {
                 println!("  The operator log has nothing about it.");
@@ -469,6 +491,39 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             );
         }
         HubAction::Registration { change } => hub_registration(&hub, data, change, now)?,
+        HubAction::Mail { change: None } => {
+            match hub.mail_paused_until(now)? {
+                Some(until) => println!(
+                    "Mail between libraries is paused until {}.",
+                    unix_time_text(until)
+                ),
+                None => println!("Mail between libraries is not paused."),
+            }
+            let today = hub.status_today(now)?;
+            println!(
+                "Today: {} access requests sent, {} records into mailboxes, {} answers, {} \
+                 catalog reads.",
+                today.requests_sent, today.mailbox_received, today.replies, today.audience_reads
+            );
+        }
+        HubAction::Mail {
+            change: Some(MailCommand::Pause { duration, reason }),
+        } => {
+            let reason = reason_text(&reason)?;
+            hub.set_mail_pause(Some(now + duration), &reason, now)?;
+            println!(
+                "Mail between libraries pauses until {}: access requests and answers are \
+                 refused with a time to try again; catalogs can still be read.",
+                unix_time_text(now + duration)
+            );
+        }
+        HubAction::Mail {
+            change: Some(MailCommand::Resume { reason }),
+        } => {
+            let reason = reason_text(&reason)?;
+            hub.set_mail_pause(None, &reason, now)?;
+            println!("Mail between libraries is no longer paused.");
+        }
         HubAction::Deny { change: None } => {
             let list = hub.denied_networks()?;
             for network in &list {
@@ -830,6 +885,33 @@ fn library_line(
     )
 }
 
+/// A library's outward counters of today for `hub libraries`, empty when there are
+/// none: `  today: 2 requests, 1 in, 3 answers, 40 reads, 5 refused`.
+fn today_text(today: &shelfgauge::hub::operator::LibraryDay) -> String {
+    if today.is_empty() {
+        return String::new();
+    }
+    format!(
+        "  today: {} requests, {} in, {} answers, {} reads, {} refused",
+        today.requests_sent,
+        today.mailbox_received,
+        today.replies,
+        today.audience_reads,
+        today.refused_total()
+    )
+}
+
+/// Refusals by code as `rate_limited 3, mailbox_full 1`, or `none`.
+fn refusals_text(refused: &std::collections::BTreeMap<String, u64>) -> String {
+    if refused.is_empty() {
+        return "none".to_owned();
+    }
+    (refused.iter())
+        .map(|(code, n)| format!("{code} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A library's standing for `hub libraries`: `  probation  unused  from 192.0.2.0/24`
 /// or `  holds its handle`.
 fn standing_text(standing: &shelfgauge::hub::Standing, now: i64) -> String {
@@ -869,23 +951,7 @@ fn log_line(e: &shelfgauge::hub::operator::LogEntry) -> String {
 
 /// Unix seconds as `2026-11-24 07:10 UTC`.
 fn unix_time_text(at: i64) -> String {
-    let days = at.div_euclid(86_400);
-    let secs = at.rem_euclid(86_400);
-    // Howard Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        secs / 3600,
-        secs % 3600 / 60
-    )
+    shelfgauge::hub::operator::time_text(at)
 }
 
 /// `shelfgauge hub status` for people.
@@ -939,19 +1005,29 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
             "Held calls: {} of {} (answered at once over a cap since the start: {})",
             counters.held, config.limits.max_held_calls, counters.held_over_cap
         );
-        let today: Vec<String> = (counters.refused_today.iter())
-            .map(|(code, n)| format!("{code} {n}"))
-            .collect();
         println!(
             "Refused by a limit: {} in the last hour; today: {}",
             counters.refused_last_hour,
-            if today.is_empty() {
-                "none".to_owned()
-            } else {
-                today.join(", ")
-            }
+            refusals_text(&counters.refused_today)
         );
     }
+    let t = &r.today;
+    println!(
+        "Between libraries today: {} access requests, {} records into mailboxes, {} \
+         answers, {} catalog reads{}",
+        t.requests_sent,
+        t.mailbox_received,
+        t.replies,
+        t.audience_reads,
+        match r.mail_paused_until {
+            Some(until) => format!("  mail paused until {}", unix_time_text(until)),
+            None => String::new(),
+        }
+    );
+    println!(
+        "Mailboxes: {} records, {} bytes  granted readers: {}",
+        c.mailbox_records, c.mailbox_bytes, c.read_tokens
+    );
     if r.warnings.is_empty() {
         println!("No warnings.");
     }

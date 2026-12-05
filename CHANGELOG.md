@@ -48,6 +48,15 @@ Build numbers (`+NNN`) do not get their own sections.
   access hold. **Change audience key** on Settings → Readers from other libraries
   gives them a new one. Asking another library for a book comes later. Hub operators
   get `reads_per_minute` in `[lending]`.
+- Hub operators see the traffic between libraries: `shelfgauge hub status` shows the
+  day's access requests, answers and catalog reads, the mailboxes and the people
+  granted access; `hub libraries` and `hub library <n>` show each library's counts of
+  the day and its refusals by a limit (counts per library only, never per person, and
+  only for the current day). `shelfgauge hub mail pause --for <time>` stops all
+  requests and answers between libraries for a while, `hub mail resume` lifts it. A
+  `[watch] mailbox_percent` setting warns about a filling mailbox. A library's admin
+  sees in Settings → Hub what the library itself received and sent today, never
+  what its people asked other libraries.
 
 ## [0.26.0] - 2026-12-01
 

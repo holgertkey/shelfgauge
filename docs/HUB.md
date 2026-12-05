@@ -465,7 +465,9 @@ server down or suspended) is noticed by Healthchecks itself.
 
 The hub's warnings (those of `shelfgauge hub status`: storage above
 `[watch] storage_percent` of `max_total_bytes`, more limit refusals in an hour than
-`refusals_per_hour`, `hub.toml` changed but not reloaded) come from the file named by
+`refusals_per_hour`, a library's mailbox above `mailbox_percent` of
+`[lending] max_mailbox_bytes`, mail between libraries paused by the operator,
+`hub.toml` changed but not reloaded) come from the file named by
 `[watch] status_file`, which the hub rewrites every minute
 (`/run/shelfgauge-hub/watch.txt`, the unit's `RuntimeDirectory`; the watch user cannot
 read the data directory). A file older than 5 minutes is a problem too. In
@@ -499,11 +501,22 @@ serves (a held `hub.lock` and a status row it writes every minute), its version,
 libraries (suspended, new in the last hour and 24 h, in probation, holding their
 handles, a pause of registration) and accounts, storage against `max_total_bytes`,
 held calls, requests refused by a limit (today by kind, and in the last hour; counted
-in memory, so a restart starts them at 0), and warnings: not serving, `hub.toml`
-changed but not reloaded, storage or refusals over `[watch]`, no room for libraries.
+in memory, so a restart starts them at 0), the day's traffic between libraries
+(access requests, records into mailboxes, answers, reads of catalogs for other
+libraries), the records and bytes in all mailboxes and the people granted access, and
+warnings: not serving, `hub.toml` changed but not reloaded, storage, refusals or a
+mailbox over `[watch]`, mail paused, no room for libraries.
 `shelfgauge hub libraries` lists every library with its state, age, last activity,
-accounts of `max_members`, books and bytes against its quota; `shelfgauge hub library
-<n>` shows one with the operator log's entries about it.
+accounts of `max_members`, books and bytes against its quota, and its traffic of the
+day when it had some; `shelfgauge hub library <n>` shows one with its mailbox, the
+people granted access, the day's counters and refusals, and the operator log's entries
+about it. The day's counters are per library and never per person: the serving hub
+keeps them in memory and writes them once a minute into the database (only the
+current UTC day; a new day starts empty, nothing older is kept). Refusals by a limit
+are counted for the library whose token, reply token or catalog was refused, those
+of its people's devices apart. The library's admin sees on **Settings → Hub** only
+what the library itself did (requests received, its answers, reads of its catalog,
+its own refusals), never its people's requests or refusals.
 
 **Acting on a library** (the order of the concept: reversible first):
 
@@ -530,7 +543,7 @@ on **Settings → Hub** (the hub keeps the newest 50 per library); the
 members see a suspension on their **My account** page. Every managing command
 (`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
 commands, `notice`, `reload`, `registration`, `deny`, `probation`, `establish`,
-`unestablish`, `reset-keys`) is written to an append-only log in the database:
+`unestablish`, `reset-keys`, `mail`) is written to an append-only log in the database:
 `shelfgauge hub log` (`--library <n>`, `--limit`). The reasons stay in the database
 (the log and the library's notices) and never go to the journal.
 
@@ -613,6 +626,14 @@ request* in Settings → Hub); others answer `closed`. A library in
 probation takes no requests and writes to no other library; a suspended one has no
 mailbox. The journal
 never names who wrote to whom.
+
+- `shelfgauge hub mail` tells whether mail between libraries is paused and shows the
+  day's counts; `hub mail pause --for 2h --reason` refuses every record written into
+  a mailbox or with a reply token for a while (an emergency, such as a wave of spam:
+  `503 mail_paused` with `Retry-After`; libraries send their answers again by
+  themselves after it), and `resume --reason` lifts it. Reading catalogs and taking
+  back a request go on. The pause is no limit refusal, but `hub status` warns about
+  it while it lasts.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
 paragraph) that the libraries show on **Settings → Hub** and the reader on

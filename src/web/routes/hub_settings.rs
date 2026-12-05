@@ -632,7 +632,8 @@ struct OnHubView {
     /// The operator's message to everyone, with its date.
     hub_notice: Option<(String, String)>,
     suspended: bool,
-    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`.
+    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`, then
+    /// today's traffic with other libraries.
     usage: Vec<String>,
     /// Newest first.
     notices: Vec<OperatorNoticeView>,
@@ -729,6 +730,43 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
     }
 }
 
+/// The lines about today's traffic with other libraries for "The library on the
+/// hub" (V3 Phase 56): what the library received and sent, and its requests the hub
+/// refused by a limit, by reason. Never what its people did: the hub does not send
+/// it.
+fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Today with other libraries: {} requests received, {} answers sent, {} reads of \
+         your catalog",
+        today.mailbox_received, today.replies, today.audience_reads
+    )];
+    if !today.refused.is_empty() {
+        let reasons: Vec<String> = (today.refused.iter())
+            .map(|(code, n)| format!("{} {n}", refusal_text(code)))
+            .collect();
+        lines.push(format!(
+            "Refused by the hub's limits today: {}",
+            reasons.join(", ")
+        ));
+    }
+    lines
+}
+
+/// A limit refusal's error code in words.
+fn refusal_text(code: &str) -> &str {
+    match code {
+        "rate_limited" => "too many requests",
+        "quota_exceeded" => "over the quota",
+        "hub_full" => "the hub full",
+        "too_large" => "too large",
+        "device_limit" => "too many devices",
+        "invite_limit" => "too many invites",
+        "mailbox_full" => "a full mailbox",
+        "library_limit" => "too many libraries",
+        other => other,
+    }
+}
+
 /// The library as its hub sees it (one call each to `/api/info` and
 /// `/api/library/state`).
 async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<OnHubView, AppError> {
@@ -808,26 +846,28 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
     .await?;
     let usage = &hub_state.usage;
     let quotas = &hub_state.quotas;
+    let mut usage_lines = vec![
+        format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
+        format!(
+            "Books: {}",
+            of(
+                usage.publications.to_string(),
+                quotas.max_publications,
+                |n| n.to_string()
+            )
+        ),
+        format!(
+            "Accounts: {}",
+            of(usage.accounts.to_string(), quotas.max_accounts, |n| n
+                .to_string())
+        ),
+    ];
+    usage_lines.extend(today_lines(&hub_state.today));
     Ok(OnHubView {
         error: None,
         hub_notice: info.notice.map(|n| (n.text, date(n.at))),
         suspended: hub_state.suspended,
-        usage: vec![
-            format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
-            format!(
-                "Books: {}",
-                of(
-                    usage.publications.to_string(),
-                    quotas.max_publications,
-                    |n| n.to_string()
-                )
-            ),
-            format!(
-                "Accounts: {}",
-                of(usage.accounts.to_string(), quotas.max_accounts, |n| n
-                    .to_string())
-            ),
-        ],
+        usage: usage_lines,
         notices: (hub_state.notices.iter().rev())
             .map(|n| OperatorNoticeView {
                 when: date_time(n.at),
@@ -1125,4 +1165,26 @@ async fn delete_library(state: &AppState, library: HubLibrary) -> Result<Outcome
     super::profiles::user(state, |_, conn| Ok(store::forget_library(conn)?)).await?;
     tracing::info!("library deleted on the hub");
     Ok(Outcome::Done("deleted"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn todays_refusals_are_told_in_words() {
+        let mut today = crate::hub::operator::LibraryDay {
+            mailbox_received: 2,
+            ..Default::default()
+        };
+        assert_eq!(today_lines(&today).len(), 1, "no refusals, no line");
+        today.refused.insert("rate_limited".into(), 3);
+        today.refused.insert("mailbox_full".into(), 1);
+        let lines = today_lines(&today);
+        assert!(lines[0].contains("2 requests received"), "{lines:?}");
+        assert_eq!(
+            lines[1],
+            "Refused by the hub's limits today: a full mailbox 1, too many requests 3"
+        );
+    }
 }
