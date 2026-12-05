@@ -630,7 +630,9 @@ fn decline(
     Ok(())
 }
 
-/// Removes a grant marked `removing`: the message `removed`, then its tokens.
+/// Removes a grant marked `removing`: its read token first (reads stop at once,
+/// even while the message cannot go: the hub down, or mail paused by its operator),
+/// then the message `removed`, then the reply token.
 fn remove(
     userdata: &UserData,
     client: &HubClient,
@@ -638,6 +640,7 @@ fn remove(
     grant: &GrantSecrets,
     now: i64,
 ) -> Result<(), SyncError> {
+    client.delete_read_token(&library.token, &token_hash(&grant.read_token))?;
     if grant.granted_at.is_some() {
         let Ok(requester) = grant.account.parse::<AccountId>() else {
             return drop_grant(userdata, client, library, grant);

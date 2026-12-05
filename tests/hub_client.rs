@@ -4494,8 +4494,33 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
         .await;
     assert!(status.is_success());
 
-    // Remove access: Olga gets `removed` under the grant key; the tokens go.
+    // Remove access while the operator pauses mail (V3 Phase 56): the read token goes
+    // at once; the message `removed` waits for the end of the pause.
+    let now = shelfgauge::annotations::now();
+    hub.state
+        .hub()
+        .set_mail_pause(Some(now + 3600), "a test", now)
+        .unwrap();
     assert!(access::remove_access(&lib.userdata.lock(), &olga_account).unwrap());
+    shelfgauge::web::hub_sync::round_once(&lib.state).await;
+    let (_, reads) = hub
+        .api(Method::GET, "library/read-tokens", Some(&token), None)
+        .await;
+    let olgas = URL_SAFE_NO_PAD.encode(token_hash(&grant.read_token));
+    assert!(
+        !reads["hashes"].to_string().contains(&olgas),
+        "removed at once: {reads}"
+    );
+    let none = (olga.inbox(&hub).await.iter())
+        .filter(|d| {
+            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).is_ok()
+        })
+        .count();
+    assert_eq!(none, 0, "the message waits for the pause");
+    assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 1);
+    hub.state.hub().set_mail_pause(None, "over", now).unwrap();
+
+    // After it: Olga gets `removed` under the grant key; the tokens go.
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     let removed = (olga.inbox(&hub).await.iter())
         .filter_map(|d| {
