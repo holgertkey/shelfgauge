@@ -1729,6 +1729,7 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     config.libraries.registration = Registration::Open;
     config.libraries.registration_pow = 0;
     config.libraries.probation_days = 0;
+    config.lending.outsiders = true;
     let state = HubState::new(Hub::with_config(data.path(), config).unwrap());
     let app = common::local(shelfgauge::hub::router(state.clone()));
     let call = |method: Method, uri: String, token: Option<String>, body: String| {
@@ -1933,6 +1934,64 @@ async fn mailbox_records_and_tokens_are_never_logged() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    // A person granted access asks for a book, and reads the copy shared with them
+    // (V3 Phase 52): neither the request's id, nor the publication, nor the token.
+    let (status, _) = call(
+        Method::DELETE,
+        format!("/api/library/blocks/{sender_account}"),
+        Some(target_token.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let book_record = "bookrecordmarker";
+    let book_envelope = Envelope {
+        kind: shelfgauge_core::mailbox::BOOK_REQUEST,
+        library: &library,
+        sender: &sender,
+        record_id: book_record,
+    };
+    let book_sealed = seal(&seal_key.public(), 1, &book_envelope, b"that one", [5; 32]).unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mailbox".into(),
+        Some(device.clone()),
+        serde_json::json!({
+            "library": target_id, "kind": "book_request", "id": book_record,
+            "data": URL_SAFE_NO_PAD.encode(&book_sealed),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let lent_id = "5e".repeat(16);
+    let header = shelfgauge_core::publication::KeyHeader {
+        library: target_id.clone(),
+        key_scope: "audience".into(),
+        key_owner: target_id.clone(),
+        key_id: 1,
+        book_key: "c2VhbGVk".into(),
+    }
+    .encode();
+    let mut manifest = vec![0, 2];
+    manifest.extend_from_slice(&(header.len() as u16).to_be_bytes());
+    manifest.extend_from_slice(&header);
+    manifest.extend_from_slice(&[7; 44]);
+    let request = Request::put(format!("/api/pub/{lent_id}/manifest?share=2"))
+        .header(header::HOST, "localhost:8743")
+        .header(header::AUTHORIZATION, format!("Bearer {target_token}"))
+        .body(Body::from(manifest))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let request = Request::get(format!("/api/lent/{lent_id}/manifest"))
+        .header(header::HOST, "localhost:8743")
+        .header(header::AUTHORIZATION, format!("Bearer {read_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
     // The operator pauses mail (V3 Phase 56): a refused write and the day's counters
     // written log neither the reason nor anything of the record.
     let now = state.now();
@@ -1964,6 +2023,7 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         "reply tokens kept",
         "reply tokens released",
         "audience catalog read",
+        "shared copy read",
     ] {
         assert!(log.contains(line), "{line} missing:\n{log}");
     }
@@ -1983,6 +2043,8 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         "replytokenmarker",
         "pausereasonmarker",
         "pausedrecordmarker",
+        book_record,
+        lent_id.as_str(),
         reply_hash.as_str(),
         read_hash.as_str(),
         "readtokenmarker",

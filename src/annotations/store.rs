@@ -30,6 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -804,6 +805,45 @@ CREATE TABLE hub_audience_covers (
     cover_id    BLOB    PRIMARY KEY,
     uploaded_at INTEGER NOT NULL,
     size        INTEGER
+);
+"#;
+
+/// Version 22 (V3 Phase 52): sharing books with people of other libraries
+/// ([`crate::hub_client::sharing`]).
+///
+/// - `sharing`: the admin's switch **Share books with people who have access** (off by
+///   default) with the books per person and day and the days a copy stays (`NULL`:
+///   the hub's most); kept when the library leaves its hub, as the folder marks.
+/// - `hub_lent`: the shared copies on the hub, one per book (its content key): the
+///   publication, its book key, the audience key generation that sealed its header,
+///   when it goes.
+/// - `hub_shared`: the books given, per person and request (each request answered
+///   once; the person's books of the day counted from here).
+const V22: &str = r#"
+CREATE TABLE sharing (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled       INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    books_per_day INTEGER,
+    copy_days     INTEGER
+);
+CREATE TABLE hub_lent (
+    content_key    BLOB    PRIMARY KEY,
+    publication    BLOB    NOT NULL,
+    book_key       BLOB    NOT NULL,
+    key_id         INTEGER NOT NULL,
+    format_version INTEGER NOT NULL,
+    title          TEXT    NOT NULL,
+    authors        TEXT    NOT NULL,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+CREATE TABLE hub_shared (
+    account    TEXT    NOT NULL,
+    request_id TEXT    NOT NULL,
+    book       TEXT    NOT NULL,
+    outcome    TEXT    NOT NULL,
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (account, request_id)
 );
 "#;
 

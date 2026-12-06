@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -574,6 +574,21 @@ CREATE TABLE mail_pause (
 );
 "#;
 
+/// Version 10 of V3 (Phase 52): copies a library shares with the people of other
+/// libraries it granted access.
+///
+/// - `publications.scope`: `library` (for its members, as before) or `audience` (a
+///   shared copy, its manifest header naming that scope); set when its first blob is
+///   uploaded and never changed.
+/// - `publications.expires_at`: when a shared copy goes, however often it is read
+///   (NULL for the members' copies, which expire by `last_opened_at`).
+const V10: &str = r#"
+ALTER TABLE publications ADD COLUMN scope TEXT NOT NULL DEFAULT 'library'
+    CHECK (scope IN ('library', 'audience'));
+ALTER TABLE publications ADD COLUMN expires_at INTEGER;
+CREATE INDEX publications_expires ON publications (expires_at) WHERE expires_at IS NOT NULL;
+"#;
+
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
 const SEEN_INTERVAL: i64 = 3600;
 
@@ -856,6 +871,10 @@ pub struct PublicationInfo {
     pub bytes: u64,
     /// The number of its blobs.
     pub blobs: u64,
+    /// Whether it is a copy shared with other libraries' people (V3 Phase 52).
+    pub shared: bool,
+    /// When a shared copy goes (`None` for the members' copies).
+    pub expires_at: Option<i64>,
 }
 
 /// A record as stored and sent to clients.
@@ -2717,7 +2736,7 @@ fn check_total(conn: &Connection, max_total_bytes: u64) -> Result<(), HubError> 
 pub fn publications(conn: &Connection, library: i64) -> Result<Vec<PublicationInfo>, HubError> {
     let mut stmt = conn.prepare(
         "SELECT p.public_id, p.created_at, p.last_opened_at,
-                coalesce(sum(b.size), 0), count(b.path)
+                coalesce(sum(b.size), 0), count(b.path), p.scope, p.expires_at
          FROM publications p LEFT JOIN blobs b ON b.publication_id = p.id
          WHERE p.library_id = ?1 GROUP BY p.id ORDER BY p.id",
     )?;
@@ -2728,6 +2747,8 @@ pub fn publications(conn: &Connection, library: i64) -> Result<Vec<PublicationIn
             last_opened_at: r.get(2)?,
             bytes: r.get::<_, i64>(3)? as u64,
             blobs: r.get::<_, i64>(4)? as u64,
+            shared: r.get::<_, String>(5)? == AUDIENCE,
+            expires_at: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -2754,6 +2775,18 @@ fn own_publication(conn: &Connection, library: i64, id: &PublicationId) -> Resul
     }
 }
 
+/// The scope of a shared copy in `publications.scope`.
+const AUDIENCE: &str = "audience";
+
+/// Whether the publication row `row` is a shared copy, and when it goes.
+fn publication_scope(conn: &Connection, row: i64) -> Result<(bool, Option<i64>), HubError> {
+    Ok(conn.query_row(
+        "SELECT scope, expires_at FROM publications WHERE id = ?1",
+        [row],
+        |r| Ok((r.get::<_, String>(0)? == AUDIENCE, r.get(1)?)),
+    )?)
+}
+
 fn is_taken_down(conn: &Connection, id: &PublicationId) -> Result<bool, HubError> {
     Ok(conn
         .query_row(
@@ -2777,7 +2810,9 @@ pub struct Reservation {
 /// before its file is written: creates the publication on its first blob (taken-down
 /// ids are refused, another library's id is "not found"), checks the library's
 /// publication and byte quotas (its own over the hub's `defaults`) and the hub's
-/// `max_total_bytes`.
+/// `max_total_bytes`. A copy for the library's members; [`reserve_scoped_blob`] for
+/// a shared one.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn reserve_blob(
     conn: &mut Connection,
@@ -2789,10 +2824,50 @@ pub fn reserve_blob(
     max_total_bytes: u64,
     now: i64,
 ) -> Result<Reservation, HubError> {
+    reserve_scoped_blob(
+        conn,
+        library,
+        id,
+        path,
+        size,
+        rules,
+        max_total_bytes,
+        now,
+        None,
+    )
+}
+
+/// [`reserve_blob`] for a copy for the members (`shared` `None`) or a copy shared with
+/// other libraries' people that goes at `shared` (V3 Phase 52; the time is set by the
+/// first blob). A blob of the other kind than the publication's is refused, and so is
+/// one of a shared copy past its time.
+#[allow(clippy::too_many_arguments)]
+pub fn reserve_scoped_blob(
+    conn: &mut Connection,
+    library: i64,
+    id: &PublicationId,
+    path: BlobPath,
+    size: u64,
+    rules: &QuotaRules,
+    max_total_bytes: u64,
+    now: i64,
+    shared: Option<i64>,
+) -> Result<Reservation, HubError> {
     let tx = conn.transaction()?;
     let quotas = effective_quotas(&tx, library, rules, now)?;
     let (publication, created) = match own_publication(&tx, library, id) {
-        Ok(row) => (row, false),
+        Ok(row) => {
+            let (is_shared, expires_at) = publication_scope(&tx, row)?;
+            if is_shared != shared.is_some() {
+                return Err(HubError::BadRequest(
+                    "the publication is of the other scope",
+                ));
+            }
+            if expires_at.is_some_and(|at| at <= now) {
+                return Err(HubError::NotFound);
+            }
+            (row, false)
+        }
         Err(HubError::NotFound) => {
             let taken: Option<i64> = tx
                 .query_row(
@@ -2810,9 +2885,20 @@ pub fn reserve_blob(
                 return Err(HubError::Quota("publications"));
             }
             tx.execute(
-                "INSERT INTO publications (public_id, library_id, created_at, last_opened_at)
-                 VALUES (?1, ?2, ?3, ?3)",
-                params![id.as_bytes(), library, now],
+                "INSERT INTO publications
+                   (public_id, library_id, created_at, last_opened_at, scope, expires_at)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
+                params![
+                    id.as_bytes(),
+                    library,
+                    now,
+                    if shared.is_some() {
+                        AUDIENCE
+                    } else {
+                        "library"
+                    },
+                    shared,
+                ],
             )?;
             let publication = tx.last_insert_rowid();
             mark_first_use(&tx, library, now)?;
@@ -2853,6 +2939,11 @@ impl Reservation {
     pub fn replaced(&self) -> bool {
         self.old_size.is_some()
     }
+
+    /// Whether this blob created the publication (its first).
+    pub fn created(&self) -> bool {
+        self.created
+    }
 }
 
 /// Undoes a [`reserve_blob`] whose file could not be written.
@@ -2884,15 +2975,20 @@ pub fn release_blob(
 
 /// Checks that `library` (its token or a device of one of its accounts) may read the
 /// blob `path` of publication `id` and that it exists; a fetch of the manifest counts
-/// as opening the publication.
+/// as opening the publication. A copy shared with other libraries' people is "not
+/// found" to a device (`device`): members read their library's own copies.
 pub fn open_blob(
     conn: &Connection,
     library: i64,
     id: &PublicationId,
     path: BlobPath,
     now: i64,
+    device: bool,
 ) -> Result<(), HubError> {
     let publication = own_publication(conn, library, id)?;
+    if device && publication_scope(conn, publication)?.0 {
+        return Err(HubError::NotFound);
+    }
     let exists = conn
         .query_row(
             "SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2",
@@ -2912,6 +3008,31 @@ pub fn open_blob(
         )?;
     }
     Ok(())
+}
+
+/// Checks that a read token of `library` may read the blob `path` of publication
+/// `id` (V3 Phase 52): a copy `library` shares, not past its time, and the blob
+/// exists. A members' copy, another library's or one gone is "not found" (a taken-down
+/// one `Gone`).
+pub fn open_shared_blob(
+    conn: &Connection,
+    library: i64,
+    id: &PublicationId,
+    path: BlobPath,
+    now: i64,
+) -> Result<(), HubError> {
+    let publication = own_publication(conn, library, id)?;
+    let (shared, expires_at) = publication_scope(conn, publication)?;
+    if !shared || expires_at.is_none_or(|at| at <= now) {
+        return Err(HubError::NotFound);
+    }
+    conn.query_row(
+        "SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2",
+        params![publication, path.to_string()],
+        |_| Ok(()),
+    )
+    .optional()?
+    .ok_or(HubError::NotFound)
 }
 
 /// Deletes the publication `id` of `library` with its blob rows (the caller removes
@@ -2944,7 +3065,8 @@ pub fn takedown(conn: &Connection, id: &PublicationId, now: i64) -> Result<Optio
     Ok(library)
 }
 
-/// Deletes the publications not opened for `days` days (none if `days` is 0), at most
+/// Deletes the members' publications not opened for `days` days (none if `days` is
+/// 0) and the shared copies past their time (however often read, V3 Phase 52), at most
 /// `limit` of them, and returns their ids (the caller removes the files).
 pub fn expire(
     conn: &Connection,
@@ -2952,16 +3074,21 @@ pub fn expire(
     now: i64,
     limit: usize,
 ) -> Result<Vec<PublicationId>, HubError> {
-    if days == 0 {
-        return Ok(Vec::new());
-    }
-    let cutoff = now - i64::from(days) * DAY;
+    // With `days` 0 no members' copy is old enough.
+    let cutoff = if days == 0 {
+        i64::MIN
+    } else {
+        now - i64::from(days) * DAY
+    };
     let mut stmt = conn.prepare(
         "DELETE FROM publications
-         WHERE id IN (SELECT id FROM publications WHERE last_opened_at <= ?1 LIMIT ?2)
+         WHERE id IN (SELECT id FROM publications
+                      WHERE (expires_at IS NULL AND last_opened_at <= ?1)
+                         OR expires_at <= ?3
+                      LIMIT ?2)
          RETURNING public_id",
     )?;
-    let ids = stmt.query_map(params![cutoff, limit as i64], |r| {
+    let ids = stmt.query_map(params![cutoff, limit as i64, now], |r| {
         Ok(PublicationId::new(r.get(0)?))
     })?;
     Ok(ids.collect::<Result<_, _>>()?)

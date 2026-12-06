@@ -77,7 +77,8 @@ const ONLINE_WITHIN_S = 150;
 const encoder = new TextEncoder();
 
 // The other library shown (V3 Phase 51): `{ library, name, address, readToken, keys,
-// since }` (`since`: the last visit on this device, ms, or 0), or null for the home
+// since, value }` (`since`: the last visit on this device, ms, or 0; `value`: the
+// `access` record, with the books asked for, V3 Phase 52), or null for the home
 // library's Showcase.
 let other = null;
 
@@ -499,6 +500,9 @@ async function readAccount() {
     }
   }
   requests = new Map((await store.records(p, "book_request").catch(() => [])).map((r) => [r.id, r.value]));
+  if (other) {
+    other.value = (await access.accessOf(p, other.library)) || other.value;
+  }
 }
 
 // ---- Navigation ----------------------------------------------------------------
@@ -545,7 +549,14 @@ function bookState(entry) {
     return { state: "shelf", publication: own };
   }
   if (other) {
-    // Asking another library for a book comes later (Phase 52).
+    // A book of another library (V3 Phase 52): its asks are in the access record.
+    const ask = access.askOf(other.value, entry.id);
+    if (access.isOpenAsk(ask)) {
+      return { state: "pending", seen: ask.state === "seen" };
+    }
+    if (ask && ask.state === "refused") {
+      return { state: "refused", reason: ask.reason };
+    }
     return { state: "none" };
   }
   const request = requests.get(entry.id);
@@ -567,6 +578,10 @@ export function refusalText(name, reason) {
   switch (reason) {
     case "closed":
       return "This book is not in Explore any more.";
+    case "off":
+      return `${name} does not share books now.`;
+    case "limit":
+      return `You have had as many books from ${name} today as it gives: try again tomorrow.`;
     case "drm":
       return "This book is protected by DRM and never leaves the library.";
     case "missing":
@@ -692,14 +707,16 @@ function actions(entry) {
   const nodes = [];
   const row = ui.el("p", { class: "actions" });
   if (state === "shelf") {
-    row.append(ui.el("a", { class: "button primary", href: `${base}/r/${publication}` }, "Open"), " ", ...downloadButton(publication));
+    row.append(ui.el("a", { class: "button primary", href: `${base}/r/${publication}` }, "Open"));
+    // A copy another library shares makes no book file.
+    if (!store.isLent(publication)) {
+      row.append(" ", ...downloadButton(publication));
+    }
     nodes.push(row, ui.el("p", { class: "muted" }, "On your shelf."));
     return nodes;
   }
   if (other) {
-    row.append(ui.el("button", { type: "button", disabled: "" }, "Ask for this book"));
-    nodes.push(row, ui.el("p", { class: "muted" }, "Asking other libraries for books comes later."));
-    return nodes;
+    return otherActions(entry, state, reason, seen);
   }
   if (state === "published") {
     row.append(ui.el("a", { class: "button primary", href: `${base}/r/${entry.publication}` }, "Open"), " ");
@@ -725,6 +742,45 @@ function actions(entry) {
   } else if (state === "published") {
     nodes.push(ui.el("p", { class: "muted" }, "Already on the hub: it opens now. Get this book puts it on your shelf too."));
   }
+  return nodes;
+}
+
+/** The buttons and notes of a book card of another library (V3 Phase 52). */
+function otherActions(entry, state, reason, seen) {
+  const name = other.name;
+  if (state === "pending") {
+    return [ui.el("p", { class: "notice hub-waiting", role: "status" }, seen
+      ? `${name} got the request for this book: it comes when its computer is on.`
+      : `Asked ${name} for this book: it comes when its computer is on.`)];
+  }
+  const nodes = [];
+  const line = ui.el("p", { class: "muted", role: "status" });
+  if (!(state === "refused" && reason === "closed")) {
+    const button = ui.el("button", { type: "button", class: "primary" }, state === "refused" ? "Ask again" : "Ask for this book");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      line.textContent = "Asking…";
+      try {
+        await access.askBook(p, other.value, entry);
+        await readAccount();
+        render();
+        poll();
+      } catch (e) {
+        line.textContent = e instanceof access.NotSent || e instanceof store.NoPersonalKey ? e.message
+          : ui.unreachable(e) ? "Offline: asking needs a connection." : "The request was not sent.";
+        line.setAttribute("role", "alert");
+        if (!(e instanceof access.NotSent) && !(e instanceof store.NoPersonalKey) && !ui.unreachable(e)) {
+          console.error(e);
+        }
+        button.disabled = false;
+      }
+    });
+    nodes.push(ui.el("p", { class: "actions" }, button));
+  }
+  if (state === "refused") {
+    nodes.push(ui.el("p", { class: "notice error", role: "status" }, refusal(reason)));
+  }
+  nodes.push(line, ui.el("p", { class: "hint" }, `If ${name} shares books, it sends a copy that stays on the hub for a few days; once on your shelf it stays readable on your devices. ${name} learns which book you asked for; the hub sees only that you asked.`));
   return nodes;
 }
 
@@ -1097,7 +1153,9 @@ export async function requestBook(account, id) {
 
 /** Whether a book or thumbnails asked for wait for the library's answer. */
 function waitingForAnswers() {
-  const books = [...requests.entries()].some(([id, r]) => isOpenRequest(r) && !shelved.has(id));
+  const books = other
+    ? (other.value && Array.isArray(other.value.asks) ? other.value.asks : []).some((a) => access.isOpenAsk(a) && !shelved.has(a.book))
+    : [...requests.entries()].some(([id, r]) => isOpenRequest(r) && !shelved.has(id));
   const covers = coversWaiting.size > 0 && Date.now() - coversAskedAt < COVER_WAIT_MS;
   return books || covers;
 }
@@ -1197,6 +1255,7 @@ export async function showcasePage(helpers) {
       readToken: value.grant.read_token,
       keys: value.grant.audience || [],
       since,
+      value,
     };
   }
   switchNode = librarySwitch(grants);

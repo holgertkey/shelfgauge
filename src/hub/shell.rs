@@ -95,6 +95,9 @@ struct TermsPage {
     contact: String,
     /// A link for the contact: `mailto:` for an address, the URL for `https://`.
     contact_href: Option<String>,
+    /// The hub shares books between libraries (`[lending] outsiders`, V3 Phase 52):
+    /// the section on sharing is shown.
+    sharing: bool,
 }
 
 /// `/r/{id}`.
@@ -171,6 +174,7 @@ async fn terms(State(state): State<HubState>) -> Response {
         paragraphs,
         contact: operator.contact.clone(),
         contact_href: contact_href(&operator.contact),
+        sharing: config.lending.outsiders,
     };
     match page.render() {
         Ok(html) => ([(header::CACHE_CONTROL, "no-cache")], Html(html)).into_response(),

@@ -737,8 +737,12 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
 fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
     let mut lines = vec![format!(
         "Today with other libraries: {} requests received, {} answers sent, {} reads of \
-         your catalog",
-        today.mailbox_received, today.replies, today.audience_reads
+         your catalog, {} books shared, {} reads of them",
+        today.mailbox_received,
+        today.replies,
+        today.audience_reads,
+        today.copies_shared,
+        today.shared_reads
     )];
     if !today.refused.is_empty() {
         let reasons: Vec<String> = (today.refused.iter())

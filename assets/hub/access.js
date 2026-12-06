@@ -14,9 +14,19 @@
 // and later `audience_key` messages add new ones; with the grant's read token they
 // open the library's catalog for other libraries in Explore (showcase.js).
 //
+// With access, the person may ask for a book of that catalog (V3 Phase 52, when the
+// library shares books): a `book_request` into its mailbox (the WASM binding
+// `sealBookRequest`, sealed to its current keys, looked up again), noted in the
+// record's `asks`. The library answers under the grant key, one inbox record per
+// request: a `receipt` (`seen`, or `refused` with a reason), then a `lent_book` with
+// the shared copy's publication and its book key, which goes on the shelf as a
+// `shelf_item` of kind `lent` (`from`: the library). Those are matched by request
+// id, not by the message counter: they may come in any order.
+//
 // Text from the hub and from libraries goes in as text only.
 import * as account from "./account.js";
 import * as c from "./crypto.js";
+import * as lookup from "./lookup.js";
 import { forgetOther, windowText } from "./showcase.js";
 import * as store from "./store.js";
 
@@ -24,6 +34,9 @@ import * as store from "./store.js";
 const MAX_AUDIENCE_KEYS = 4;
 
 const KIND = "access";
+
+// The most book requests kept per library (the oldest finished ones go first).
+const MAX_ASKS = 50;
 const DAY_S = 86400;
 
 /** A date in words, in English as the rest of the app ("3 Dec 2026"). */
@@ -207,6 +220,132 @@ export async function leave(p, value) {
   await forget(p, value.library);
 }
 
+/** What the hub's refusal of a book request says to the person. */
+function bookRefusal(status, code, name) {
+  switch (code) {
+    case "sharing_off":
+      return "This hub does not share books between libraries.";
+    case "book_limit":
+      return `You have asked ${name} for many books today: try again tomorrow.`;
+    case "request_open":
+      return `You have asked ${name} for many books it has not answered yet: wait for them first.`;
+    case "mail_paused":
+      return "The hub's operator has paused requests between libraries for a while: try again later.";
+    case "mailbox_full":
+      return `${name} has too many requests waiting: try again later.`;
+    default:
+      return `The hub refused the request (${status}${code ? `, ${code}` : ""}).`;
+  }
+}
+
+/** The newest ask of `value` for book `book` (its catalog id), or null. */
+export function askOf(value, book) {
+  const asks = (value && Array.isArray(value.asks) ? value.asks : []).filter((a) => a.book === book);
+  return asks.sort((a, b) => Number(b.at || 0) - Number(a.at || 0))[0] || null;
+}
+
+/** Whether `ask` still waits for the library (sent, or seen and not answered). */
+export function isOpenAsk(ask) {
+  return Boolean(ask) && (ask.state === "sent" || ask.state === "seen" || ask.state === "sending");
+}
+
+/** Keeps `ask` in `value.asks`, the newest MAX_ASKS (open ones first). */
+function putAsk(value, ask) {
+  const asks = (Array.isArray(value.asks) ? value.asks : []).filter((a) => a.request_id !== ask.request_id);
+  asks.push(ask);
+  asks.sort((a, b) => Number(isOpenAsk(b)) - Number(isOpenAsk(a)) || Number(b.at || 0) - Number(a.at || 0));
+  value.asks = asks.slice(0, MAX_ASKS);
+}
+
+/**
+ * Asks the library of `value` (a granted `access` record) for book `entry` of its
+ * catalog as account `p`. Throws store.NoPersonalKey on a device without the personal
+ * key, NotSent with the hub's refusal or keys not taken, store.Unreachable offline.
+ */
+export async function askBook(p, value, entry) {
+  if (!store.hasPersonal(p)) {
+    throw new store.NoPersonalKey("This device does not hold your personal key: ask from one of your other devices.");
+  }
+  const name = value.name || value.address;
+  let keys;
+  try {
+    keys = await lookup.currentKeys(p, value.address);
+  } catch (e) {
+    if (e instanceof lookup.KeysNotTaken) {
+      throw new NotSent(e.message);
+    }
+    throw e;
+  }
+  const wasm = await account.wasm();
+  const ask = {
+    request_id: c.base64url(random(16)),
+    book: entry.id,
+    title: String(entry.title || ""),
+    state: "sending",
+    at: nowS(),
+  };
+  const sealed = wasm.sealBookRequest(c.unbase64url(keys.seal), keys.generation, value.library, p.account,
+    ask.request_id, ask.book, ask.at, random(32));
+  const body = { library: value.library, kind: "book_request", id: ask.request_id, data: c.base64url(sealed) };
+  const response = await store.api("mailbox", store.json("POST", body), p.token);
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    throw new NotSent(bookRefusal(response.status, answer.error, name));
+  }
+  const answer = await response.json().catch(() => ({}));
+  ask.state = "sent";
+  ask.expires_at = Number(answer.expires_at) || null;
+  // Read again: a sync may have taken a message (a new audience key) meanwhile.
+  const fresh = (await accessOf(p, value.library)) || value;
+  putAsk(fresh, ask);
+  await keep(p, fresh);
+  return ask;
+}
+
+/**
+ * Takes message `message` (a `receipt` or `lent_book`) of the library of `value` into
+ * the ask it answers; a shared book goes on account `p`'s shelf (unless the book is
+ * there from the person's own library).
+ */
+async function takeBookMessage(p, value, message) {
+  const ask = (Array.isArray(value.asks) ? value.asks : []).find((a) => a.request_id === message.request)
+    || { request_id: message.request, book: message.book, title: "", at: Number(message.at) || nowS() };
+  if (message.kind === "receipt") {
+    if (ask.state === "lent" || ask.state === "refused") {
+      return; // Answered already.
+    }
+    ask.state = message.state === "refused" ? "refused" : "seen";
+    if (message.reason) {
+      ask.reason = message.reason;
+    }
+  } else {
+    ask.state = "lent";
+    ask.publication = message.publication;
+    ask.expires_at = Number(message.expires_at) || null;
+    delete ask.reason;
+    const id = c.contentId(c.unbase64url(message.content_key));
+    const own = await store.get(p, "shelf_item", id).catch(() => null);
+    if (!own || own.kind === store.LENT_KIND) {
+      await store.write(p, "shelf_item", id, {
+        authors: String(message.authors || ""),
+        book_key: message.book_key,
+        content_key: message.content_key,
+        expires_at: Number(message.expires_at) || null,
+        format_version: Number(message.format_version),
+        from: value.library,
+        from_name: value.name || value.address,
+        instance: null,
+        kind: store.LENT_KIND,
+        publication: message.publication,
+        title: String(message.title || ""),
+        updated_at: nowS(),
+      });
+    }
+  }
+  putAsk(value, ask);
+  await keep(p, value);
+}
+
 /** Forgets an ended request (declined, expired, removed). */
 export function dismiss(p, value) {
   return forget(p, value.library);
@@ -260,6 +399,12 @@ export async function absorb(p) {
           message = JSON.parse(wasm.openAccessMessage(c.unbase64url(value.grant.grant_key), value.library, p.account, record.data));
         } catch (e) {
           continue;
+        }
+        if (message.kind === "receipt" || message.kind === "lent_book") {
+          // Matched by request, whatever its number (the counter stays as it is).
+          await takeBookMessage(p, value, message);
+          used = true;
+          break;
         }
         if (Number(message.n) <= Number(value.n || 0)) {
           used = true; // Played back again: changes nothing.

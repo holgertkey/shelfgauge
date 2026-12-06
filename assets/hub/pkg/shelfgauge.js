@@ -1005,8 +1005,11 @@ export function openAccessAnswer(one_time_seed, library, requester, request_id, 
 
 /**
  * Opens a message of the library under the grant key: JSON `{kind, n, at, …}`
- * (`audience_key`: with `key_id` and `key`, checked). Throws `open` when it is not
- * one under this key, `message` when an `audience_key` carries no valid key.
+ * (`audience_key` with `key_id` and `key`; `receipt` with `request`, `book`, `state`,
+ * `reason?`; `lent_book` with `request`, `book`, `publication`, `book_key`,
+ * `content_key`, `format_version`, `title`, `authors`, `expires_at`; each checked).
+ * Throws `open` when it is not one under this key, `message` when one of those
+ * kinds breaks its policy.
  * @param {Uint8Array} grant_key
  * @param {string} library
  * @param {string} requester
@@ -1413,6 +1416,52 @@ export function sealAccessRequest(library_key, generation, library, requester, r
         var v10 = getArrayU8FromWasm0(r0, r1).slice();
         wasm.__wbindgen_export2(r0, r1 * 1, 1);
         return v10;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Seals a request for book `book` (the audience catalog's id, hex) of the library
+ * `library` to its seal key `library_key` of `generation`, as the mailbox record
+ * `request_id` of `requester`, asked at `at` (Unix seconds); `ephemeral` is 32 fresh
+ * random bytes. Throws `request` when an id is not valid.
+ * @param {Uint8Array} library_key
+ * @param {number} generation
+ * @param {string} library
+ * @param {string} requester
+ * @param {string} request_id
+ * @param {string} book
+ * @param {number} at
+ * @param {Uint8Array} ephemeral
+ * @returns {Uint8Array}
+ */
+export function sealBookRequest(library_key, generation, library, requester, request_id, book, at, ephemeral) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(library_key, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(requester, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(request_id, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passStringToWasm0(book, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len4 = WASM_VECTOR_LEN;
+        const ptr5 = passArray8ToWasm0(ephemeral, wasm.__wbindgen_export);
+        const len5 = WASM_VECTOR_LEN;
+        wasm.sealBookRequest(retptr, ptr0, len0, generation, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, at, ptr5, len5);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        if (r3) {
+            throw takeObject(r2);
+        }
+        var v7 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        return v7;
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }

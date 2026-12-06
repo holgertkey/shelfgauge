@@ -189,6 +189,21 @@ grant_reply_days = 365
 # Reads of a library's catalog for other libraries per read token and minute (the
 # catalog's parts and thumbnails; 0 = no limit).
 reads_per_minute = 120
+# Sharing books with people of other libraries a library granted access (V3 Phase
+# 52): off by default. While off, the hub refuses their requests for books and the
+# libraries' shared copies, and serves none it still holds. The library that shares
+# answers for what it shares (the terms).
+outsiders = false
+# Books one person may ask one library for per day (1 to 100), and the days an
+# unanswered request waits for the library (1 to 30).
+book_requests_per_day = 3
+book_request_days = 7
+# The most days a shared copy stays on the hub from its upload, however often it is
+# read (1 to 30); a library may choose fewer.
+max_lent_copy_days = 3
+# Reads of shared copies per read token and minute (a book's parts and images; 0 = no
+# limit).
+book_reads_per_minute = 600
 
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
@@ -573,7 +588,39 @@ pub struct LendingConfig {
     /// Reads of an audience catalog per read token and minute; 0 = no limit (V3
     /// Phase 51).
     pub reads_per_minute: u32,
+    /// Whether libraries may share books with the people of other libraries they
+    /// granted access (V3 Phase 52); off by default.
+    pub outsiders: bool,
+    /// Books one person may ask one library for per day ([`MIN_BOOK_REQUESTS`] to
+    /// [`MAX_BOOK_REQUESTS`]).
+    pub book_requests_per_day: u32,
+    /// Days an unanswered book request waits ([`MIN_BOOK_REQUEST_DAYS`] to
+    /// [`MAX_BOOK_REQUEST_DAYS`]).
+    pub book_request_days: u32,
+    /// The most days a shared copy stays on the hub from its upload
+    /// ([`MIN_LENT_COPY_DAYS`] to [`MAX_LENT_COPY_DAYS`]).
+    pub max_lent_copy_days: u32,
+    /// Reads of shared copies per read token and minute; 0 = no limit.
+    pub book_reads_per_minute: u32,
 }
+
+/// The fewest `lending.book_requests_per_day`.
+pub const MIN_BOOK_REQUESTS: u32 = 1;
+
+/// The most `lending.book_requests_per_day`.
+pub const MAX_BOOK_REQUESTS: u32 = 100;
+
+/// The shortest `lending.book_request_days`.
+pub const MIN_BOOK_REQUEST_DAYS: u32 = 1;
+
+/// The longest `lending.book_request_days`.
+pub const MAX_BOOK_REQUEST_DAYS: u32 = 30;
+
+/// The shortest `lending.max_lent_copy_days`.
+pub const MIN_LENT_COPY_DAYS: u32 = 1;
+
+/// The longest `lending.max_lent_copy_days`.
+pub const MAX_LENT_COPY_DAYS: u32 = 30;
 
 /// The shortest `lending.grant_reply_days` (more than the library's renewal margin).
 pub const MIN_GRANT_REPLY_DAYS: u32 = 60;
@@ -606,6 +653,11 @@ impl Default for LendingConfig {
             max_blocks: 1000,
             grant_reply_days: 365,
             reads_per_minute: 120,
+            outsiders: false,
+            book_requests_per_day: 3,
+            book_request_days: 7,
+            max_lent_copy_days: 3,
+            book_reads_per_minute: 600,
         }
     }
 }
@@ -821,6 +873,34 @@ impl HubConfig {
                 "lending.grant_reply_days",
                 format!("must be between {MIN_GRANT_REPLY_DAYS} and {MAX_GRANT_REPLY_DAYS}"),
             ));
+        }
+        let ranges = [
+            (
+                "lending.book_requests_per_day",
+                lending.book_requests_per_day,
+                MIN_BOOK_REQUESTS,
+                MAX_BOOK_REQUESTS,
+            ),
+            (
+                "lending.book_request_days",
+                lending.book_request_days,
+                MIN_BOOK_REQUEST_DAYS,
+                MAX_BOOK_REQUEST_DAYS,
+            ),
+            (
+                "lending.max_lent_copy_days",
+                lending.max_lent_copy_days,
+                MIN_LENT_COPY_DAYS,
+                MAX_LENT_COPY_DAYS,
+            ),
+        ];
+        for (key, value, min, max) in ranges {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::new(
+                    key,
+                    format!("must be between {min} and {max}"),
+                ));
+            }
         }
         if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
             return Err(ConfigError::new(
@@ -1110,6 +1190,18 @@ mod tests {
         assert_eq!(
             key("[lending]\nmax_record_bytes = 100"),
             "lending.max_record_bytes"
+        );
+        assert_eq!(
+            key("[lending]\nbook_requests_per_day = 0"),
+            "lending.book_requests_per_day"
+        );
+        assert_eq!(
+            key("[lending]\nbook_request_days = 31"),
+            "lending.book_request_days"
+        );
+        assert_eq!(
+            key("[lending]\nmax_lent_copy_days = 0"),
+            "lending.max_lent_copy_days"
         );
         assert_eq!(
             key("[lending]\nmax_mailbox_bytes = 1000"),

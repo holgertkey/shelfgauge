@@ -8,6 +8,22 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Added
+
+- Libraries can share books with people of other libraries they gave access to their
+  catalog. It is off twice by default: the hub's operator turns it on with
+  `[lending] outsiders = true` in `hub.toml` (with `book_requests_per_day`,
+  `book_request_days`, `max_lent_copy_days` and `book_reads_per_minute`), and a
+  library's admin with **Share books with people who have access** in Settings →
+  Readers from other libraries, with the books per person and day and the days a copy
+  stays on the hub. A person with access asks with **Ask for this book** on a book's
+  card in the other library's catalog; the library answers while its computer is on,
+  with a copy kept on the hub for a few days that only the people it gave access can
+  read, or with why it cannot share. The book goes on the person's Bookshelf and stays
+  readable on their devices; it makes no book file. Settings → Readers lists the
+  copies on the hub; Settings → Hub and `shelfgauge hub status` count them and their
+  reads. The hub's terms of use get a section on sharing while it is on.
+
 ## [0.27.0] - 2026-12-05
 
 Asking other libraries by their address, on one hub: people find a library, ask for

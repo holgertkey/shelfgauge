@@ -396,8 +396,13 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             );
             println!(
                 "  today          {} access requests sent, {} records into its mailbox, {} \
-                 answers, {} catalog reads",
-                today.requests_sent, today.mailbox_received, today.replies, today.audience_reads
+                 answers, {} catalog reads, {} copies shared, {} reads of them",
+                today.requests_sent,
+                today.mailbox_received,
+                today.replies,
+                today.audience_reads,
+                today.copies_shared,
+                today.shared_reads
             );
             println!(
                 "  refused today  by the library: {}; by its people's devices: {}",
@@ -502,8 +507,13 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             let today = hub.status_today(now)?;
             println!(
                 "Today: {} access requests sent, {} records into mailboxes, {} answers, {} \
-                 catalog reads.",
-                today.requests_sent, today.mailbox_received, today.replies, today.audience_reads
+                 catalog reads, {} copies shared, {} reads of them.",
+                today.requests_sent,
+                today.mailbox_received,
+                today.replies,
+                today.audience_reads,
+                today.copies_shared,
+                today.shared_reads
             );
         }
         HubAction::Mail {
@@ -892,11 +902,12 @@ fn today_text(today: &shelfgauge::hub::operator::LibraryDay) -> String {
         return String::new();
     }
     format!(
-        "  today: {} requests, {} in, {} answers, {} reads, {} refused",
+        "  today: {} requests, {} in, {} answers, {} reads, {} shared, {} refused",
         today.requests_sent,
         today.mailbox_received,
         today.replies,
-        today.audience_reads,
+        today.audience_reads + today.shared_reads,
+        today.copies_shared,
         today.refused_total()
     )
 }
@@ -1014,11 +1025,13 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
     let t = &r.today;
     println!(
         "Between libraries today: {} access requests, {} records into mailboxes, {} \
-         answers, {} catalog reads{}",
+         answers, {} catalog reads, {} copies shared, {} reads of them{}",
         t.requests_sent,
         t.mailbox_received,
         t.replies,
         t.audience_reads,
+        t.copies_shared,
+        t.shared_reads,
         match r.mail_paused_until {
             Some(until) => format!("  mail paused until {}", unix_time_text(until)),
             None => String::new(),

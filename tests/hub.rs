@@ -380,7 +380,14 @@ async fn info_is_public_and_tells_the_limits() {
     assert_eq!(json["quotas"]["max_devices"], 5);
     assert_eq!(
         json["lending"],
-        json!({ "access_request_days": 30, "max_record_bytes": 4096 })
+        json!({
+            "access_request_days": 30,
+            "max_record_bytes": 4096,
+            "outsiders": false,
+            "book_requests_per_day": 3,
+            "book_request_days": 7,
+            "max_lent_copy_days": 3,
+        })
     );
     assert_eq!(json["operator"]["terms_version"], "");
     assert_eq!(
@@ -3017,9 +3024,21 @@ async fn the_terms_page_shows_the_operators_text_escaped() {
         !html.contains("href=\"javascript"),
         "only mailto and https links: {html}"
     );
-    let info = get_from(empty.path(), config, "/api/info").await.json();
+    let info = get_from(empty.path(), config.clone(), "/api/info")
+        .await
+        .json();
     assert_eq!(info["operator"]["terms"], false);
     assert_eq!(info["operator"]["name"], "");
+    assert!(!html.contains("Sharing between libraries"), "{html}");
+
+    // A hub that shares books between libraries (V3 Phase 52) says what it means.
+    config.lending.outsiders = true;
+    let html = String::from_utf8(get_from(empty.path(), config, "/terms").await.body).unwrap();
+    assert!(
+        html.contains("<h2>Sharing between libraries</h2>"),
+        "{html}"
+    );
+    assert!(html.contains("The library that shares a book is responsible for it."));
 }
 
 #[test]
@@ -5956,8 +5975,7 @@ mod lookup {
             // Kept apart from the home library's catalog, forgotten when access ends.
             "return other ? `x/${other.library}/${path}` : path;",
             "export async function forgetOther(account, library) {",
-            // No book requests yet, no thumbnails asked for.
-            "Asking other libraries for books comes later.",
+            // No thumbnails asked for.
             "} else if (!other && response.status === 404 && ask",
         ] {
             assert!(showcase.contains(part), "{part} missing in showcase.js");
@@ -5974,6 +5992,58 @@ mod lookup {
         }
         let crypto = text("crypto.js").await;
         assert!(crypto.contains(r#"[AUDIENCE_SCOPE]: "audience_catalog_key""#));
+    }
+
+    /// The reader's side of sharing books (V3 Phase 52; in a browser by
+    /// `.debug/TESTS/share_smoke.mjs`): what must never change unnoticed.
+    #[tokio::test]
+    async fn the_reader_asks_for_shared_books_and_reads_them_with_the_read_token() {
+        let hub = TestHub::open();
+        let text = async |name: &str| {
+            String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        let access = text("access.js").await;
+        for part in [
+            // Sealed to the library's keys as looked up again now, no reply token.
+            "keys = await lookup.currentKeys(p, value.address);",
+            "wasm.sealBookRequest(c.unbase64url(keys.seal), keys.generation, value.library, p.account,",
+            r#"const body = { library: value.library, kind: "book_request", id: ask.request_id, data: c.base64url(sealed) };"#,
+            // Answers matched by request, whatever their number.
+            r#"if (message.kind === "receipt" || message.kind === "lent_book") {"#,
+            "await takeBookMessage(p, value, message);",
+            // A shared book never replaces the person's own library's copy.
+            "if (!own || own.kind === store.LENT_KIND) {",
+        ] {
+            assert!(access.contains(part), "{part} missing in access.js");
+        }
+        let store = text("store.js").await;
+        for part in [
+            // The read token alone, its 401 the access's end, not a sign-out.
+            "const response = lent === undefined ? await api(blobPath(id, path), {}, p.token) : await api(blobPath(id, path), lent ? { headers: { Authorization: `Bearer ${lent}` } } : {});",
+            r#"return `${lentCopies.has(id) ? "lent" : "pub"}/${id}/${path}`;"#,
+            "/\\/api\\/(?:pub|lent)\\/([0-9a-f]{32})\\//",
+        ] {
+            assert!(store.contains(part), "{part} missing in store.js");
+        }
+        let app = text("hub.js").await;
+        for part in [
+            "if (header.key_scope === c.AUDIENCE_SCOPE) {",
+            "return { p, key: await c.aesKey(c.unbase64url(item.book_key)) };",
+            // Never asked for again by itself.
+            "if (item.kind === store.LENT_KIND) {",
+        ] {
+            assert!(app.contains(part), "{part} missing in hub.js");
+        }
+        let bookfile = text("bookfile.js").await;
+        assert!(bookfile.contains("A book another library shares makes no book file"));
+        let showcase = text("showcase.js").await;
+        assert!(showcase.contains("await access.askBook(p, other.value, entry);"));
+        assert!(showcase.contains("if (!store.isLent(publication)) {"));
+        assert!(!showcase.contains("innerHTML"), "text goes in as text only");
+        let sw = String::from_utf8(hub.get("/sw.js", None).await.body).unwrap();
+        assert!(sw.contains("const BLOB = /^\\/api\\/(pub|lent)\\/[0-9a-f]{32}\\/"));
     }
 
     /// The reader's side (checked in a browser by `.debug/TESTS/address_smoke.mjs`):
@@ -6752,6 +6822,444 @@ mod mailbox {
                 .await
                 .status,
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// A book request (V3 Phase 52) of `sender` to `lib` (keys from `seed`, generation
+    /// 1), as the hub sees it: sealed under the `book_request` label.
+    async fn write_book(hub: &TestHub, device: &Device, lib: &Lib, id: &str, seed: u8) -> Answer {
+        let (library, account) = (id_bytes(&lib.id), id_bytes(&device.account));
+        let envelope = Envelope {
+            kind: shelfgauge_core::mailbox::BOOK_REQUEST,
+            library: &library,
+            sender: &account,
+            record_id: id,
+        };
+        let data = seal(&seal_key(seed).public(), 1, &envelope, &note(), [7; 32]).unwrap();
+        let body = json!({
+            "library": lib.id, "kind": "book_request", "id": id, "data": b64(&data),
+        });
+        hub.post("/api/mailbox", Some(&device.token), body).await
+    }
+
+    /// A manifest blob whose plaintext header names `scope`.
+    fn manifest(scope: &str, fill: u8) -> Vec<u8> {
+        let header = shelfgauge_core::publication::KeyHeader {
+            library: "ab".repeat(16),
+            key_scope: scope.into(),
+            key_owner: "ab".repeat(16),
+            key_id: 1,
+            book_key: "c2VhbGVk".into(),
+        }
+        .encode();
+        let mut data = vec![0, 2];
+        data.extend_from_slice(&(header.len() as u16).to_be_bytes());
+        data.extend_from_slice(&header);
+        data.extend_from_slice(&[7; 12]);
+        data.extend(std::iter::repeat_n(fill, 32));
+        data
+    }
+
+    #[tokio::test]
+    async fn nothing_is_shared_while_the_hub_does_not_share() {
+        let hub = TestHub::open();
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let info = hub.get("/api/info", None).await.json();
+        assert_eq!(info["lending"]["outsiders"], false);
+        assert_eq!(info["lending"]["book_requests_per_day"], 3);
+        assert_eq!(info["lending"]["max_lent_copy_days"], 3);
+        refused(
+            &write_book(&hub, &olga, &smiths, "b1", 1).await,
+            StatusCode::FORBIDDEN,
+            "sharing_off",
+        );
+        let id = pub_id(1);
+        refused(
+            &hub.put(
+                &format!("/api/pub/{id}/p/0?share=3"),
+                &smiths.token,
+                blob(40, 1),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "sharing_off",
+        );
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+        refused(
+            &hub.get(
+                &format!("/api/lent/{id}/manifest"),
+                Some("olga-reads-smiths"),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "sharing_off",
+        );
+        // Access requests go on as before.
+        let data = request(&smiths, &olga, "r1", 1, 1);
+        assert_eq!(
+            write(&hub, &olga, &smiths, "r1", &data, None).await.status,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn book_requests_are_limited_per_sender_library_and_day() {
+        let hub = TestHub::new(|c| {
+            c.lending.outsiders = true;
+            c.lending.book_requests_per_day = 2;
+        });
+        let (smiths, brothers, olga) = setup(&hub).await;
+        let jones = hub.library("jones").await;
+        publish_keys(&hub, &jones, 1, 4).await;
+        let eve = hub.member(&brothers, "eve", 2).await;
+        let first = write_book(&hub, &olga, &smiths, "b1", 1).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+        assert_eq!(first.json()["expires_at"], T0 + 7 * DAY);
+        // A resend is no new request.
+        assert_eq!(
+            write_book(&hub, &olga, &smiths, "b1", 1).await.json(),
+            first.json()
+        );
+        hub.advance(60);
+        assert_eq!(
+            write_book(&hub, &olga, &smiths, "b2", 1).await.status,
+            StatusCode::OK
+        );
+        let third = write_book(&hub, &olga, &smiths, "b3", 1).await;
+        refused(&third, StatusCode::TOO_MANY_REQUESTS, "book_limit");
+        assert_eq!(third.headers[header::RETRY_AFTER], (DAY - 60).to_string());
+        // Counted per library and per sender.
+        assert_eq!(
+            write_book(&hub, &olga, &jones, "b4", 4).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            write_book(&hub, &eve, &smiths, "b5", 1).await.status,
+            StatusCode::OK
+        );
+        // A book request carries no reply token.
+        let (library, account) = (id_bytes(&smiths.id), id_bytes(&eve.account));
+        let envelope = Envelope {
+            kind: shelfgauge_core::mailbox::BOOK_REQUEST,
+            library: &library,
+            sender: &account,
+            record_id: "b6",
+        };
+        let data = seal(&seal_key(1).public(), 1, &envelope, &note(), [7; 32]).unwrap();
+        let with_reply = hub
+            .post(
+                "/api/mailbox",
+                Some(&eve.token),
+                json!({
+                    "library": smiths.id, "kind": "book_request", "id": "b6",
+                    "data": b64(&data), "reply": b64(&[1; 32]),
+                }),
+            )
+            .await;
+        assert_eq!(with_reply.status, StatusCode::BAD_REQUEST);
+
+        // Handled (deleted by the library), they still count for the day.
+        let deleted = hub
+            .post(
+                "/api/library/mailbox/delete",
+                Some(&smiths.token),
+                json!({ "ids": ["b1", "b2"] }),
+            )
+            .await;
+        assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.json());
+        refused(
+            &write_book(&hub, &olga, &smiths, "b7", 1).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "book_limit",
+        );
+        // A day later the first went out of the window.
+        hub.advance(DAY - 60);
+        assert_eq!(
+            write_book(&hub, &olga, &smiths, "b7", 1).await.status,
+            StatusCode::OK
+        );
+        // Open (unanswered) requests also count: the library is offline for days.
+        hub.advance(2 * DAY);
+        assert_eq!(
+            write_book(&hub, &olga, &smiths, "b8", 1).await.status,
+            StatusCode::OK
+        );
+        hub.advance(2 * DAY);
+        refused(
+            &write_book(&hub, &olga, &smiths, "b9", 1).await,
+            StatusCode::CONFLICT,
+            "request_open",
+        );
+        // A blocked sender is refused as for access requests.
+        let blocked = hub
+            .send(
+                Method::PUT,
+                &format!("/api/library/blocks/{}", eve.account),
+                Some(&smiths.token),
+                json!({}),
+            )
+            .await;
+        assert!(blocked.status.is_success(), "{}", blocked.json());
+        hub.advance(2 * DAY);
+        refused(
+            &write_book(&hub, &eve, &smiths, "b10", 1).await,
+            StatusCode::FORBIDDEN,
+            "blocked",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shared_copy_is_read_by_read_tokens_only_and_goes_at_its_time() {
+        let hub = TestHub::new(|c| {
+            c.lending.outsiders = true;
+            c.limits.publication_expiry_days = 0;
+        });
+        let (smiths, _brothers, olga) = setup(&hub).await;
+        let jones = hub.library("jones").await;
+        let ann = hub.member(&smiths, "ann", 3).await;
+        let (shared, members) = (pub_id(1), pub_id(2));
+        // Asked for 5 days, kept for the hub's 3.
+        let part = hub
+            .put(
+                &format!("/api/pub/{shared}/p/0?share=5"),
+                &smiths.token,
+                blob(40, 1),
+            )
+            .await;
+        assert_eq!(part.status, StatusCode::CREATED, "{}", part.json());
+        // Its manifest must name the audience scope, a members' one must not.
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{shared}/manifest?share=5"),
+                &smiths.token,
+                manifest("library", 2)
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{shared}/manifest?share=5"),
+                &smiths.token,
+                manifest("audience", 2)
+            )
+            .await
+            .status,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{members}/manifest"),
+                &smiths.token,
+                manifest("audience", 3)
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{members}/manifest"),
+                &smiths.token,
+                manifest("library", 3)
+            )
+            .await
+            .status,
+            StatusCode::CREATED
+        );
+        // One publication never changes its scope.
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{members}/p/0?share=3"),
+                &smiths.token,
+                blob(40, 4)
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{shared}/p/1"),
+                &smiths.token,
+                blob(40, 4)
+            )
+            .await
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        let listed = hub.get("/api/pub", Some(&smiths.token)).await.json();
+        let list = listed["publications"].as_array().unwrap();
+        assert_eq!(list[0]["shared"], true);
+        assert_eq!(list[0]["expires_at"], T0 + 3 * DAY);
+        assert_eq!(list[1]["shared"], false);
+        assert_eq!(list[1]["expires_at"], Value::Null);
+
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+        add_read_token(&hub, &jones, "olga-reads-jones").await;
+        let read = hub
+            .get(
+                &format!("/api/lent/{shared}/manifest"),
+                Some("olga-reads-smiths"),
+            )
+            .await;
+        assert_eq!(read.status, StatusCode::OK);
+        assert_eq!(read.body, manifest("audience", 2));
+        assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            hub.get(
+                &format!("/api/lent/{shared}/p/0"),
+                Some("olga-reads-smiths")
+            )
+            .await
+            .body,
+            blob(40, 1)
+        );
+        // Never the members' copy, another library's token, a blob that is none.
+        for (path, token) in [
+            (format!("{members}/manifest"), "olga-reads-smiths"),
+            (format!("{shared}/manifest"), "olga-reads-jones"),
+            (format!("{shared}/p/7"), "olga-reads-smiths"),
+            (format!("{shared}/nothing"), "olga-reads-smiths"),
+        ] {
+            let answer = hub.get(&format!("/api/lent/{path}"), Some(token)).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        // A device or library token is no read token there.
+        for token in [olga.token.as_str(), smiths.token.as_str(), "guess"] {
+            let answer = hub
+                .get(&format!("/api/lent/{shared}/manifest"), Some(token))
+                .await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        }
+        // The library's members read their own copies, not the shared one; the
+        // library reads both.
+        assert_eq!(
+            hub.get(&format!("/api/pub/{shared}/manifest"), Some(&ann.token))
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            hub.get(&format!("/api/pub/{members}/manifest"), Some(&ann.token))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            hub.get(&format!("/api/pub/{shared}/manifest"), Some(&smiths.token))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        // Counted for the library's day (written with the status row).
+        hub.state.write_status().unwrap();
+        let state = hub.get("/api/library/state", Some(&smiths.token)).await;
+        let today = &state.json()["today"];
+        assert_eq!(today["copies_shared"], 1);
+        assert_eq!(today["shared_reads"], 2);
+
+        // Read every day, it still goes at its time (and the members' copy stays:
+        // this hub keeps those for ever).
+        hub.advance(3 * DAY - 1);
+        assert_eq!(
+            hub.get(
+                &format!("/api/lent/{shared}/p/0"),
+                Some("olga-reads-smiths")
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+        assert_eq!(hub.state.hub().expire(hub.now()).unwrap().0, 0);
+        hub.advance(1);
+        assert_eq!(
+            hub.get(
+                &format!("/api/lent/{shared}/p/0"),
+                Some("olga-reads-smiths")
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{shared}/p/1?share=3"),
+                &smiths.token,
+                blob(40, 5)
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(hub.state.hub().expire(hub.now()).unwrap().0, 1);
+        let listed = hub.get("/api/pub", Some(&smiths.token)).await.json();
+        assert_eq!(listed["publications"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_shared_copy_taken_down_is_gone_and_reads_are_limited() {
+        let hub = TestHub::new(|c| {
+            c.lending.outsiders = true;
+            c.lending.book_reads_per_minute = 2;
+        });
+        let (smiths, _brothers, _olga) = setup(&hub).await;
+        let id = pub_id(1);
+        hub.put(
+            &format!("/api/pub/{id}/manifest?share=3"),
+            &smiths.token,
+            manifest("audience", 1),
+        )
+        .await;
+        add_read_token(&hub, &smiths, "first").await;
+        add_read_token(&hub, &smiths, "second").await;
+        let uri = format!("/api/lent/{id}/manifest");
+        for _ in 0..2 {
+            assert_eq!(hub.get(&uri, Some("first")).await.status, StatusCode::OK);
+        }
+        refused(
+            &hub.get(&uri, Some("first")).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+        );
+        assert_eq!(hub.get(&uri, Some("second")).await.status, StatusCode::OK);
+        let taken: PublicationId = id.parse().unwrap();
+        assert!(
+            hub.state
+                .hub()
+                .takedown_by_operator(&taken, "a notice", hub.now())
+                .unwrap()
+                .is_some()
+        );
+        refused(
+            &hub.get(&uri, Some("second")).await,
+            StatusCode::GONE,
+            "taken_down",
+        );
+        // Turned off on a running hub: what is still there is not served.
+        let other = pub_id(2);
+        assert_eq!(
+            hub.put(
+                &format!("/api/pub/{other}/manifest?share=3"),
+                &smiths.token,
+                manifest("audience", 1),
+            )
+            .await
+            .status,
+            StatusCode::CREATED
+        );
+        std::fs::write(
+            hub.dir.path().join("hub.toml"),
+            "[libraries]\nregistration = \"open\"\n[lending]\noutsiders = false\n",
+        )
+        .unwrap();
+        hub.state.reload().unwrap();
+        refused(
+            &hub.get(&format!("/api/lent/{other}/manifest"), Some("second"))
+                .await,
+            StatusCode::FORBIDDEN,
+            "sharing_off",
         );
     }
 

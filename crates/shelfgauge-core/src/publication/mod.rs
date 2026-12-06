@@ -289,21 +289,30 @@ pub fn associated_data(version: u16, id: &PublicationId, path: BlobPath, header:
 /// The key scope of a library's own key ([`KeyHeader::key_scope`]).
 pub const LIBRARY_SCOPE: &str = "library";
 
+/// The key scope of a library's audience key ([`KeyHeader::key_scope`], V3 Phase 52):
+/// a copy the library shares with the people of other libraries it granted access,
+/// its book key sealed as a record of kind [`AUDIENCE_BOOK_KEY_KIND`] under the
+/// audience key (never opened as a members' book key).
+pub const AUDIENCE_SCOPE: &str = "audience";
+
+/// The record kind a shared copy's book key is sealed as under the audience key.
+pub const AUDIENCE_BOOK_KEY_KIND: &str = "audience_book_key";
+
 /// The plaintext header of a manifest: who published the book and its book key
 /// sealed under the publishing library's key. Untrusted until the manifest decrypts
 /// (it is authenticated as associated data).
 ///
-/// `key_scope` names whose key sealed `book_key` (`library`; circles of libraries
-/// will add their own scope), `key_owner` that library or circle, and `key_id` the
-/// generation of its key. A reader that does not know the scope says a newer
+/// `key_scope` names whose key sealed `book_key` (`library` for the library's
+/// members, `audience` for a copy shared with people of other libraries, V3 Phase
+/// 52), `key_owner` that library, and `key_id` the generation of its key. A reader that does not know the scope says a newer
 /// shelfgauge is needed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct KeyHeader {
     /// The public id of the publishing library, hex.
     pub library: String,
-    /// Whose key sealed the book key: [`LIBRARY_SCOPE`].
+    /// Whose key sealed the book key: [`LIBRARY_SCOPE`] or [`AUDIENCE_SCOPE`].
     pub key_scope: String,
-    /// The public id of the key's owner (the library for [`LIBRARY_SCOPE`]), hex.
+    /// The public id of the key's owner (the library for both scopes), hex.
     pub key_owner: String,
     /// The generation of the owner's key.
     pub key_id: u32,
@@ -337,6 +346,11 @@ impl KeyHeader {
     /// ```
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         serde_json::from_slice(bytes).map_err(|e| FormatError::Malformed(e.to_string()))
+    }
+
+    /// Whether the book key is sealed under the library's audience key (a shared copy).
+    pub fn is_audience(&self) -> bool {
+        self.key_scope == AUDIENCE_SCOPE
     }
 }
 

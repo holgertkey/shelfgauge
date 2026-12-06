@@ -619,6 +619,18 @@ requester's library's quota. `max_grants` (500) read tokens and `max_blocks` (10
 blocked accounts per library. 0 means no limit for the counts.
 `reads_per_minute` (120, 0 = no limit) is how many blobs of a library's catalog for
 other libraries one person with access may fetch per minute (`429` past it).
+**Sharing books between libraries** is off by default: `outsiders = true` lets a
+person with access to another library's catalog ask for a book of it
+(`book_request`), and that library (if its admin switched sharing on) put a copy on
+this hub that only read tokens of its own grants can fetch. Decide it before you
+switch it on: a library answers for what it shares, but the copies are on your server
+(see the terms of use's section on sharing). `book_requests_per_day` (3, 1–100) books a
+person may ask one library for per day (and as many open at once);
+`book_request_days` (7, 1–30) how long a book request waits; `max_lent_copy_days`
+(3, 1–30) how long a shared copy stays (never extended: it goes at its time, whatever
+its reads); `book_reads_per_minute` (600, 0 = no limit) blobs of shared copies one read
+token may fetch per minute. Switching it off again refuses new requests, uploads and
+reads (`403 sharing_off`); copies still on the hub go at their time.
 `grant_reply_days` (365, at least 60) is how long a library may keep the reply token
 of a person it gave access to: it renews it while the access lasts and releases it
 when the access ends. A library takes requests only when its card says so (*On

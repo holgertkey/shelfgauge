@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use shelfgauge_core::access::{
-    Answer, AudienceKey, Binding, GRANTED, Grant, Message, REMOVED, Request, open_answer,
-    open_message, open_request, seal_answer, seal_message, seal_request, token_hash, token_text,
+    Answer, AudienceKey, Binding, BookRequest, GRANTED, Grant, LentBook, Message, REFUSED, REMOVED,
+    Receipt, Request, open_answer, open_book_request, open_message, open_request, seal_answer,
+    seal_book_request, seal_message, seal_request, token_hash, token_text,
 };
 use shelfgauge_core::crypto::SealKey;
 
@@ -34,6 +35,11 @@ fn check_vector(name: &str, actual: &Value) {
         actual, &expected,
         "{name} changed: the format is not compatible any more"
     );
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn seed(first: u8) -> [u8; 32] {
@@ -112,6 +118,70 @@ fn access_records_match_their_vectors() {
         Some(AudienceKey::new(2, &seed(9)))
     );
 
+    // V3 Phase 52: a book request and its two answers.
+    let book_request_id = "Bk-1_y";
+    let book_binding = Binding {
+        library: &library,
+        requester: &requester,
+        request_id: book_request_id,
+    };
+    let book_request = BookRequest {
+        book: hex(&seed(10)[..16]),
+        at: 1_765_300_000,
+    };
+    let sealed_book_request = seal_book_request(
+        &library_key.public(),
+        5,
+        &book_binding,
+        &book_request,
+        seed(11),
+    )
+    .unwrap();
+    assert_eq!(
+        open_book_request(&library_key, &book_binding, &sealed_book_request).unwrap(),
+        book_request
+    );
+    let receipt_message = Message::receipt(
+        3,
+        1_765_300_100,
+        &Receipt {
+            request: book_request_id.into(),
+            book: book_request.book.clone(),
+            state: REFUSED.into(),
+            reason: Some("limit".into()),
+        },
+    )
+    .unwrap();
+    let receipt_nonce: [u8; 12] = std::array::from_fn(|i| 0x60 + i as u8);
+    let sealed_receipt_message = seal_message(
+        &grant_key,
+        &library,
+        &requester,
+        &receipt_message,
+        receipt_nonce,
+    );
+    let lent = LentBook {
+        request: book_request_id.into(),
+        book: book_request.book.clone(),
+        publication: hex(&seed(12)[..16]),
+        book_key: base64url(&seed(13)),
+        content_key: base64url(&seed(14)[..16]),
+        format_version: 2,
+        title: "Война и мир".into(),
+        authors: "Lev Tolstoy".into(),
+        expires_at: 1_765_559_300,
+    };
+    let lent_message = Message::lent_book(4, 1_765_300_200, &lent).unwrap();
+    let lent_nonce: [u8; 12] = std::array::from_fn(|i| 0x70 + i as u8);
+    let sealed_lent_message =
+        seal_message(&grant_key, &library, &requester, &lent_message, lent_nonce);
+    assert_eq!(
+        open_message(&grant_key, &library, &requester, &sealed_lent_message)
+            .unwrap()
+            .as_lent_book(),
+        Some(lent)
+    );
+
     let vectors = json!({
         "library": hex(&library),
         "requester": hex(&requester),
@@ -136,6 +206,16 @@ fn access_records_match_their_vectors() {
         "audience_message": serde_json::to_value(&audience_message).unwrap(),
         "audience_message_nonce": hex(&audience_nonce),
         "sealed_audience_message": hex(&sealed_audience_message),
+        "book_request_id": book_request_id,
+        "book_request": serde_json::to_value(&book_request).unwrap(),
+        "book_request_ephemeral": hex(&seed(11)),
+        "sealed_book_request": hex(&sealed_book_request),
+        "receipt_message": serde_json::to_value(&receipt_message).unwrap(),
+        "receipt_message_nonce": hex(&receipt_nonce),
+        "sealed_receipt_message": hex(&sealed_receipt_message),
+        "lent_message": serde_json::to_value(&lent_message).unwrap(),
+        "lent_message_nonce": hex(&lent_nonce),
+        "sealed_lent_message": hex(&sealed_lent_message),
     });
     check_vector("access.json", &vectors);
 }

@@ -509,6 +509,95 @@ fn upload(
     "published"
 }
 
+/// Publishes library book `id` as a copy shared with the people of other libraries
+/// the library granted access (V3 Phase 52): its manifest header sealed under
+/// generation `key_id` of the audience key, kept `days` on the hub. `Ok(Err(code))`
+/// when it was not shared: `drm`, `missing`, `too-large`, `quota`, `failed`, or
+/// `unreachable` / `slow-down` (later).
+pub(crate) async fn share_copy(
+    state: &AppState,
+    library: &HubLibrary,
+    id: i64,
+    days: u32,
+    key_id: u32,
+    audience_key: [u8; 32],
+) -> Result<Result<crate::hub_client::sharing::Lent, &'static str>, AppError> {
+    let built = match build(state, id).await {
+        Ok(Some(built)) => built,
+        Ok(None) => return Ok(Err("drm")),
+        Err(AppError::NotFound) => return Ok(Err("missing")),
+        Err(e) => return Err(e),
+    };
+    let client = state.hub_client(&library.hub_url);
+    let library = library.clone();
+    blocking(move || {
+        let (info, publication) = built;
+        let hub = match client.info() {
+            Ok(hub) => hub,
+            Err(e) => return Err(failure(&e)),
+        };
+        if !hub.formats.contains(publication.manifest.format_version) {
+            return Err("failed");
+        }
+        let (Ok(pub_id), Ok(key)) = (generate_publication_id(), BookKey::generate()) else {
+            return Err("failed");
+        };
+        let header = crate::hub_client::sharing::audience_header(
+            &library.library_id,
+            key_id,
+            &audience_key,
+            &pub_id,
+            &key,
+        )
+        .map_err(|_| "failed")?;
+        let sealed = publication
+            .seal(&pub_id, &key, &header)
+            .map_err(|_| "failed")?;
+        if sealed
+            .iter()
+            .any(|(_, blob)| blob.len() as u64 > hub.limits.max_blob_bytes)
+        {
+            return Err("too-large");
+        }
+        let now = now();
+        let put = |(path, blob): &(BlobPath, Vec<u8>)| {
+            client.put_shared_blob(&library.token, &pub_id, *path, blob, days)
+        };
+        let sent = match sealed.split_first() {
+            Some((manifest, parts)) => {
+                crate::hub_client::upload_at_once(parts, put).and_then(|()| put(manifest))
+            }
+            None => Ok(()),
+        };
+        if let Err(e) = sent {
+            tracing::info!(error = %e, "sharing a copy failed");
+            if let Err(e) = client.delete_publication(&library.token, &pub_id) {
+                tracing::info!(error = %e, "the hub did not delete the partial copy");
+            }
+            return Err(failure(&e));
+        }
+        // The hub's own time for it, when its listing answers.
+        let expires_at = client
+            .shared_publications(&library.token)
+            .ok()
+            .and_then(|list| list.into_iter().find(|(p, _)| *p == pub_id))
+            .map_or(now + i64::from(days) * 86_400, |(_, at)| at);
+        Ok(crate::hub_client::sharing::Lent {
+            content_key: info.content_key.clone(),
+            publication: pub_id,
+            book_key: *key.as_bytes(),
+            key_id,
+            format_version: publication.manifest.format_version,
+            title: info.title.clone(),
+            authors: info.authors.join(", "),
+            created_at: now,
+            expires_at,
+        })
+    })
+    .await
+    .map(|r| r.map_err(|code| if code == "unpaired" { "failed" } else { code }))
+}
+
 /// Puts the shelf entry back as it was before a failed upload.
 fn restore(
     userdata: &crate::annotations::store::UserData,

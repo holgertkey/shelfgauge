@@ -334,6 +334,9 @@ export async function exportPublication(p, id) {
     throw new BookFileError("This book is no longer on the hub.");
   }
   const header = c.keyHeader(sealed);
+  if (header.key_scope === c.AUDIENCE_SCOPE) {
+    throw new BookFileError("A book another library shares makes no book file: it stays readable on your devices.");
+  }
   const libraryKey = store.libraryKey(p, header.key_id);
   if (header.key_scope !== c.LIBRARY_SCOPE || !libraryKey) {
     throw new BookFileError("This book needs a newer library key: connect to the internet and try again.");

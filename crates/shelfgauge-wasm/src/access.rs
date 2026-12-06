@@ -1,11 +1,13 @@
 //! Requests for a library's catalog for the hub's reader app (V3 Phase 50), with
 //! [`shelfgauge_core::access`]: sealing a request to the library, opening its answer
-//! with the request's one-time key and the messages under the grant key. Ids are the
-//! 32 hex digits the hub uses; JSON strings out.
+//! with the request's one-time key and the messages under the grant key; sealing a
+//! request for a book (V3 Phase 52). Ids are the 32 hex digits the hub uses; JSON
+//! strings out.
 
 use serde_json::json;
 use shelfgauge_core::access::{
-    self as core, Binding, Form, Request, form, open_answer, open_message, seal_request, token_hash,
+    self as core, Binding, BookRequest, Form, Request, form, open_answer, open_message,
+    seal_book_request, seal_request, token_hash,
 };
 use shelfgauge_core::crypto::SealKey;
 use wasm_bindgen::prelude::*;
@@ -113,12 +115,93 @@ pub fn open_message_json(
         sealed,
     )
     .map_err(|_| "open")?;
-    // An `audience_key` message is checked here (a generation from 1, a 32-byte key):
-    // the reader keeps what it carries.
-    if message.kind == shelfgauge_core::access::AUDIENCE_KEY && message.audience().is_none() {
+    // `audience_key`, `receipt` and `lent_book` messages are checked here (their
+    // policy in the core): the reader keeps what they carry.
+    let broken = match message.kind.as_str() {
+        core::AUDIENCE_KEY => message.audience().is_none(),
+        core::RECEIPT => message.as_receipt().is_none(),
+        core::LENT_BOOK => message.as_lent_book().is_none(),
+        _ => false,
+    };
+    if broken {
         return Err("message");
     }
     Ok(serde_json::to_string(&message).expect("serializable"))
+}
+
+/// [`js_seal_book_request`] natively.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::crypto::SealKey;
+///
+/// let library = SealKey::from_seed([1; 32]);
+/// let id = "00112233445566778899aabbccddeeff";
+/// let sealed = shelfgauge_wasm::access::seal_book_request_bytes(
+///     &library.public(), 1, id, id, "b1", id, 5, &[3; 32],
+/// )
+/// .unwrap();
+/// assert_eq!(shelfgauge_core::crypto::sealed_key_id(&sealed), Ok(1));
+/// ```
+#[allow(clippy::too_many_arguments)]
+pub fn seal_book_request_bytes(
+    library_key: &[u8],
+    generation: u32,
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    book: &str,
+    at: i64,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let (library, requester) = (id16(library)?, id16(requester)?);
+    let binding = Binding {
+        library: &library,
+        requester: &requester,
+        request_id,
+    };
+    let request = BookRequest {
+        book: book.to_owned(),
+        at,
+    };
+    seal_book_request(
+        &bytes32(library_key, "library key")?,
+        generation,
+        &binding,
+        &request,
+        bytes32(ephemeral, "ephemeral")?,
+    )
+    .map_err(|_| "request")
+}
+
+/// Seals a request for book `book` (the audience catalog's id, hex) of the library
+/// `library` to its seal key `library_key` of `generation`, as the mailbox record
+/// `request_id` of `requester`, asked at `at` (Unix seconds); `ephemeral` is 32 fresh
+/// random bytes. Throws `request` when an id is not valid.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen(js_name = sealBookRequest)]
+pub fn js_seal_book_request(
+    library_key: &[u8],
+    generation: u32,
+    library: &str,
+    requester: &str,
+    request_id: &str,
+    book: &str,
+    at: f64,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    seal_book_request_bytes(
+        library_key,
+        generation,
+        library,
+        requester,
+        request_id,
+        book,
+        at as i64,
+        ephemeral,
+    )
+    .map_err(JsError::new)
 }
 
 /// Seals an access request to the library's seal key `library_key` of `generation`:
@@ -170,8 +253,11 @@ pub fn js_open_answer(
 }
 
 /// Opens a message of the library under the grant key: JSON `{kind, n, at, …}`
-/// (`audience_key`: with `key_id` and `key`, checked). Throws `open` when it is not
-/// one under this key, `message` when an `audience_key` carries no valid key.
+/// (`audience_key` with `key_id` and `key`; `receipt` with `request`, `book`, `state`,
+/// `reason?`; `lent_book` with `request`, `book`, `publication`, `book_key`,
+/// `content_key`, `format_version`, `title`, `authors`, `expires_at`; each checked).
+/// Throws `open` when it is not one under this key, `message` when one of those
+/// kinds breaks its policy.
 #[wasm_bindgen(js_name = openAccessMessage)]
 pub fn js_open_message(
     grant_key: &[u8],

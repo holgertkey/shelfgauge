@@ -19,7 +19,14 @@
 //!   2 ‖ 0 ‖ the library's id ‖ the requester's id. Each carries a counter `n` per
 //!   grant: a reader acts only on a higher one than it has, so a record the hub plays
 //!   back again changes nothing. Kinds: `removed` (Phase 50), `audience_key` (a new
-//!   audience key generation, Phase 51); `receipt`, `lent_book` reserved for Phase 52.
+//!   audience key generation, Phase 51); `receipt` and `lent_book` (Phase 52), which
+//!   answer one [`BookRequest`] each and are matched to it by its id instead of by
+//!   `n` (an answer to an older request may arrive after a newer message).
+//! - **A request for a book** ([`BookRequest`], V3 Phase 52): the audience catalog's
+//!   book id, sealed as a mailbox record of kind `book_request` to the library (S15),
+//!   bound like an access request. It carries no token: the answer goes through the
+//!   grant's reply token, and a read token in it would tie the read token to the
+//!   account for the hub.
 //!
 //! The first byte tells an answer (1, the sealed format's version) from a later
 //! message (2) ([`form`]); the requester's home library, which sees the `inbox`
@@ -42,7 +49,7 @@ use sha2::{Digest, Sha256};
 use crate::crypto::{
     self, CryptoError, PUBLIC_KEY_LEN, SEALED_VERSION, SEED_LEN, SealKey, SealLabel,
 };
-use crate::mailbox::{self, ACCESS_REQUEST, Envelope, ID_LEN, MailboxError};
+use crate::mailbox::{self, ACCESS_REQUEST, BOOK_REQUEST, Envelope, ID_LEN, MailboxError};
 use crate::publication::{NONCE_LEN, TAG_LEN, pad, unpad};
 
 /// The version byte of a request's plaintext.
@@ -75,8 +82,46 @@ pub const DECLINED: &str = "declined";
 /// The kind of the message that tells a person their access was removed.
 pub const REMOVED: &str = "removed";
 
-/// The kinds of later messages: `removed`, `audience_key`; the others reserved (Phase 52).
-pub const MESSAGE_KINDS: &[&str] = &[REMOVED, AUDIENCE_KEY, "receipt", "lent_book"];
+/// The kinds of later messages.
+pub const MESSAGE_KINDS: &[&str] = &[REMOVED, AUDIENCE_KEY, RECEIPT, LENT_BOOK];
+
+/// The message kind that tells a person the library took up their book request or
+/// cannot share the book (V3 Phase 52).
+pub const RECEIPT: &str = "receipt";
+
+/// The message kind with a shared copy of a book (V3 Phase 52).
+pub const LENT_BOOK: &str = "lent_book";
+
+/// A receipt's state: the library took the request up and is sending the book.
+pub const SEEN: &str = "seen";
+
+/// A receipt's state: the library cannot share the book (with a reason).
+pub const REFUSED: &str = "refused";
+
+/// The reasons a library cannot share a book: `off` (it shares no books now),
+/// `closed` (the book is not shown to other libraries now), `limit` (the person's
+/// books of the day), `drm`, `quota`, `too-large`, `missing` (no such book any more),
+/// `failed`.
+pub const SHARE_REFUSALS: [&str; 8] = [
+    "off",
+    "closed",
+    "limit",
+    "drm",
+    "quota",
+    "too-large",
+    "missing",
+    "failed",
+];
+
+/// The version byte of a book request's plaintext.
+pub const BOOK_REQUEST_VERSION: u8 = 1;
+
+/// The most characters of a shared book's title or authors in a `lent_book` message
+/// (longer ones are cut by the library).
+pub const MAX_BOOK_TEXT_CHARS: usize = 300;
+
+/// The longest content key (a file's 16-byte hash, a zip entry's 12 bytes).
+pub const MAX_CONTENT_KEY_LEN: usize = 64;
 
 /// The message kind carrying a new audience key generation (V3 Phase 51).
 pub const AUDIENCE_KEY: &str = "audience_key";
@@ -255,8 +300,12 @@ pub struct Binding<'a> {
 
 impl Binding<'_> {
     fn envelope(&self) -> Envelope<'_> {
+        self.envelope_of(ACCESS_REQUEST)
+    }
+
+    fn envelope_of<'k>(&'k self, kind: &'k str) -> Envelope<'k> {
         Envelope {
-            kind: ACCESS_REQUEST,
+            kind,
             library: self.library,
             sender: self.requester,
             record_id: self.request_id,
@@ -484,6 +533,181 @@ pub fn open_answer(
     Ok(answer)
 }
 
+/// A request for a book of a library's audience catalog (V3 Phase 52).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookRequest {
+    /// The audience catalog's book id, 32 lowercase hex digits.
+    pub book: String,
+    /// When it was asked (Unix seconds).
+    pub at: i64,
+}
+
+impl BookRequest {
+    /// Checks the bounds: a book id of 16 bytes in lowercase hex.
+    pub fn check(&self) -> Result<(), AccessError> {
+        if is_hex_id(&self.book) {
+            Ok(())
+        } else {
+            Err(AccessError::Format("book"))
+        }
+    }
+}
+
+/// Whether `text` is 16 bytes in lowercase hex (a book or publication id).
+fn is_hex_id(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Seals `request` (checked first) to the library's seal key `library_key` of
+/// `generation`, as the mailbox record `binding` of kind `book_request`; `ephemeral`
+/// is a fresh random seed.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::access::{open_book_request, seal_book_request, Binding, BookRequest};
+/// use shelfgauge_core::crypto::SealKey;
+///
+/// let library = SealKey::from_seed([1; 32]);
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "b1" };
+/// let request = BookRequest { book: "ab".repeat(16), at: 5 };
+/// let sealed = seal_book_request(&library.public(), 1, &binding, &request, [6; 32]).unwrap();
+/// assert_eq!(open_book_request(&library, &binding, &sealed).unwrap(), request);
+/// ```
+pub fn seal_book_request(
+    library_key: &[u8; PUBLIC_KEY_LEN],
+    generation: u32,
+    binding: &Binding<'_>,
+    request: &BookRequest,
+    ephemeral: [u8; SEED_LEN],
+) -> Result<Vec<u8>, AccessError> {
+    request.check()?;
+    let plain = json_record(BOOK_REQUEST_VERSION, request);
+    Ok(mailbox::seal(
+        library_key,
+        generation,
+        &binding.envelope_of(BOOK_REQUEST),
+        &plain,
+        ephemeral,
+    )?)
+}
+
+/// Opens the book request `sealed` of `binding` (the sender as the hub stamped it)
+/// with the library's seal key of the generation it names, and checks its bounds.
+pub fn open_book_request(
+    key: &SealKey,
+    binding: &Binding<'_>,
+    sealed: &[u8],
+) -> Result<BookRequest, AccessError> {
+    let plain = mailbox::open(key, &binding.envelope_of(BOOK_REQUEST), sealed)?;
+    read_plain_book_request(&plain)
+}
+
+/// Reads a book request from its opened (padded) plaintext, as the library keeps it
+/// after [`mailbox::open`].
+pub fn read_plain_book_request(plain: &[u8]) -> Result<BookRequest, AccessError> {
+    let request: BookRequest = read_record(BOOK_REQUEST_VERSION, plain, "book request")?;
+    request.check()?;
+    Ok(request)
+}
+
+/// The answer to a book request: taken up, or refused with a reason (a message
+/// [`RECEIPT`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    /// The book request's record id.
+    pub request: String,
+    /// The audience catalog's book id, hex.
+    pub book: String,
+    /// [`SEEN`] or [`REFUSED`].
+    pub state: String,
+    /// Why it was refused: one of [`SHARE_REFUSALS`] (only with [`REFUSED`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Receipt {
+    /// Checks the policy: a valid request id and book id, `seen` without a reason or
+    /// `refused` with one of [`SHARE_REFUSALS`].
+    pub fn check(&self) -> Result<(), AccessError> {
+        if !mailbox::valid_record_id(&self.request) || !is_hex_id(&self.book) {
+            return Err(AccessError::Format("receipt"));
+        }
+        match (self.state.as_str(), self.reason.as_deref()) {
+            (SEEN, None) => Ok(()),
+            (REFUSED, Some(reason)) if SHARE_REFUSALS.contains(&reason) => Ok(()),
+            _ => Err(AccessError::Format("receipt")),
+        }
+    }
+}
+
+/// A shared copy of a book (a message [`LENT_BOOK`]): where it lies on the lending
+/// library's hub, its book key, and what the person's shelf shows of it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LentBook {
+    /// The book request's record id.
+    pub request: String,
+    /// The audience catalog's book id, hex.
+    pub book: String,
+    /// The shared copy's publication id, hex.
+    pub publication: String,
+    /// The publication's book key (base64url of 32 bytes): the person's device keeps
+    /// it, so the copy opens whatever audience key generation sealed its header.
+    pub book_key: String,
+    /// The book's content key (base64url): one position and one set of marks per book.
+    pub content_key: String,
+    /// The publication format version.
+    pub format_version: u16,
+    /// The title (at most [`MAX_BOOK_TEXT_CHARS`]).
+    pub title: String,
+    /// The authors, joined (at most [`MAX_BOOK_TEXT_CHARS`]).
+    pub authors: String,
+    /// When the copy leaves the hub (Unix seconds).
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for LentBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LentBook")
+            .field("request", &self.request)
+            .field("publication", &self.publication)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LentBook {
+    /// Checks the policy: valid ids, a 32-byte book key, a content key of 1 to
+    /// [`MAX_CONTENT_KEY_LEN`] bytes, title and authors within
+    /// [`MAX_BOOK_TEXT_CHARS`].
+    pub fn check(&self) -> Result<(), AccessError> {
+        if !mailbox::valid_record_id(&self.request)
+            || !is_hex_id(&self.book)
+            || !is_hex_id(&self.publication)
+        {
+            return Err(AccessError::Format("lent_book"));
+        }
+        decode_exact::<32>(&self.book_key, "book_key")?;
+        let content = URL_SAFE_NO_PAD
+            .decode(&self.content_key)
+            .map_err(|_| AccessError::Format("content_key"))?;
+        if content.is_empty() || content.len() > MAX_CONTENT_KEY_LEN {
+            return Err(AccessError::Format("content_key"));
+        }
+        if self.title.chars().count() > MAX_BOOK_TEXT_CHARS
+            || self.authors.chars().count() > MAX_BOOK_TEXT_CHARS
+        {
+            return Err(AccessError::Format("lent_book"));
+        }
+        Ok(())
+    }
+}
+
+/// `text` cut to at most [`MAX_BOOK_TEXT_CHARS`] characters (a title or authors).
+pub fn book_text(text: &str) -> String {
+    text.chars().take(MAX_BOOK_TEXT_CHARS).collect()
+}
+
 /// A message a lending library sends under a grant key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -510,6 +734,55 @@ impl Message {
             at,
             fields,
         }
+    }
+
+    /// A message `receipt` (V3 Phase 52), numbered `n`; `None` if it breaks the
+    /// policy ([`Receipt::check`]).
+    pub fn receipt(n: u64, at: i64, receipt: &Receipt) -> Option<Self> {
+        receipt.check().ok()?;
+        Some(Self::with_fields(RECEIPT, n, at, receipt))
+    }
+
+    /// A message `lent_book` (V3 Phase 52), numbered `n`; `None` if it breaks the
+    /// policy ([`LentBook::check`]).
+    pub fn lent_book(n: u64, at: i64, book: &LentBook) -> Option<Self> {
+        book.check().ok()?;
+        Some(Self::with_fields(LENT_BOOK, n, at, book))
+    }
+
+    fn with_fields<T: Serialize>(kind: &str, n: u64, at: i64, value: &T) -> Self {
+        let fields = match serde_json::to_value(value).expect("serializable") {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
+        Message {
+            kind: kind.to_owned(),
+            n,
+            at,
+            fields,
+        }
+    }
+
+    fn fields_as<T: for<'de> Deserialize<'de>>(&self, kind: &str) -> Option<T> {
+        if self.kind != kind {
+            return None;
+        }
+        let map: serde_json::Map<String, Value> = self.fields.clone().into_iter().collect();
+        serde_json::from_value(Value::Object(map)).ok()
+    }
+
+    /// The receipt a `receipt` message carries, checked; `None` for another kind or
+    /// one that breaks the policy.
+    pub fn as_receipt(&self) -> Option<Receipt> {
+        let receipt: Receipt = self.fields_as(RECEIPT)?;
+        receipt.check().ok().map(|()| receipt)
+    }
+
+    /// The shared copy a `lent_book` message carries, checked; `None` for another kind
+    /// or one that breaks the policy.
+    pub fn as_lent_book(&self) -> Option<LentBook> {
+        let book: LentBook = self.fields_as(LENT_BOOK)?;
+        book.check().ok().map(|()| book)
     }
 
     /// The generation an `audience_key` message carries, checked; `None` for another
@@ -794,5 +1067,125 @@ mod tests {
             Err(AccessError::Open)
         );
         assert!(open_message(&[1; 32], &LIBRARY, &PERSON, &sealed[..20]).is_err());
+    }
+
+    fn lent(title: &str) -> LentBook {
+        LentBook {
+            request: "b-1".into(),
+            book: "ab".repeat(16),
+            publication: "cd".repeat(16),
+            book_key: URL_SAFE_NO_PAD.encode([7; 32]),
+            content_key: URL_SAFE_NO_PAD.encode([8; 16]),
+            format_version: 2,
+            title: title.into(),
+            authors: "A. Author".into(),
+            expires_at: 99,
+        }
+    }
+
+    #[test]
+    fn a_book_request_opens_only_as_a_book_request_of_its_binding() {
+        let library = SealKey::from_seed([9; 32]);
+        let req = BookRequest {
+            book: "0f".repeat(16),
+            at: 3,
+        };
+        let sealed = seal_book_request(&library.public(), 2, &binding("a"), &req, [3; 32]).unwrap();
+        assert_eq!(
+            open_book_request(&library, &binding("a"), &sealed).unwrap(),
+            req
+        );
+        assert!(open_book_request(&library, &binding("b"), &sealed).is_err());
+        // Never taken for an access request (another label), nor the other way round.
+        assert!(open_request(&library, &binding("a"), &sealed).is_err());
+        let access = seal_request(
+            &library.public(),
+            2,
+            &binding("a"),
+            &request("O", None),
+            [3; 32],
+        )
+        .unwrap();
+        assert!(open_book_request(&library, &binding("a"), &access).is_err());
+        // A bad book id is refused before sealing.
+        let bad = BookRequest {
+            book: "AB".repeat(16),
+            at: 3,
+        };
+        assert!(seal_book_request(&library.public(), 2, &binding("a"), &bad, [3; 32]).is_err());
+    }
+
+    #[test]
+    fn receipts_and_shared_books_keep_to_their_policy() {
+        let seen = Receipt {
+            request: "b-1".into(),
+            book: "ab".repeat(16),
+            state: SEEN.into(),
+            reason: None,
+        };
+        let message = Message::receipt(4, 5, &seen).unwrap();
+        assert_eq!(message.as_receipt(), Some(seen.clone()));
+        assert_eq!(message.as_lent_book(), None);
+        let refused = Receipt {
+            state: REFUSED.into(),
+            reason: Some("limit".into()),
+            ..seen.clone()
+        };
+        assert!(Message::receipt(4, 5, &refused).is_some());
+        for bad in [
+            Receipt {
+                reason: Some("limit".into()),
+                ..seen.clone()
+            },
+            Receipt {
+                state: REFUSED.into(),
+                reason: Some("because".into()),
+                ..seen.clone()
+            },
+            Receipt {
+                request: "a/b".into(),
+                ..seen.clone()
+            },
+        ] {
+            assert!(Message::receipt(4, 5, &bad).is_none(), "{bad:?}");
+        }
+
+        let book = lent("A title");
+        let message = Message::lent_book(6, 7, &book).unwrap();
+        assert_eq!(message.as_lent_book(), Some(book.clone()));
+        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
+        let opened = open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap();
+        assert_eq!(opened.as_lent_book(), Some(book.clone()));
+        // The longest one fits the hub's default record size.
+        let long = lent(&book_text(&"Ж".repeat(1000)));
+        assert_eq!(long.title.chars().count(), MAX_BOOK_TEXT_CHARS);
+        let longest = LentBook {
+            authors: long.title.clone(),
+            ..long
+        };
+        let message = Message::lent_book(u64::MAX, i64::MAX, &longest).unwrap();
+        assert!(seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]).len() <= 4096);
+        for bad in [
+            LentBook {
+                book_key: URL_SAFE_NO_PAD.encode([7; 16]),
+                ..book.clone()
+            },
+            LentBook {
+                content_key: String::new(),
+                ..book.clone()
+            },
+            LentBook {
+                publication: "x".into(),
+                ..book.clone()
+            },
+            LentBook {
+                title: "t".repeat(MAX_BOOK_TEXT_CHARS + 1),
+                ..book.clone()
+            },
+        ] {
+            assert!(Message::lent_book(1, 1, &bad).is_none());
+        }
+        // The book key never shows in a debug print.
+        assert!(!format!("{book:?}").contains(&book.book_key));
     }
 }

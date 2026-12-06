@@ -1216,10 +1216,21 @@ export async function shelf(p) {
       // A broken item: left out.
     }
   }
+  let readTokens = null;
   for (const { id, value } of await records(p, "shelf_item")) {
     try {
       if (c.contentId(c.unbase64url(value.content_key)) !== id || typeof value.publication !== "string") {
         continue;
+      }
+      if (value.kind === LENT_KIND) {
+        // A copy another library shares (V3 Phase 52): read with the read token of
+        // the access to it, while there is one (the copy kept here serves anyway).
+        if (!readTokens) {
+          readTokens = new Map((await records(p, "access").catch(() => []))
+            .filter((r) => r.value && r.value.grant && r.value.state === "granted")
+            .map((r) => [r.value.library, r.value.grant.read_token]));
+        }
+        lend(value.publication, readTokens.get(value.from) || "");
       }
       add(value);
     } catch (e) {
@@ -1233,9 +1244,36 @@ export async function shelf(p) {
 // The Service Worker's cache of publication blobs (sw.js).
 const BLOBS = "shelfgauge-blobs";
 
+/** The `kind` of a shelf item of a copy another library shares (V3 Phase 52). */
+export const LENT_KIND = "lent";
+
+// The copies other libraries share, known here: publication id → the read token
+// (may be "": the access ended, the copy kept here still serves).
+const lentCopies = new Map();
+
+/** Notes that publication `id` is a shared copy, read with `readToken`. */
+export function lend(id, readToken) {
+  lentCopies.set(id, readToken);
+}
+
+/** Whether publication `id` is a copy another library shares. */
+export function isLent(id) {
+  return lentCopies.has(id);
+}
+
+/** The API path of blob `path` of publication `id` (under `/api/`). */
+function blobPath(id, path) {
+  return `${lentCopies.has(id) ? "lent" : "pub"}/${id}/${path}`;
+}
+
+/** The cache key of blob `path` of publication `id`. */
+function blobUrl(id, path) {
+  return `${location.origin}${base}/api/${blobPath(id, path)}`;
+}
+
 /** The publication id of a cached blob's URL, or null. */
 function blobPublication(url) {
-  const m = new URL(url).pathname.match(/\/api\/pub\/([0-9a-f]{32})\//);
+  const m = new URL(url).pathname.match(/\/api\/(?:pub|lent)\/([0-9a-f]{32})\//);
   return m ? m[1] : null;
 }
 
@@ -1280,7 +1318,7 @@ export async function cached(id, path) {
   if (!("caches" in self)) {
     return false;
   }
-  return Boolean(await (await caches.open(BLOBS)).match(`${location.origin}${base}/api/pub/${id}/${path}`));
+  return Boolean(await (await caches.open(BLOBS)).match(blobUrl(id, path)));
 }
 
 /** The paths of `paths` whose blob of publication `id` is not in the cache, in order. */
@@ -1291,7 +1329,7 @@ export async function missing(id, paths) {
   const cache = await caches.open(BLOBS);
   const out = [];
   for (const path of paths) {
-    if (!(await cache.match(`${location.origin}${base}/api/pub/${id}/${path}`))) {
+    if (!(await cache.match(blobUrl(id, path)))) {
       out.push(path);
     }
   }
@@ -1376,6 +1414,9 @@ export function forgetMarks(p, ids) {
 
 /** Whether the hub's operator took publication `id` down (`410` for its manifest). */
 export async function takenDown(p, id) {
+  if (lentCopies.has(id)) {
+    return false; // A shared copy is never asked for again, taken down or not.
+  }
   const response = await api(`pub/${id}/manifest`, {}, p.token);
   return response.status === 410;
 }
@@ -1385,8 +1426,12 @@ export async function takenDown(p, id) {
  * not kept here: the Service Worker serves a kept copy instead of a `404`).
  */
 export async function blob(p, id, path) {
-  const response = await api(`pub/${id}/${path}`, {}, p.token);
-  if (response.status === 404 || response.status === 410) {
+  const lent = lentCopies.get(id);
+  // A shared copy is read with the read token: its `401` means the access ended,
+  // never that this device was signed out (`api` would forget the account).
+  const response = lent === undefined ? await api(blobPath(id, path), {}, p.token) : await api(blobPath(id, path), lent ? { headers: { Authorization: `Bearer ${lent}` } } : {});
+  // A shared copy gone from the hub, or its access ended, when not kept here.
+  if (response.status === 404 || response.status === 410 || (lent !== undefined && response.status === 401)) {
     return null;
   }
   if (!response.ok) {

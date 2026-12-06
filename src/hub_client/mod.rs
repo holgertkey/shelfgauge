@@ -25,6 +25,7 @@ pub mod merge;
 pub mod presence;
 pub mod records;
 pub mod requests;
+pub mod sharing;
 pub mod showcase;
 pub mod store;
 pub mod sync;
@@ -425,6 +426,16 @@ pub struct HubLending {
     pub access_request_days: u32,
     /// The largest mailbox record in bytes.
     pub max_record_bytes: u32,
+    /// Whether the hub shares books between libraries (V3 Phase 52; absent before
+    /// 0.28: it does not).
+    #[serde(default)]
+    pub outsiders: bool,
+    /// Books one person may ask one library for per day (absent before 0.28).
+    #[serde(default)]
+    pub book_requests_per_day: Option<u32>,
+    /// The most days a shared copy stays (absent before 0.28).
+    #[serde(default)]
+    pub max_lent_copy_days: Option<u32>,
 }
 
 /// The operator's message in [`HubInfo`].
@@ -1289,6 +1300,65 @@ impl HubClient {
             .send(blob)
             .map_err(transport)?;
         empty(response)
+    }
+
+    /// `PUT /api/pub/{id}/{path}?share=<days>`: a blob of a copy shared with the
+    /// people of other libraries the library granted access (V3 Phase 52), kept
+    /// `days` on the hub (at most its `max_lent_copy_days`).
+    pub fn put_shared_blob(
+        &self,
+        token: &Secret,
+        id: &PublicationId,
+        path: BlobPath,
+        blob: &[u8],
+        days: u32,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .put(self.url.api(&format!("pub/{id}/{path}?share={days}")))
+            .config()
+            .timeout_global(Some(BLOB_TIMEOUT))
+            .build()
+            .header("Authorization", bearer(token))
+            .content_type("application/octet-stream")
+            .send(blob)
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `GET /api/pub`: the library's shared copies (V3 Phase 52) with the time each
+    /// goes.
+    pub fn shared_publications(
+        &self,
+        token: &Secret,
+    ) -> Result<Vec<(PublicationId, i64)>, ClientError> {
+        #[derive(Deserialize)]
+        struct Item {
+            id: String,
+            #[serde(default)]
+            shared: bool,
+            #[serde(default)]
+            expires_at: Option<i64>,
+        }
+        #[derive(Deserialize)]
+        struct Body {
+            publications: Vec<Item>,
+        }
+        let response = self
+            .agent
+            .get(self.url.api("pub"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        body.publications
+            .into_iter()
+            .filter(|p| p.shared)
+            .map(|p| {
+                let id = p.id.parse().map_err(|_| ClientError::BadAnswer)?;
+                Ok((id, p.expires_at.ok_or(ClientError::BadAnswer)?))
+            })
+            .collect()
     }
 
     /// `DELETE /api/pub/{id}`; a publication the hub no longer has counts as deleted.

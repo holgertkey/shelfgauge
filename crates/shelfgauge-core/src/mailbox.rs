@@ -9,17 +9,21 @@
 //! context built from the hub's stamp. A record copied and written again by another
 //! account, under another id or to another library does not open.
 //!
-//! Kinds (each its own [`SealLabel`]): `access_request` now (Phase 50 fills it);
-//! `book_request` and `cover_request` from outsiders later (Phase 52, S15).
+//! Kinds (each its own [`SealLabel`]): `access_request` (Phase 50) and `book_request`
+//! (Phase 52: a person granted access asks for a book, S15); `cover_request` from
+//! outsiders later.
 
 use crate::crypto::{self, CryptoError, PUBLIC_KEY_LEN, SEED_LEN, SealKey, SealLabel};
 
 /// The kind of a request for access to a library's catalog.
 pub const ACCESS_REQUEST: &str = "access_request";
 
-/// The kinds a mailbox takes today (*strict for now*: requests for books and covers
-/// from outsiders come with Phase 52, letters with Phase 53).
-pub const KINDS: &[&str] = &[ACCESS_REQUEST];
+/// The kind of a request for a book from a library's audience catalog (V3 Phase 52).
+pub const BOOK_REQUEST: &str = "book_request";
+
+/// The kinds a mailbox takes today (*strict for now*: requests for covers from
+/// outsiders and letters come later).
+pub const KINDS: &[&str] = &[ACCESS_REQUEST, BOOK_REQUEST];
 
 /// The length of a library's or an account's public id.
 pub const ID_LEN: usize = 16;
@@ -50,6 +54,7 @@ pub fn valid_record_id(id: &str) -> bool {
 pub fn label(kind: &str) -> Option<SealLabel> {
     match kind {
         ACCESS_REQUEST => Some(SealLabel::AccessRequest),
+        BOOK_REQUEST => Some(SealLabel::BookRequest),
         _ => None,
     }
 }

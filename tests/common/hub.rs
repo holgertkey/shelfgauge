@@ -192,6 +192,20 @@ impl TestHub {
         (status, bytes.to_vec())
     }
 
+    /// `GET /api/lent/{id}/{path}` with a read token (V3 Phase 52): a blob of a copy
+    /// a library shares.
+    pub async fn lent_blob(&self, read_token: &str, id: &str, path: &str) -> (StatusCode, Vec<u8>) {
+        let request = Request::get(format!("/api/lent/{id}/{path}"))
+            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::AUTHORIZATION, format!("Bearer {read_token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes.to_vec())
+    }
+
     /// All records of the account: `(kind, id, data)`, newest state per record.
     pub async fn records(&self, token: &str) -> Vec<(String, String, Option<Vec<u8>>)> {
         use base64::Engine as _;

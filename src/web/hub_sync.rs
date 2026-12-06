@@ -27,7 +27,7 @@ use crate::annotations::attach::export_key;
 use crate::annotations::now;
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Removal};
 use crate::hub_client::sync::{self, Report, SyncError, Target};
-use crate::hub_client::{HubClient, access, catalog_sync, library_keys, mailbox};
+use crate::hub_client::{HubClient, access, catalog_sync, library_keys, mailbox, sharing};
 use crate::profiles::ProfileId;
 use crate::storage::books::live_books_by_key;
 
@@ -1136,7 +1136,226 @@ async fn pull_requests(
             Err(e) => tracing::info!(error = %e, "sending the audience key failed"),
         }
     }
+    // Then the books people with access asked for (V3 Phase 52).
+    if user(state, |conn| Ok(sharing::has_work(conn, now())?)).await? {
+        match serve_shared(state, library).await {
+            Ok(done) if done.answered > 0 => tracing::info!(
+                answered = done.answered,
+                shared = done.shared,
+                "requests for books from other libraries handled"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::info!(error = ?e, "handling requests for books failed"),
+        }
+    }
     Ok(())
+}
+
+/// What [`serve_shared`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SharedDone {
+    /// Requests answered or dropped.
+    pub answered: usize,
+    /// Books shared.
+    pub shared: usize,
+}
+
+/// The books in the folders shown to other libraries now, by catalog id.
+async fn audience_books(
+    state: &AppState,
+) -> Result<std::collections::HashMap<shelfgauge_core::catalog::BookId, i64>, super::AppError> {
+    state
+        .user_db(|s, index| {
+            let marks = crate::hub_client::showcase::audience_marks(&s.userdata().lock())?;
+            let any = crate::hub_client::catalog::CatalogKey::new([0; 32]);
+            let built =
+                catalog_sync::build(index, &marks, &std::collections::HashMap::new(), &any)?;
+            Ok(built.books)
+        })
+        .await
+}
+
+/// Answers the book requests of people of other libraries ([`sharing`]): each is
+/// planned from what the library holds now, a book shared is first acknowledged
+/// (`seen`), then its copy reused or published and sent. The hub unreachable, or a
+/// copy that could not be published for now, leaves the rest for the next round.
+pub(crate) async fn serve_shared(
+    state: &AppState,
+    library: &HubLibrary,
+) -> Result<SharedDone, super::AppError> {
+    use crate::hub_client::sharing::{Effective, Outgoing, Plan, Sent};
+    let mut done = SharedDone::default();
+    let asked = user(state, |conn| Ok(sharing::asked(conn, now())?)).await?;
+    if asked.is_empty() {
+        return Ok(done);
+    }
+    let client = state.hub_client(&library.hub_url);
+    let info = {
+        let client = client.clone();
+        blocking(move || client.info()).await?
+    };
+    let Ok(info) = info else {
+        return Ok(done);
+    };
+    let settings = user(state, |conn| Ok(sharing::settings(conn)?)).await?;
+    let effective = Effective::of(&settings, info.lending.as_ref());
+    let books = std::sync::Arc::new(audience_books(state).await?);
+    let audience = user(state, |conn| {
+        Ok(crate::hub_client::audience::current_key(conn)?)
+    })
+    .await?;
+    let send = |asked: sharing::Asked, outgoing: Outgoing| {
+        let (state, library, client) = (state.clone(), library.clone(), client.clone());
+        blocking(move || {
+            sharing::send(
+                state.userdata(),
+                &client,
+                &library,
+                &asked,
+                &outgoing,
+                now(),
+            )
+        })
+    };
+    let finish = |asked: sharing::Asked, outcome: &'static str| {
+        let (state, library, client) = (state.clone(), library.clone(), client.clone());
+        blocking(move || {
+            sharing::finish(state.userdata(), &client, &library, &asked, outcome, now())
+        })
+    };
+    for asked in asked {
+        let plan = {
+            let (asked, books) = (asked.clone(), std::sync::Arc::clone(&books));
+            user(state, move |conn| {
+                Ok(sharing::plan(conn, &asked, &effective, &books, now())?)
+            })
+            .await?
+        };
+        let book = match plan {
+            Plan::Drop => {
+                finish(asked, "dropped").await?.map_err(sync_error)?;
+                done.answered += 1;
+                continue;
+            }
+            Plan::Refuse(reason) => {
+                send(asked.clone(), Outgoing::Refused(reason))
+                    .await?
+                    .map_err(sync_error)?;
+                finish(asked, reason).await?.map_err(sync_error)?;
+                done.answered += 1;
+                continue;
+            }
+            Plan::Share(book) => book,
+        };
+        let Some((key_id, audience_key)) = audience else {
+            send(asked.clone(), Outgoing::Refused("failed"))
+                .await?
+                .map_err(sync_error)?;
+            finish(asked, "failed").await?.map_err(sync_error)?;
+            done.answered += 1;
+            continue;
+        };
+        if send(asked.clone(), Outgoing::Seen)
+            .await?
+            .map_err(sync_error)?
+            == Sent::Unreachable
+        {
+            finish(asked, "unreachable").await?.map_err(sync_error)?;
+            done.answered += 1;
+            continue;
+        }
+        let content_key = state
+            .db(move |conn| {
+                Ok(crate::storage::books::book_by_id(conn, book)?
+                    .as_ref()
+                    .and_then(crate::render::load::content_key))
+            })
+            .await?;
+        let reused = match &content_key {
+            Some(key) => {
+                let key = key.clone();
+                let kept = user(state, move |conn| {
+                    Ok(sharing::reusable(conn, &key, key_id, now())?)
+                })
+                .await?;
+                match kept {
+                    Some(lent) => {
+                        let listed = {
+                            let (client, library) = (client.clone(), library.clone());
+                            blocking(move || client.shared_publications(&library.token)).await?
+                        };
+                        match listed {
+                            Ok(list) if list.iter().any(|(p, _)| *p == lent.publication) => {
+                                Some(lent)
+                            }
+                            Ok(_) => {
+                                let key = lent.content_key.clone();
+                                user(state, move |conn| Ok(sharing::forget(conn, &key)?)).await?;
+                                None
+                            }
+                            Err(e) => {
+                                tracing::info!(error = %e, "the hub's publications could not be read");
+                                break;
+                            }
+                        }
+                    }
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        let lent = match reused {
+            Some(lent) => lent,
+            None => {
+                let shared = super::routes::shelf::share_copy(
+                    state,
+                    library,
+                    book,
+                    effective.copy_days,
+                    key_id,
+                    audience_key,
+                )
+                .await?;
+                match shared {
+                    Ok(lent) => {
+                        let kept = lent.clone();
+                        user(state, move |conn| Ok(sharing::keep(conn, &kept, now())?)).await?;
+                        lent
+                    }
+                    Err("unreachable" | "slow-down") => break,
+                    Err(code) => {
+                        let reason = shelfgauge_core::access::SHARE_REFUSALS
+                            .iter()
+                            .find(|r| **r == code)
+                            .copied()
+                            .unwrap_or("failed");
+                        send(asked.clone(), Outgoing::Refused(reason))
+                            .await?
+                            .map_err(sync_error)?;
+                        finish(asked, reason).await?.map_err(sync_error)?;
+                        done.answered += 1;
+                        continue;
+                    }
+                }
+            }
+        };
+        let sent = send(asked.clone(), Outgoing::Book(Box::new(lent)))
+            .await?
+            .map_err(sync_error)?;
+        let outcome = if sent == Sent::Written {
+            done.shared += 1;
+            "shared"
+        } else {
+            "unreachable"
+        };
+        finish(asked, outcome).await?.map_err(sync_error)?;
+        done.answered += 1;
+    }
+    Ok(done)
+}
+
+fn sync_error(e: SyncError) -> super::AppError {
+    super::AppError::Internal(e.to_string())
 }
 
 /// Pulls the accounts whose request records moved in `pending` (the hub's answer),

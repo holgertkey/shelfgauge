@@ -536,6 +536,10 @@ pub struct LibraryDay {
     pub replies: u64,
     /// Reads of its audience catalog.
     pub audience_reads: u64,
+    /// Copies it shared with other libraries' people (V3 Phase 52).
+    pub copies_shared: u64,
+    /// Reads of its shared copies (a book's parts and images).
+    pub shared_reads: u64,
     /// Refused by a limit, by error code: requests of the library itself (its token,
     /// the reply tokens given to it, reads of its audience catalog).
     pub refused: BTreeMap<String, u64>,
@@ -582,6 +586,8 @@ impl LibraryDay {
         self.mailbox_received += other.mailbox_received;
         self.replies += other.replies;
         self.audience_reads += other.audience_reads;
+        self.copies_shared += other.copies_shared;
+        self.shared_reads += other.shared_reads;
         for (code, n) in &other.refused {
             *self.refused.entry(code.clone()).or_insert(0) += n;
         }
@@ -602,6 +608,10 @@ pub(crate) enum OutwardEvent {
     Reply,
     /// Its audience catalog was read.
     AudienceRead,
+    /// It began a copy shared with other libraries' people.
+    CopyShared,
+    /// A blob of one of its shared copies was read.
+    SharedRead,
 }
 
 /// The libraries' outward counters of the current UTC day, in memory; the serving hub
@@ -631,6 +641,8 @@ impl Outward {
             OutwardEvent::MailboxReceived => d.mailbox_received += 1,
             OutwardEvent::Reply => d.replies += 1,
             OutwardEvent::AudienceRead => d.audience_reads += 1,
+            OutwardEvent::CopyShared => d.copies_shared += 1,
+            OutwardEvent::SharedRead => d.shared_reads += 1,
         });
     }
 

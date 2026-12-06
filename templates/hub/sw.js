@@ -19,7 +19,8 @@
 //   proxy's 5xx for a hub that is down, or a hub that no longer has it (`404`: expired
 //   or deleted there) leave the copy, which stays as long as the book is on the shelf
 //   (the app drops the copies of books that left it). Without a copy the manifest is
-//   awaited from the network;
+//   awaited from the network. Copies other libraries share (`/api/lent/`, V3 Phase
+//   52) alike: one gone from the hub, or whose access ended (`401`), stays here;
 // - the rest of the API: always the network;
 // - a book file shared to the installed app (`share_target`, `POST /share`): kept in
 //   the cache SHARED for the app to open, answered with `303` to `/open?shared=1`.
@@ -105,7 +106,7 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
-const BLOB = /^\/api\/pub\/[0-9a-f]{32}\/(manifest|p\/[0-9]+|i\/[0-9]+)$/;
+const BLOB = /^\/api\/(pub|lent)\/[0-9a-f]{32}\/(manifest|p\/[0-9]+|i\/[0-9]+)$/;
 const PAGE = /^\/(pair|open|device|signin|invite|recover|showcase|to|r\/[0-9a-f]{32})?$/;
 
 self.addEventListener("fetch", (event) => {
@@ -207,7 +208,7 @@ async function revalidate(request, cache, key) {
     await keep(cache, key, response);
   } else if (response.status === 410) {
     await dropPublication(cache, key);
-    const publication = (key.match(/\/api\/pub\/([0-9a-f]{32})\//) || [])[1];
+    const publication = (key.match(/\/api\/(?:pub|lent)\/([0-9a-f]{32})\//) || [])[1];
     for (const client of await self.clients.matchAll({ type: "window" })) {
       client.postMessage({ type: "taken-down", publication });
     }

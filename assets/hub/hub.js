@@ -519,7 +519,8 @@ async function shelfItems(p) {
   const items = await store.shelf(p);
   const copies = await store.copies(p).catch(() => []);
   for (const item of items) {
-    item.library = libraryName(p);
+    // A copy another library shares (V3 Phase 52) names that library.
+    item.library = item.kind === store.LENT_KIND ? (item.from_name || "Another library") : libraryName(p);
     item.account = p;
     // The newest copy of the book.
     item.copy = copies
@@ -1923,6 +1924,13 @@ async function expiryDays() {
  * hub's operator took down (`410`) is not asked for.
  */
 async function askLibrary(p, item) {
+  if (item.kind === store.LENT_KIND) {
+    // A shared copy is never asked for again by itself: the person decides.
+    const from = item.from_name || "The library";
+    readerMessage(`${item.title || "This book"} is no longer on the hub`,
+      `${from} shared it for a few days, and it was not downloaded to this device in time. Ask for it again from ${from}'s catalog in Explore.`);
+    return;
+  }
   if (await store.takenDown(p, item.publication).catch((e) => {
     if (e instanceof store.Unpaired) {
       throw e;
@@ -3421,6 +3429,15 @@ async function bookKey(p, id, sealed) {
       return { message: ["This book was made by an older shelfgauge", "Ask your library to send it again."] };
     }
     throw e;
+  }
+  if (header.key_scope === c.AUDIENCE_SCOPE) {
+    // A copy another library shares (V3 Phase 52): its book key came in the
+    // library's message and is kept in the shelf item.
+    const item = (await store.shelf(p)).find((i) => i.publication === id && i.kind === store.LENT_KIND);
+    if (!item || typeof item.book_key !== "string") {
+      return { message: ["This book does not open here", "It is a copy another library shares with someone else."] };
+    }
+    return { p, key: await c.aesKey(c.unbase64url(item.book_key)) };
   }
   if (header.key_scope !== c.LIBRARY_SCOPE) {
     return { message: ["This book needs a newer shelfgauge", "Your hub's reader app is older than the library that sent this book."] };

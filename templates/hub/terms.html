@@ -13,6 +13,12 @@
   {%- else %}
   <p>This hub has no terms of use.</p>
   {%- endfor %}
+  {%- if sharing %}
+  <h2>Sharing between libraries</h2>
+  <p>On this hub a library may share a copy of a book with people of other libraries it gave access to its catalog. The copy stays on the hub for a few days, readable only by them.</p>
+  <p>The library that shares a book is responsible for it. Share only books you have the right to share: in the public domain, under a licence that allows it, your own work, or with the rights holder’s permission. Sharing other people’s works without such a right is forbidden.</p>
+  <p>A rights holder who finds a work shared here without a right can send a notice to the contact below, naming the book and, if known, the library and the publication. The hub’s operator takes the copy down and may suspend the library.</p>
+  {%- endif %}
   {%- if !contact.is_empty() %}
   <h2>Contact</h2>
   <p>To report abuse or ask for a book to be taken down:

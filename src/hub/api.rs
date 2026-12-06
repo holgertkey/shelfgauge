@@ -171,7 +171,9 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/reply"), post(reply_write))
         .route(&state.path("/api/reply/delete"), post(reply_delete))
         .layer(mailbox_limit());
-    let read = Router::new().route(&state.path("/api/audience/{*path}"), get(audience_read));
+    let read = Router::new()
+        .route(&state.path("/api/audience/{*path}"), get(audience_read))
+        .route(&state.path("/api/lent/{id}/{*blob}"), get(shared_read));
     let authenticated = Router::new()
         .route(
             &state.path("/api/mailbox"),
@@ -594,6 +596,10 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
         "lending": {
             "access_request_days": config.lending.access_request_days,
             "max_record_bytes": config.lending.max_record_bytes,
+            "outsiders": config.lending.outsiders,
+            "book_requests_per_day": config.lending.book_requests_per_day,
+            "book_request_days": config.lending.book_request_days,
+            "max_lent_copy_days": config.lending.max_lent_copy_days,
         },
         "quotas": {
             "max_bytes": config.quotas.max_bytes,
@@ -2187,6 +2193,8 @@ async fn publications(
                 "last_opened_at": p.last_opened_at,
                 "bytes": p.bytes,
                 "blobs": p.blobs,
+                "shared": p.shared,
+                "expires_at": p.expires_at,
             })
         })
         .collect();
@@ -2204,18 +2212,50 @@ fn blob_address((id, blob): (String, String)) -> Result<(PublicationId, BlobPath
     Ok((publication_id(&id)?, path))
 }
 
+/// The query of `PUT /api/pub/{id}/{blob}`.
+#[derive(Debug, Default, Deserialize)]
+struct PutBlobQuery {
+    /// A copy shared with other libraries' people (V3 Phase 52) that stays this many
+    /// days (at most `[lending] max_lent_copy_days`); the first blob sets it, every
+    /// blob of the copy names it.
+    share: Option<u32>,
+}
+
+/// Whether the plaintext header of the manifest `blob` names the audience scope (a
+/// manifest without such a header is a members' one, as the hub took them before).
+fn manifest_is_shared(blob: &[u8]) -> bool {
+    Envelope::parse(blob)
+        .ok()
+        .and_then(|e| shelfgauge_core::publication::KeyHeader::decode(e.header).ok())
+        .is_some_and(|header| header.is_audience())
+}
+
 /// `PUT /api/pub/{id}/{blob}`: stores a blob of the library's publication (the first
 /// blob creates it); only the library's token publishes. The body must be a sealed
-/// blob of a supported format version.
+/// blob of a supported format version. With `?share=<days>` a copy shared with other
+/// libraries' people (V3 Phase 52): refused while `[lending] outsiders` is off; its
+/// manifest's header must name the audience scope (and a members' copy's the
+/// library's), so a client cannot hide a shared copy among the members' ones.
 async fn put_blob(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     Path(address): Path<(String, String)>,
+    query: Result<Query<PutBlobQuery>, QueryRejection>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
     let (id, path) = blob_address(address)?;
+    let Ok(Query(query)) = query else {
+        return Err(HubError::BadRequest("invalid query"));
+    };
+    let lending = state.config().lending.clone();
+    if query.share.is_some() && !lending.outsiders {
+        return Err(HubError::SharingOff);
+    }
+    let share_days = query
+        .share
+        .map(|days| days.clamp(1, lending.max_lent_copy_days));
     let max = state.config().limits.max_blob_bytes;
     let declared = headers
         .get(header::CONTENT_LENGTH)
@@ -2239,13 +2279,24 @@ async fn put_blob(
             "not a sealed blob of a supported format version",
         ));
     }
+    if path == BlobPath::Manifest && manifest_is_shared(&body) != share_days.is_some() {
+        return Err(HubError::BadRequest(
+            "the manifest's key scope does not match the publication",
+        ));
+    }
     let quotas = store::QuotaRules::of(&state.config());
     let total = state.config().limits.max_total_bytes;
     let now = state.now();
     let size = body.len() as u64;
+    let shared = share_days.map(|days| now + i64::from(days) * 86_400);
     let reservation = state
-        .db(move |conn| store::reserve_blob(conn, library, &id, path, size, &quotas, total, now))
+        .db(move |conn| {
+            store::reserve_scoped_blob(conn, library, &id, path, size, &quotas, total, now, shared)
+        })
         .await?;
+    if shared.is_some() && reservation.created() {
+        state.count_outward(library, OutwardEvent::CopyShared);
+    }
     if let Err(e) = state
         .files(move |blobs| blobs.write(&id, path, &body))
         .await
@@ -2270,9 +2321,10 @@ async fn get_blob(
 ) -> Result<Response, HubError> {
     let (id, path) = blob_address(address)?;
     let library = auth.library();
+    let device = matches!(auth, Auth::Device(_));
     let now = state.now();
     state
-        .db(move |conn| store::open_blob(conn, library, &id, path, now))
+        .db(move |conn| store::open_blob(conn, library, &id, path, now, device))
         .await?;
     let data = state
         .files(move |blobs| blobs.read(&id, path))
@@ -2474,6 +2526,46 @@ async fn audience_read(
         .await?;
     state.count_outward(library, OutwardEvent::AudienceRead);
     tracing::debug!(library, bytes = data.len(), "audience catalog read");
+    Ok((catalog_blob_headers(), data).into_response())
+}
+
+/// `GET /api/lent/{id}/{blob}` (V3 Phase 52): a blob of a copy the library shares
+/// with the people it granted access, with `Authorization: Bearer <read token>` alone
+/// (as `/api/audience`). Only a shared copy of the token's own library, not past its
+/// time; `403 sharing_off` while `[lending] outsiders` is off; `[lending]
+/// book_reads_per_minute` per token. Logs the library number only.
+async fn shared_read(
+    State(state): State<HubState>,
+    headers: HeaderMap,
+    Path(address): Path<(String, String)>,
+) -> Result<Response, HubError> {
+    let token = bearer(&headers).ok_or(HubError::Unauthorized)?;
+    let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
+    let (id, path) = blob_address(address)?;
+    let library = state
+        .db(move |conn| super::mailbox::read_token(conn, &hash))
+        .await?;
+    if !state.config().lending.outsiders {
+        return Err(HubError::SharingOff);
+    }
+    if let Err(wait) = state.0.shared_reads.begin(hash, Instant::now()) {
+        tracing::debug!(
+            library,
+            "refused a read of a shared copy: the token's minute is used up"
+        );
+        let refused = HubError::RateLimited(wait).into_response();
+        return Ok(operator::refused_for(refused, library, RefusedBy::Library));
+    }
+    let now = state.now();
+    state
+        .db(move |conn| store::open_shared_blob(conn, library, &id, path, now))
+        .await?;
+    let data = state
+        .files(move |blobs| blobs.read(&id, path))
+        .await?
+        .ok_or(HubError::NotFound)?;
+    state.count_outward(library, OutwardEvent::SharedRead);
+    tracing::debug!(library, bytes = data.len(), "shared copy read");
     Ok((catalog_blob_headers(), data).into_response())
 }
 
@@ -2795,6 +2887,12 @@ async fn mailbox_write(
         reply,
     };
     let account = device.account;
+    let book = record.kind == shelfgauge_core::mailbox::BOOK_REQUEST;
+    if book && record.reply.is_some() {
+        return Err(HubError::BadRequest(
+            "a book request goes with no reply token",
+        ));
+    }
     // A resend is answered also after the day's new records are used up.
     let limited = state.0.access_requests.check(account, Instant::now()).err();
     let library = device.library;

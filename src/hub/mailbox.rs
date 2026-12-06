@@ -194,10 +194,17 @@ pub fn write(
     if key_id != keys.generation {
         return Err(HubError::StaleKeys);
     }
+    let book = record.kind == shelfgauge_core::mailbox::BOOK_REQUEST;
     if record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST
         && !takes_requests(&tx, library, config, now)?
     {
         return Err(HubError::Closed);
+    }
+    // A book request (V3 Phase 52) needs the hub to share books; whether the sender
+    // was granted access is the library's to know (the hub checks tokens, not
+    // memberships), so the hub counts per sender and library.
+    if book && !lending.outsiders {
+        return Err(HubError::SharingOff);
     }
     // What expired goes first: it holds no request open and no room.
     tx.execute(
@@ -218,6 +225,32 @@ pub fn write(
             return Err(HubError::RequestOpen);
         }
     }
+    if book {
+        let max = i64::from(lending.book_requests_per_day);
+        let (today, oldest): (i64, Option<i64>) = tx.query_row(
+            "SELECT count(*), min(created_at) FROM mailbox
+             WHERE library_id = ?1 AND sender_account_id = ?2 AND kind = ?3
+               AND created_at > ?4",
+            params![library, sender, record.kind, now - DAY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if today >= max {
+            let wait = oldest.map_or(DAY, |at| (at + DAY - now).max(1));
+            return Err(HubError::BookLimit(std::time::Duration::from_secs(
+                wait as u64,
+            )));
+        }
+        let open: i64 = tx.query_row(
+            "SELECT count(*) FROM mailbox
+             WHERE library_id = ?1 AND sender_account_id = ?2 AND kind = ?3
+               AND data IS NOT NULL",
+            params![library, sender, record.kind],
+            |r| r.get(0),
+        )?;
+        if open >= max {
+            return Err(HubError::RequestOpen);
+        }
+    }
     let held: i64 = tx.query_row(
         "SELECT coalesce(sum(length(data)), 0) FROM mailbox WHERE library_id = ?1",
         [library],
@@ -230,7 +263,12 @@ pub fn write(
     if max_total > 0 && store::total_bytes(&tx)? + record.data.len() as u64 > max_total {
         return Err(HubError::Full);
     }
-    let expires_at = now + i64::from(lending.access_request_days) * DAY;
+    let days = if book {
+        lending.book_request_days
+    } else {
+        lending.access_request_days
+    };
+    let expires_at = now + i64::from(days) * DAY;
     let seq = next_seq(&tx, library)?;
     tx.execute(
         "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, seq, data,

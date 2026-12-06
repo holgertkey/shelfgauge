@@ -1466,7 +1466,7 @@ otherwise.
   with plain `fetch` (a `401` is the access's end, the kept copy is dropped, not a
   sign-out), checked against the pinned library id, the scope and an audience key
   generation the grant holds (else *Waiting for a new key*). Search and cards as at
-  home; **Ask for this book** disabled until Phase 52; "N new since your last visit"
+  home; **Ask for this book** (Phase 52, below); "N new since your last visit"
   from the last visit kept in the device's catalog store only. A `removed` message,
   Leave and Forget drop the kept copy. Interop vector
   `tests/fixtures/catalog/audience.json` and `audience_message` in
@@ -1477,6 +1477,51 @@ otherwise.
   is in it; that an `inbox` record went to each person with access at a key change
   (its size and time). Never logged: read tokens, keys, names, paths beyond the
   library's number.
+- **Sharing books with people granted access (V3 Phase 52; `hub_client::sharing`,
+  `web::hub_sync::serve_shared`, `routes::shelf::share_copy`,
+  `assets/hub/access.js`):** off twice by default: the hub's `[lending] outsiders`
+  (`/api/info` says it) and the library's **Share books with people who have access**
+  on Settings → Readers from other libraries (`sharing`, `userdata.sqlite` v22, with
+  books per person and day and the days a copy stays, each within the hub's most).
+  **The request**: the reader looks the library up again (`lookup.currentKeys`, judged
+  against the pin) and writes a `book_request` (`{book, at}`, the audience catalog's
+  book id; sealed to the seal key with `SealLabel::BookRequest`, no reply token: the
+  answers go through the grant's) into its mailbox, noted in the `access` record's
+  `asks`. The hub refuses it with `sharing_off` while it does not share, counts it per
+  sender, library and day (`book_requests_per_day`, `429 book_limit`) and as open
+  requests, and keeps it `book_request_days`. **The library's round** (after the
+  audience keys) plans each request from what it holds now: no granted grant for the
+  stamped sender, or answered before (`hub_shared`), deletes it unanswered; then
+  **Cannot share** `off` (not shared here or on the hub), `closed` (not in a folder
+  shown to other libraries now), `limit` (the person's books of the last 24 h).
+  Otherwise a `receipt` `seen`, then the copy: one in `hub_lent` under the current
+  audience key generation, with a day left and still in the hub's listing, is given
+  again; else a new publication whose manifest header (`key_scope` `audience`) seals
+  its book key under the audience key (`audience_book_key`), uploaded with
+  `PUT /api/pub/{id}/{blob}?share=<days>`; `drm`, `missing`, `too-large`, `quota` and
+  `failed` are answered as such. Then a `lent_book` message (publication, book key,
+  content key, title, authors, expiry) and the request is deleted. Every message goes
+  through the reply token with its counter written first: the receipt under the
+  request's id, the book under `<request>_b` (a device's deletion is unconditional, so
+  a late deletion of the receipt it took must not hit the book); the reader matches
+  them by request, not by counter. **The hub's copy**: `publications.scope` `audience` and `expires_at`
+  (hub schema V10): at most `max_lent_copy_days`, never extended, deleted by the
+  expiry whatever its reads; a members' device gets `404` for it, a manifest's header
+  scope must match the upload's; `GET /api/lent/{id}/{*blob}` with a read token of the
+  same library (`book_reads_per_minute`), counted as `copies_shared` and
+  `shared_reads` in the library's day. **The reader**: the book goes on the shelf as a
+  personal `shelf_item` of kind `lent` with its book key and `from` (never over the
+  person's own library's copy), read from `/api/lent/` with the read token alone
+  (`store.lend`; a `401` is the access's end, never a sign-out) and kept by the Service
+  Worker as other blobs, so it stays readable after the copy or the access is gone;
+  it is never asked for again by itself, and makes no book file. Browser check
+  `.debug/TESTS/share_smoke.mjs`; vectors `book_request`, `receipt_message`,
+  `lent_message` in `tests/fixtures/access/access.json`.
+- **What the hub sees, Phase 52 additions:** that a person asked a library for a book,
+  and when (never which book: the request is sealed); that a library uploaded a shared
+  copy, its size and expiry, and which read token fetched which of its blobs, and when
+  (so who read a shared copy, not what it is). Never logged: request ids, publication
+  ids, read tokens, book keys.
 - **Operator tools for Stage 2 (V3 Phase 56 step 1, for 0.27.0;
   `hub::operator::{LibraryDay, Outward}`):** each library's outward counters of the
   current UTC day (access requests its accounts sent, records into its mailbox, its
@@ -2293,7 +2338,8 @@ The repository is a Cargo workspace of three crates with one version
   library, stamped sender and id), and `access` (V3 Phase 50: requests for a catalog,
   answers and grants, messages under a grant key, the token hash; Phase 51: audience
   key generations in grants and `audience_key` messages; the catalog's `Scope` and
-  `ScopedPath` for the audience catalog under `a/`). It does no IO, parses no
+  `ScopedPath` for the audience catalog under `a/`; Phase 52: book requests, `receipt`
+  and `lent_book` messages, the publication's `audience` scope). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

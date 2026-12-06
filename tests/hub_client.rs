@@ -4283,6 +4283,54 @@ impl Asker {
         .await
     }
 
+    /// Asks `library` for the book `book` (its audience catalog id, hex) as the reader
+    /// does (V3 Phase 52): a `book_request` with the record id `id`.
+    async fn ask_book(
+        &self,
+        hub: &TestHub,
+        library: &shelfgauge::hub::AccountId,
+        book: &str,
+        id: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        use shelfgauge_core::access::{Binding, BookRequest, seal_book_request};
+        let (_, found) = hub
+            .api(
+                Method::POST,
+                "lookup",
+                Some(&self.token),
+                Some(serde_json::json!({ "address": "home" })),
+            )
+            .await;
+        let keys = serde_json::from_value::<shelfgauge_core::card::Found>(found)
+            .unwrap()
+            .keys
+            .unwrap();
+        let binding = Binding {
+            library: library.as_bytes(),
+            requester: self.account.as_bytes(),
+            request_id: id,
+        };
+        let mut ephemeral = [0u8; 32];
+        getrandom::fill(&mut ephemeral).unwrap();
+        let request = BookRequest {
+            book: book.to_owned(),
+            at: shelfgauge::annotations::now(),
+        };
+        let sealed =
+            seal_book_request(&keys.seal.0, keys.generation, &binding, &request, ephemeral)
+                .unwrap();
+        hub.api(
+            Method::POST,
+            "mailbox",
+            Some(&self.token),
+            Some(serde_json::json!({
+                "library": library.to_string(), "kind": "book_request",
+                "id": id, "data": URL_SAFE_NO_PAD.encode(sealed),
+            })),
+        )
+        .await
+    }
+
     /// The `inbox` records of the account, sealed.
     async fn inbox(&self, hub: &TestHub) -> Vec<Vec<u8>> {
         let (_, synced) = hub.api(Method::GET, "sync", Some(&self.token), None).await;
@@ -4718,4 +4766,230 @@ async fn the_audience_catalog_follows_the_grants_and_the_audience_key() {
     assert!(!listed.to_string().contains("\"a/"), "{listed}");
     let (_, _, members) = read_catalog(&hub, &lib, &phone.token).await;
     assert_eq!(titles(&members), ["Alpha", "Beta"]);
+}
+
+/// Sharing books with people granted access (V3 Phase 52): a request while the
+/// library does not share is answered **Cannot share** `off`; with the switch on, a
+/// book of a folder shown to other libraries comes as a copy on the hub, read with the
+/// read token and opened with the book key the message carries; a second request for
+/// the same book reuses the copy; the person's books of the day, a book of another
+/// folder and a request from someone without access are refused or dropped.
+#[tokio::test]
+async fn books_are_shared_with_people_granted_access() {
+    use shelfgauge::hub_client::{access, sharing};
+    use shelfgauge::publication::BookKey;
+    use shelfgauge::publication::format::{BlobPath, KeyHeader, PublicationId};
+    use shelfgauge_core::access::{LENT_BOOK, Message, RECEIPT, open_answer, open_message};
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.lending.outsiders = true;
+        c.lending.book_requests_per_day = 5;
+    })
+    .await;
+    let lib = showcase_library(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let library = lib.hub_library().library_id;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    open_folder(&lib, "sf", true).await;
+    lib.post(
+        "/settings/hub",
+        &[("action", "mode"), ("mode", "on_request")],
+    )
+    .await;
+    lib.post(
+        "/showcase",
+        &[("path", "closed"), ("open", "1"), ("scope", "audience")],
+    )
+    .await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (olga_token, olga_account) = outsider(&hub, "brothers", "olga").await;
+    let olga = Asker::new(&olga_token, olga_account, "o1");
+    let (status, json) = olga.ask(&hub, &library, "Olga").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "o1", access::Decision::Allow).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let grant = open_answer(
+        &olga.one_time,
+        &olga.binding(&library),
+        &olga.inbox(&hub).await[0],
+    )
+    .unwrap()
+    .grant
+    .unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let (_, _, entries) = read_audience(&hub, &library, &grant.read_token, &grant.audience).await;
+    let (alpha, gamma) = (entries[0].id.to_string(), entries[1].id.to_string());
+    let (_, _, members) = read_catalog(&hub, &lib, &phone.token).await;
+    let beta = members[1].id.to_string();
+    let grant_key = grant.key().unwrap();
+    let messages = |inbox: Vec<Vec<u8>>| -> Vec<Message> {
+        let mut list: Vec<Message> = (inbox.iter())
+            .filter_map(|d| {
+                open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
+            })
+            .collect();
+        list.sort_by_key(|m| m.n);
+        list
+    };
+
+    // The library does not share yet: Cannot share, off.
+    let page = lib.get("/settings/readers").await;
+    assert!(
+        page.body
+            .contains("Share books with people who have access"),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b1").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let receipt = messages(olga.inbox(&hub).await).pop().unwrap();
+    assert_eq!(receipt.kind, RECEIPT);
+    let receipt = receipt.as_receipt().unwrap();
+    assert_eq!(
+        (receipt.request.as_str(), receipt.reason.as_deref()),
+        ("b1", Some("off"))
+    );
+
+    // Switched on, two books a day.
+    let saved = lib
+        .post(
+            "/settings/readers",
+            &[
+                ("action", "sharing"),
+                ("enabled", "on"),
+                ("books_per_day", "2"),
+                ("copy_days", "3"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.location(), "/settings/readers?done=sharing");
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b2").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let all = messages(olga.inbox(&hub).await);
+    // The receipt `seen`, then the book under a record of its own (a device's late
+    // deletion of the receipt it took never deletes the book).
+    let books: Vec<_> = all.iter().filter(|m| m.kind == LENT_BOOK).collect();
+    assert_eq!(books.len(), 1, "{all:?}");
+    let seen = all
+        .iter()
+        .find(|m| m.as_receipt().is_some_and(|r| r.request == "b2"))
+        .unwrap();
+    let receipt = seen.as_receipt().unwrap();
+    assert_eq!((receipt.state.as_str(), receipt.reason), ("seen", None));
+    assert!(books[0].n > seen.n, "the book after the receipt");
+    let lent = books[0].as_lent_book().unwrap();
+    assert_eq!(
+        (lent.request.as_str(), lent.title.as_str()),
+        ("b2", "Alpha")
+    );
+    assert_eq!(lent.book, alpha);
+    // The copy is read with the read token alone and opens with the key sent.
+    let (status, manifest) = hub
+        .lent_blob(&grant.read_token, &lent.publication, "manifest")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let header = KeyHeader::decode(
+        shelfgauge::publication::format::Envelope::parse(&manifest)
+            .unwrap()
+            .header,
+    )
+    .unwrap();
+    assert!(header.is_audience());
+    assert_eq!(header.key_owner, library.to_string());
+    let id: PublicationId = lent.publication.parse().unwrap();
+    let key = BookKey::new(
+        URL_SAFE_NO_PAD
+            .decode(&lent.book_key)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    shelfgauge::publication::open(&id, &key, BlobPath::Manifest, &manifest, 1 << 24).unwrap();
+    // The members' sync and its clean-up leave the shared copy alone.
+    lib.sync().await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(
+        hub.lent_blob(&grant.read_token, &lent.publication, "manifest")
+            .await
+            .0,
+        StatusCode::OK,
+        "the members' clean-up leaves a shared copy"
+    );
+    // A member's device does not read it (members get their library's own copies).
+    let (status, _) = hub
+        .api(
+            Method::GET,
+            &format!("pub/{}/manifest", lent.publication),
+            Some(&phone.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        sharing::on_hub(&lib.userdata.lock(), shelfgauge::annotations::now())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The same book again: the copy on the hub is given again.
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b3").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let again = messages(olga.inbox(&hub).await)
+        .into_iter()
+        .filter_map(|m| m.as_lent_book())
+        .find(|b| b.request == "b3")
+        .unwrap();
+    assert_eq!(again.publication, lent.publication);
+
+    // A third book today: Cannot share, limit; a book of a folder not shown to other
+    // libraries: closed.
+    assert_eq!(
+        olga.ask_book(&hub, &library, &gamma, "b4").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        olga.ask_book(&hub, &library, &beta, "b5").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let reasons: Vec<(String, Option<String>)> = messages(olga.inbox(&hub).await)
+        .into_iter()
+        .filter_map(|m| m.as_receipt())
+        .filter(|r| r.request == "b4" || r.request == "b5")
+        .map(|r| (r.request, r.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("b4".to_owned(), Some("limit".to_owned())),
+            ("b5".to_owned(), Some("closed".to_owned()))
+        ]
+    );
+
+    // Someone without access: dropped unanswered.
+    let (eve_token, eve_account) = outsider(&hub, "others", "eve").await;
+    let eve = Asker::new(&eve_token, eve_account, "e1");
+    assert_eq!(
+        eve.ask_book(&hub, &library, &alpha, "e1").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(eve.inbox(&hub).await.is_empty());
+    assert!(
+        sharing::asked(&lib.userdata.lock(), shelfgauge::annotations::now())
+            .unwrap()
+            .is_empty()
+    );
 }

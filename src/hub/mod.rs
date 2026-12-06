@@ -281,6 +281,14 @@ pub enum HubError {
     /// The sender has an open request in this library's mailbox already.
     #[error("a request to this library is open already")]
     RequestOpen,
+    /// The hub shares no books between libraries (`[lending] outsiders = false`, V3
+    /// Phase 52).
+    #[error("this hub does not share books between libraries")]
+    SharingOff,
+    /// The sender asked this library for as many books today as the hub allows (V3
+    /// Phase 52); retry after the duration.
+    #[error("as many books were asked of this library today as the hub allows")]
+    BookLimit(Duration),
     /// The record id was used before (by another sender, or withdrawn).
     #[error("this record id was used before")]
     RecordIdUsed,
@@ -342,6 +350,8 @@ impl HubError {
             Self::Blocked => (StatusCode::FORBIDDEN, "blocked"),
             Self::Closed => (StatusCode::FORBIDDEN, "closed"),
             Self::RequestOpen => (StatusCode::CONFLICT, "request_open"),
+            Self::SharingOff => (StatusCode::FORBIDDEN, "sharing_off"),
+            Self::BookLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "book_limit"),
             Self::RecordIdUsed => (StatusCode::CONFLICT, "record_id_used"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
@@ -385,6 +395,7 @@ impl IntoResponse for HubError {
         | Self::LibraryLimit(wait)
         | Self::RegistrationPaused(wait)
         | Self::MailPaused(wait)
+        | Self::BookLimit(wait)
         | Self::InviteLimit(wait) = self
         {
             // Rounded up: a client that waits this long gets through.
@@ -1713,6 +1724,8 @@ struct Inner {
     /// Reads of an audience catalog per read token (its SHA-256) and minute (V3
     /// Phase 51).
     audience_reads: WindowLimiter<[u8; 32]>,
+    /// Reads of shared copies per read token hash and minute (V3 Phase 52).
+    shared_reads: WindowLimiter<[u8; 32]>,
     logins: LoginLimiter,
     trusted_proxies: Vec<IpRange>,
     /// The `Host` names already logged as refused (`None`: no readable `Host`), at most
@@ -1783,6 +1796,7 @@ impl HubState {
             access_requests: WindowLimiter::new(config.lending.access_requests_per_day, DAY),
             reply_writes: WindowLimiter::new(config.lending.reply_writes_per_day, DAY),
             audience_reads: WindowLimiter::new(config.lending.reads_per_minute, MINUTE),
+            shared_reads: WindowLimiter::new(config.lending.book_reads_per_minute, MINUTE),
             logins: LoginLimiter::default(),
             trusted_proxies,
             refused_hosts: Mutex::new(HashSet::new()),
@@ -1833,6 +1847,7 @@ impl HubState {
         (self.0.access_requests).set_limit(config.lending.access_requests_per_day);
         (self.0.reply_writes).set_limit(config.lending.reply_writes_per_day);
         (self.0.audience_reads).set_limit(config.lending.reads_per_minute);
+        (self.0.shared_reads).set_limit(config.lending.book_reads_per_minute);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
             limits.max_held_calls as usize,

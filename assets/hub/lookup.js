@@ -95,6 +95,46 @@ async function keepPin(p, pin, kept) {
   }
 }
 
+/** Thrown by `currentKeys` when the library's keys are not taken; `message` is for the person. */
+export class KeysNotTaken extends Error {}
+
+/**
+ * The current keys (`{ seal, generation }`) of the library at address `full` (as kept
+ * in an `access` record), looked up again for account `p` and judged against its pin:
+ * kept the same, or changed with the pinned keys' signature (the pin moves on). A
+ * change without it, or another library under the address, throws KeysNotTaken: the
+ * person decides on the Find a library page.
+ */
+export async function currentKeys(p, full) {
+  const wasm = await account.wasm();
+  const handle = JSON.parse(wasm.parseAddress(full, account.hubName(), "", true)).handle;
+  const kept = await pinOf(p, full);
+  const body = { address: handle };
+  if (kept) {
+    body.since = kept.value.generation;
+  }
+  const response = await store.api("lookup", store.json("POST", body), p.token);
+  if (response.status === 404) {
+    throw new KeysNotTaken(`No library has the address ${full} any more.`);
+  }
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    throw new KeysNotTaken(answer.message || `The hub refused the look-up (${response.status}).`);
+  }
+  const found = await response.text();
+  const judged = JSON.parse(wasm.judgeLookup(found, full, await hubName(), kept ? JSON.stringify(kept.value) : "", Math.floor(Date.now() / 1000)));
+  if (judged.verdict === "new" || judged.verdict === "same" || judged.verdict === "signed_change") {
+    await keepPin(p, judged.pin, kept);
+    const keys = JSON.parse(found).keys;
+    if (keys) {
+      return keys;
+    }
+  }
+  throw new KeysNotTaken(judged.verdict === "no_keys"
+    ? `${full} runs an older shelfgauge: it cannot be asked.`
+    : `The keys of ${full} changed: look it up again (Find a library) and decide whether to trust it.`);
+}
+
 /** A date in words, in English as the rest of the app ("3 Dec 2026"). */
 const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 

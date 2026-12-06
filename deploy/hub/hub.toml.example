@@ -126,6 +126,20 @@ grant_reply_days = 365
 # Reads of a library's catalog for other libraries per read token and minute (the
 # catalog's parts and thumbnails; 0 = no limit).
 reads_per_minute = 120
+# Sharing books with people of other libraries a library granted access: off by
+# default. Turn it on only after deciding what this hub's terms say about it (the
+# library that shares answers for what it shares; notices and takedown by
+# publication id); see docs/HUB.md.
+outsiders = false
+# Books one person may ask one library for per day (1 to 100); days an unanswered
+# request waits (1 to 30).
+book_requests_per_day = 3
+book_request_days = 7
+# The most days a shared copy stays on the hub from its upload, however often it is
+# read (1 to 30).
+max_lent_copy_days = 3
+# Reads of shared copies per read token and minute (0 = no limit).
+book_reads_per_minute = 600
 
 [watch]
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this

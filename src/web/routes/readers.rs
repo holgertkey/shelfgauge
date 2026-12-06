@@ -8,6 +8,12 @@
 //! **Change audience key** (V3 Phase 51, [`crate::hub_client::audience`]) is offered
 //! with the people with access, and suggested after **Remove access**; it too is
 //! carried out in the next round.
+//!
+//! **Share books with people who have access** (V3 Phase 52,
+//! [`crate::hub_client::sharing`]): off by default, offered only while the hub shares
+//! books between libraries (its `/api/info`), with the books per person and day and
+//! the days a copy stays, each within the hub's most; the copies on the hub now are
+//! listed.
 
 use askama::Template;
 use axum::extract::rejection::FormRejection;
@@ -22,6 +28,7 @@ use crate::hub::AccountId;
 use crate::hub_client::access::{self, Decision};
 use crate::hub_client::audience;
 use crate::hub_client::library_keys;
+use crate::hub_client::sharing;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -80,6 +87,18 @@ struct ReadersPage {
     audience_changing: bool,
     /// Just removed someone: Change audience key is suggested.
     suggest_change: bool,
+    /// Whether the hub shares books between libraries (`None`: not reached).
+    hub_shares: Option<bool>,
+    /// The sharing switch.
+    sharing_on: bool,
+    /// Books per person and day, and the hub's most.
+    books_per_day: u32,
+    max_books_per_day: u32,
+    /// Days a copy stays, and the hub's most.
+    copy_days: u32,
+    max_copy_days: u32,
+    /// The copies on the hub now: title, authors, until.
+    shared_now: Vec<(String, String, String)>,
 }
 
 /// The query of `GET /settings/readers`: what was just done.
@@ -101,6 +120,7 @@ fn done_text(done: Option<&str>) -> Option<String> {
                  next sync; their catalog of this library is then sealed again under it."
             }
             "unblocked" => "Noted: the hub takes their requests again after the next sync.",
+            "sharing" => "Saved.",
             _ => return None,
         }
         .to_owned(),
@@ -118,7 +138,9 @@ pub(crate) async fn page(
     let library = super::hub::hub_library(&state).await?;
     let on_hub = library.is_some();
     // The hub names a sender `name.handle`; on the page it is the full address (S18).
-    let host = library.map(|l| l.hub_url.address_host().to_owned());
+    let host = library
+        .as_ref()
+        .map(|l| l.hub_url.address_host().to_owned());
     let full = |address: String| match &host {
         Some(host) if !address.contains('@') => format!("{address}@{host}"),
         _ => address,
@@ -174,6 +196,43 @@ pub(crate) async fn page(
             unblocking: b.state == "unblocking",
         })
         .collect();
+    let lending = match &library {
+        Some(library) => super::hub::call(&state, library.hub_url.clone(), |c| c.info())
+            .await?
+            .ok()
+            .map(|info| info.lending),
+        None => None,
+    };
+    let hub_shares = lending
+        .as_ref()
+        .map(|l| l.as_ref().is_some_and(|l| l.outsiders));
+    let lending = lending.flatten();
+    let (settings, shared_now) = super::profiles::user(&state, |_, conn| {
+        Ok((sharing::settings(conn)?, sharing::on_hub(conn, now())?))
+    })
+    .await?;
+    let max_books_per_day = lending
+        .as_ref()
+        .and_then(|l| l.book_requests_per_day)
+        .unwrap_or(3);
+    let max_copy_days = lending
+        .as_ref()
+        .and_then(|l| l.max_lent_copy_days)
+        .unwrap_or(3);
+    let effective = sharing::Effective::of(
+        &settings,
+        Some(&crate::hub_client::HubLending {
+            access_request_days: 0,
+            max_record_bytes: 0,
+            outsiders: true,
+            book_requests_per_day: Some(max_books_per_day),
+            max_lent_copy_days: Some(max_copy_days),
+        }),
+    );
+    let shared_now = shared_now
+        .into_iter()
+        .map(|(title, authors, until)| (title, authors, date(until)))
+        .collect();
     let audience_changeable = !audience_changing && grants.iter().any(|g| g.removable);
     let suggest_change = query.done.as_deref() == Some("removed") && audience_changeable;
     let urls = state.urls();
@@ -202,6 +261,13 @@ pub(crate) async fn page(
         audience_changeable,
         audience_changing,
         suggest_change,
+        hub_shares,
+        sharing_on: settings.enabled,
+        books_per_day: effective.books_per_day,
+        max_books_per_day,
+        copy_days: effective.copy_days,
+        max_copy_days,
+        shared_now,
     };
     Ok((
         StatusCode::OK,
@@ -221,6 +287,15 @@ pub(crate) struct ReadersForm {
     request: String,
     #[serde(default)]
     account: String,
+    /// `sharing`: the switch (`on` when checked).
+    #[serde(default)]
+    enabled: Option<String>,
+    /// `sharing`: books per person and day.
+    #[serde(default)]
+    books_per_day: Option<u32>,
+    /// `sharing`: days a copy stays.
+    #[serde(default)]
+    copy_days: Option<u32>,
 }
 
 /// `POST /settings/readers` (admin): records a decision for the next round.
@@ -260,6 +335,18 @@ pub(crate) async fn save(
                 return Err(AppError::NotFound);
             }
             if remove { "removed" } else { "unblocked" }
+        }
+        "sharing" => {
+            let settings = sharing::Settings {
+                enabled: form.enabled.as_deref() == Some("on"),
+                books_per_day: form.books_per_day.filter(|n| (1..=100).contains(n)),
+                copy_days: form.copy_days.filter(|n| (1..=30).contains(n)),
+            };
+            super::profiles::user(&state, move |_, conn| {
+                Ok(sharing::set_settings(conn, &settings)?)
+            })
+            .await?;
+            "sharing"
         }
         "change-audience-key" => {
             super::profiles::user(&state, |_, conn| Ok(audience::request_change(conn)?)).await?;
