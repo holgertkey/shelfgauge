@@ -5673,6 +5673,45 @@ mod lookup {
         assert_eq!(answer.error(), "suspended");
     }
 
+    /// Found on staging: the lookup limits are kept by the account's number, and a
+    /// new library made after the newest was deleted got its numbers, so its owner
+    /// was refused lookups for the deleted account's day. Numbers are never given
+    /// again (hub schema V11).
+    #[tokio::test]
+    async fn a_new_library_does_not_inherit_a_deleted_ones_limits() {
+        let hub = TestHub::new(|c| c.lookup.unknown_per_day = 1);
+        let smiths = hub.library("smiths").await;
+        let brothers = hub.library("brothers").await;
+        let ivan = hub.member(&brothers, "ivan", 1).await;
+        assert_eq!(
+            lookup(&hub, &ivan, "nobody", None).await.status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            lookup(&hub, &ivan, "smiths", None).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        let hub_ref = hub.state.hub();
+        let numbers = |hub_ref: &shelfgauge::hub::Hub| -> Vec<i64> {
+            hub_ref.libraries().unwrap().iter().map(|l| l.id).collect()
+        };
+        let before = numbers(hub_ref);
+        let newest = *before.iter().max().unwrap();
+        assert!(hub_ref.delete_library(newest, hub.now()).unwrap());
+
+        let cousins = hub.library("cousins").await;
+        let petr = hub.member(&cousins, "petr", 2).await;
+        let after = numbers(hub_ref);
+        assert_eq!(
+            found(&lookup(&hub, &petr, "smiths", None).await).library,
+            smiths.id
+        );
+        assert!(
+            *after.iter().max().unwrap() > newest,
+            "{after:?} after {newest}"
+        );
+    }
+
     #[tokio::test]
     async fn lookups_per_hour_are_a_setting() {
         let hub = TestHub::new(|c| c.lookup.per_hour = 2);

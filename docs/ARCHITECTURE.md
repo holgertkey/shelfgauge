@@ -1522,6 +1522,13 @@ otherwise.
   copy, its size and expiry, and which read token fetched which of its blobs, and when
   (so who read a shared copy, not what it is). Never logged: request ids, publication
   ids, read tokens, book keys.
+- **Numbers never given twice (hub schema V11):** the internal numbers of libraries,
+  accounts and devices are what the hub keeps in memory by (its limiters, the day's
+  counters) and what the operator log and the CLI name. SQLite gives a new row the
+  highest number + 1, so after the newest row was deleted the next one took its
+  number and its state (found on staging: a new library's owner refused lookups for
+  the deleted account's day). `id_floors` holds the highest number each table ever
+  gave (its `AFTER INSERT` triggers), and new rows take `store::next_id!` above it.
 - **Operator tools for Stage 2 (V3 Phase 56 step 1, for 0.27.0;
   `hub::operator::{LibraryDay, Outward}`):** each library's outward counters of the
   current UTC day (access requests its accounts sent, records into its mailbox, its

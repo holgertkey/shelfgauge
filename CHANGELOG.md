@@ -24,6 +24,14 @@ Build numbers (`+NNN`) do not get their own sections.
   copies on the hub; Settings → Hub and `shelfgauge hub status` count them and their
   reads. The hub's terms of use get a section on sharing while it is on.
 
+### Fixed
+
+- A hub no longer gives a deleted library's, account's or device's number to a new
+  one. A library created right after the newest one was deleted took over its
+  numbers, and with them its limits of the day (its owner could be refused looking up
+  libraries) and its counters in `hub libraries` and `hub status`; the operator log
+  could name the wrong library.
+
 ## [0.27.0] - 2026-12-05
 
 Asking other libraries by their address, on one hub: people find a library, ask for

@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -588,6 +588,48 @@ ALTER TABLE publications ADD COLUMN scope TEXT NOT NULL DEFAULT 'library'
 ALTER TABLE publications ADD COLUMN expires_at INTEGER;
 CREATE INDEX publications_expires ON publications (expires_at) WHERE expires_at IS NOT NULL;
 "#;
+
+/// Version 11 of V3: the numbers of libraries, accounts and devices are never given
+/// twice. SQLite gives a new row the highest number + 1, so a row created after the
+/// highest one was deleted took its number, and with it what the hub keeps by number
+/// in memory (lookup and other limits, the day's counters) and what the operator log
+/// says of it.
+///
+/// - `id_floors`: the highest number each table ever gave, kept by its `AFTER INSERT`
+///   trigger; new rows take [`next_id`] (above it and above every row).
+const V11: &str = r#"
+CREATE TABLE id_floors (
+    tbl  TEXT    PRIMARY KEY CHECK (tbl IN ('libraries', 'accounts', 'devices')),
+    last INTEGER NOT NULL
+);
+INSERT INTO id_floors (tbl, last) SELECT 'libraries', coalesce(max(id), 0) FROM libraries;
+INSERT INTO id_floors (tbl, last) SELECT 'accounts', coalesce(max(id), 0) FROM accounts;
+INSERT INTO id_floors (tbl, last) SELECT 'devices', coalesce(max(id), 0) FROM devices;
+CREATE TRIGGER libraries_floor AFTER INSERT ON libraries BEGIN
+    UPDATE id_floors SET last = max(last, NEW.id) WHERE tbl = 'libraries';
+END;
+CREATE TRIGGER accounts_floor AFTER INSERT ON accounts BEGIN
+    UPDATE id_floors SET last = max(last, NEW.id) WHERE tbl = 'accounts';
+END;
+CREATE TRIGGER devices_floor AFTER INSERT ON devices BEGIN
+    UPDATE id_floors SET last = max(last, NEW.id) WHERE tbl = 'devices';
+END;
+"#;
+
+/// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
+/// above every number the table ever gave, so a deleted row's number is never given
+/// again.
+macro_rules! next_id {
+    ($table:literal) => {
+        concat!(
+            "(SELECT max(f.last, coalesce((SELECT max(id) FROM ",
+            $table,
+            "), 0)) + 1 FROM id_floors f WHERE f.tbl = '",
+            $table,
+            "')"
+        )
+    };
+}
 
 /// `last_seen_at` and `last_opened_at` are written at most this often (seconds).
 const SEEN_INTERVAL: i64 = 3600;
@@ -1418,10 +1460,14 @@ pub fn create_library(
     let token = Secret::generate()?;
     let network = registrant.client.map(super::registration::network);
     tx.execute(
-        "INSERT INTO libraries
-           (public_id, handle, handle_skeleton, token_hash, created_at, last_seen_at,
-            reg_network)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+        concat!(
+            "INSERT INTO libraries
+               (id, public_id, handle, handle_skeleton, token_hash, created_at,
+                last_seen_at, reg_network)
+             VALUES (",
+            next_id!("libraries"),
+            ", ?1, ?2, ?3, ?4, ?5, ?5, ?6)"
+        ),
         params![
             library_id.as_bytes(),
             handle,
@@ -1436,8 +1482,13 @@ pub fn create_library(
     tx.execute("INSERT INTO registrations (at) VALUES (?1)", [now])?;
     let owner_id = AccountId::generate()?;
     tx.execute(
-        "INSERT INTO accounts (library_id, public_id, name, role, created_at, last_seen_at)
-         VALUES (?1, ?2, ?3, 'owner', ?4, ?4)",
+        concat!(
+            "INSERT INTO accounts (id, library_id, public_id, name, role, created_at,
+                                   last_seen_at)
+             VALUES (",
+            next_id!("accounts"),
+            ", ?1, ?2, ?3, 'owner', ?4, ?4)"
+        ),
         params![library, owner_id.as_bytes(), owner_name, now],
     )?;
     let owner = tx.last_insert_rowid();
@@ -2036,9 +2087,14 @@ pub fn redeem_invite(
             }
             let id = AccountId::generate()?;
             tx.execute(
-                "INSERT INTO accounts
-                   (library_id, public_id, name, role, invite_id, created_at, last_seen_at)
-                 VALUES (?1, ?2, ?3, 'reader', ?4, ?5, ?5)",
+                concat!(
+                    "INSERT INTO accounts
+                       (id, library_id, public_id, name, role, invite_id, created_at,
+                        last_seen_at)
+                     VALUES (",
+                    next_id!("accounts"),
+                    ", ?1, ?2, ?3, 'reader', ?4, ?5, ?5)"
+                ),
                 params![library, id.as_bytes(), name, invite_id, now],
             )?;
             let account = tx.last_insert_rowid();
@@ -2449,8 +2505,12 @@ fn insert_device(
 ) -> Result<NewDevice, HubError> {
     let token = Secret::generate()?;
     conn.execute(
-        "INSERT INTO devices (account_id, token_hash, name, created_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)",
+        concat!(
+            "INSERT INTO devices (id, account_id, token_hash, name, created_at, last_seen_at)
+             VALUES (",
+            next_id!("devices"),
+            ", ?1, ?2, ?3, ?4, ?4)"
+        ),
         params![account, token.hash(), name, now],
     )?;
     let device = conn.last_insert_rowid();
@@ -3683,6 +3743,37 @@ mod tests {
             remove_device: None,
         };
         redeem_invite(conn, &secret, &redeem, 5, now).unwrap()
+    }
+
+    /// V11: a library, account or device made after the newest one was deleted gets a
+    /// number of its own, never the deleted one's (what the hub keeps by number, in
+    /// memory and in the operator log, would pass to it).
+    #[test]
+    fn numbers_of_deleted_libraries_accounts_and_devices_are_never_given_again() {
+        let mut conn = open_in_memory();
+        library(&mut conn, "first");
+        let second = library(&mut conn, "second");
+        let reader = member(&mut conn, second.library, "olga", 1000);
+        let extra = add_device(&conn, reader.account, 0, None, None, 1000).unwrap();
+        assert!(
+            delete_library(&mut conn, second.library, 1100)
+                .unwrap()
+                .is_some()
+        );
+
+        let third = library(&mut conn, "third");
+        let next = member(&mut conn, third.library, "anna", 1200);
+        assert!(third.library > second.library);
+        assert!(third.owner > reader.account);
+        assert!(next.account > third.owner);
+        assert!(next.device > extra.device);
+
+        // An account deleted by itself does not give its number either.
+        conn.execute("DELETE FROM accounts WHERE id = ?1", [next.account])
+            .unwrap();
+        let after = member(&mut conn, third.library, "ivan", 1300);
+        assert!(after.account > next.account);
+        assert!(after.device > next.device);
     }
 
     #[test]
