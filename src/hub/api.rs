@@ -1729,14 +1729,24 @@ async fn put_library_keys(
     Ok(Json(json!({ "put": put })))
 }
 
+/// The query of `PUT /api/library/card`.
+#[derive(Deserialize)]
+struct CardQuery {
+    /// `1`: the library's software reads letters (V3 Phase 53), noted with the card so
+    /// a library that turns On request takes letters at once.
+    letters: Option<String>,
+}
+
 /// `PUT /api/library/card` (the library's token): publishes its signed card, checked
 /// against its current keys, its handle and the hub's policy (S7).
 async fn put_library_card(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
+    query: Result<Query<CardQuery>, QueryRejection>,
     body: Result<Json<shelfgauge_core::card::SignedJson>, JsonRejection>,
 ) -> Result<StatusCode, HubError> {
     let library = library_only(auth)?;
+    let letters = query.is_ok_and(|Query(q)| q.letters.as_deref() == Some("1"));
     let max = state.config().lookup.max_card_bytes as usize;
     let signed = json_body(body)?.decode(max).map_err(|e| match e {
         shelfgauge_core::card::CardError::Policy(_) => HubError::TooLarge,
@@ -1744,7 +1754,13 @@ async fn put_library_card(
     })?;
     let now = state.now();
     state
-        .db(move |conn| super::library_keys::put_card(conn, library, &signed, max, now))
+        .db(move |conn| {
+            super::library_keys::put_card(conn, library, &signed, max, now)?;
+            if letters {
+                super::mail::mark_reads_letters(conn, library)?;
+            }
+            Ok(())
+        })
         .await?;
     tracing::info!(library, "library card published");
     Ok(StatusCode::NO_CONTENT)

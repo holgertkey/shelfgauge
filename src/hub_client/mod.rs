@@ -1008,7 +1008,8 @@ impl HubClient {
     ) -> Result<(), ClientError> {
         let response = self
             .agent
-            .put(self.url.api("library/card"))
+            // This library reads letters (V3 Phase 53): the hub takes letters for it.
+            .put(self.url.api("library/card?letters=1"))
             .header("Authorization", bearer(token))
             .send_json(json!(shelfgauge_core::card::SignedJson::from(card)))
             .map_err(transport)?;

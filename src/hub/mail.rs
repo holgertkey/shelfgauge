@@ -520,7 +520,8 @@ pub fn may_reply(
         .is_some())
 }
 
-/// Whether `library`'s software said it reads letters (see the hub's schema V13).
+/// Whether `library`'s software said it reads letters (see the hub's schema V13:
+/// `letters=1` on `GET /api/library/pending` or `PUT /api/library/card`).
 pub fn reads_letters(conn: &Connection, library: i64) -> Result<bool, HubError> {
     Ok(conn
         .query_row(

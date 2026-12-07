@@ -8627,7 +8627,7 @@ mod mail {
     /// A key set for `lib` of generation 1 from `seed`, and a card in `mode`.
     /// [`library_keys_only`], and the library's software says it reads letters.
     async fn library_keys(hub: &TestHub, lib: &Lib, seed: u8, mode: &str) {
-        library_keys_only(hub, lib, seed, mode).await;
+        library_keys_only(hub, lib, seed, mode, false).await;
         let answer = hub
             .get("/api/library/pending?letters=1", Some(&lib.token))
             .await;
@@ -8635,7 +8635,7 @@ mod mail {
     }
 
     /// Keys from `seed` and a card in `mode` for `lib`.
-    async fn library_keys_only(hub: &TestHub, lib: &Lib, seed: u8, mode: &str) {
+    async fn library_keys_only(hub: &TestHub, lib: &Lib, seed: u8, mode: &str, letters: bool) {
         let set = KeySet::of(
             1,
             &SealKey::from_seed([seed; 32]),
@@ -8663,7 +8663,16 @@ mod mail {
         let signed = card.sign(&SigningKey::from_seed([seed; 32]));
         let body = serde_json::to_value(shelfgauge_core::card::SignedJson::from(&signed)).unwrap();
         let answer = hub
-            .send(Method::PUT, "/api/library/card", Some(&lib.token), body)
+            .send(
+                Method::PUT,
+                if letters {
+                    "/api/library/card?letters=1"
+                } else {
+                    "/api/library/card"
+                },
+                Some(&lib.token),
+                body,
+            )
             .await;
         assert!(answer.status.is_success(), "{}", answer.json());
     }
@@ -8742,13 +8751,20 @@ mod mail {
         let brothers = hub.library("brothers").await;
         // A library whose software does not say it reads letters takes none (it would
         // delete them unread): refused as closed.
-        library_keys_only(&hub, &brothers, 7, "on_request").await;
+        library_keys_only(&hub, &brothers, 7, "on_request", false).await;
         let data = to_library(&ivan, 2, &brothers, 7, "q1");
         refused(
             &write_library(&hub, &ivan, &brothers, "q1", &data).await,
             StatusCode::FORBIDDEN,
             "closed",
         );
+        // Said with its card (`letters=1`), as with its pending check: letters come at
+        // once after it turns On request.
+        let cousins = hub.library("cousins").await;
+        library_keys_only(&hub, &cousins, 9, "on_request", true).await;
+        let to_cousins = to_library(&ivan, 2, &cousins, 9, "c1");
+        let written = write_library(&hub, &ivan, &cousins, "c1", &to_cousins).await;
+        assert_eq!(written.status, StatusCode::OK, "{}", written.json());
         library_keys(&hub, &brothers, 7, "closed").await;
         // A closed library takes no letters.
         let data = to_library(&ivan, 2, &brothers, 7, "q1");

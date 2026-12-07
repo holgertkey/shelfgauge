@@ -692,7 +692,7 @@ CREATE UNIQUE INDEX blocks_by_account ON blocks (blocker_account, blocked_accoun
 /// Version 13 (V3 Phase 53): letters to a library are kept from loss.
 ///
 /// - `libraries.reads_letters`: set once the library's software says it reads letters
-///   (`letters=1` on `GET /api/library/pending`); until then the hub refuses letters
+///   (`letters=1` on `GET /api/library/pending` or `PUT /api/library/card`); until then the hub refuses letters
 ///   to it as to a closed library, so an older library never deletes a letter it
 ///   cannot open while the writer was told it was delivered.
 /// - `mailbox.sender_mail_generation`, `sender_mail_public`: the writer's mail key when
