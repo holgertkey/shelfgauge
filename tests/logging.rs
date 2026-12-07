@@ -2216,7 +2216,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         "/api/mail".into(),
         Some(olga_device.clone()),
         serde_json::json!({
-            "to": ivan, "id": "letteridmarker", "generation": 1,
+            "to": ivan, "id": "letteridmarker", "generation": 1, "from_generation": 1,
             "data": URL_SAFE_NO_PAD.encode(&sealed),
         })
         .to_string(),
@@ -2290,7 +2290,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         "/api/mail".into(),
         Some(olga_device.clone()),
         serde_json::json!({
-            "to": ivan_library, "library": true, "id": "tolibrarymarker", "generation": 1,
+            "to": ivan_library, "library": true, "id": "tolibrarymarker", "generation": 1, "from_generation": 1,
             "data": URL_SAFE_NO_PAD.encode(&to_library),
         })
         .to_string(),
@@ -2315,7 +2315,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         Some(ivan_library_token.clone()),
         serde_json::json!({
             "to": olga, "in_reply_to": "tolibrarymarker", "id": "replyletmarker",
-            "generation": 1, "data": URL_SAFE_NO_PAD.encode(&reply),
+            "generation": 1, "from_generation": 1, "data": URL_SAFE_NO_PAD.encode(&reply),
         })
         .to_string(),
     )

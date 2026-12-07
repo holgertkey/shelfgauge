@@ -102,7 +102,27 @@ fn error_text(error: Option<&str>) -> Option<String> {
 /// An attachment in words.
 fn attachment_text(value: &serde_json::Value) -> String {
     let text = |key: &str| value.get(key).and_then(|v| v.as_str()).unwrap_or_default();
-    match text("type") {
+    // The book's title and authors: on the attachment, or in its `book` object.
+    let book = value.get("book").filter(|b| b.is_object()).unwrap_or(value);
+    let title = book
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let authors = match book.get("authors") {
+        Some(serde_json::Value::Array(list)) => list
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(v) => v.as_str().unwrap_or_default().to_owned(),
+        None => String::new(),
+    };
+    let text = |key: &str| match key {
+        "title" => title.to_owned(),
+        "authors" => authors.clone(),
+        _ => text(key).to_owned(),
+    };
+    match text("type").as_str() {
         "book" => {
             let (title, authors) = (text("title"), text("authors"));
             if authors.is_empty() {
@@ -346,6 +366,12 @@ mod tests {
     fn attachments_are_told_in_words() {
         let book = serde_json::json!({"type": "book", "title": "Emma", "authors": "Austen"});
         assert_eq!(attachment_text(&book), "A book: Emma by Austen");
+        let quote = serde_json::json!({"type": "quote", "text": "Call me Ishmael.",
+            "book": {"title": "Moby-Dick", "authors": ["Herman Melville"]}});
+        assert_eq!(
+            attachment_text(&quote),
+            "A quote from Moby-Dick: “Call me Ishmael.”"
+        );
         let unknown = serde_json::json!({"type": "map"});
         assert_eq!(
             attachment_text(&unknown),

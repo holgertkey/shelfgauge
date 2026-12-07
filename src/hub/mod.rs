@@ -301,6 +301,11 @@ pub enum HubError {
     /// A letter not sealed to the person's current mail key.
     #[error("the person's mail key changed; look the address up again")]
     StaleMailKey,
+    /// A letter sealed with another key of the sender than the one the hub holds (a
+    /// device with an older key, or a library whose keys differ): the recipient could
+    /// not open it.
+    #[error("this letter is sealed with an older key of yours")]
+    StaleSenderKey,
     /// A library's reply without a letter of that person to answer.
     #[error("a library replies only to a letter it got from that person")]
     NoReplyAllowance,
@@ -374,6 +379,7 @@ impl HubError {
             Self::NotAllowed => (StatusCode::FORBIDDEN, "not_allowed"),
             Self::NoMailKey => (StatusCode::CONFLICT, "no_mail_key"),
             Self::StaleMailKey => (StatusCode::CONFLICT, "stale_keys"),
+            Self::StaleSenderKey => (StatusCode::CONFLICT, "stale_sender_key"),
             Self::NoReplyAllowance => (StatusCode::FORBIDDEN, "no_reply_allowance"),
             Self::MailLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "mail_limit"),
             Self::RecordIdUsed => (StatusCode::CONFLICT, "record_id_used"),

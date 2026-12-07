@@ -17,6 +17,7 @@ import * as bookfile from "./bookfile.js";
 import * as c from "./crypto.js";
 import { bookId, cardUrl, inCatalog, isOpenRequest, libraryOnlineAt, libraryWindow, onlineNode, refusalText, requestBook, showcasePage } from "./showcase.js";
 import * as access from "./access.js";
+import * as mail from "./mail.js";
 import { findPage } from "./lookup.js";
 import * as store from "./store.js";
 
@@ -412,14 +413,20 @@ function pageTabs(current, { showcase = true, title = current === "shelf" ? "Boo
   if (showcase) {
     tabs.push(["showcase", "Explore", `${base}/showcase`]);
   }
+  // Letters (V3 Phase 53), with the number not read yet from what is kept here.
+  tabs.push(["mail", "Mail", `${base}/mail`]);
   for (const [name, text, href] of tabs) {
     const a = el("a", { href }, text);
+    if (name === "mail") {
+      a.dataset.mailTab = "";
+    }
     if (name === current) {
       a.className = "active";
       a.setAttribute("aria-current", "page");
     }
     nav.append(a);
   }
+  setTimeout(() => mail.refreshTab().catch(() => {}), 0);
   return title === null ? [nav] : [el("h1", { class: "visually-hidden" }, title), nav];
 }
 
@@ -547,6 +554,9 @@ async function syncAccount(p) {
   await store.pull(p);
   // Answers of other libraries to this person's requests (V3 Phase 50).
   await access.absorb(p).catch((e) => console.error(e));
+  // Letters (V3 Phase 53): the mail key on the hub, the letters delivered taken in.
+  await mail.publishKey(p).catch((e) => console.error(e));
+  await mail.absorb(p).catch((e) => console.error(e));
   // Notes of an older generation of the personal key held here move to the newest.
   if (await store.moveOlder(p).catch(() => 0)) {
     store.push(p).catch(() => {});
@@ -1389,6 +1399,7 @@ async function accountSection(p) {
   if (others) {
     section.append(others);
   }
+  section.append(await mail.settingsSection(p, { el }).catch(() => el("p", { class: "muted" }, "Mail settings could not be read.")));
   const devicesBox = el("div", { class: "hub-devices" }, el("p", { class: "muted" }, "Asking the hub…"));
   section.append(el("h3", {}, "Your devices"), devicesBox);
   section.append(await addDeviceForm(p));
@@ -3760,6 +3771,8 @@ if (route === "/pair") {
   readerPage(route.slice(3));
 } else if (route === "/device") {
   devicePage();
+} else if (route === "/mail") {
+  mail.mailPage({ el, show, pageTabs, syncAccount, signedOut: signedOutHelp });
 } else if (route === "/showcase") {
   showcasePage({ el, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, pageTabs });
 } else if (route === "/open" || new URLSearchParams(location.search).has("shared")) {

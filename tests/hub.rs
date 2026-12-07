@@ -2218,7 +2218,7 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
     };
     let store = text("store.js").await;
     for part in [
-        r#"export const PERSONAL_KINDS = ["access", "annotation", "pin", "position", "shelf_item"];"#,
+        r#"export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item"];"#,
         r#"createIndex("hub", "hub_id")"#,
         "kind: r.hub_kind || r.kind,",
         r#"await write(p, "shelf_release", deliveryId, {"#,
@@ -3450,7 +3450,7 @@ async fn book_files_open_through_the_installed_app() {
         assert!(page.contains(r#"id="hub-app""#), "{page}");
         let sw = String::from_utf8(hub.get(&format!("{prefix}/sw.js"), None).await.body).unwrap();
         assert!(
-            sw.contains("pair|open|device|signin|invite|recover|showcase|to|r"),
+            sw.contains("pair|open|device|signin|invite|recover|showcase|to|mail|r"),
             "{sw}"
         );
         assert!(sw.contains("`${BASE}/share`"), "{sw}");
@@ -5990,6 +5990,48 @@ mod lookup {
         assert!(lookup.contains("access.panel(p, ui, library, keys"));
     }
 
+    /// The reader's side of letters (V3 Phase 53; in a browser by
+    /// `.debug/TESTS/mail_smoke.mjs`): what must never change unnoticed.
+    #[tokio::test]
+    async fn the_reader_keeps_letters_as_personal_records_and_pins_keys() {
+        let hub = TestHub::open();
+        let text = async |name: &str| {
+            String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        let mail = text("mail.js").await;
+        for part in [
+            // The mail seed from the personal key's HMAC key, as the core makes it.
+            r#"new TextEncoder().encode("shelfgauge mail seed v1")"#,
+            r#"crypto.subtle.sign("HMAC", g.mac, SEED_LABEL)"#,
+            r#"store.api("mail/key", store.json("PUT""#,
+            // Opened by the core with the key in the hub's stamp, checked against the
+            // pin first; a changed key holds the letters; the hub's time is kept.
+            "wasm.openMail(seed, c.unbase64url(stamp.public), stamp.sender, p.account, stamp.letter, record.data)",
+            "if (!knows(contact, stamp.public)) {",
+            "holds = !(contact.keys || []).length;",
+            "lookup.currentKeys(p, await libraryAddress(stamp.address))",
+            "at: Number(stamp.at) || nowS(),",
+            // Kept here before it is sent; the same id on a resend.
+            "await store.write(p, LETTER, id, value);\n  return send(p, value);",
+            "wasm.sealMail(seed, c.unbase64url(key.public), key.generation, p.account, value.with",
+            r#"store.api("mail", store.json("POST", body), p.token)"#,
+            "The hub learns whom you allow and whom you block, never what you write.",
+        ] {
+            assert!(mail.contains(part), "{part} missing in mail.js");
+        }
+        assert!(!mail.contains("innerHTML"), "text goes in as text only");
+        let store = text("store.js").await;
+        assert!(store.contains("if (remote.kind === MAIL_KIND) {"));
+        assert!(store.contains("r.kind === MAIL_KIND && r.stamp ? { stamp: r.stamp } : {}"));
+        let app = text("hub.js").await;
+        assert!(app.contains("await mail.absorb(p)"));
+        assert!(app.contains("await mail.publishKey(p)"));
+        // The page is served.
+        assert_eq!(hub.get("/mail", None).await.status, StatusCode::OK);
+    }
+
     /// The reader's side of the audience catalog (V3 Phase 51; in a browser by
     /// `.debug/TESTS/access_smoke.mjs`): what must never change unnoticed.
     #[tokio::test]
@@ -8058,7 +8100,7 @@ mod mail {
         hub.post(
             "/api/mail",
             Some(&from.token),
-            json!({ "to": to, "id": id, "generation": generation, "data": b64(data) }),
+            json!({ "to": to, "id": id, "generation": generation, "from_generation": 1, "data": b64(data) }),
         )
         .await
     }
@@ -8139,6 +8181,7 @@ mod mail {
         assert_eq!(stamp["library"], smiths.id);
         assert_eq!(stamp["address"], "olga.smiths");
         assert_eq!(stamp["generation"], 1);
+        assert_eq!(stamp["public"], b64(&mail_key(&[1; 32]).public()));
         let bytes = URL_SAFE_NO_PAD
             .decode(letters[0]["data"].as_str().unwrap())
             .unwrap();
@@ -8257,6 +8300,27 @@ mod mail {
                 .status,
             StatusCode::OK
         );
+        // Olga's other device moves her to generation 2; this device still seals with
+        // generation 1: refused, since the hub would stamp her new key and Ivan could
+        // not open it. Nothing is delivered.
+        put_key(&hub, &olga, 2, 5).await;
+        let before = pulled(&hub, &ivan).await.len();
+        let old = sealed(&olga, 1, &ivan.account, 3, 2, "l4");
+        refused(
+            &send(&hub, &olga, &ivan.account, "l4", 2, &old).await,
+            StatusCode::CONFLICT,
+            "stale_sender_key",
+        );
+        assert_eq!(pulled(&hub, &ivan).await.len(), before);
+        let fresh = sealed(&olga, 5, &ivan.account, 3, 2, "l4");
+        let answer = hub
+            .post(
+                "/api/mail",
+                Some(&olga.token),
+                json!({ "to": ivan.account, "id": "l4", "generation": 2, "from_generation": 2, "data": b64(&fresh) }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
         // Unknown people are answered honestly; a letter to oneself is refused.
         let unknown = hub
             .post(
@@ -8266,17 +8330,21 @@ mod mail {
             )
             .await;
         refused(&unknown, StatusCode::NOT_FOUND, "no_such_address");
-        let me = sealed(&olga, 1, &olga.account, 1, 1, "l3");
-        assert_eq!(
-            send(&hub, &olga, &olga.account, "l3", 1, &me).await.status,
-            StatusCode::BAD_REQUEST
-        );
+        let me = sealed(&olga, 5, &olga.account, 5, 2, "l3");
+        let answer = hub
+            .post(
+                "/api/mail",
+                Some(&olga.token),
+                json!({ "to": olga.account, "id": "l3", "generation": 2, "from_generation": 2, "data": b64(&me) }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
         // The library's token sends no letter as a person.
         let answer = hub
             .post(
                 "/api/mail",
                 Some(&smiths.token),
-                json!({ "to": ivan.account, "id": "x", "generation": 2, "data": b64(&data) }),
+                json!({ "to": ivan.account, "id": "x", "generation": 2, "from_generation": 1, "data": b64(&data) }),
             )
             .await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN);
@@ -8627,7 +8695,7 @@ mod mail {
         hub.post(
             "/api/mail",
             Some(&from.token),
-            json!({ "to": lib.id, "library": true, "id": id, "generation": 1, "data": b64(data) }),
+            json!({ "to": lib.id, "library": true, "id": id, "generation": 1, "from_generation": 1, "data": b64(data) }),
         )
         .await
     }
@@ -8662,7 +8730,7 @@ mod mail {
             "/api/library/mail",
             Some(&lib.token),
             json!({ "to": to.account, "in_reply_to": in_reply_to, "id": id,
-                    "generation": 1, "data": b64(&data) }),
+                    "generation": 1, "from_generation": 1, "data": b64(&data) }),
         )
         .await
     }
@@ -8739,6 +8807,11 @@ mod mail {
         assert_eq!(letters[0]["stamp"]["kind"], "library");
         assert_eq!(letters[0]["stamp"]["sender"], brothers.id);
         assert_eq!(letters[0]["stamp"]["address"], "brothers");
+        // With the library's mail key, for the reader to open it and check its pin.
+        assert_eq!(
+            letters[0]["stamp"]["public"],
+            b64(&MailKey::from_seed([7; 32]).public())
+        );
         // Several replies within the allowance; the library deleting the record keeps it.
         hub.post(
             "/api/library/mailbox/delete",
@@ -8768,7 +8841,7 @@ mod mail {
             .post(
                 "/api/library/mail",
                 Some(&ivan.token),
-                json!({ "to": ivan.account, "in_reply_to": "q1", "id": "x", "generation": 1, "data": "AA" }),
+                json!({ "to": ivan.account, "in_reply_to": "q1", "id": "x", "generation": 1, "from_generation": 1, "data": "AA" }),
             )
             .await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN);

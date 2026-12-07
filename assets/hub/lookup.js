@@ -42,7 +42,7 @@ async function readAddress(text) {
       return { error: `${parsed.full} is on another hub: libraries of other hubs cannot be looked up yet.` };
     }
     if (parsed.kind === "person") {
-      return { error: `${parsed.full} is a person's address: writing to people comes later. Look up their library instead: ${parsed.handle}.` };
+      return { error: `${parsed.full} is a person's address: write to them in Mail (New letter), or look up their library: ${parsed.handle}.` };
     }
     if (parsed.kind === "pattern") {
       return { error: "Give one library's address, such as smiths." };

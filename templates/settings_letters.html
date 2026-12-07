@@ -45,6 +45,7 @@
     <div class="field">
       <label for="reply-{{ c.account }}">Reply</label>
       <textarea id="reply-{{ c.account }}" name="text" rows="5" maxlength="{{ max_reply_chars }}" required></textarea>
+      <p class="hint">At most {{ max_reply_chars }} characters.</p>
     </div>
     <div class="field">
       <label class="check"><input type="checkbox" name="sign" value="on"> Sign with my name too</label>

@@ -52,7 +52,12 @@ const ACCOUNT_VERSION = 3;
 // the home library.
 export const INBOX_KIND = "inbox";
 
-export const PERSONAL_KINDS = ["access", "annotation", "pin", "position", "shelf_item"];
+// Letters to this person (V3 Phase 53): sealed to their mail key by the sender, with
+// the hub's stamp (who sent it, when, with which key); taken into `letter` records by
+// mail.js.
+export const MAIL_KIND = "mail";
+
+export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item"];
 // The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
 export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.
@@ -720,6 +725,10 @@ export async function remoteWins(p, remote, local) {
     // opened by access.js.
     return true;
   }
+  if (remote.kind === MAIL_KIND) {
+    // A letter (V3 Phase 53): kept as it is with the hub's stamp, opened by mail.js.
+    return true;
+  }
   if (remote.kind === c.PERSONAL_KIND && remote.hub_kind === c.PERSONAL_KIND) {
     // Of another generation: kept as the hub has it.
     return true;
@@ -759,9 +768,9 @@ export async function pull(p, { wait = 0, signal } = {}) {
       throw new Error(`sync: ${response.status}`);
     }
     const answer = await response.json();
-    const fromHub = answer.records.map((r) => ({
+    const fromHub = answer.records.map((r) => Object.assign({
       kind: r.kind, id: r.id, seq: r.seq, data: r.data === null ? null : c.unbase64url(r.data),
-    }));
+    }, r.kind === MAIL_KIND && r.stamp ? { stamp: r.stamp } : {}));
     // A personal record's deletion names only its hub id.
     const deleted = fromHub.filter((r) => r.kind === c.PERSONAL_KIND && !r.data).map((r) => r.id);
     const byHub = await tx(p, ["records"], "readonly", (t) =>
@@ -1164,6 +1173,13 @@ export async function inbox(p) {
   const all = await tx(p, ["records"], "readonly", (t) =>
     done(t.objectStore("records").getAll(IDBKeyRange.bound([INBOX_KIND, ""], [INBOX_KIND, "￿"]))));
   return all.filter((r) => r.data).map((r) => ({ id: r.id, data: r.data }));
+}
+
+/** Account `p`'s letters as the hub delivered them: `{ id, data, stamp }`. */
+export async function mailRecords(p) {
+  const all = await tx(p, ["records"], "readonly", (t) =>
+    done(t.objectStore("records").getAll(IDBKeyRange.bound([MAIL_KIND, ""], [MAIL_KIND, "￿"]))));
+  return all.filter((r) => r.data && r.stamp).map((r) => ({ id: r.id, data: r.data, stamp: r.stamp }));
 }
 
 /** The opened records of `kind` (deleted and unreadable ones left out). */

@@ -5088,7 +5088,8 @@ async fn the_library_reads_letters_and_replies_to_them() {
     let write = |id: &str, sealed: Vec<u8>| {
         let body = serde_json::json!({
             "to": library.to_string(), "library": true, "id": id,
-            "generation": keys.generation, "data": URL_SAFE_NO_PAD.encode(sealed),
+            "generation": keys.generation, "from_generation": 1,
+            "data": URL_SAFE_NO_PAD.encode(sealed),
         });
         let (hub, olga) = (&hub, olga.clone());
         async move {

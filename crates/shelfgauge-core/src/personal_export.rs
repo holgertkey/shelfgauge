@@ -29,8 +29,17 @@ pub const VERSION: u32 = 1;
 
 /// The record kinds of version 1 (`pin`, a library's pinned keys, since V3 Phase 48;
 /// `access`, a request for another library's catalog and its grant, since V3 Phase
-/// 50: an older Import skips them as a newer build's kinds).
-pub const KINDS: [&str; 5] = ["access", "annotation", "pin", "position", "shelf_item"];
+/// 50; `contact`, a correspondent's pinned mail key, and `letter`, a letter sent or
+/// received, since V3 Phase 53: an older Import skips them as a newer build's kinds).
+pub const KINDS: [&str; 7] = [
+    "access",
+    "annotation",
+    "contact",
+    "letter",
+    "pin",
+    "position",
+    "shelf_item",
+];
 
 /// The largest file read (bytes): far above a person's notes, small enough for a
 /// phone's memory.
@@ -91,8 +100,8 @@ pub struct Parsed {
 }
 
 /// The inner id of `record` of `kind`, or `None` if the kind is unknown or the record
-/// lacks it (a non-empty `id` for an annotation, `library` for a pin or an access,
-/// `content_key` otherwise).
+/// lacks it (a non-empty `id` for an annotation or a letter, `library` for a pin or an
+/// access, `account` for a contact, `content_key` otherwise).
 ///
 /// # Examples
 ///
@@ -103,12 +112,14 @@ pub struct Parsed {
 /// assert_eq!(inner_id("position", &json!({"content_key": "AAEC"})).as_deref(), Some("AAEC"));
 /// assert_eq!(inner_id("annotation", &json!({"id": "n1"})).as_deref(), Some("n1"));
 /// assert_eq!(inner_id("pin", &json!({"library": "00ff"})).as_deref(), Some("00ff"));
-/// assert_eq!(inner_id("letter", &json!({"id": "n1"})), None);
+/// assert_eq!(inner_id("letter", &json!({"id": "in:00ff:l1"})).as_deref(), Some("in:00ff:l1"));
+/// assert_eq!(inner_id("film", &json!({"id": "n1"})), None);
 /// ```
 pub fn inner_id(kind: &str, record: &Value) -> Option<String> {
     let field = match kind {
-        "annotation" => "id",
+        "annotation" | "letter" => "id",
         "pin" | "access" => "library",
+        "contact" => "account",
         "position" | "shelf_item" => "content_key",
         _ => return None,
     };
@@ -144,7 +155,7 @@ pub fn write(address: &str, exported_at: i64, records: Vec<(String, Value)>) -> 
 ///
 /// let file = write("olga.smiths@hub.example", 1, vec![
 ///     ("position".into(), json!({"content_key": "AAEC", "updated_at": 5})),
-///     ("letter".into(), json!({"id": "x"})),
+///     ("film".into(), json!({"id": "x"})),
 /// ]);
 /// let parsed = parse(&file).unwrap();
 /// assert_eq!(parsed.records[0].1, "AAEC");

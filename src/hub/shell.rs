@@ -149,6 +149,8 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         // A library's address passed on as a link, `/to#smiths` (V3 Phase 48): the
         // fragment never reaches the hub, which serves the same page for every address.
         .route(&state.path("/to"), get(page))
+        // Letters between people of the hub (V3 Phase 53).
+        .route(&state.path("/mail"), get(page))
         .route(&state.path("/terms"), get(terms))
         .route(&state.path("/assets/{*path}"), get(asset))
         .route(&state.path("/sw.js"), get(service_worker))

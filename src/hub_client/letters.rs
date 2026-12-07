@@ -32,9 +32,13 @@ use crate::annotations::store::UserData;
 use crate::hub::AccountId;
 use crate::storage::StorageError;
 
-/// The longest reply the admin may write, in characters (the hub's
-/// `[mail] max_letter_bytes` holds about this much).
-pub const MAX_REPLY_CHARS: usize = 8000;
+/// The longest reply the admin may write, in characters.
+pub const MAX_REPLY_CHARS: usize = 6000;
+
+/// The longest reply in UTF-8 bytes: sealed and padded, it fits the hub's default
+/// `[mail] max_letter_bytes` (16 KiB) whatever the script (Cyrillic takes two bytes a
+/// letter; the reader app keeps the same bound).
+pub const MAX_REPLY_BYTES: usize = 12_000;
 
 /// A letter the library opened from its mailbox.
 #[derive(Debug, Clone, PartialEq)]
@@ -271,7 +275,7 @@ pub fn reply(
     if text.is_empty() {
         return Err(ReplyError::Empty);
     }
-    if text.chars().count() > MAX_REPLY_CHARS {
+    if text.chars().count() > MAX_REPLY_CHARS || text.len() > MAX_REPLY_BYTES {
         return Err(ReplyError::TooLong);
     }
     type Last = (String, String, String, String, Option<u32>, Option<Vec<u8>>);
@@ -429,7 +433,7 @@ fn seal_reply(
     library: &HubLibrary,
     pending: &Pending,
     key: &MailKeyOf,
-) -> Result<Option<Vec<u8>>, StorageError> {
+) -> Result<Option<(Vec<u8>, u32)>, StorageError> {
     let Some(pairs) = library_keys::current(conn)? else {
         return Ok(None);
     };
@@ -446,7 +450,8 @@ fn seal_reply(
         &pending.letter,
         ephemeral,
     )
-    .ok())
+    .ok()
+    .map(|data| (data, pairs.generation)))
 }
 
 /// Sends the replies waiting (see the module): a reply refused for a changed key is
@@ -479,7 +484,9 @@ pub fn send_pending(
                     Err(e) => return Err(e.into()),
                 },
             };
-            let Some(data) = seal_reply(&userdata.lock(), library, &reply, &key)? else {
+            let Some((data, from_generation)) =
+                seal_reply(&userdata.lock(), library, &reply, &key)?
+            else {
                 refuse(userdata, reply.id, "no_keys")?;
                 done.refused += 1;
                 break;
@@ -490,6 +497,7 @@ pub fn send_pending(
                 &reply.record_id,
                 &reply.letter.id,
                 key.generation,
+                from_generation,
                 &data,
             ) {
                 Ok(at) => {
@@ -541,7 +549,55 @@ pub fn refusal_text(code: &str) -> &'static str {
         "no_mail_key" => "this person cannot receive letters now",
         "quota_exceeded" => "their library is nearly full",
         "no_keys" => "the library has no keys on the hub",
+        "stale_sender_key" => {
+            "the library's keys on the hub differ from this computer's (Settings → Hub)"
+        }
         "too_large" => "too long",
         _ => "the hub refused it",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shelfgauge_core::crypto::MailKey;
+
+    /// A reply as long as allowed fits the hub's default letter size, in Latin and in
+    /// Cyrillic, with the longest name and reply id.
+    #[test]
+    fn the_longest_reply_fits_the_hubs_default_letter() {
+        let max = crate::hub::config::MailConfig::default().max_letter_bytes as usize;
+        for ch in ['a', 'ж'] {
+            let text: String = std::iter::repeat_n(ch, MAX_REPLY_CHARS)
+                .take(MAX_REPLY_BYTES / ch.len_utf8())
+                .collect();
+            let letter = Letter {
+                id: "x".repeat(22),
+                at: 1,
+                from: mail::From {
+                    name: "N".repeat(mail::MAX_NAME_CHARS),
+                    extra: Default::default(),
+                },
+                text,
+                attachments: Vec::new(),
+                auto: false,
+                by_person: true,
+                reply_to: Some("y".repeat(mail::MAX_LETTER_ID)),
+                extra: Default::default(),
+            };
+            let sealed = mail::seal(
+                &MailKey::from_seed([1; 32]),
+                &MailKey::from_seed([2; 32]).public(),
+                1,
+                &Envelope {
+                    sender: &[0; 16],
+                    recipient: &[1; 16],
+                },
+                &letter,
+                [3; 32],
+            )
+            .unwrap();
+            assert!(sealed.len() <= max, "{ch}: {} > {max}", sealed.len());
+        }
     }
 }

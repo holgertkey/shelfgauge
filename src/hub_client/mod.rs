@@ -1761,8 +1761,10 @@ impl HubClient {
     }
 
     /// `POST /api/library/mail` (V3 Phase 53): the library's reply `id` to the person
-    /// `to` (public id), answering their mailbox letter `in_reply_to`, sealed to their
-    /// mail key of `generation`; when it was delivered.
+    /// `to` (public id), answering their mailbox letter `in_reply_to`, sealed with the
+    /// library's keys of `from_generation` to the person's mail key of `generation`;
+    /// when it was delivered.
+    #[allow(clippy::too_many_arguments)]
     pub fn library_reply(
         &self,
         token: &Secret,
@@ -1770,6 +1772,7 @@ impl HubClient {
         in_reply_to: &str,
         id: &str,
         generation: u32,
+        from_generation: u32,
         data: &[u8],
     ) -> Result<i64, ClientError> {
         #[derive(Deserialize)]
@@ -1782,7 +1785,8 @@ impl HubClient {
             .header("Authorization", bearer(token))
             .send_json(json!({
                 "to": to.to_string(), "in_reply_to": in_reply_to, "id": id,
-                "generation": generation, "data": URL_SAFE_NO_PAD.encode(data),
+                "generation": generation, "from_generation": from_generation,
+                "data": URL_SAFE_NO_PAD.encode(data),
             }))
             .map_err(transport)?;
         Ok(answer::<Body>(response)?.delivered_at)

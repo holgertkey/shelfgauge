@@ -20,7 +20,8 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
+pub(crate) const MIGRATIONS: &[&str] =
+    &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -702,6 +703,13 @@ ALTER TABLE libraries ADD COLUMN reads_letters INTEGER NOT NULL DEFAULT 0
     CHECK (reads_letters IN (0, 1));
 ALTER TABLE mailbox ADD COLUMN sender_mail_generation INTEGER;
 ALTER TABLE mailbox ADD COLUMN sender_mail_public BLOB;
+"#;
+
+/// Version 14 (V3 Phase 53): `mail_stamps.sender_public`, the sender's public mail key
+/// at the delivery, served with the stamp: the reader opens the letter with it and
+/// checks it against the key it pinned for the sender.
+const V14: &str = r#"
+ALTER TABLE mail_stamps ADD COLUMN sender_public BLOB;
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):

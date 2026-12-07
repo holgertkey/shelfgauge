@@ -702,3 +702,79 @@
 .hub-find-result .notice button {
   margin-left: 0.5rem;
 }
+/* Mail (`/mail`, mail.js; V3 Phase 53). */
+.hub-mail-new {
+  margin: 1rem 0;
+}
+.hub-mail-new summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.hub-mail-form,
+.hub-mail-allow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-width: 32rem;
+  margin: 0.75rem 0;
+}
+.hub-mail-form p {
+  margin: 0;
+}
+.hub-mail-form button,
+.hub-mail-allow button {
+  align-self: flex-start;
+}
+.hub-conversations,
+.hub-letters {
+  list-style: none;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.hub-conversations li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.hub-conversations li.unread a {
+  font-weight: 600;
+}
+.hub-badge {
+  display: inline-block;
+  min-width: 1.4em;
+  padding: 0 0.35em;
+  border-radius: 0.7em;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.8em;
+  text-align: center;
+}
+.hub-letter {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.75rem;
+  margin: 0 0 0.75rem;
+}
+.hub-letter.out {
+  margin-left: 2rem;
+}
+.hub-letter.in {
+  margin-right: 2rem;
+}
+.hub-letter-head {
+  margin: 0 0 0.25rem;
+}
+.hub-letter-text {
+  white-space: pre-line;
+  margin: 0 0 0.25rem;
+}
+.hub-letter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.hub-mail-settings label.check {
+  display: block;
+}
+.hub-mail-with {
+  overflow-wrap: anywhere;
+}

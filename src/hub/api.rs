@@ -2494,6 +2494,7 @@ fn stamp_json(stamp: &super::mail::Stamp) -> serde_json::Value {
         "library": stamp.library.to_string(),
         "address": stamp.address,
         "generation": stamp.generation,
+        "public": stamp.public.map(|p| URL_SAFE_NO_PAD.encode(p)),
         "at": stamp.at,
     })
 }
@@ -3080,6 +3081,9 @@ struct MailBody {
     id: String,
     /// The recipient key's generation it is sealed to.
     generation: u32,
+    /// The generation of the sender's own mail key it is sealed with: must be the one
+    /// the hub holds (`stale_sender_key` otherwise), since the hub stamps that key.
+    from_generation: u32,
     /// The sealed letter (base64url).
     data: String,
 }
@@ -3117,6 +3121,14 @@ async fn mail_write(
     )?;
     let to: AccountId = body.to.parse().map_err(|_| HubError::NoSuchAddress)?;
     let (account, library) = (device.account, device.library);
+    let from_generation = body.from_generation;
+    // The hub stamps the sender's key it holds: a letter sealed with another would
+    // not open, so it is refused here (V3 Phase 53).
+    let sender_key = move |conn: &rusqlite::Connection| match super::mail::key_of(conn, account)? {
+        Some(held) if held.generation == from_generation => Ok(()),
+        Some(_) => Err(HubError::StaleSenderKey),
+        None => Err(HubError::NoMailKey),
+    };
     let (letter_left, wait) = mail_budget(&state, account, library);
     let new_contact_left = state
         .0
@@ -3150,6 +3162,7 @@ async fn mail_write(
         let written = state
             .db(move |conn| {
                 store::check_mail_pause(conn, now)?;
+                sender_key(conn)?;
                 super::mailbox::write(conn, account, library, &record, letter_left, &config, now)
             })
             .await
@@ -3172,6 +3185,7 @@ async fn mail_write(
     let delivered = state
         .db(move |conn| {
             store::check_mail_pause(conn, now)?;
+            sender_key(conn)?;
             let sender = store_person(conn, account)?;
             let recipient = super::mail::person_by_id(conn, &to)?.ok_or(HubError::NoSuchAddress)?;
             super::mail::deliver(
@@ -3239,6 +3253,9 @@ struct LibraryReplyBody {
     id: String,
     /// The person's mail key generation it is sealed to.
     generation: u32,
+    /// The generation of the library's keys it is sealed with: must be its current
+    /// one on the hub (`stale_sender_key` otherwise).
+    from_generation: u32,
     /// The sealed reply (base64url).
     data: String,
 }
@@ -3273,6 +3290,7 @@ async fn library_mail_reply(
         new_correspondent: true,
     };
     let (id, in_reply_to, generation) = (body.id, body.in_reply_to, body.generation);
+    let from_generation = body.from_generation;
     let delivered = state
         .db(move |conn| {
             store::check_mail_pause(conn, now)?;
@@ -3286,11 +3304,15 @@ async fn library_mail_reply(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let keys = super::library_keys::current(conn, library)?.ok_or(HubError::NoKeys)?;
+            if keys.generation != from_generation {
+                return Err(HubError::StaleSenderKey);
+            }
             let sender = super::mail::Sender::Library {
                 id: library,
                 public_id: AccountId::new(public_id),
                 handle,
                 generation: keys.generation,
+                public: keys.mail.0,
             };
             super::mail::deliver(
                 conn, &sender, &recipient, &id, generation, data, budget, &config, now,

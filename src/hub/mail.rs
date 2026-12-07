@@ -186,6 +186,8 @@ pub enum Sender {
         handle: String,
         /// The generation of its mail key the letter is sealed with.
         generation: u32,
+        /// Its public mail key of that generation.
+        public: [u8; 32],
     },
 }
 
@@ -220,6 +222,9 @@ pub struct Stamp {
     pub address: String,
     /// The generation of the sender's mail key at the delivery.
     pub generation: u32,
+    /// The sender's public mail key at the delivery (`None` for a stamp made before
+    /// the hub's schema V14).
+    pub public: Option<[u8; 32]>,
     /// When it was delivered.
     pub at: i64,
 }
@@ -229,7 +234,7 @@ pub fn stamp(conn: &Connection, account: i64, record_id: &str) -> Result<Option<
     Ok(conn
         .query_row(
             "SELECT letter_id, sender_kind, sender, sender_library, sender_address,
-                    sender_generation, created_at
+                    sender_generation, created_at, sender_public
              FROM mail_stamps WHERE account_id = ?1 AND record_id = ?2",
             params![account, record_id],
             |r| {
@@ -240,6 +245,9 @@ pub fn stamp(conn: &Connection, account: i64, record_id: &str) -> Result<Option<
                     library: AccountId::new(r.get(3)?),
                     address: r.get(4)?,
                     generation: r.get(5)?,
+                    public: r
+                        .get::<_, Option<Vec<u8>>>(7)?
+                        .and_then(|p| p.try_into().ok()),
                     at: r.get(6)?,
                 })
             },
@@ -407,7 +415,7 @@ pub fn deliver(
         config.limits.max_total_bytes,
         now,
     )?;
-    let (kind, library, address, sender_generation) = match sender {
+    let (kind, library, address, sender_generation, sender_public) = match sender {
         Sender::Person(p) => {
             let held = key_of(&tx, p.account)?.ok_or(HubError::NoMailKey)?;
             (
@@ -415,25 +423,28 @@ pub fn deliver(
                 p.library_public,
                 p.address.clone(),
                 held.generation,
+                held.public,
             )
         }
         Sender::Library {
             public_id,
             handle,
             generation,
+            public,
             ..
-        } => ("library", *public_id, handle.clone(), *generation),
+        } => ("library", *public_id, handle.clone(), *generation, *public),
     };
     tx.execute(
         "INSERT INTO mail_stamps (account_id, record_id, letter_id, sender_kind, sender,
                                   sender_library, sender_address, sender_generation,
-                                  created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                  created_at, sender_public)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (account_id, record_id) DO UPDATE SET
            letter_id = excluded.letter_id, sender_kind = excluded.sender_kind,
            sender = excluded.sender, sender_library = excluded.sender_library,
            sender_address = excluded.sender_address,
-           sender_generation = excluded.sender_generation, created_at = excluded.created_at",
+           sender_generation = excluded.sender_generation, created_at = excluded.created_at,
+           sender_public = excluded.sender_public",
         params![
             recipient.account,
             id,
@@ -444,6 +455,7 @@ pub fn deliver(
             address,
             sender_generation,
             now,
+            sender_public.as_slice(),
         ],
     )?;
     if let Sender::Person(p) = sender
