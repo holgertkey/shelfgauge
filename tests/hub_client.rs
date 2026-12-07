@@ -1938,8 +1938,9 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     assert!(page.body.contains("Accounts: 2 of 6"), "{}", page.body);
     // Today's traffic with other libraries (V3 Phase 56): nothing yet, no refusals.
     assert!(
-        page.body
-            .contains("Today with other libraries: 0 requests received, 0 answers sent"),
+        page.body.contains(
+            "Today with other libraries: 0 requests and letters received, 0 answers sent"
+        ),
         "{}",
         page.body
     );

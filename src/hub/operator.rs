@@ -419,6 +419,7 @@ pub const REFUSAL_CODES: &[&str] = &[
     "invite_limit",
     "invalid_proof",
     "mailbox_full",
+    "mail_limit",
 ];
 
 /// A request refused by a limit, with its error code: set on the response by
@@ -522,9 +523,9 @@ impl Refusals {
 /// from other libraries, and the requests refused by a limit that the hub could tell
 /// came from it. Counts only, never who wrote to whom.
 ///
-/// What its people did (`requests_sent`, `members_refused`) is the operator's only:
-/// the library's admin gets [`LibraryDay::library_own`], so a library learns nothing
-/// of its people's requests to other libraries.
+/// What its people did (`requests_sent`, `letters_sent`, `members_refused`) is the
+/// operator's only: the library's admin gets [`LibraryDay::library_own`], so a library
+/// learns nothing of its people's requests and letters.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibraryDay {
@@ -540,6 +541,10 @@ pub struct LibraryDay {
     pub copies_shared: u64,
     /// Reads of its shared copies (a book's parts and images).
     pub shared_reads: u64,
+    /// Letters its accounts wrote (V3 Phase 53).
+    pub letters_sent: u64,
+    /// Replies it wrote to letters in its mailbox (V3 Phase 53).
+    pub letters_replied: u64,
     /// Refused by a limit, by error code: requests of the library itself (its token,
     /// the reply tokens given to it, reads of its audience catalog).
     pub refused: BTreeMap<String, u64>,
@@ -575,6 +580,7 @@ impl LibraryDay {
     pub fn library_own(&self) -> Self {
         Self {
             requests_sent: 0,
+            letters_sent: 0,
             members_refused: BTreeMap::new(),
             ..self.clone()
         }
@@ -588,6 +594,8 @@ impl LibraryDay {
         self.audience_reads += other.audience_reads;
         self.copies_shared += other.copies_shared;
         self.shared_reads += other.shared_reads;
+        self.letters_sent += other.letters_sent;
+        self.letters_replied += other.letters_replied;
         for (code, n) in &other.refused {
             *self.refused.entry(code.clone()).or_insert(0) += n;
         }
@@ -612,6 +620,10 @@ pub(crate) enum OutwardEvent {
     CopyShared,
     /// A blob of one of its shared copies was read.
     SharedRead,
+    /// One of its accounts wrote a letter.
+    LetterSent,
+    /// It replied to a letter in its mailbox.
+    LetterReplied,
 }
 
 /// The libraries' outward counters of the current UTC day, in memory; the serving hub
@@ -643,6 +655,8 @@ impl Outward {
             OutwardEvent::AudienceRead => d.audience_reads += 1,
             OutwardEvent::CopyShared => d.copies_shared += 1,
             OutwardEvent::SharedRead => d.shared_reads += 1,
+            OutwardEvent::LetterSent => d.letters_sent += 1,
+            OutwardEvent::LetterReplied => d.letters_replied += 1,
         });
     }
 

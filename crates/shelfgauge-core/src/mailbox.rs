@@ -11,7 +11,8 @@
 //!
 //! Kinds (each its own [`SealLabel`]): `access_request` (Phase 50) and `book_request`
 //! (Phase 52: a person granted access asks for a book, S15); `cover_request` from
-//! outsiders later.
+//! outsiders later. A `letter` (Phase 53) lies in the mailbox too, sealed as a letter
+//! ([`crate::mail`]).
 
 use crate::crypto::{self, CryptoError, PUBLIC_KEY_LEN, SEED_LEN, SealKey, SealLabel};
 
@@ -21,8 +22,14 @@ pub const ACCESS_REQUEST: &str = "access_request";
 /// The kind of a request for a book from a library's audience catalog (V3 Phase 52).
 pub const BOOK_REQUEST: &str = "book_request";
 
-/// The kinds a mailbox takes today (*strict for now*: requests for covers from
-/// outsiders and letters come later).
+/// The kind of a letter to a library (V3 Phase 53): written through the hub's mail
+/// route, sealed to the library's *mail* key in Auth mode ([`crate::mail`]), not with
+/// [`seal`].
+pub const LETTER: &str = "letter";
+
+/// The kinds written as requests (`POST /api/mailbox`) and sealed with [`seal`]
+/// (*strict for now*: requests for covers from outsiders come later). A mailbox also
+/// holds [`LETTER`]s.
 pub const KINDS: &[&str] = &[ACCESS_REQUEST, BOOK_REQUEST];
 
 /// The length of a library's or an account's public id.

@@ -205,6 +205,27 @@ max_lent_copy_days = 3
 # limit).
 book_reads_per_minute = 600
 
+[mail]
+# Letters between people of this hub (V3 Phase 53). The largest letter as sealed, in
+# bytes (1024 to 65536; 16384 holds about 8000 characters of text).
+max_letter_bytes = 16384
+# Letters per day and sender account, and new correspondents (people outside the
+# sender's library it never wrote to) per day and account (0 = no limit).
+letters_per_day = 50
+new_correspondents_per_day = 20
+# Letters per day of all accounts of one library together, its replies included
+# (0 = no limit).
+library_letters_per_day = 500
+# Books before mail: a letter is refused once the recipient's library stores this
+# share of its quota, in percent (1 to 100); books may fill the rest.
+quota_percent = 90
+# How long a library may reply to a letter in its mailbox, in days (1 to 365); each
+# new letter of the same person renews it.
+library_reply_days = 30
+# Accounts a person allows letters from, and accounts a person blocks (0 = no limit).
+max_allowed = 500
+max_blocks = 200
+
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
 # when the stored bytes reach this share of `limits.max_total_bytes`, in percent.
@@ -253,6 +274,8 @@ pub struct HubConfig {
     pub lookup: LookupConfig,
     /// The `[lending]` section.
     pub lending: LendingConfig,
+    /// The `[mail]` section.
+    pub mail: MailConfig,
     /// The `[watch]` section.
     pub watch: WatchConfig,
 }
@@ -662,6 +685,59 @@ impl Default for LendingConfig {
     }
 }
 
+/// The `[mail]` section: letters between people of the hub (V3 Phase 53, S25, S27).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    /// The largest letter as sealed, in bytes ([`MIN_LETTER_BYTES`] to
+    /// [`MAX_LETTER_BYTES`]).
+    pub max_letter_bytes: u32,
+    /// Letters per day and sender account; 0 = no limit.
+    pub letters_per_day: u32,
+    /// New correspondents (outside the sender's library, never written to) per day and
+    /// account; 0 = no limit.
+    pub new_correspondents_per_day: u32,
+    /// Letters per day of all accounts of one library and its replies; 0 = no limit.
+    pub library_letters_per_day: u32,
+    /// The share of the recipient's library quota, in percent (1 to 100), above which
+    /// letters are refused (books before mail).
+    pub quota_percent: u8,
+    /// Days a library may reply to a letter in its mailbox ([`MIN_LIBRARY_REPLY_DAYS`]
+    /// to [`MAX_LIBRARY_REPLY_DAYS`]).
+    pub library_reply_days: u32,
+    /// Accounts a person allows letters from; 0 = no limit.
+    pub max_allowed: u32,
+    /// Accounts a person blocks; 0 = no limit.
+    pub max_blocks: u32,
+}
+
+/// The smallest `mail.max_letter_bytes`.
+pub const MIN_LETTER_BYTES: u32 = 1024;
+
+/// The largest `mail.max_letter_bytes`.
+pub const MAX_LETTER_BYTES: u32 = 65_536;
+
+/// The shortest `mail.library_reply_days`.
+pub const MIN_LIBRARY_REPLY_DAYS: u32 = 1;
+
+/// The longest `mail.library_reply_days`.
+pub const MAX_LIBRARY_REPLY_DAYS: u32 = 365;
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            max_letter_bytes: 16_384,
+            letters_per_day: 50,
+            new_correspondents_per_day: 20,
+            library_letters_per_day: 500,
+            quota_percent: 90,
+            library_reply_days: 30,
+            max_allowed: 500,
+            max_blocks: 200,
+        }
+    }
+}
+
 /// The `[watch]` section: when `shelfgauge hub status` warns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -901,6 +977,25 @@ impl HubConfig {
                     format!("must be between {min} and {max}"),
                 ));
             }
+        }
+        let mail = &self.mail;
+        if !(MIN_LETTER_BYTES..=MAX_LETTER_BYTES).contains(&mail.max_letter_bytes) {
+            return Err(ConfigError::new(
+                "mail.max_letter_bytes",
+                format!("must be between {MIN_LETTER_BYTES} and {MAX_LETTER_BYTES}"),
+            ));
+        }
+        if !(1..=100).contains(&mail.quota_percent) {
+            return Err(ConfigError::new(
+                "mail.quota_percent",
+                "must be between 1 and 100",
+            ));
+        }
+        if !(MIN_LIBRARY_REPLY_DAYS..=MAX_LIBRARY_REPLY_DAYS).contains(&mail.library_reply_days) {
+            return Err(ConfigError::new(
+                "mail.library_reply_days",
+                format!("must be between {MIN_LIBRARY_REPLY_DAYS} and {MAX_LIBRARY_REPLY_DAYS}"),
+            ));
         }
         if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
             return Err(ConfigError::new(
@@ -1212,6 +1307,15 @@ mod tests {
             "lending.grant_reply_days"
         );
         assert_eq!(
+            key("[mail]\nmax_letter_bytes = 100"),
+            "mail.max_letter_bytes"
+        );
+        assert_eq!(key("[mail]\nquota_percent = 0"), "mail.quota_percent");
+        assert_eq!(
+            key("[mail]\nlibrary_reply_days = 0"),
+            "mail.library_reply_days"
+        );
+        assert_eq!(
             key("[operator]\nterms_file = \"../etc/passwd\""),
             "operator.terms_file"
         );
@@ -1265,11 +1369,11 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_refused_and_named() {
-        let message = match parse("[server]\nprot = 1\n[mail]\nx = 2\n").unwrap_err() {
+        let message = match parse("[server]\nprot = 1\n[post]\nx = 2\n").unwrap_err() {
             Error::ConfigSyntax { message, .. } => message,
             other => panic!("expected ConfigSyntax, got {other:?}"),
         };
-        assert!(message.contains("`mail`"), "{message}");
+        assert!(message.contains("`post`"), "{message}");
         assert!(message.contains("`server.prot`"), "{message}");
     }
 

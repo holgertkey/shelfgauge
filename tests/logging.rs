@@ -2057,3 +2057,307 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         assert!(!log.contains(secret), "{secret} logged:\n{log}");
     }
 }
+
+/// Letters (V3 Phase 53): a delivery logs the sender's library number only, never the
+/// recipient; addresses, letter ids, texts, mail keys and account ids are never logged.
+#[tokio::test]
+async fn letters_addresses_and_mail_keys_are_never_logged() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use shelfgauge::hub::config::{HubConfig, Registration};
+    use shelfgauge::hub::{Hub, HubState};
+    use shelfgauge_core::card::KeySet;
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+    use shelfgauge_core::mail::{Envelope, From, Letter, mail_key, seal};
+
+    let capture = Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=trace",
+        LogFormat::Text,
+        false,
+    ));
+    let data = tempfile::tempdir().unwrap();
+    let mut config = HubConfig::default();
+    config.libraries.registration = Registration::Open;
+    config.libraries.registration_pow = 0;
+    config.libraries.probation_days = 0;
+    let state = HubState::new(Hub::with_config(data.path(), config).unwrap());
+    let app = common::local(shelfgauge::hub::router(state.clone()));
+    let call = |method: Method, uri: String, token: Option<String>, body: String| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "localhost:8743")
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let app = app.clone();
+        let request = request.body(Body::from(body)).unwrap();
+        async move {
+            let answer = app.oneshot(request).await.unwrap();
+            let status = answer.status();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default(),
+            )
+        }
+    };
+    // Two libraries, each with its owner's device.
+    let mut people = Vec::new();
+    for (handle, owner) in [
+        ("writerlibrary", "olgamarker"),
+        ("readerlibrary", "ivanmarker"),
+    ] {
+        let (status, created) = call(
+            Method::POST,
+            "/api/libraries".into(),
+            None,
+            format!(r#"{{"handle":"{handle}","owner_name":"{owner}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let token = created["token"].as_str().unwrap().to_owned();
+        let (_, pairing) = call(
+            Method::POST,
+            "/api/pairings".into(),
+            Some(token.clone()),
+            r#"{"payload":"c2xvdHM"}"#.into(),
+        )
+        .await;
+        let secret = pairing["secret"].as_str().unwrap().to_owned();
+        let (_, paired) = call(
+            Method::POST,
+            "/api/pair".into(),
+            None,
+            format!(r#"{{"secret":"{secret}"}}"#),
+        )
+        .await;
+        people.push((
+            token,
+            created["library"].as_str().unwrap().to_owned(),
+            created["owner"].as_str().unwrap().to_owned(),
+            paired["token"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let (_, _, olga, olga_device) = people[0].clone();
+    let (ivan_library_token, ivan_library, ivan, ivan_device) = people[1].clone();
+    let olga_public = mail_key(&[1; 32]).public();
+    let ivan_public = mail_key(&[2; 32]).public();
+    for (device, public) in [(&olga_device, olga_public), (&ivan_device, ivan_public)] {
+        let (status, _) = call(
+            Method::PUT,
+            "/api/mail/key".into(),
+            Some(device.clone()),
+            serde_json::json!({ "generation": 1, "public": URL_SAFE_NO_PAD.encode(public) })
+                .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    // Ivan takes letters from Olga.
+    call(
+        Method::PUT,
+        "/api/mail/settings".into(),
+        Some(ivan_device.clone()),
+        r#"{"mail_from":"contacts"}"#.into(),
+    )
+    .await;
+    let (status, _) = call(
+        Method::POST,
+        "/api/mail/allow".into(),
+        Some(ivan_device.clone()),
+        format!(r#"{{"account":"{olga}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, found) = call(
+        Method::POST,
+        "/api/lookup".into(),
+        Some(olga_device.clone()),
+        r#"{"address":"ivanmarker.readerlibrary"}"#.into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+
+    let bytes = |hex: &str| -> [u8; 16] {
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    };
+    let letter = |id: &str| Letter {
+        id: id.into(),
+        at: 1,
+        from: From {
+            name: "displaynamemarker".into(),
+            extra: Default::default(),
+        },
+        text: "lettertextmarker".into(),
+        attachments: vec![],
+        auto: false,
+        by_person: false,
+        reply_to: None,
+        extra: Default::default(),
+    };
+    let (o, i) = (bytes(&olga), bytes(&ivan));
+    let sealed = seal(
+        &mail_key(&[1; 32]),
+        &ivan_public,
+        1,
+        &Envelope {
+            sender: &o,
+            recipient: &i,
+        },
+        &letter("letteridmarker"),
+        [4; 32],
+    )
+    .unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mail".into(),
+        Some(olga_device.clone()),
+        serde_json::json!({
+            "to": ivan, "id": "letteridmarker", "generation": 1,
+            "data": URL_SAFE_NO_PAD.encode(&sealed),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _) = call(
+        Method::GET,
+        "/api/sync?since=0".into(),
+        Some(ivan_device.clone()),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A letter to Ivan's library and its reply.
+    let keys = KeySet::of(
+        1,
+        &SealKey::from_seed([5; 32]),
+        &MailKey::from_seed([6; 32]),
+        &SigningKey::from_seed([7; 32]),
+    );
+    let (status, _) = call(
+        Method::PUT,
+        "/api/library/keys".into(),
+        Some(ivan_library_token.clone()),
+        format!(r#"{{"keys":{}}}"#, serde_json::to_string(&keys).unwrap()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let card = shelfgauge_core::card::Card {
+        at: 1,
+        generation: 1,
+        handle: "readerlibrary".into(),
+        hub: "localhost:8743".into(),
+        library: ivan_library.clone(),
+        mode: "on_request".into(),
+        ..Default::default()
+    }
+    .sign(&SigningKey::from_seed([7; 32]));
+    call(
+        Method::PUT,
+        "/api/library/card".into(),
+        Some(ivan_library_token.clone()),
+        serde_json::to_string(&shelfgauge_core::card::SignedJson::from(&card)).unwrap(),
+    )
+    .await;
+    let lib = bytes(&ivan_library);
+    let to_library = seal(
+        &mail_key(&[1; 32]),
+        &MailKey::from_seed([6; 32]).public(),
+        1,
+        &Envelope {
+            sender: &o,
+            recipient: &lib,
+        },
+        &letter("tolibrarymarker"),
+        [5; 32],
+    )
+    .unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mail".into(),
+        Some(olga_device.clone()),
+        serde_json::json!({
+            "to": ivan_library, "library": true, "id": "tolibrarymarker", "generation": 1,
+            "data": URL_SAFE_NO_PAD.encode(&to_library),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let reply = seal(
+        &MailKey::from_seed([6; 32]),
+        &olga_public,
+        1,
+        &Envelope {
+            sender: &lib,
+            recipient: &o,
+        },
+        &letter("replyletmarker"),
+        [6; 32],
+    )
+    .unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/library/mail".into(),
+        Some(ivan_library_token.clone()),
+        serde_json::json!({
+            "to": olga, "in_reply_to": "tolibrarymarker", "id": "replyletmarker",
+            "generation": 1, "data": URL_SAFE_NO_PAD.encode(&reply),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _) = call(
+        Method::POST,
+        "/api/mail/block".into(),
+        Some(ivan_device.clone()),
+        format!(r#"{{"account":"{olga}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let log = capture.text();
+    for line in [
+        "letter delivered",
+        "letter to a library written",
+        "library reply delivered",
+        "person looked up",
+    ] {
+        assert!(log.contains(line), "{line} missing:\n{log}");
+    }
+    // Olga's library is 1, Ivan's 2: the delivery names only the sender's.
+    let delivered = (log.lines())
+        .filter(|l| l.contains("letter delivered"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(delivered.contains("library=1"), "{delivered}");
+    assert!(!delivered.contains("library=2"), "{delivered}");
+    let olga_key = URL_SAFE_NO_PAD.encode(olga_public);
+    let ivan_key = URL_SAFE_NO_PAD.encode(ivan_public);
+    for secret in [
+        "olgamarker",
+        "ivanmarker",
+        "writerlibrary",
+        "readerlibrary",
+        "letteridmarker",
+        "tolibrarymarker",
+        "replyletmarker",
+        "lettertextmarker",
+        "displaynamemarker",
+        olga_key.as_str(),
+        ivan_key.as_str(),
+        olga.as_str(),
+        ivan.as_str(),
+        ivan_library.as_str(),
+        olga_device.as_str(),
+        ivan_device.as_str(),
+    ] {
+        assert!(!log.contains(secret), "{secret} logged:\n{log}");
+    }
+}

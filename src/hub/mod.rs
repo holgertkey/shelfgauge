@@ -31,6 +31,7 @@ mod client_log;
 mod held;
 mod library_keys;
 mod limits;
+mod mail;
 mod mailbox;
 mod shell;
 mod store;
@@ -289,6 +290,24 @@ pub enum HubError {
     /// Phase 52); retry after the duration.
     #[error("as many books were asked of this library today as the hub allows")]
     BookLimit(Duration),
+    /// The person takes no letters from this account (not allowed, or blocked: the
+    /// sender is not told which).
+    #[error("this person takes no letters from you")]
+    NotAllowed,
+    /// The person has no mail key yet (signed in on no device that holds the
+    /// personal key).
+    #[error("this person cannot receive letters yet")]
+    NoMailKey,
+    /// A letter not sealed to the person's current mail key.
+    #[error("the person's mail key changed; look the address up again")]
+    StaleMailKey,
+    /// A library's reply without a letter of that person to answer.
+    #[error("a library replies only to a letter it got from that person")]
+    NoReplyAllowance,
+    /// As many letters today as the hub allows (the sender's, its library's, or new
+    /// correspondents).
+    #[error("as many letters were written today as the hub allows")]
+    MailLimit(Duration),
     /// The record id was used before (by another sender, or withdrawn).
     #[error("this record id was used before")]
     RecordIdUsed,
@@ -352,6 +371,11 @@ impl HubError {
             Self::RequestOpen => (StatusCode::CONFLICT, "request_open"),
             Self::SharingOff => (StatusCode::FORBIDDEN, "sharing_off"),
             Self::BookLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "book_limit"),
+            Self::NotAllowed => (StatusCode::FORBIDDEN, "not_allowed"),
+            Self::NoMailKey => (StatusCode::CONFLICT, "no_mail_key"),
+            Self::StaleMailKey => (StatusCode::CONFLICT, "stale_keys"),
+            Self::NoReplyAllowance => (StatusCode::FORBIDDEN, "no_reply_allowance"),
+            Self::MailLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "mail_limit"),
             Self::RecordIdUsed => (StatusCode::CONFLICT, "record_id_used"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Self::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
@@ -396,6 +420,7 @@ impl IntoResponse for HubError {
         | Self::RegistrationPaused(wait)
         | Self::MailPaused(wait)
         | Self::BookLimit(wait)
+        | Self::MailLimit(wait)
         | Self::InviteLimit(wait) = self
         {
             // Rounded up: a client that waits this long gets through.
@@ -1055,6 +1080,11 @@ impl Hub {
                 reply_tokens = swept.reply_tokens,
                 "expired mailbox records and reply tokens removed"
             );
+        }
+        // Reply allowances of libraries past their time (Phase 53).
+        let allowances = mail::sweep(&self.lock(), now)?;
+        if allowances > 0 {
+            tracing::info!(count = allowances, "expired reply allowances removed");
         }
         Ok((publications, libraries + accounts + deleted + unused))
     }
@@ -1721,6 +1751,11 @@ struct Inner {
     /// (its SHA-256) and day (V3 Phase 49).
     access_requests: WindowLimiter<i64>,
     reply_writes: WindowLimiter<[u8; 32]>,
+    /// Letters per sender account and day, per sender library and day (its replies
+    /// included), and new correspondents per account and day (V3 Phase 53).
+    letters: WindowLimiter<i64>,
+    library_letters: WindowLimiter<i64>,
+    new_correspondents: WindowLimiter<i64>,
     /// Reads of an audience catalog per read token (its SHA-256) and minute (V3
     /// Phase 51).
     audience_reads: WindowLimiter<[u8; 32]>,
@@ -1795,6 +1830,9 @@ impl HubState {
             unknown_lookups: WindowLimiter::new(config.lookup.unknown_per_day, DAY),
             access_requests: WindowLimiter::new(config.lending.access_requests_per_day, DAY),
             reply_writes: WindowLimiter::new(config.lending.reply_writes_per_day, DAY),
+            letters: WindowLimiter::new(config.mail.letters_per_day, DAY),
+            library_letters: WindowLimiter::new(config.mail.library_letters_per_day, DAY),
+            new_correspondents: WindowLimiter::new(config.mail.new_correspondents_per_day, DAY),
             audience_reads: WindowLimiter::new(config.lending.reads_per_minute, MINUTE),
             shared_reads: WindowLimiter::new(config.lending.book_reads_per_minute, MINUTE),
             logins: LoginLimiter::default(),
@@ -1846,6 +1884,9 @@ impl HubState {
         (self.0.unknown_lookups).set_limit(config.lookup.unknown_per_day);
         (self.0.access_requests).set_limit(config.lending.access_requests_per_day);
         (self.0.reply_writes).set_limit(config.lending.reply_writes_per_day);
+        (self.0.letters).set_limit(config.mail.letters_per_day);
+        (self.0.library_letters).set_limit(config.mail.library_letters_per_day);
+        (self.0.new_correspondents).set_limit(config.mail.new_correspondents_per_day);
         (self.0.audience_reads).set_limit(config.lending.reads_per_minute);
         (self.0.shared_reads).set_limit(config.lending.book_reads_per_minute);
         self.0.held.set_caps(

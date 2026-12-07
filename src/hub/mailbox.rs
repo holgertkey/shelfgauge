@@ -195,7 +195,9 @@ pub fn write(
         return Err(HubError::StaleKeys);
     }
     let book = record.kind == shelfgauge_core::mailbox::BOOK_REQUEST;
-    if record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST
+    // A letter (V3 Phase 53) reaches a library that takes requests (*strict for now*).
+    let letter = record.kind == shelfgauge_core::mailbox::LETTER;
+    if (record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST || letter)
         && !takes_requests(&tx, library, config, now)?
     {
         return Err(HubError::Closed);
@@ -265,6 +267,8 @@ pub fn write(
     }
     let days = if book {
         lending.book_request_days
+    } else if letter {
+        config.mail.library_reply_days
     } else {
         lending.access_request_days
     };
@@ -290,6 +294,9 @@ pub fn write(
             record.reply.as_ref().map(|h| h.as_slice()),
         ],
     )?;
+    if letter {
+        super::mail::allow_reply(&tx, library, sender, &record.id, days, now)?;
+    }
     if let Some(hash) = &record.reply {
         let added = tx.execute(
             "INSERT OR IGNORE INTO reply_tokens (hash, account_id, library_id, created_at,

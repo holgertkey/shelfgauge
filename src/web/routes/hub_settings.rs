@@ -736,10 +736,11 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
 /// it.
 fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
     let mut lines = vec![format!(
-        "Today with other libraries: {} requests received, {} answers sent, {} reads of \
-         your catalog, {} books shared, {} reads of them",
+        "Today with other libraries: {} requests and letters received, {} answers sent, \
+         {} replies to letters, {} reads of your catalog, {} books shared, {} reads of them",
         today.mailbox_received,
         today.replies,
+        today.letters_replied,
         today.audience_reads,
         today.copies_shared,
         today.shared_reads
@@ -766,6 +767,7 @@ fn refusal_text(code: &str) -> &str {
         "device_limit" => "too many devices",
         "invite_limit" => "too many invites",
         "mailbox_full" => "a full mailbox",
+        "mail_limit" => "too many letters",
         "library_limit" => "too many libraries",
         other => other,
     }
@@ -1185,7 +1187,7 @@ mod tests {
         today.refused.insert("rate_limited".into(), 3);
         today.refused.insert("mailbox_full".into(), 1);
         let lines = today_lines(&today);
-        assert!(lines[0].contains("2 requests received"), "{lines:?}");
+        assert!(lines[0].contains("2 requests and letters received"), "{lines:?}");
         assert_eq!(
             lines[1],
             "Refused by the hub's limits today: a full mailbox 1, too many requests 3"

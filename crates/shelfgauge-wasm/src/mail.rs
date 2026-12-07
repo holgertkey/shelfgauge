@@ -1,0 +1,201 @@
+//! Letters for the hub's reader app (V3 Phase 53), with [`shelfgauge_core::mail`]:
+//! sealing a letter and opening one. The reader keeps the personal key as a
+//! non-extractable WebCrypto key and derives the mail seed itself (HMAC-SHA256 of
+//! `"shelfgauge mail seed v1"`, as [`shelfgauge_core::mail::mail_seed`]); these
+//! functions take that seed. Ids are the 32 hex digits the hub uses; letters are JSON.
+
+use shelfgauge_core::crypto::MailKey;
+use shelfgauge_core::mail::{self as core, Envelope, Letter, MailError};
+use wasm_bindgen::prelude::*;
+
+fn id16(hex: &str) -> Result<[u8; 16], &'static str> {
+    if hex.len() != 32 || !hex.is_ascii() {
+        return Err("not an id");
+    }
+    let mut out = [0; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| "not an id")?;
+    }
+    Ok(out)
+}
+
+fn bytes32(bytes: &[u8], what: &'static str) -> Result<[u8; 32], &'static str> {
+    bytes.try_into().map_err(|_| what)
+}
+
+fn refusal(e: MailError) -> &'static str {
+    match e {
+        MailError::Format("text") => "text",
+        MailError::Format("name") => "name",
+        MailError::Format("attachments") => "attachments",
+        MailError::Format(_) => "letter",
+        MailError::Crypto(_) => "open",
+    }
+}
+
+/// [`js_seal_letter`] natively.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::crypto::MailKey;
+///
+/// let ivan = MailKey::from_seed([2; 32]);
+/// let id = "00112233445566778899aabbccddeeff";
+/// let letter = r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hello"}"#;
+/// let sealed = shelfgauge_wasm::mail::seal_letter_bytes(
+///     &[1; 32], &ivan.public(), 3, id, id, letter, &[4; 32],
+/// )
+/// .unwrap();
+/// let opened = shelfgauge_wasm::mail::open_letter_json(
+///     &[2; 32], &MailKey::from_seed([1; 32]).public(), id, id, "l1", &sealed,
+/// )
+/// .unwrap();
+/// assert!(opened.contains("Hello"));
+/// ```
+pub fn seal_letter_bytes(
+    sender_seed: &[u8],
+    recipient_key: &[u8],
+    generation: u32,
+    sender: &str,
+    recipient: &str,
+    letter: &str,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    let (sender, recipient) = (id16(sender)?, id16(recipient)?);
+    let letter: Letter = serde_json::from_str(letter).map_err(|_| "letter")?;
+    let key = MailKey::from_seed(bytes32(sender_seed, "seed")?);
+    core::seal(
+        &key,
+        &bytes32(recipient_key, "recipient key")?,
+        generation,
+        &Envelope {
+            sender: &sender,
+            recipient: &recipient,
+        },
+        &letter,
+        bytes32(ephemeral, "ephemeral")?,
+    )
+    .map_err(refusal)
+}
+
+/// [`js_open_letter`] natively.
+pub fn open_letter_json(
+    key_seed: &[u8],
+    sender_key: &[u8],
+    sender: &str,
+    recipient: &str,
+    letter_id: &str,
+    sealed: &[u8],
+) -> Result<String, &'static str> {
+    let (sender, recipient) = (id16(sender)?, id16(recipient)?);
+    let key = MailKey::from_seed(bytes32(key_seed, "seed")?);
+    let letter = core::open(
+        &key,
+        &bytes32(sender_key, "sender key")?,
+        &Envelope {
+            sender: &sender,
+            recipient: &recipient,
+        },
+        letter_id,
+        sealed,
+    )
+    .map_err(refusal)?;
+    Ok(serde_json::to_string(&letter).expect("serializable"))
+}
+
+/// Seals the letter `letter` (JSON, checked) from the mail key of `sender_seed` (the
+/// account `sender`, hex) to the public mail key `recipient_key` of generation
+/// `generation` (the account or library `recipient`, hex); `ephemeral` is 32 fresh
+/// random bytes. Throws `text`, `name`, `attachments` or `letter` when it is out of
+/// bounds.
+#[wasm_bindgen(js_name = sealMail)]
+pub fn js_seal_letter(
+    sender_seed: &[u8],
+    recipient_key: &[u8],
+    generation: u32,
+    sender: &str,
+    recipient: &str,
+    letter: &str,
+    ephemeral: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    seal_letter_bytes(
+        sender_seed,
+        recipient_key,
+        generation,
+        sender,
+        recipient,
+        letter,
+        ephemeral,
+    )
+    .map_err(JsError::new)
+}
+
+/// Opens the letter `sealed` with the id `letter_id`, from the public mail key
+/// `sender_key` of `sender` (hex, the hub's stamp) to `recipient` (hex), with the
+/// recipient's mail seed `key_seed`; the letter as JSON. Throws `open` when it does not
+/// open, `letter` when it is not a letter of this version.
+#[wasm_bindgen(js_name = openMail)]
+pub fn js_open_letter(
+    key_seed: &[u8],
+    sender_key: &[u8],
+    sender: &str,
+    recipient: &str,
+    letter_id: &str,
+    sealed: &[u8],
+) -> Result<String, JsError> {
+    open_letter_json(key_seed, sender_key, sender, recipient, letter_id, sealed)
+        .map_err(JsError::new)
+}
+
+/// The public mail key of the mail seed `seed`.
+#[wasm_bindgen(js_name = mailPublic)]
+pub fn js_mail_public(seed: &[u8]) -> Result<Vec<u8>, JsError> {
+    let seed = bytes32(seed, "seed").map_err(JsError::new)?;
+    Ok(MailKey::from_seed(seed).public().to_vec())
+}
+
+/// The format's bounds: `{max_text_chars, max_name_chars, max_attachments}`.
+#[wasm_bindgen(js_name = mailLimits)]
+pub fn js_mail_limits() -> String {
+    serde_json::json!({
+        "max_text_chars": core::MAX_TEXT_CHARS,
+        "max_name_chars": core::MAX_NAME_CHARS,
+        "max_attachments": core::MAX_ATTACHMENTS,
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "00112233445566778899aabbccddeeff";
+    const B: &str = "ffeeddccbbaa99887766554433221100";
+
+    #[test]
+    fn a_sealed_letter_opens_and_bounds_are_named() {
+        let ivan = MailKey::from_seed([2; 32]);
+        let olga = MailKey::from_seed([1; 32]);
+        let letter = r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hi","x":1}"#;
+        let sealed =
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, letter, &[3; 32]).unwrap();
+        let opened = open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&opened).unwrap();
+        assert_eq!(value["text"], "Hi");
+        assert_eq!(value["x"], 1, "unknown fields are kept");
+        // Opened as another recipient or id: no.
+        assert_eq!(
+            open_letter_json(&[2; 32], &olga.public(), A, A, "l1", &sealed),
+            Err("open")
+        );
+        let long = format!(
+            r#"{{"id":"l1","at":1,"from":{{"name":"O"}},"text":"{}"}}"#,
+            "x".repeat(core::MAX_TEXT_CHARS + 1)
+        );
+        assert_eq!(
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &long, &[3; 32]),
+            Err("text")
+        );
+    }
+}

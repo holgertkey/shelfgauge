@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -614,6 +614,78 @@ END;
 CREATE TRIGGER devices_floor AFTER INSERT ON devices BEGIN
     UPDATE id_floors SET last = max(last, NEW.id) WHERE tbl = 'devices';
 END;
+"#;
+
+/// Version 12 of V3 (Phase 53): letters between people of the hub.
+///
+/// - `accounts.mail_from`: who may write to the account besides its own library
+///   (`library`: nobody else; `contacts`: also the accounts of `mail_allow`).
+/// - `mail_keys`: each account's current public mail key and its generation (the
+///   personal key's), put by its devices, only ever to a higher generation.
+/// - `mail_stamps`: the hub's stamp of each delivered letter (a `records` row of kind
+///   `mail`): the sender's public ids, address and mail key generation at delivery and
+///   the letter's own id; served only to the account's devices, never to the library's
+///   token, and gone with the letter.
+/// - `mail_allow`: accounts an account takes letters from in `contacts` mode (the
+///   ones it wrote to, and those it allowed by address).
+/// - `mail_allowances`: a library may reply to a letter in its mailbox from that
+///   sender until `until` (each new letter of the sender renews them all).
+/// - `blocks_by_account`: an account's blocks (the `blocker_account` column of V7).
+const V12: &str = r#"
+ALTER TABLE accounts ADD COLUMN mail_from TEXT NOT NULL DEFAULT 'library'
+    CHECK (mail_from IN ('library', 'contacts'));
+
+CREATE TABLE mail_keys (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    public     BLOB    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE mail_stamps (
+    account_id        INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    record_id         TEXT    NOT NULL,
+    letter_id         TEXT    NOT NULL,
+    sender_kind       TEXT    NOT NULL CHECK (sender_kind IN ('person', 'library')),
+    sender            BLOB    NOT NULL,
+    sender_library    BLOB    NOT NULL,
+    sender_address    TEXT    NOT NULL,
+    sender_generation INTEGER NOT NULL,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (account_id, record_id)
+) WITHOUT ROWID;
+
+CREATE TRIGGER mail_stamp_emptied AFTER UPDATE OF data ON records
+WHEN NEW.kind = 'mail' AND NEW.data IS NULL BEGIN
+    DELETE FROM mail_stamps WHERE account_id = NEW.account_id AND record_id = NEW.record_id;
+END;
+
+CREATE TRIGGER mail_stamp_removed AFTER DELETE ON records
+WHEN OLD.kind = 'mail' BEGIN
+    DELETE FROM mail_stamps WHERE account_id = OLD.account_id AND record_id = OLD.record_id;
+END;
+
+CREATE TABLE mail_allow (
+    account_id      INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    allowed_account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, allowed_account)
+) WITHOUT ROWID;
+
+CREATE INDEX mail_allow_allowed ON mail_allow (allowed_account);
+
+CREATE TABLE mail_allowances (
+    library_id     INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    sender_account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    record_id      TEXT    NOT NULL,
+    until          INTEGER NOT NULL,
+    PRIMARY KEY (library_id, sender_account, record_id)
+) WITHOUT ROWID;
+
+CREATE INDEX mail_allowances_until ON mail_allowances (until);
+
+CREATE UNIQUE INDEX blocks_by_account ON blocks (blocker_account, blocked_account)
+    WHERE blocker_account IS NOT NULL;
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
@@ -3530,9 +3602,25 @@ pub fn push_records(
     now: i64,
 ) -> Result<Vec<i64>, HubError> {
     let tx = conn.transaction()?;
-    let quotas = effective_quotas(&tx, library, rules, now)?;
+    let seqs = push_records_in(&tx, library, account, changes, rules, max_total_bytes, now)?;
+    tx.commit()?;
+    Ok(seqs)
+}
+
+/// [`push_records`] within the transaction `tx` (the caller commits).
+#[allow(clippy::too_many_arguments)]
+pub fn push_records_in(
+    tx: &Transaction<'_>,
+    library: i64,
+    account: i64,
+    changes: &[RecordChange],
+    rules: &QuotaRules,
+    max_total_bytes: u64,
+    now: i64,
+) -> Result<Vec<i64>, HubError> {
+    let quotas = effective_quotas(tx, library, rules, now)?;
     let before = if max_total_bytes > 0 {
-        total_bytes(&tx)?
+        total_bytes(tx)?
     } else {
         0
     };
@@ -3552,17 +3640,16 @@ pub fn push_records(
         )?;
         seqs.push(seq);
     }
-    if quotas.max_bytes > 0 && usage(&tx, library)?.bytes > quotas.max_bytes {
+    if quotas.max_bytes > 0 && usage(tx, library)?.bytes > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
     if max_total_bytes > 0 {
         // Deletions and changes that do not grow are let through on a full hub.
-        let after = total_bytes(&tx)?;
+        let after = total_bytes(tx)?;
         if after > before && after > max_total_bytes {
             return Err(HubError::Full);
         }
     }
-    tx.commit()?;
     Ok(seqs)
 }
 
@@ -3606,26 +3693,32 @@ pub fn restore_records(
 }
 
 /// The records of `account` changed after `since`, in sequence order, at most
-/// `limit`; and whether more follow.
+/// `limit`; and whether more follow. Letters (kind `mail`) only `with_mail`: the
+/// account's devices get them, the library's token never (V3 Phase 53).
 pub fn pull_records(
     conn: &Connection,
     account: i64,
     since: i64,
     limit: u32,
+    with_mail: bool,
 ) -> Result<(Vec<Record>, bool), HubError> {
     let mut stmt = conn.prepare(
         "SELECT kind, record_id, seq, data, updated_at FROM records
-         WHERE account_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+         WHERE account_id = ?1 AND seq > ?2 AND (?4 OR kind <> 'mail')
+         ORDER BY seq LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![account, since, i64::from(limit) + 1], |r| {
-        Ok(Record {
-            kind: r.get(0)?,
-            id: r.get(1)?,
-            seq: r.get(2)?,
-            data: r.get(3)?,
-            updated_at: r.get(4)?,
-        })
-    })?;
+    let rows = stmt.query_map(
+        params![account, since, i64::from(limit) + 1, with_mail],
+        |r| {
+            Ok(Record {
+                kind: r.get(0)?,
+                id: r.get(1)?,
+                seq: r.get(2)?,
+                data: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        },
+    )?;
     let mut records: Vec<Record> = rows.collect::<Result<_, _>>()?;
     let more = records.len() > limit as usize;
     records.truncate(limit as usize);
@@ -4462,7 +4555,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seqs, [1, 2]);
-        let (records, more) = pull_records(&conn, lib.owner, 0, 10).unwrap();
+        let (records, more) = pull_records(&conn, lib.owner, 0, 10, true).unwrap();
         assert!(!more);
         assert_eq!(records.len(), 1);
         assert_eq!((records[0].seq, records[0].data.as_ref()), (2, None));

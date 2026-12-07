@@ -19,6 +19,7 @@ pub mod book;
 pub mod card;
 pub mod catalog;
 pub mod crypto;
+pub mod mail;
 
 use shelfgauge_core::annotations::anchor::Anchor;
 use shelfgauge_core::format::model::BlockId;

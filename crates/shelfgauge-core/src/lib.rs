@@ -1,8 +1,8 @@
 //! shelfgauge core: the book model, the reader split, HTML rendering and search within
 //! a book, and what the hub's reader app shares with the library besides: account
 //! addresses, the keys derived from a hub password, the sealed records and key slots, the
-//! public-key constructions (sealing to a key, letters, signatures), and a library's catalog with its
-//! search.
+//! public-key constructions (sealing to a key, letters, signatures), the letters between
+//! people, and a library's catalog with its search.
 //!
 //! This is the part of shelfgauge that runs both on the server and on the reading
 //! device: it builds for `wasm32-unknown-unknown`, so a book renders the same in the
@@ -22,6 +22,7 @@ pub mod crypto;
 pub mod fold;
 pub mod format;
 pub mod keys;
+pub mod mail;
 pub mod mailbox;
 pub mod password;
 pub mod personal_export;

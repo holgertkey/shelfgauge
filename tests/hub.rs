@@ -5632,9 +5632,11 @@ mod lookup {
         let olga = hub.member(&smiths, "olga", 1).await;
         let anna = hub.member(&smiths, "anna", 2).await;
 
-        // Not libraries of this hub: refused without a lookup, not counted.
+        // A person is found since V3 Phase 53 (their mail key); a pattern and other
+        // hubs are refused without a lookup, not counted.
+        let person = lookup(&hub, &olga, "anna.smiths", None).await;
+        assert_eq!(person.json()["kind"], "person", "{}", person.json());
         for (address, code) in [
-            ("olga.smiths", "not_a_library"),
             ("*.smiths", "not_a_library"),
             ("smiths@other.example.org", "other_hub"),
             ("olga.smiths@other.example.org", "other_hub"),
@@ -7963,5 +7965,904 @@ mod mailbox {
         );
         assert!(!warning.contains("smiths"), "{warning}");
         assert_eq!(report.counts.mailbox_bytes, data.len() as u64);
+    }
+}
+
+/// Letters between people of the hub (V3 Phase 53).
+mod mail {
+    use super::*;
+    use shelfgauge_core::card::KeySet;
+    use shelfgauge_core::crypto::{MailKey, SealKey, SigningKey};
+    use shelfgauge_core::mail::{Envelope, From, Letter, mail_key, open, seal};
+    use std::collections::BTreeMap;
+
+    const DAY: i64 = 86_400;
+
+    fn id_bytes(hex: &str) -> [u8; 16] {
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+    }
+
+    fn refused(answer: &Answer, status: StatusCode, code: &str) {
+        assert_eq!(
+            (answer.status, answer.error().as_str()),
+            (status, code),
+            "{}",
+            answer.json()
+        );
+    }
+
+    /// Puts the mail key of personal key generation `generation` (the personal key
+    /// `[seed; 32]`) for `device`'s account.
+    async fn put_key(hub: &TestHub, device: &Device, generation: u32, seed: u8) -> Answer {
+        let public = mail_key(&[seed; 32]).public();
+        hub.send(
+            Method::PUT,
+            "/api/mail/key",
+            Some(&device.token),
+            json!({ "generation": generation, "public": b64(&public) }),
+        )
+        .await
+    }
+
+    fn letter(id: &str, text: &str) -> Letter {
+        Letter {
+            id: id.into(),
+            at: T0,
+            from: From {
+                name: "Someone".into(),
+                extra: BTreeMap::new(),
+            },
+            text: text.into(),
+            attachments: vec![],
+            auto: false,
+            by_person: false,
+            reply_to: None,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    /// A letter `id` from `from` (personal key seed `from_seed`) to `to`'s key
+    /// (seed `to_seed`, generation `generation`).
+    #[allow(clippy::too_many_arguments)]
+    fn sealed(
+        from: &Device,
+        from_seed: u8,
+        to: &str,
+        to_seed: u8,
+        generation: u32,
+        id: &str,
+    ) -> Vec<u8> {
+        let (sender, recipient) = (id_bytes(&from.account), id_bytes(to));
+        seal(
+            &mail_key(&[from_seed; 32]),
+            &mail_key(&[to_seed; 32]).public(),
+            generation,
+            &Envelope {
+                sender: &sender,
+                recipient: &recipient,
+            },
+            &letter(id, "Have you read it?"),
+            [9; 32],
+        )
+        .unwrap()
+    }
+
+    async fn send(
+        hub: &TestHub,
+        from: &Device,
+        to: &str,
+        id: &str,
+        generation: u32,
+        data: &[u8],
+    ) -> Answer {
+        hub.post(
+            "/api/mail",
+            Some(&from.token),
+            json!({ "to": to, "id": id, "generation": generation, "data": b64(data) }),
+        )
+        .await
+    }
+
+    async fn pulled(hub: &TestHub, device: &Device) -> Vec<Value> {
+        let answer = hub.get("/api/sync?since=0", Some(&device.token)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        answer.json()["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "mail" && !r["data"].is_null())
+            .cloned()
+            .collect()
+    }
+
+    /// `smiths` with `olga` and `ivan`, both with mail keys (seeds 1 and 2).
+    async fn setup(hub: &TestHub) -> (Lib, Device, Device) {
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let ivan = hub.member(&smiths, "ivan", 2).await;
+        assert_eq!(
+            put_key(hub, &olga, 1, 1).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            put_key(hub, &ivan, 1, 2).await.status,
+            StatusCode::NO_CONTENT
+        );
+        (smiths, olga, ivan)
+    }
+
+    #[tokio::test]
+    async fn a_letter_is_delivered_stamped_and_kept_from_the_library() {
+        let hub = TestHub::open();
+        let (smiths, olga, ivan) = setup(&hub).await;
+        // Olga looks Ivan up: his ids and mail key.
+        let found = hub
+            .post(
+                "/api/lookup",
+                Some(&olga.token),
+                json!({ "address": "ivan.smiths" }),
+            )
+            .await;
+        assert_eq!(found.status, StatusCode::OK, "{}", found.json());
+        let found = found.json();
+        assert_eq!(found["kind"], "person");
+        assert_eq!(found["account"], ivan.account);
+        assert_eq!(found["library"], smiths.id);
+        assert_eq!(found["address"], "ivan.smiths");
+        assert_eq!(found["mail"]["generation"], 1);
+        assert_eq!(found["mail"]["public"], b64(&mail_key(&[2; 32]).public()));
+        // By the id too (a key changed since).
+        let again = hub
+            .post(
+                "/api/lookup",
+                Some(&olga.token),
+                json!({ "account": ivan.account }),
+            )
+            .await;
+        assert_eq!(again.json(), found);
+
+        let data = sealed(&olga, 1, &ivan.account, 2, 1, "l1");
+        let first = send(&hub, &olga, &ivan.account, "l1", 1, &data).await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+        assert_eq!(first.json()["delivered_at"], T0);
+        hub.advance(10);
+        // A resend writes nothing twice and answers the first delivery.
+        let resend = send(&hub, &olga, &ivan.account, "l1", 1, &data).await;
+        assert_eq!(resend.json()["delivered_at"], T0);
+
+        let letters = pulled(&hub, &ivan).await;
+        assert_eq!(letters.len(), 1);
+        let stamp = &letters[0]["stamp"];
+        assert_eq!(stamp["letter"], "l1");
+        assert_eq!(stamp["kind"], "person");
+        assert_eq!(stamp["sender"], olga.account);
+        assert_eq!(stamp["library"], smiths.id);
+        assert_eq!(stamp["address"], "olga.smiths");
+        assert_eq!(stamp["generation"], 1);
+        let bytes = URL_SAFE_NO_PAD
+            .decode(letters[0]["data"].as_str().unwrap())
+            .unwrap();
+        let (sender, recipient) = (id_bytes(&olga.account), id_bytes(&ivan.account));
+        let opened = open(
+            &mail_key(&[2; 32]),
+            &mail_key(&[1; 32]).public(),
+            &Envelope {
+                sender: &sender,
+                recipient: &recipient,
+            },
+            "l1",
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(opened.text, "Have you read it?");
+        // The sender's own pull has no copy: its Sent is a personal record.
+        assert!(pulled(&hub, &olga).await.is_empty());
+
+        // The library's token never gets letters (it would see who writes to whom).
+        let as_library = hub.sync_as(&smiths, &ivan.account, None).await;
+        assert_eq!(as_library.status, StatusCode::OK);
+        let records = as_library.json()["records"].clone();
+        assert!(
+            records
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["kind"] != "mail"),
+            "{records}"
+        );
+        // Nobody writes a `mail` record by sync; only the account's devices delete one.
+        let id = letters[0]["id"].as_str().unwrap().to_owned();
+        let forged = hub
+            .post(
+                "/api/sync",
+                Some(&olga.token),
+                json!({ "records": [{ "kind": "mail", "id": "x", "data": b64(b"forged") }] }),
+            )
+            .await;
+        assert_eq!(forged.status, StatusCode::FORBIDDEN, "{}", forged.json());
+        let by_library = hub
+            .sync_as(
+                &smiths,
+                &ivan.account,
+                Some(json!({ "records": [{ "kind": "mail", "id": id, "data": null }] })),
+            )
+            .await;
+        assert_eq!(by_library.status, StatusCode::FORBIDDEN);
+        let taken = hub
+            .post(
+                "/api/sync",
+                Some(&ivan.token),
+                json!({ "records": [{ "kind": "mail", "id": id, "data": null }] }),
+            )
+            .await;
+        assert!(taken.status.is_success(), "{}", taken.json());
+        assert!(pulled(&hub, &ivan).await.is_empty());
+        // Resent after it was taken, it comes again (the reader drops it by its id).
+        let resend = send(&hub, &olga, &ivan.account, "l1", 1, &data).await;
+        assert_eq!(
+            resend.json()["delivered_at"],
+            hub.now(),
+            "the stamp went with it"
+        );
+    }
+
+    #[tokio::test]
+    async fn keys_are_checked_and_go_only_forward() {
+        let hub = TestHub::open();
+        let smiths = hub.library("smiths").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let ivan = hub.member(&smiths, "ivan", 2).await;
+        put_key(&hub, &olga, 1, 1).await;
+        // Ivan has no key yet.
+        let found = hub
+            .post(
+                "/api/lookup",
+                Some(&olga.token),
+                json!({ "address": "ivan.smiths" }),
+            )
+            .await;
+        assert_eq!(found.json()["mail"], Value::Null);
+        let data = sealed(&olga, 1, &ivan.account, 2, 1, "l1");
+        refused(
+            &send(&hub, &olga, &ivan.account, "l1", 1, &data).await,
+            StatusCode::CONFLICT,
+            "no_mail_key",
+        );
+        // Ivan starts his notes anew: generation 2. A letter to generation 1 is stale.
+        put_key(&hub, &ivan, 2, 3).await;
+        refused(
+            &send(&hub, &olga, &ivan.account, "l1", 1, &data).await,
+            StatusCode::CONFLICT,
+            "stale_keys",
+        );
+        // A device that missed the new generation cannot put the old key back.
+        refused(
+            &put_key(&hub, &ivan, 1, 2).await,
+            StatusCode::CONFLICT,
+            "key_change",
+        );
+        refused(
+            &put_key(&hub, &ivan, 2, 4).await,
+            StatusCode::CONFLICT,
+            "key_change",
+        );
+        assert_eq!(
+            put_key(&hub, &ivan, 2, 3).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let data = sealed(&olga, 1, &ivan.account, 3, 2, "l2");
+        assert_eq!(
+            send(&hub, &olga, &ivan.account, "l2", 2, &data)
+                .await
+                .status,
+            StatusCode::OK
+        );
+        // Unknown people are answered honestly; a letter to oneself is refused.
+        let unknown = hub
+            .post(
+                "/api/lookup",
+                Some(&olga.token),
+                json!({ "address": "nobody.smiths" }),
+            )
+            .await;
+        refused(&unknown, StatusCode::NOT_FOUND, "no_such_address");
+        let me = sealed(&olga, 1, &olga.account, 1, 1, "l3");
+        assert_eq!(
+            send(&hub, &olga, &olga.account, "l3", 1, &me).await.status,
+            StatusCode::BAD_REQUEST
+        );
+        // The library's token sends no letter as a person.
+        let answer = hub
+            .post(
+                "/api/mail",
+                Some(&smiths.token),
+                json!({ "to": ivan.account, "id": "x", "generation": 2, "data": b64(&data) }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn letters_from_outside_the_library_need_contacts_mode_and_an_allowance() {
+        let hub = TestHub::open();
+        let (_smiths, _olga, ivan) = setup(&hub).await;
+        let brothers = hub.library("brothers").await;
+        let anna = hub.member(&brothers, "anna", 3).await;
+        put_key(&hub, &anna, 1, 5).await;
+        let to_ivan = |id: &str| sealed(&anna, 5, &ivan.account, 2, 1, id);
+        // My library only, the default.
+        refused(
+            &send(&hub, &anna, &ivan.account, "a1", 1, &to_ivan("a1")).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+        let contacts = hub
+            .send(
+                Method::PUT,
+                "/api/mail/settings",
+                Some(&ivan.token),
+                json!({ "mail_from": "contacts" }),
+            )
+            .await;
+        assert_eq!(contacts.status, StatusCode::NO_CONTENT);
+        refused(
+            &send(&hub, &anna, &ivan.account, "a1", 1, &to_ivan("a1")).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+        // Allow letters from anna.
+        let allowed = hub
+            .post(
+                "/api/mail/allow",
+                Some(&ivan.token),
+                json!({ "account": anna.account }),
+            )
+            .await;
+        assert_eq!(allowed.status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            send(&hub, &anna, &ivan.account, "a1", 1, &to_ivan("a1"))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        // Anna wrote to Ivan: his answer may come once she takes letters from contacts.
+        let to_anna = sealed(&ivan, 2, &anna.account, 5, 1, "i1");
+        refused(
+            &send(&hub, &ivan, &anna.account, "i1", 1, &to_anna).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+        hub.send(
+            Method::PUT,
+            "/api/mail/settings",
+            Some(&anna.token),
+            json!({ "mail_from": "contacts" }),
+        )
+        .await;
+        assert_eq!(
+            send(&hub, &ivan, &anna.account, "i1", 1, &to_anna)
+                .await
+                .status,
+            StatusCode::OK
+        );
+        let settings = hub
+            .get("/api/mail/settings", Some(&ivan.token))
+            .await
+            .json();
+        assert_eq!(settings["mail_from"], "contacts");
+        assert_eq!(
+            settings["allowed"],
+            json!([{ "account": anna.account, "address": "anna.brothers" }])
+        );
+        // A block refuses her in any mode, and she is not told it is a block.
+        let blocked = hub
+            .post(
+                "/api/mail/block",
+                Some(&ivan.token),
+                json!({ "account": anna.account }),
+            )
+            .await;
+        assert_eq!(blocked.status, StatusCode::NO_CONTENT);
+        refused(
+            &send(&hub, &anna, &ivan.account, "a2", 1, &to_ivan("a2")).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+        let settings = hub
+            .get("/api/mail/settings", Some(&ivan.token))
+            .await
+            .json();
+        assert_eq!(settings["allowed"], json!([]));
+        assert_eq!(settings["blocked"][0]["address"], "anna.brothers");
+        hub.post(
+            "/api/mail/unblock",
+            Some(&ivan.token),
+            json!({ "account": anna.account }),
+        )
+        .await;
+        refused(
+            &send(&hub, &anna, &ivan.account, "a2", 1, &to_ivan("a2")).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+        let bad = hub
+            .send(
+                Method::PUT,
+                "/api/mail/settings",
+                Some(&ivan.token),
+                json!({ "mail_from": "anyone" }),
+            )
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "no anyone (S10)");
+    }
+
+    #[tokio::test]
+    async fn a_blocked_member_of_the_own_library_is_refused() {
+        let hub = TestHub::open();
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        hub.post(
+            "/api/mail/block",
+            Some(&ivan.token),
+            json!({ "account": olga.account }),
+        )
+        .await;
+        let data = sealed(&olga, 1, &ivan.account, 2, 1, "l1");
+        refused(
+            &send(&hub, &olga, &ivan.account, "l1", 1, &data).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+    }
+
+    #[tokio::test]
+    async fn letters_are_limited_per_day_new_correspondents_and_books_first() {
+        let hub = TestHub::new(|c| {
+            c.mail.letters_per_day = 3;
+            c.mail.new_correspondents_per_day = 1;
+        });
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        let brothers = hub.library("brothers").await;
+        let (anna, boris) = (
+            hub.member(&brothers, "anna", 3).await,
+            hub.member(&brothers, "boris", 4).await,
+        );
+        for (who, seed) in [(&anna, 5), (&boris, 6)] {
+            put_key(&hub, who, 1, seed).await;
+            hub.send(
+                Method::PUT,
+                "/api/mail/settings",
+                Some(&who.token),
+                json!({ "mail_from": "contacts" }),
+            )
+            .await;
+            hub.post(
+                "/api/mail/allow",
+                Some(&who.token),
+                json!({ "account": olga.account }),
+            )
+            .await;
+        }
+        let ok = send(
+            &hub,
+            &olga,
+            &anna.account,
+            "a1",
+            1,
+            &sealed(&olga, 1, &anna.account, 5, 1, "a1"),
+        )
+        .await;
+        assert_eq!(ok.status, StatusCode::OK, "{}", ok.json());
+        // A second new correspondent today is refused; the first is no longer new.
+        let answer = send(
+            &hub,
+            &olga,
+            &boris.account,
+            "b1",
+            1,
+            &sealed(&olga, 1, &boris.account, 6, 1, "b1"),
+        )
+        .await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "mail_limit");
+        assert!(answer.headers.contains_key(header::RETRY_AFTER));
+        let again = send(
+            &hub,
+            &olga,
+            &anna.account,
+            "a2",
+            1,
+            &sealed(&olga, 1, &anna.account, 5, 1, "a2"),
+        )
+        .await;
+        assert_eq!(again.status, StatusCode::OK);
+        let own = send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "i1",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "i1"),
+        )
+        .await;
+        assert_eq!(own.status, StatusCode::OK);
+        // The fourth letter of the day.
+        let answer = send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "i2",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "i2"),
+        )
+        .await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "mail_limit");
+        // A resend is still answered.
+        let resend = send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "i1",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "i1"),
+        )
+        .await;
+        assert_eq!(resend.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_nearly_full_library_takes_books_before_letters() {
+        let hub = TestHub::new(|c| {
+            c.quotas.max_bytes = 4000;
+            c.mail.quota_percent = 50;
+        });
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        let first = send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "l1",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "l1"),
+        )
+        .await;
+        assert_eq!(first.status, StatusCode::OK, "{}", first.json());
+        // About 600 bytes a letter: the fourth would pass half of 4000.
+        let mut refused_at = None;
+        for n in 2..10 {
+            let id = format!("l{n}");
+            let answer = send(
+                &hub,
+                &olga,
+                &ivan.account,
+                &id,
+                1,
+                &sealed(&olga, 1, &ivan.account, 2, 1, &id),
+            )
+            .await;
+            if answer.status != StatusCode::OK {
+                refused(&answer, StatusCode::FORBIDDEN, "quota_exceeded");
+                refused_at = Some(n);
+                break;
+            }
+        }
+        assert!(refused_at.is_some());
+        // Books still fit: a personal record of the same size goes in.
+        let pushed = hub
+            .post(
+                "/api/sync",
+                Some(&ivan.token),
+                json!({ "records": [{ "kind": "p", "id": "x", "data": b64(&[1; 600]) }] }),
+            )
+            .await;
+        assert!(pushed.status.is_success(), "{}", pushed.json());
+    }
+
+    /// A key set for `lib` of generation 1 from `seed`, and a card in `mode`.
+    async fn library_keys(hub: &TestHub, lib: &Lib, seed: u8, mode: &str) {
+        let set = KeySet::of(
+            1,
+            &SealKey::from_seed([seed; 32]),
+            &MailKey::from_seed([seed; 32]),
+            &SigningKey::from_seed([seed; 32]),
+        );
+        let answer = hub
+            .send(
+                Method::PUT,
+                "/api/library/keys",
+                Some(&lib.token),
+                json!({ "keys": set }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let card = shelfgauge_core::card::Card {
+            at: T0,
+            generation: 1,
+            handle: lib.handle.clone(),
+            hub: "localhost:8743".into(),
+            library: lib.id.clone(),
+            mode: mode.into(),
+            ..Default::default()
+        };
+        let signed = card.sign(&SigningKey::from_seed([seed; 32]));
+        let body = serde_json::to_value(shelfgauge_core::card::SignedJson::from(&signed)).unwrap();
+        let answer = hub
+            .send(Method::PUT, "/api/library/card", Some(&lib.token), body)
+            .await;
+        assert!(answer.status.is_success(), "{}", answer.json());
+    }
+
+    /// A letter from `from` to the library `lib` (its mail key from `seed`).
+    fn to_library(from: &Device, from_seed: u8, lib: &Lib, seed: u8, id: &str) -> Vec<u8> {
+        let (sender, recipient) = (id_bytes(&from.account), id_bytes(&lib.id));
+        seal(
+            &mail_key(&[from_seed; 32]),
+            &MailKey::from_seed([seed; 32]).public(),
+            1,
+            &Envelope {
+                sender: &sender,
+                recipient: &recipient,
+            },
+            &letter(id, "Do you have Moby-Dick?"),
+            [3; 32],
+        )
+        .unwrap()
+    }
+
+    async fn write_library(
+        hub: &TestHub,
+        from: &Device,
+        lib: &Lib,
+        id: &str,
+        data: &[u8],
+    ) -> Answer {
+        hub.post(
+            "/api/mail",
+            Some(&from.token),
+            json!({ "to": lib.id, "library": true, "id": id, "generation": 1, "data": b64(data) }),
+        )
+        .await
+    }
+
+    /// The library's reply to `to`, sealed with its mail key from `seed`.
+    async fn reply(
+        hub: &TestHub,
+        lib: &Lib,
+        seed: u8,
+        to: &Device,
+        to_seed: u8,
+        in_reply_to: &str,
+        id: &str,
+    ) -> Answer {
+        let (sender, recipient) = (id_bytes(&lib.id), id_bytes(&to.account));
+        let mut l = letter(id, "Yes, we have it.");
+        l.by_person = true;
+        l.reply_to = Some(in_reply_to.into());
+        let data = seal(
+            &MailKey::from_seed([seed; 32]),
+            &mail_key(&[to_seed; 32]).public(),
+            1,
+            &Envelope {
+                sender: &sender,
+                recipient: &recipient,
+            },
+            &l,
+            [4; 32],
+        )
+        .unwrap();
+        hub.post(
+            "/api/library/mail",
+            Some(&lib.token),
+            json!({ "to": to.account, "in_reply_to": in_reply_to, "id": id,
+                    "generation": 1, "data": b64(&data) }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_library_replies_only_to_a_letter_it_got() {
+        let hub = TestHub::open();
+        let (smiths, _olga, ivan) = setup(&hub).await;
+        let brothers = hub.library("brothers").await;
+        library_keys(&hub, &brothers, 7, "closed").await;
+        // A closed library takes no letters.
+        let data = to_library(&ivan, 2, &brothers, 7, "q1");
+        refused(
+            &write_library(&hub, &ivan, &brothers, "q1", &data).await,
+            StatusCode::FORBIDDEN,
+            "closed",
+        );
+        library_keys(&hub, &brothers, 7, "on_request").await;
+        let written = write_library(&hub, &ivan, &brothers, "q1", &data).await;
+        assert_eq!(written.status, StatusCode::OK, "{}", written.json());
+        // A member writes to their own library's address: refused.
+        library_keys(&hub, &smiths, 8, "on_request").await;
+        refused(
+            &write_library(
+                &hub,
+                &ivan,
+                &smiths,
+                "q2",
+                &to_library(&ivan, 2, &smiths, 8, "q2"),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+            "own_library",
+        );
+
+        // The library pulls it as a `letter` and opens it with its mail key.
+        let pulled = hub
+            .get("/api/library/mailbox?since=0", Some(&brothers.token))
+            .await
+            .json();
+        let record = &pulled["records"][0];
+        assert_eq!(record["kind"], "letter");
+        assert_eq!(record["sender"]["address"], "ivan.smiths");
+        let bytes = URL_SAFE_NO_PAD
+            .decode(record["data"].as_str().unwrap())
+            .unwrap();
+        let (sender, recipient) = (id_bytes(&ivan.account), id_bytes(&brothers.id));
+        let opened = open(
+            &MailKey::from_seed([7; 32]),
+            &mail_key(&[2; 32]).public(),
+            &Envelope {
+                sender: &sender,
+                recipient: &recipient,
+            },
+            "q1",
+            &bytes,
+        )
+        .unwrap();
+        assert_eq!(opened.text, "Do you have Moby-Dick?");
+
+        // It replies, even though Ivan takes letters from his library only.
+        let answer = reply(&hub, &brothers, 7, &ivan, 2, "q1", "r1").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let letters = pulled_letters(&hub, &ivan).await;
+        assert_eq!(letters[0]["stamp"]["kind"], "library");
+        assert_eq!(letters[0]["stamp"]["sender"], brothers.id);
+        assert_eq!(letters[0]["stamp"]["address"], "brothers");
+        // Several replies within the allowance; the library deleting the record keeps it.
+        hub.post(
+            "/api/library/mailbox/delete",
+            Some(&brothers.token),
+            json!({ "ids": ["q1"] }),
+        )
+        .await;
+        assert_eq!(
+            reply(&hub, &brothers, 7, &ivan, 2, "q1", "r2").await.status,
+            StatusCode::OK
+        );
+        // Not to someone who did not write, nor naming another letter.
+        let olga2 = hub.member(&smiths, "olga2", 5).await;
+        put_key(&hub, &olga2, 1, 9).await;
+        refused(
+            &reply(&hub, &brothers, 7, &olga2, 9, "q1", "r3").await,
+            StatusCode::FORBIDDEN,
+            "no_reply_allowance",
+        );
+        refused(
+            &reply(&hub, &brothers, 7, &ivan, 2, "q9", "r4").await,
+            StatusCode::FORBIDDEN,
+            "no_reply_allowance",
+        );
+        // A device cannot reply as a library.
+        let answer = hub
+            .post(
+                "/api/library/mail",
+                Some(&ivan.token),
+                json!({ "to": ivan.account, "in_reply_to": "q1", "id": "x", "generation": 1, "data": "AA" }),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        // After library_reply_days the allowance is gone; a new letter renews it.
+        hub.advance(30 * DAY);
+        refused(
+            &reply(&hub, &brothers, 7, &ivan, 2, "q1", "r5").await,
+            StatusCode::FORBIDDEN,
+            "no_reply_allowance",
+        );
+        let data = to_library(&ivan, 2, &brothers, 7, "q3");
+        assert_eq!(
+            write_library(&hub, &ivan, &brothers, "q3", &data)
+                .await
+                .status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            reply(&hub, &brothers, 7, &ivan, 2, "q3", "r6").await.status,
+            StatusCode::OK
+        );
+    }
+
+    async fn pulled_letters(hub: &TestHub, device: &Device) -> Vec<Value> {
+        pulled(hub, device).await
+    }
+
+    #[tokio::test]
+    async fn probation_and_the_operators_pause_stop_letters() {
+        let hub = TestHub::new(|c| c.libraries.probation_days = 14);
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        let brothers = hub.library("brothers").await;
+        let anna = hub.member(&brothers, "anna", 3).await;
+        put_key(&hub, &anna, 1, 5).await;
+        hub.send(
+            Method::PUT,
+            "/api/mail/settings",
+            Some(&ivan.token),
+            json!({ "mail_from": "contacts" }),
+        )
+        .await;
+        hub.post(
+            "/api/mail/allow",
+            Some(&ivan.token),
+            json!({ "account": anna.account }),
+        )
+        .await;
+        // A library in probation writes within itself only.
+        refused(
+            &send(
+                &hub,
+                &anna,
+                &ivan.account,
+                "a1",
+                1,
+                &sealed(&anna, 5, &ivan.account, 2, 1, "a1"),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "probation",
+        );
+        assert_eq!(
+            send(
+                &hub,
+                &olga,
+                &ivan.account,
+                "o1",
+                1,
+                &sealed(&olga, 1, &ivan.account, 2, 1, "o1")
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+        let now = hub.now();
+        hub.state
+            .hub()
+            .set_mail_pause(Some(now + 600), "spam", now)
+            .unwrap();
+        let answer = send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "o2",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "o2"),
+        )
+        .await;
+        refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "mail_paused");
+    }
+
+    #[tokio::test]
+    async fn letters_are_counted_per_library_for_the_operator() {
+        let hub = TestHub::open();
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        send(
+            &hub,
+            &olga,
+            &ivan.account,
+            "l1",
+            1,
+            &sealed(&olga, 1, &ivan.account, 2, 1, "l1"),
+        )
+        .await;
+        hub.state.write_status().unwrap();
+        let library = hub.state.hub().libraries().unwrap()[0].id;
+        let days = hub.state.hub().library_days(hub.now()).unwrap();
+        let day = &days[&library];
+        assert_eq!(day.letters_sent, 1);
+        assert_eq!(
+            day.library_own().letters_sent,
+            0,
+            "the admin does not see it"
+        );
     }
 }
