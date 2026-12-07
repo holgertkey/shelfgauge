@@ -716,6 +716,7 @@ mod tests {
             protocol: Some(crate::hub::PROTOCOLS),
             notice: None,
             lending: None,
+            mail: None,
         };
         // One minor version below this build.
         let (major, minor) = major_minor(crate::VERSION).unwrap();

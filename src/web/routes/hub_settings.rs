@@ -1187,7 +1187,10 @@ mod tests {
         today.refused.insert("rate_limited".into(), 3);
         today.refused.insert("mailbox_full".into(), 1);
         let lines = today_lines(&today);
-        assert!(lines[0].contains("2 requests and letters received"), "{lines:?}");
+        assert!(
+            lines[0].contains("2 requests and letters received"),
+            "{lines:?}"
+        );
         assert_eq!(
             lines[1],
             "Refused by the hub's limits today: a full mailbox 1, too many requests 3"

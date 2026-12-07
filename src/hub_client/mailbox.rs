@@ -1,6 +1,7 @@
 //! The library's mailbox on its hub (V3 Phase 49, concept section 4; the hub's side in
 //! `src/hub/mailbox.rs`, formats in [`shelfgauge_core::mailbox`]): what people of
-//! other libraries write to this library, sealed to its seal key.
+//! other libraries write to this library, sealed to its seal key; letters to the
+//! library (V3 Phase 53) go to [`super::letters`].
 //!
 //! [`pull`] runs in the library's session after its own accounts' requests (Phase 45's
 //! order): it pages through the mailbox after the last sequence number pulled, opens
@@ -89,15 +90,19 @@ pub fn kept(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError> {
 pub struct Pulled {
     /// Records opened and kept.
     pub opened: usize,
+    /// Letters to the library taken out of the mailbox (V3 Phase 53).
+    pub letters: usize,
     /// Records that did not open, deleted on the hub.
     pub refused: usize,
     /// Records gone (withdrawn, deleted, expired) and forgotten here.
     pub removed: usize,
 }
 
-/// One record of a page: kept, refused (its id) or a tombstone (its id).
+/// One record of a page: kept, a letter (V3 Phase 53), refused (its id) or a
+/// tombstone (its id).
 enum Pulled1 {
     Kept(Kept),
+    Letter(Box<super::letters::Opened>),
     Refused(String),
     Gone(String),
 }
@@ -108,6 +113,16 @@ fn opened(
     library: &HubLibrary,
     record: super::MailboxRecord,
 ) -> Result<Pulled1, StorageError> {
+    if record.data.is_none() || record.sender.is_none() {
+        return Ok(Pulled1::Gone(record.id));
+    }
+    // A letter to the library (V3 Phase 53): sealed to its mail key, kept apart.
+    if record.kind == shelfgauge_core::mailbox::LETTER {
+        return Ok(match super::letters::open_letter(conn, library, &record)? {
+            Some(opened) => Pulled1::Letter(Box::new(opened)),
+            None => Pulled1::Refused(record.id),
+        });
+    }
     let (Some(data), Some(sender)) = (record.data, record.sender) else {
         return Ok(Pulled1::Gone(record.id));
     };
@@ -158,15 +173,26 @@ pub fn pull(
                 .map(|r| opened(&conn, library, r))
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let refused: Vec<String> = (records.iter())
+        // Letters are kept here first, then taken off the hub with what did not open
+        // (the hub's reply allowance stays).
+        {
+            let conn = userdata.lock();
+            for record in &records {
+                if let Pulled1::Letter(opened) = record {
+                    super::letters::keep(&conn, opened)?;
+                }
+            }
+        }
+        let handled: Vec<String> = (records.iter())
             .filter_map(|r| match r {
                 Pulled1::Refused(id) => Some(id.clone()),
+                Pulled1::Letter(opened) => Some(opened.record_id.clone()),
                 _ => None,
             })
             .collect();
         // Deleted on the hub before the cursor moves past them.
-        if !refused.is_empty() {
-            client.delete_mailbox(&library.token, &refused)?;
+        if !handled.is_empty() {
+            client.delete_mailbox(&library.token, &handled)?;
         }
         let conn = userdata.lock();
         let tx = conn.unchecked_transaction()?;
@@ -193,6 +219,7 @@ pub fn pull(
                     done.opened += 1;
                 }
                 Pulled1::Refused(_) => done.refused += 1,
+                Pulled1::Letter(_) => done.letters += 1,
                 Pulled1::Gone(id) => {
                     done.removed +=
                         tx.execute("DELETE FROM hub_mailbox WHERE record_id = ?1", [id])?;

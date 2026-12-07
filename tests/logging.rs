@@ -2264,6 +2264,14 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         serde_json::to_string(&shelfgauge_core::card::SignedJson::from(&card)).unwrap(),
     )
     .await;
+    // The library's software says it reads letters.
+    call(
+        Method::GET,
+        "/api/library/pending?letters=1".into(),
+        Some(ivan_library_token.clone()),
+        String::new(),
+    )
+    .await;
     let lib = bytes(&ivan_library);
     let to_library = seal(
         &mail_key(&[1; 32]),

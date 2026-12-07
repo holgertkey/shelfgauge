@@ -465,6 +465,12 @@ impl Urls {
         self.path("/settings/readers")
     }
 
+    /// Settings → Letters (V3 Phase 53): letters to the library from people of the hub
+    /// and its replies (`GET`; `POST` replies, deletes).
+    pub fn settings_letters(&self) -> String {
+        self.path("/settings/letters")
+    }
+
     /// A book's place on the hub shelf (`POST`: publish or remove).
     pub fn book_hub(&self, id: i64) -> String {
         self.path(&format!("/book/{id}/hub"))

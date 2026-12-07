@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22,
+    V22, V23,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -845,6 +845,39 @@ CREATE TABLE hub_shared (
     at         INTEGER NOT NULL,
     PRIMARY KEY (account, request_id)
 );
+"#;
+
+/// Version 23 (V3 Phase 53): letters to the library and its replies
+/// ([`crate::hub_client::letters`]), the library's own **Sent**, never in the admin's
+/// personal records.
+///
+/// - `hub_letters`: one row per letter, `direction` `in` (a letter to the library,
+///   taken out of its mailbox) or `out` (its reply); `correspondent` the person's
+///   public id; `record_id` the mailbox record of a letter in (what a reply names);
+///   `mail_generation` and `mail_public` the person's mail key a letter in was opened
+///   with (a reply is sealed to it); `sent_at` `NULL` while a reply waits for the
+///   library's next round, `error` the hub's refusal of it.
+const V23: &str = r#"
+CREATE TABLE hub_letters (
+    id              INTEGER PRIMARY KEY,
+    direction       TEXT    NOT NULL CHECK (direction IN ('in', 'out')),
+    letter_id       TEXT    NOT NULL,
+    record_id       TEXT,
+    correspondent   TEXT    NOT NULL,
+    library         TEXT    NOT NULL,
+    address         TEXT    NOT NULL,
+    name            TEXT    NOT NULL,
+    text            TEXT    NOT NULL,
+    attachments     TEXT    NOT NULL DEFAULT '[]',
+    in_reply_to     TEXT,
+    mail_generation INTEGER,
+    mail_public     BLOB,
+    at              INTEGER NOT NULL,
+    sent_at         INTEGER,
+    error           TEXT,
+    UNIQUE (direction, correspondent, letter_id)
+);
+CREATE INDEX hub_letters_correspondent ON hub_letters (correspondent, at);
 "#;
 
 /// The schema version this build creates and understands.

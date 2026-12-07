@@ -243,6 +243,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/mail/block"), post(mail_block))
         .route(&state.path("/api/mail/unblock"), post(mail_unblock))
         .route(&state.path("/api/library/mail"), post(library_mail_reply))
+        .route(
+            &state.path("/api/library/mail/key/{account}"),
+            get(library_mail_key),
+        )
         .route(&state.path("/api/library/accounts"), get(members))
         .route(
             &state.path("/api/library/accounts/{id}"),
@@ -2709,6 +2713,8 @@ struct PendingQuery {
     wait: Option<u32>,
     /// The `mark` of the library's last answer.
     seen: Option<String>,
+    /// `1`: the library's software reads letters (V3 Phase 53; the hub's schema V13).
+    letters: Option<String>,
 }
 
 /// The `mark` of a pending answer: the first 16 bytes of the SHA-256 of its
@@ -2748,6 +2754,11 @@ async fn pending(
     let Query(query) = query.map_err(|_| HubError::BadRequest("invalid query"))?;
     let online = query.online.as_deref() == Some("1");
     state.set_online(library, online);
+    if query.letters.as_deref() == Some("1") {
+        state
+            .db(move |conn| super::mail::mark_reads_letters(conn, library))
+            .await?;
+    }
     let wait = held_secs(query.wait);
     // Taken before the read, so a request pushed after it wakes the call.
     let mut slot = (wait > 0 && query.seen.is_some())
@@ -3299,6 +3310,32 @@ async fn library_mail_reply(
     Ok(Json(json!({ "delivered_at": delivered.at })))
 }
 
+/// `GET /api/library/mail/key/{account}` (the library's token only, V3 Phase 53): the
+/// current mail key of a person the library may reply to (a reply allowance that has
+/// not expired), after a reply was refused for a changed key; `404` otherwise.
+async fn library_mail_key(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    Path(account): Path<String>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let id: AccountId = account.parse().map_err(|_| HubError::NotFound)?;
+    let now = state.now();
+    let key = state
+        .db(move |conn| {
+            let person = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NotFound)?;
+            if !super::mail::may_reply_any(conn, library, person.account, now)? {
+                return Err(HubError::NotFound);
+            }
+            super::mail::key_of(conn, person.account)?.ok_or(HubError::NoMailKey)
+        })
+        .await?;
+    Ok(Json(json!({
+        "generation": key.generation,
+        "public": URL_SAFE_NO_PAD.encode(key.public),
+    })))
+}
+
 /// The body of `PUT /api/mail/key`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3585,11 +3622,20 @@ async fn mailbox_pull(
                 "data": r.data.as_deref().map(encode),
                 "created_at": r.created_at,
                 "expires_at": r.expires_at,
-                "sender": r.sender.map(|s| json!({
-                    "account": s.account.to_string(),
-                    "library": s.library.to_string(),
-                    "address": s.address,
-                })),
+                "sender": r.sender.map(|s| {
+                    let mut sender = json!({
+                        "account": s.account.to_string(),
+                        "library": s.library.to_string(),
+                        "address": s.address,
+                    });
+                    if let Some((generation, public)) = s.mail {
+                        sender["mail"] = json!({
+                            "generation": generation,
+                            "public": URL_SAFE_NO_PAD.encode(public),
+                        });
+                    }
+                    sender
+                }),
             })
         })
         .collect();

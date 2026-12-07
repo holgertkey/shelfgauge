@@ -21,6 +21,7 @@ pub(crate) mod figures;
 pub(crate) mod find;
 pub(crate) mod hub;
 pub(crate) mod hub_settings;
+pub(crate) mod letters;
 pub(crate) mod library;
 pub(crate) mod login;
 pub(crate) mod members;

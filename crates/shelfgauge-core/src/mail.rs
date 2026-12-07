@@ -58,10 +58,10 @@ pub const MAX_ATTACHMENTS: usize = 5;
 /// `authors`).
 pub const BOOK: &str = "book";
 
-/// An attachment: a quote (`book`, `text`, `place`).
+/// An attachment: a quote (`book`, `text`, `place`; `title`, the book's, optional).
 pub const QUOTE: &str = "quote";
 
-/// An attachment: a place in a book (`book`, `place`).
+/// An attachment: a place in a book (`book`, `place`; `title`, the book's, optional).
 pub const PLACE: &str = "place";
 
 /// The attachment types this build shows.

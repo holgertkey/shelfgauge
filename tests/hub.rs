@@ -8557,7 +8557,17 @@ mod mail {
     }
 
     /// A key set for `lib` of generation 1 from `seed`, and a card in `mode`.
+    /// [`library_keys_only`], and the library's software says it reads letters.
     async fn library_keys(hub: &TestHub, lib: &Lib, seed: u8, mode: &str) {
+        library_keys_only(hub, lib, seed, mode).await;
+        let answer = hub
+            .get("/api/library/pending?letters=1", Some(&lib.token))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    }
+
+    /// Keys from `seed` and a card in `mode` for `lib`.
+    async fn library_keys_only(hub: &TestHub, lib: &Lib, seed: u8, mode: &str) {
         let set = KeySet::of(
             1,
             &SealKey::from_seed([seed; 32]),
@@ -8662,6 +8672,15 @@ mod mail {
         let hub = TestHub::open();
         let (smiths, _olga, ivan) = setup(&hub).await;
         let brothers = hub.library("brothers").await;
+        // A library whose software does not say it reads letters takes none (it would
+        // delete them unread): refused as closed.
+        library_keys_only(&hub, &brothers, 7, "on_request").await;
+        let data = to_library(&ivan, 2, &brothers, 7, "q1");
+        refused(
+            &write_library(&hub, &ivan, &brothers, "q1", &data).await,
+            StatusCode::FORBIDDEN,
+            "closed",
+        );
         library_keys(&hub, &brothers, 7, "closed").await;
         // A closed library takes no letters.
         let data = to_library(&ivan, 2, &brothers, 7, "q1");
@@ -8771,6 +8790,58 @@ mod mail {
             reply(&hub, &brothers, 7, &ivan, 2, "q3", "r6").await.status,
             StatusCode::OK
         );
+
+        // Ivan changes keys before the library pulls: the letter is served with the key
+        // it was written with, so it still opens.
+        let data = to_library(&ivan, 2, &brothers, 7, "q4");
+        let written = write_library(&hub, &ivan, &brothers, "q4", &data).await;
+        assert_eq!(written.status, StatusCode::OK, "{}", written.json());
+        put_key(&hub, &ivan, 2, 12).await;
+        let pulled = hub
+            .get("/api/library/mailbox?since=0", Some(&brothers.token))
+            .await
+            .json();
+        let record = (pulled["records"].as_array().unwrap().iter())
+            .find(|r| r["id"] == "q4")
+            .unwrap()
+            .clone();
+        assert_eq!(record["sender"]["mail"]["generation"], 1);
+        assert_eq!(
+            record["sender"]["mail"]["public"],
+            b64(&mail_key(&[2; 32]).public())
+        );
+        // The library may ask for the key now (Ivan wrote), never for someone else's.
+        let key = hub
+            .get(
+                &format!("/api/library/mail/key/{}", ivan.account),
+                Some(&brothers.token),
+            )
+            .await;
+        assert_eq!(key.status, StatusCode::OK, "{}", key.json());
+        assert_eq!(key.json()["generation"], 2);
+        let key = hub
+            .get(
+                &format!("/api/library/mail/key/{}", olga2.account),
+                Some(&brothers.token),
+            )
+            .await;
+        assert_eq!(key.status, StatusCode::NOT_FOUND);
+        // Nor with a device's token, nor after the allowance.
+        let key = hub
+            .get(
+                &format!("/api/library/mail/key/{}", ivan.account),
+                Some(&ivan.token),
+            )
+            .await;
+        assert_eq!(key.status, StatusCode::FORBIDDEN);
+        hub.advance(31 * DAY);
+        let key = hub
+            .get(
+                &format!("/api/library/mail/key/{}", ivan.account),
+                Some(&brothers.token),
+            )
+            .await;
+        assert_eq!(key.status, StatusCode::NOT_FOUND);
     }
 
     async fn pulled_letters(hub: &TestHub, device: &Device) -> Vec<Value> {

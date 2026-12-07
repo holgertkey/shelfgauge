@@ -4994,3 +4994,282 @@ async fn books_are_shared_with_people_granted_access() {
             .is_empty()
     );
 }
+
+/// Letters to the library (V3 Phase 53): taken out of its mailbox in its session and
+/// kept in `hub_letters`, shown on Settings → Letters, answered there with **Reply**;
+/// the reply goes out in the next round, sealed to the writer's mail key, and opens
+/// on their side as the library's, by a person.
+#[tokio::test]
+async fn the_library_reads_letters_and_replies_to_them() {
+    use shelfgauge::hub_client::letters;
+    use shelfgauge_core::card::Found;
+    use shelfgauge_core::mail::{Envelope, From, Letter, mail_key, open, seal};
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+
+    // Olga of another library, with a device and a mail key.
+    let (status, created) = hub
+        .api(
+            Method::POST,
+            "libraries",
+            None,
+            Some(serde_json::json!({
+                "handle": "brothers", "owner_name": "olga", "invite": hub.invite(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let brothers = created["token"].as_str().unwrap().to_owned();
+    let (_, pairing) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(&brothers),
+            Some(serde_json::json!({ "payload": "c2xvdHM" })),
+        )
+        .await;
+    let (_, paired) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": pairing["secret"] })),
+        )
+        .await;
+    let olga = paired["token"].as_str().unwrap().to_owned();
+    let account: shelfgauge::hub::AccountId = paired["account"].as_str().unwrap().parse().unwrap();
+    let personal = [9u8; 32];
+    let olga_key = mail_key(&personal);
+    let (status, json) = hub
+        .api(
+            Method::PUT,
+            "mail/key",
+            Some(&olga),
+            Some(serde_json::json!({
+                "generation": 1, "public": URL_SAFE_NO_PAD.encode(olga_key.public()),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{json}");
+    let (_, found) = hub
+        .api(
+            Method::POST,
+            "lookup",
+            Some(&olga),
+            Some(serde_json::json!({ "address": "home" })),
+        )
+        .await;
+    let keys = serde_json::from_value::<Found>(found)
+        .unwrap()
+        .keys
+        .unwrap();
+
+    // The writer claims a time a year ahead: the library goes by the hub's.
+    let letter = |id: &str, text: &str| Letter {
+        id: id.into(),
+        at: shelfgauge::annotations::now() + 365 * 86_400,
+        from: From {
+            name: "Olga".into(),
+            extra: Default::default(),
+        },
+        text: text.into(),
+        attachments: vec![serde_json::json!({
+            "type": "book", "title": "Moby-Dick", "authors": "Melville",
+        })],
+        auto: false,
+        by_person: false,
+        reply_to: None,
+        extra: Default::default(),
+    };
+    let write = |id: &str, sealed: Vec<u8>| {
+        let body = serde_json::json!({
+            "to": library.to_string(), "library": true, "id": id,
+            "generation": keys.generation, "data": URL_SAFE_NO_PAD.encode(sealed),
+        });
+        let (hub, olga) = (&hub, olga.clone());
+        async move {
+            let (status, json) = hub.api(Method::POST, "mail", Some(&olga), Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+        }
+    };
+    let sealed = |id: &str, recipient: &shelfgauge::hub::AccountId| {
+        seal(
+            &olga_key,
+            &keys.mail.0,
+            keys.generation,
+            &Envelope {
+                sender: account.as_bytes(),
+                recipient: recipient.as_bytes(),
+            },
+            &letter(id, "Do you have Moby-Dick?"),
+            [3; 32],
+        )
+        .unwrap()
+    };
+    // One sealed for another recipient does not open: deleted on the hub, not kept.
+    write("bad", sealed("bad", &account)).await;
+    write("q1", sealed("q1", &library)).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let conversations =
+        letters::conversations(&lib.userdata.lock(), 30, shelfgauge::annotations::now()).unwrap();
+    assert_eq!(conversations.len(), 1);
+    let c = &conversations[0];
+    assert_eq!(
+        (
+            c.correspondent,
+            c.address.as_str(),
+            c.name.as_str(),
+            c.may_reply
+        ),
+        (account, "olga.brothers", "Olga", true)
+    );
+    assert_eq!(c.letters.len(), 1);
+    assert_eq!(c.letters[0].text, "Do you have Moby-Dick?");
+    assert!(c.letters[0].at <= shelfgauge::annotations::now());
+    // Past the reply allowance by the hub's time, not by the letter's claim.
+    let later = letters::conversations(
+        &lib.userdata.lock(),
+        30,
+        shelfgauge::annotations::now() + 31 * 86_400,
+    )
+    .unwrap();
+    assert!(!later[0].may_reply);
+    // Both are gone from the mailbox (the reply allowance stays on the hub).
+    let (_, pulled) = hub
+        .api(
+            Method::GET,
+            "library/mailbox?since=0",
+            Some(lib.hub_library().token.as_str()),
+            None,
+        )
+        .await;
+    assert!(
+        (pulled["records"].as_array().unwrap().iter()).all(|r| r["data"].is_null()),
+        "{pulled}"
+    );
+    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+
+    // The page shows it with the writer's full address, and the attachment in words.
+    let page = lib.get("/settings/letters").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(
+        page.body.contains("Do you have Moby-Dick?"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("olga.brothers@"), "{}", page.body);
+    assert!(page.body.contains("A book: Moby-Dick by Melville"));
+    // An empty reply is refused.
+    let empty = lib
+        .post(
+            "/settings/letters",
+            &[
+                ("action", "reply"),
+                ("account", &account.to_string()),
+                ("text", " "),
+            ],
+        )
+        .await;
+    assert!(
+        empty.location().contains("error=empty"),
+        "{}",
+        empty.location()
+    );
+    // Olga's key changes before the reply goes out: refused as stale, the library asks
+    // the hub for her key now (it may: she wrote) and seals the reply again.
+    let olga_key = mail_key(&[10u8; 32]);
+    let (status, _) = hub
+        .api(
+            Method::PUT,
+            "mail/key",
+            Some(&olga),
+            Some(serde_json::json!({
+                "generation": 2, "public": URL_SAFE_NO_PAD.encode(olga_key.public()),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let replied = lib
+        .post(
+            "/settings/letters",
+            &[
+                ("action", "reply"),
+                ("account", &account.to_string()),
+                ("text", "Yes, we have it."),
+            ],
+        )
+        .await;
+    assert_eq!(replied.location(), "/settings/letters?done=replied");
+    assert!(letters::has_work(&lib.userdata.lock()).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(!letters::has_work(&lib.userdata.lock()).unwrap());
+    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 0);
+    let sent: Option<i64> = lib.value("SELECT sent_at FROM hub_letters WHERE direction = 'out'");
+    assert!(sent.is_some());
+
+    // Olga's device pulls it stamped as the library's and opens it.
+    let (_, synced) = hub
+        .api(Method::GET, "sync?since=0", Some(&olga), None)
+        .await;
+    let record = (synced["records"].as_array().unwrap().iter())
+        .find(|r| r["kind"] == "mail" && !r["data"].is_null())
+        .expect("the reply")
+        .clone();
+    assert_eq!(record["stamp"]["kind"], "library");
+    let stamp_letter = record["stamp"]["letter"].as_str().unwrap();
+    let data = URL_SAFE_NO_PAD
+        .decode(record["data"].as_str().unwrap())
+        .unwrap();
+    let opened = open(
+        &olga_key,
+        &keys.mail.0,
+        &Envelope {
+            sender: library.as_bytes(),
+            recipient: account.as_bytes(),
+        },
+        stamp_letter,
+        &data,
+    )
+    .unwrap();
+    assert_eq!(opened.text, "Yes, we have it.");
+    assert!(opened.by_person && !opened.auto);
+    assert_eq!(opened.reply_to.as_deref(), Some("q1"));
+    assert_eq!(opened.from.name, lib.state.config().hub.instance_name);
+
+    // Delete one letter here (the library's copy only), then the whole conversation.
+    let reply_row: i64 = lib.value("SELECT id FROM hub_letters WHERE direction = 'out'");
+    let deleted = lib
+        .post(
+            "/settings/letters",
+            &[("action", "delete"), ("letter", &reply_row.to_string())],
+        )
+        .await;
+    assert_eq!(deleted.location(), "/settings/letters?done=deleted");
+    assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 1);
+    // Without the reply the letter counts as unanswered again.
+    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+    let deleted = lib
+        .post(
+            "/settings/letters",
+            &[("action", "delete-all"), ("account", &account.to_string())],
+        )
+        .await;
+    assert_eq!(deleted.location(), "/settings/letters?done=deleted");
+    assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 0);
+    // No letter, no reply.
+    let none = lib
+        .post(
+            "/settings/letters",
+            &[
+                ("action", "reply"),
+                ("account", &account.to_string()),
+                ("text", "Hi"),
+            ],
+        )
+        .await;
+    assert!(none.location().contains("error=none"));
+}

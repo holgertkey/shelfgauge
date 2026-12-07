@@ -81,6 +81,7 @@ struct ReadersPage {
     blocks: Vec<BlockView>,
     action: String,
     hub_settings_action: String,
+    letters_action: String,
     /// Change audience key is offered: someone has access and no change waits.
     audience_changeable: bool,
     /// A change of the audience key waits or is under way.
@@ -258,6 +259,7 @@ pub(crate) async fn page(
         blocks,
         action: urls.settings_readers(),
         hub_settings_action: urls.settings_hub(),
+        letters_action: urls.settings_letters(),
         audience_changeable,
         audience_changing,
         suggest_change,

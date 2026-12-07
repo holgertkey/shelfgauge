@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote.</p>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>.</p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}

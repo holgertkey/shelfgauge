@@ -1078,6 +1078,7 @@ async fn pull_requests(
                 opened = done.opened > 0;
                 tracing::info!(
                     opened = done.opened,
+                    letters = done.letters,
                     refused = done.refused,
                     removed = done.removed,
                     "the library's mailbox pulled"
@@ -1134,6 +1135,28 @@ async fn pull_requests(
             Ok(sent) if sent.changed || sent.ended > 0 => state.mark_catalog_dirty(),
             Ok(_) => {}
             Err(e) => tracing::info!(error = %e, "sending the audience key failed"),
+        }
+    }
+    // Then the admin's replies to letters (V3 Phase 53).
+    if user(state, |conn| {
+        Ok(crate::hub_client::letters::has_work(conn)?)
+    })
+    .await?
+    {
+        let (state2, library) = (state.clone(), library.clone());
+        let sent = blocking(move || {
+            let client = state2.hub_client(&library.hub_url);
+            crate::hub_client::letters::send_pending(state2.userdata(), &client, &library, now())
+        })
+        .await?;
+        match sent {
+            Ok(sent) if sent.sent > 0 || sent.refused > 0 => tracing::info!(
+                sent = sent.sent,
+                refused = sent.refused,
+                "replies to letters sent"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::info!(error = %e, "sending replies to letters failed"),
         }
     }
     // Then the books people with access asked for (V3 Phase 52).

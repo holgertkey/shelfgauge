@@ -508,6 +508,47 @@ pub fn may_reply(
         .is_some())
 }
 
+/// Whether `library`'s software said it reads letters (see the hub's schema V13).
+pub fn reads_letters(conn: &Connection, library: i64) -> Result<bool, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT reads_letters FROM libraries WHERE id = ?1",
+            [library],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Notes that `library`'s software reads letters (written once).
+pub fn mark_reads_letters(conn: &Connection, library: i64) -> Result<(), HubError> {
+    if !reads_letters(conn, library)? {
+        conn.execute(
+            "UPDATE libraries SET reads_letters = 1 WHERE id = ?1",
+            [library],
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `library` may reply to any letter of `sender` at `now`.
+pub fn may_reply_any(
+    conn: &Connection,
+    library: i64,
+    sender: i64,
+    now: i64,
+) -> Result<bool, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM mail_allowances
+             WHERE library_id = ?1 AND sender_account = ?2 AND until > ?3 LIMIT 1",
+            params![library, sender, now],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// Deletes the reply allowances expired at `now`; how many.
 pub fn sweep(conn: &Connection, now: i64) -> Result<usize, HubError> {
     Ok(conn.execute("DELETE FROM mail_allowances WHERE until <= ?1", [now])?)

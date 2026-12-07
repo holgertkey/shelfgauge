@@ -19,6 +19,7 @@ pub mod book_file;
 pub mod catalog;
 pub mod catalog_sync;
 pub mod keys;
+pub mod letters;
 pub mod library_keys;
 pub mod mailbox;
 pub mod merge;
@@ -417,6 +418,20 @@ pub struct HubInfo {
     /// The mailbox settings (absent before 0.27: no mailbox).
     #[serde(default)]
     pub lending: Option<HubLending>,
+    /// The mail settings (absent before V3 Phase 53: no letters).
+    #[serde(default)]
+    pub mail: Option<HubMail>,
+}
+
+/// The mail settings in [`HubInfo`] (V3 Phase 53).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HubMail {
+    /// The largest sealed letter in bytes.
+    pub max_letter_bytes: u32,
+    /// Letters one person may send a day.
+    pub letters_per_day: u32,
+    /// Days a library may reply to a letter it got.
+    pub library_reply_days: u32,
 }
 
 /// The mailbox settings in [`HubInfo`] (V3 Phase 49).
@@ -1502,7 +1517,8 @@ impl HubClient {
             #[serde(default)]
             mailbox: Option<i64>,
         }
-        let mut query = Vec::new();
+        // This library reads letters (V3 Phase 53): the hub takes letters for it.
+        let mut query = vec!["letters=1".to_owned()];
         if online {
             query.push("online=1".to_owned());
         }
@@ -1654,10 +1670,17 @@ impl HubClient {
     /// `GET /api/library/mailbox`: the library's mailbox records after `since`.
     pub fn mailbox(&self, token: &Secret, since: i64) -> Result<MailboxPage, ClientError> {
         #[derive(Deserialize)]
+        struct Key {
+            generation: u32,
+            public: String,
+        }
+        #[derive(Deserialize)]
         struct Sender {
             account: String,
             library: String,
             address: String,
+            #[serde(default)]
+            mail: Option<Key>,
         }
         #[derive(Deserialize)]
         struct Item {
@@ -1693,6 +1716,13 @@ impl HubClient {
                         account: s.account.parse().map_err(|_| ClientError::BadAnswer)?,
                         library: s.library.parse().map_err(|_| ClientError::BadAnswer)?,
                         address: s.address,
+                        mail: match s.mail {
+                            Some(k) => Some(MailKeyOf {
+                                generation: k.generation,
+                                public: key32(&k.public)?,
+                            }),
+                            None => None,
+                        },
                     }),
                     (None, None) => None,
                     _ => return Err(ClientError::BadAnswer),
@@ -1728,6 +1758,59 @@ impl HubClient {
             .send_json(json!({ "ids": ids }))
             .map_err(transport)?;
         Ok(answer::<Body>(response)?.deleted)
+    }
+
+    /// `POST /api/library/mail` (V3 Phase 53): the library's reply `id` to the person
+    /// `to` (public id), answering their mailbox letter `in_reply_to`, sealed to their
+    /// mail key of `generation`; when it was delivered.
+    pub fn library_reply(
+        &self,
+        token: &Secret,
+        to: &AccountId,
+        in_reply_to: &str,
+        id: &str,
+        generation: u32,
+        data: &[u8],
+    ) -> Result<i64, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            delivered_at: i64,
+        }
+        let response = self
+            .agent
+            .post(self.url.api("library/mail"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "to": to.to_string(), "in_reply_to": in_reply_to, "id": id,
+                "generation": generation, "data": URL_SAFE_NO_PAD.encode(data),
+            }))
+            .map_err(transport)?;
+        Ok(answer::<Body>(response)?.delivered_at)
+    }
+
+    /// `GET /api/library/mail/key/{account}` (V3 Phase 53): the current mail key of a
+    /// person the library may reply to.
+    pub fn library_mail_key(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+    ) -> Result<MailKeyOf, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            generation: u32,
+            public: String,
+        }
+        let response = self
+            .agent
+            .get(self.url.api(&format!("library/mail/key/{account}")))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(MailKeyOf {
+            generation: body.generation,
+            public: key32(&body.public)?,
+        })
     }
 
     /// `POST /api/reply` with the reply token `reply` (bearer text): writes the sealed
@@ -1923,6 +2006,24 @@ pub struct MailboxSender {
     pub library: AccountId,
     /// Its address at the pull (`name.handle`).
     pub address: String,
+    /// Its mail key at the pull, for a letter (V3 Phase 53).
+    pub mail: Option<MailKeyOf>,
+}
+
+/// A person's public mail key as the hub serves it (V3 Phase 53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailKeyOf {
+    /// The generation (the person's personal key's).
+    pub generation: u32,
+    /// The X25519 public key.
+    pub public: [u8; 32],
+}
+
+/// A 32-byte key in base64url from the hub.
+fn key32(text: &str) -> Result<[u8; 32], ClientError> {
+    (URL_SAFE_NO_PAD.decode(text).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or(ClientError::BadAnswer)
 }
 
 /// A record of the library's mailbox; a tombstone has no data and no sender.

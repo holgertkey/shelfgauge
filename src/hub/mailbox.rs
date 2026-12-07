@@ -202,6 +202,16 @@ pub fn write(
     {
         return Err(HubError::Closed);
     }
+    // Only to a library whose software reads letters (one that does not would delete
+    // it unread), and with the writer's mail key now, kept with the letter.
+    let sender_key = if letter {
+        if !super::mail::reads_letters(&tx, library)? {
+            return Err(HubError::Closed);
+        }
+        Some(super::mail::key_of(&tx, sender)?.ok_or(HubError::NoMailKey)?)
+    } else {
+        None
+    };
     // A book request (V3 Phase 52) needs the hub to share books; whether the sender
     // was granted access is the library's to know (the hub checks tokens, not
     // memberships), so the hub counts per sender and library.
@@ -276,12 +286,15 @@ pub fn write(
     let seq = next_seq(&tx, library)?;
     tx.execute(
         "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, seq, data,
-                              created_at, expires_at, reply_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                              created_at, expires_at, reply_hash, sender_mail_generation,
+                              sender_mail_public)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT (library_id, record_id) DO UPDATE SET
            kind = excluded.kind, sender_account_id = excluded.sender_account_id,
            seq = excluded.seq, data = excluded.data, created_at = excluded.created_at,
-           expires_at = excluded.expires_at, reply_hash = excluded.reply_hash",
+           expires_at = excluded.expires_at, reply_hash = excluded.reply_hash,
+           sender_mail_generation = excluded.sender_mail_generation,
+           sender_mail_public = excluded.sender_mail_public",
         params![
             library,
             record.id,
@@ -292,6 +305,8 @@ pub fn write(
             now,
             expires_at,
             record.reply.as_ref().map(|h| h.as_slice()),
+            sender_key.as_ref().map(|k| k.generation),
+            sender_key.as_ref().map(|k| k.public.as_slice()),
         ],
     )?;
     if letter {
@@ -326,6 +341,9 @@ pub struct Sender {
     pub library: AccountId,
     /// Its address now (`name.handle`; names change).
     pub address: String,
+    /// Its mail key when it wrote, for a letter (V3 Phase 53): the library opens the
+    /// letter with it and replies to it.
+    pub mail: Option<(u32, [u8; 32])>,
 }
 
 /// A record of a mailbox as the library pulls it; a tombstone has no data and no
@@ -360,7 +378,8 @@ pub fn pull(
 ) -> Result<(Vec<MailboxRecord>, bool, i64), HubError> {
     let mut stmt = conn.prepare(
         "SELECT m.record_id, m.kind, m.seq, m.data, m.created_at, m.expires_at,
-                a.public_id, l.public_id, a.name, l.handle
+                a.public_id, l.public_id, a.name, l.handle, m.sender_mail_generation,
+                m.sender_mail_public
          FROM mailbox m
          JOIN accounts a ON a.id = m.sender_account_id
          JOIN libraries l ON l.id = a.library_id
@@ -372,10 +391,13 @@ pub fn pull(
         let sender = match data {
             Some(_) => {
                 let (name, handle): (String, String) = (r.get(8)?, r.get(9)?);
+                let generation: Option<u32> = r.get(10)?;
+                let public: Option<Vec<u8>> = r.get(11)?;
                 Some(Sender {
                     account: AccountId::new(r.get(6)?),
                     library: AccountId::new(r.get(7)?),
                     address: format!("{name}.{handle}"),
+                    mail: generation.zip(public.and_then(|p| p.try_into().ok())),
                 })
             }
             None => None,

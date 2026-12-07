@@ -20,7 +20,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -686,6 +686,22 @@ CREATE INDEX mail_allowances_until ON mail_allowances (until);
 
 CREATE UNIQUE INDEX blocks_by_account ON blocks (blocker_account, blocked_account)
     WHERE blocker_account IS NOT NULL;
+"#;
+
+/// Version 13 (V3 Phase 53): letters to a library are kept from loss.
+///
+/// - `libraries.reads_letters`: set once the library's software says it reads letters
+///   (`letters=1` on `GET /api/library/pending`); until then the hub refuses letters
+///   to it as to a closed library, so an older library never deletes a letter it
+///   cannot open while the writer was told it was delivered.
+/// - `mailbox.sender_mail_generation`, `sender_mail_public`: the writer's mail key when
+///   a letter was written, served with it (the writer may change keys before the
+///   library pulls).
+const V13: &str = r#"
+ALTER TABLE libraries ADD COLUMN reads_letters INTEGER NOT NULL DEFAULT 0
+    CHECK (reads_letters IN (0, 1));
+ALTER TABLE mailbox ADD COLUMN sender_mail_generation INTEGER;
+ALTER TABLE mailbox ADD COLUMN sender_mail_public BLOB;
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
