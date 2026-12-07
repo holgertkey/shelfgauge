@@ -1522,6 +1522,63 @@ otherwise.
   copy, its size and expiry, and which read token fetched which of its blobs, and when
   (so who read a shared copy, not what it is). Never logged: request ids, publication
   ids, read tokens, book keys.
+- **Mail on one hub (V3 Phase 53; `shelfgauge_core::mail`, `hub::mail`,
+  `hub_client::letters`, `routes::letters`, `assets/hub/mail.js`):** letters between
+  people of one hub and to a library that takes requests. **Keys**: a person's mail
+  key is made from a generation of the personal key (`HMAC-SHA256(personal key,
+  "shelfgauge mail seed v1")` → X25519), so every device holding it has it and pairing
+  and recovery carry it; the reader puts the public key on the hub
+  (`PUT /api/mail/key`, only a higher generation replaces it). A library's mail key is
+  one of its key pairs (Phase 48). **The letter**: `[1]` ‖ JSON (`id`, `at`,
+  `from.name`, `text`, at most 5 `attachments`, `by_person`, `reply_to`; unknown fields
+  and attachment types kept), padded, sealed with HPKE **Auth mode** from the sender's
+  mail key to the recipient's current one; the context is sender id ‖ recipient id ‖
+  letter id, so a letter put under another sender, recipient or id does not open.
+  Readers and libraries keep the text to 6000 characters and 12 000 bytes.
+  **Delivery**: `POST /api/mail {to, library, id, generation, from_generation, data}`
+  by a device (the recipient by the public id a lookup gave; a person's address is
+  looked up like a library's, `POST /api/lookup`). The hub refuses a sealing to
+  another generation than the recipient's (`409 stale_keys`) and a sender whose key
+  on the hub is another generation (`409 stale_sender_key`, so a device holding an
+  old personal key never sends a letter that cannot open); checks who may write, the
+  blocks, probation, `[mail]` limits and the recipient's library's quota (books before
+  mail); and stores a record of kind `mail` in the recipient's account (its id an HMAC
+  of sender and letter id under the hub secret: a resend writes nothing twice) with a
+  **stamp** (`mail_stamps`: the sender's kind, public ids, address, key generation and
+  key, the hub's time). Only the account's devices get `mail` records and stamps,
+  never the library token; devices may only delete them. **Who may write**
+  (`accounts.mail_from`): `library` (the own library only, the default) or `contacts`
+  (also those in `mail_allow`: the people one wrote to and those allowed by address);
+  a block refuses in any mode; both refusals are the same `not_allowed`.
+  **The reader** takes `mail` records into personal records `letter`
+  (`in:<sender>:<id>` / `out:<to>:<id>`, with the hub's time) and `contact` (by the
+  correspondent's public id, up to four pinned keys): a person's first key is trusted
+  on first use, a library's is checked against its pin (`lookup.currentKeys`); a key
+  that differs holds the letters (`pending`) until **Continue** or their deletion. A
+  letter written is kept first (`sending`), then sent; refused, it stays with
+  **Send again**. The page `/mail` (the Mail tab with its unread count), My account →
+  Mail settings. **To a library**: a mailbox record of kind `letter` sealed to the
+  library's mail key, taken only while its card is *On request* and its software said
+  it reads letters (`libraries.reads_letters`, hub schema V13: `letters=1` on
+  `GET /api/library/pending` and `PUT /api/library/card`; `403 closed` until then, so
+  an older library never deletes a letter unread); the writer's key is kept with it.
+  Each one writes a **reply allowance** (`mail_allowances`, `library_reply_days`): the
+  library replies (`POST /api/library/mail`) only within it, never first. The library
+  opens letters in its round, keeps them in `hub_letters` (`userdata.sqlite` v23) and
+  deletes them from the mailbox; **Settings → Letters** lists them by person with
+  **Reply** (signed with the library's name, and the admin's after it when chosen),
+  Delete and Delete the whole conversation; replies go out with the next round, sealed
+  again once to the key `GET /api/library/mail/key/{account}` gives after
+  `stale_keys`. Counters `letters_sent` and `letters_replied` per library and day;
+  `hub mail pause` stops letters too. Interop vector `tests/fixtures/mail/mail.json`;
+  browser check `.debug/TESTS/mail_smoke.mjs`.
+- **What the hub sees, Phase 53 additions:** who writes to whom (accounts, and
+  libraries for letters to them), when, and the sealed size; each person's mail public
+  key and generation; whom a person allows and blocks, and their mode; which library
+  may still reply to whom and until when. Never: the text, the attachments, the name
+  in a letter, whether it was read. Never logged: addresses, letter ids, keys, who
+  wrote to whom. A library learns nothing of its people's letters (the token never
+  gets them); a library's admin reads the letters to the library.
 - **Numbers never given twice (hub schema V11):** the internal numbers of libraries,
   accounts and devices are what the hub keeps in memory by (its limiters, the day's
   counters) and what the operator log and the CLI name. SQLite gives a new row the
@@ -2346,7 +2403,8 @@ The repository is a Cargo workspace of three crates with one version
   answers and grants, messages under a grant key, the token hash; Phase 51: audience
   key generations in grants and `audience_key` messages; the catalog's `Scope` and
   `ScopedPath` for the audience catalog under `a/`; Phase 52: book requests, `receipt`
-  and `lent_book` messages, the publication's `audience` scope). It does no IO, parses no
+  and `lent_book` messages, the publication's `audience` scope), and `mail` (V3 Phase 53:
+  the mail key from the personal key, the letter and its sealing). It does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

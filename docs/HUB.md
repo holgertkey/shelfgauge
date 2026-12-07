@@ -639,9 +639,27 @@ probation takes no requests and writes to no other library; a suspended one has 
 mailbox. The journal
 never names who wrote to whom.
 
+**Letters** (`[mail]`): signed-in people write letters to people of this hub and to
+libraries that take requests (*On request*); each letter is sealed on the device, so
+the hub stores it without reading it and learns who writes to whom, when and its size.
+`max_letter_bytes` (16384, 1024–65536) is the largest sealed letter (the readers keep
+a letter's text to 6000 characters, which fits the default);
+`letters_per_day` (50) the letters per person and day; `new_correspondents_per_day`
+(20) the people outside the writer's library they write to for the first time per day;
+`library_letters_per_day` (500) the letters of all people of one library and its
+replies per day (`429 mail_limit` past any of them). `quota_percent` (90, 1–100):
+once the recipient's library stores this share of its quota, letters to its people
+are refused (`quota`), so books come first. `library_reply_days` (30, 1–365) is how
+long a library may reply after a person's last letter to it (a library never writes
+first). `max_allowed` (500) and `max_blocks` (200) are the most people one person
+allows and blocks. 0 means no limit for the counts. Everyone takes letters from their
+own library; a person may also take them from the people they write to and allow.
+A library in probation writes to no one outside it; a suspended person writes to no
+one. The journal never names who wrote to whom.
+
 - `shelfgauge hub mail` tells whether mail between libraries is paused and shows the
-  day's counts; `hub mail pause --for 2h --reason` refuses every record written into
-  a mailbox or with a reply token for a while (an emergency, such as a wave of spam:
+  day's counts; `hub mail pause --for 2h --reason` refuses every letter and every
+  record written into a mailbox or with a reply token for a while (an emergency, such as a wave of spam:
   `503 mail_paused` with `Retry-After`; libraries send their answers again by
   themselves after it), and `resume --reason` lifts it. Reading catalogs and taking
   back a request go on. The pause is no limit refusal, but `hub status` warns about

@@ -23,6 +23,26 @@ Build numbers (`+NNN`) do not get their own sections.
   readable on their devices; it makes no book file. Settings → Readers lists the
   copies on the hub; Settings → Hub and `shelfgauge hub status` count them and their
   reads. The hub's terms of use get a section on sharing while it is on.
+- People of one hub can write letters to each other. The hub reader gets a **Mail**
+  tab with the number of unread letters: conversations, **New letter** to a person's
+  address (`name.library`) or a library's, Reply, Send again for a letter the hub did
+  not take, Delete, Delete the conversation and Block. Letters are sealed on the
+  device to the other person's key, made from their personal key: the hub and both
+  libraries see who writes to whom and when, never what is written. The reader
+  remembers each person's key and holds their letters with a warning when it changes,
+  until you choose Continue. Everyone takes letters from their own library; in
+  **My account → Mail settings** you can also take them from the people you write to
+  and the ones you allow by address, and block anyone. Export and Import carry letters
+  and contacts.
+- People can write to a library that takes requests from other libraries (*On
+  request*). Its admin reads the letters in **Settings → Letters** and replies there,
+  signed with the library's name and optionally their own; a library never writes
+  first, and replies only for a while after the person's last letter.
+- Hub operators get a `[mail]` section in `hub.toml`: the largest letter, letters per
+  day per person and per library, new correspondents per day, the share of a library's
+  quota left for books, how long a library may reply, and the most allowed and blocked
+  people. `shelfgauge hub status` and `hub library <n>` count the day's letters and
+  library replies, and `hub mail pause` stops letters too.
 
 ### Fixed
 
