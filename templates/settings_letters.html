@@ -24,6 +24,10 @@
     {%- for l in c.letters %}
     <li class="{% if l.out %}letter-out{% else %}letter-in{% endif %}">
       <p><strong>{% if l.out %}The library{% else %}{{ l.name }}{% endif %}</strong> <span class="muted">· {{ l.written }}{% if l.out %} · signed {{ l.name }}{% endif %}</span></p>
+      {%- if !l.quote.is_empty() %}
+      {#- The part of an earlier letter the person quotes (V3 Phase 53.2). #}
+      <blockquote class="letter-quote"><p class="muted">Quoting an earlier letter:</p><p>{{ l.quote }}</p></blockquote>
+      {%- endif %}
       <p class="hub-request-message">{{ l.text }}</p>
       {%- for a in l.attachments %}
       <p class="muted">{{ a }}</p>

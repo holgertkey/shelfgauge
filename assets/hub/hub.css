@@ -782,15 +782,39 @@
   right: 0;
   left: auto;
 }
-/* What a letter answers, under its head; the letter a link leads to flashes
-   (style.css `target-flash`). */
-.mail-reply-to {
-  margin: -0.2rem 0 0.4rem;
+/* A reply's quote of the letter it answers, above its text (in the panel too, with
+   × to drop it); its head links to that letter, which flashes (style.css
+   `target-flash`). */
+.mail-quote {
+  position: relative;
+  margin: 0 0 0.6em;
+  padding: 0.3rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.9em;
+  background: var(--hover);
+  border-left: 3px solid var(--border);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.mail-quote p {
+  margin: 0;
+  white-space: pre-line;
+}
+.mail-quote-from {
+  display: block;
   font-family: var(--font);
+  font-size: 0.8rem;
+}
+.mail-column .text a.mail-quote-from {
+  color: var(--muted);
+}
+.mail-quote-edit {
+  padding-right: 2rem;
   font-size: 0.85rem;
 }
-.mail-column .text .mail-reply-to a {
-  color: var(--muted);
+.mail-quote-drop {
+  position: absolute;
+  top: 0.1rem;
+  right: 0.1rem;
 }
 .mail-letter.mail-flash {
   border-radius: 4px;

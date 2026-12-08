@@ -54,6 +54,9 @@ pub const MAX_TEXT_CHARS: usize = 32_000;
 /// The most attachments of a letter.
 pub const MAX_ATTACHMENTS: usize = 5;
 
+/// The longest [`Letter::quote`], in characters (V3 Phase 53.2).
+pub const MAX_QUOTE_CHARS: usize = 500;
+
 /// An attachment: a book of a library's catalog (`library`, `book`, `title`,
 /// `authors`).
 pub const BOOK: &str = "book";
@@ -174,6 +177,11 @@ pub struct Letter {
     /// The id of the letter this one answers, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// A part of the letter it answers (`reply_to`), quoted by the writer (at most
+    /// [`MAX_QUOTE_CHARS`]; V3 Phase 53.2): shown above the text. An older build keeps
+    /// it among [`Letter::extra`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
     /// Fields of a later build, kept.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -181,7 +189,8 @@ pub struct Letter {
 
 impl Letter {
     /// Checks the bounds: a valid id, a name and a text within their lengths, at most
-    /// [`MAX_ATTACHMENTS`] objects with a `type`, a valid `reply_to`.
+    /// [`MAX_ATTACHMENTS`] objects with a `type`, a valid `reply_to`, a `quote` within
+    /// [`MAX_QUOTE_CHARS`] and only with a `reply_to`.
     pub fn check(&self) -> Result<(), MailError> {
         if !valid_letter_id(&self.id) {
             return Err(MailError::Format("id"));
@@ -203,6 +212,13 @@ impl Letter {
             .is_some_and(|id| !valid_letter_id(id))
         {
             return Err(MailError::Format("reply_to"));
+        }
+        if self
+            .quote
+            .as_deref()
+            .is_some_and(|q| q.chars().count() > MAX_QUOTE_CHARS || self.reply_to.is_none())
+        {
+            return Err(MailError::Format("quote"));
         }
         Ok(())
     }
@@ -257,6 +273,7 @@ pub struct Envelope<'a> {
 ///     auto: false,
 ///     by_person: false,
 ///     reply_to: None,
+///     quote: None,
 ///     extra: BTreeMap::new(),
 /// };
 /// let envelope = Envelope { sender: &[3; 16], recipient: &[4; 16] };
@@ -324,6 +341,7 @@ mod tests {
             auto: false,
             by_person: false,
             reply_to: None,
+            quote: None,
             extra: BTreeMap::new(),
         }
     }
@@ -390,6 +408,14 @@ mod tests {
         let mut l = letter("l1");
         l.reply_to = Some("a/b".into());
         assert_eq!(l.check(), Err(MailError::Format("reply_to")));
+        // A quote: within its bound, and only of a letter it answers.
+        let mut l = letter("l1");
+        l.quote = Some("q".into());
+        assert_eq!(l.check(), Err(MailError::Format("quote")));
+        l.reply_to = Some("l0".into());
+        assert_eq!(l.check(), Ok(()));
+        l.quote = Some("q".repeat(MAX_QUOTE_CHARS + 1));
+        assert_eq!(l.check(), Err(MailError::Format("quote")));
         assert_eq!(
             letter(&"x".repeat(65)).check(),
             Err(MailError::Format("id"))
@@ -407,9 +433,16 @@ mod tests {
         // Flags off are not written.
         let text = String::from_utf8(unpad(&letter("l1").encode()).unwrap()[1..].to_vec()).unwrap();
         assert!(
-            !text.contains("auto") && !text.contains("by_person"),
+            !text.contains("auto") && !text.contains("by_person") && !text.contains("\"quote\":"),
             "{text}"
         );
+        // A quote goes through; to an older build it is a kept unknown field.
+        let mut q = letter("l2");
+        q.reply_to = Some("l1".into());
+        q.quote = Some("Have you read it?".into());
+        assert_eq!(Letter::decode(&q.encode()).unwrap(), q);
+        let json = serde_json::to_value(&q).unwrap();
+        assert_eq!(json["quote"], "Have you read it?");
     }
 
     #[test]

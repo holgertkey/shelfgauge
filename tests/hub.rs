@@ -8112,6 +8112,7 @@ mod mail {
             auto: false,
             by_person: false,
             reply_to: None,
+            quote: None,
             extra: BTreeMap::new(),
         }
     }

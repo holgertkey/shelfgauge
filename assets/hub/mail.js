@@ -28,6 +28,10 @@ const SEED_LABEL = new TextEncoder().encode("shelfgauge mail seed v1");
 // hub's default letter size whatever the script (as the library's replies).
 const MAX_TEXT_CHARS = 6000;
 const MAX_TEXT_BYTES = 12000;
+// The longest quote of the letter a reply answers (shelfgauge_core::mail), and the
+// start of a letter quoted when nothing in it is selected.
+const MAX_QUOTE_CHARS = 500;
+const QUOTE_START_CHARS = 300;
 const LETTER = "letter";
 const CONTACT = "contact";
 // A star on a letter (V3 Phase 53.2): a personal record of its own, keyed by the
@@ -243,6 +247,7 @@ export async function absorb(p) {
         text: String(letter.text || ""),
         attachments: Array.isArray(letter.attachments) ? letter.attachments : [],
         reply_to: letter.reply_to || null,
+        quote: typeof letter.quote === "string" ? letter.quote.slice(0, MAX_QUOTE_CHARS) : "",
         by_person: Boolean(letter.by_person),
         auto: Boolean(letter.auto),
         read: false,
@@ -525,7 +530,7 @@ async function pinnedKey(p, id) {
  * if given: kept here first, then sent. Throws NotSent or KeyChanged; the letter then
  * stays here as not sent (Send again).
  */
-export async function write(p, to, text, { replyTo = null, attachments = [] } = {}) {
+export async function write(p, to, text, { replyTo = null, quote = null, attachments = [] } = {}) {
   if (!p.personal) {
     throw new NotSent("This device does not hold your personal key: write from one that does.", "personal");
   }
@@ -540,7 +545,8 @@ export async function write(p, to, text, { replyTo = null, attachments = [] } = 
   const id = letterId("out", to.id, letter);
   const value = {
     id, dir: "out", with: to.id, letter, at: nowS(), name: await myName(p), text: clean,
-    attachments, reply_to: replyTo, state: "sending", read: true, updated_at: nowS(),
+    attachments, reply_to: replyTo, quote: replyTo && quote ? String(quote).slice(0, MAX_QUOTE_CHARS) : "",
+    state: "sending", read: true, updated_at: nowS(),
   };
   const contact = (await contactOf(p, to.id)) || newContact(to.id, to.kind, to.address, to.library || "");
   contact.kind = to.kind;
@@ -569,6 +575,9 @@ export async function send(p, value) {
   };
   if (value.reply_to) {
     letter.reply_to = value.reply_to;
+    if (value.quote) {
+      letter.quote = value.quote;
+    }
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     const seed = await seedOf(p.personal);
@@ -933,6 +942,11 @@ function letterNode(l, contact, words) {
   // that unstars it.
   const summary = el("summary", { class: "icon-button", title: "More", "aria-label": "More actions for this letter" });
   summary.append(icon("more"));
+  // The text selected in this letter when ⋯ is pressed: what Reply quotes.
+  let picked = "";
+  summary.addEventListener("pointerdown", () => {
+    picked = selectedIn(node);
+  });
   const starItem = el("button", { type: "button", class: "letter-star" });
   starItem.append(icon("star", "icon star"), el("span", { class: "menu-label" }, starred ? "Unstar" : "Star"));
   const remove = el("button", { type: "button", class: "letter-delete" });
@@ -944,8 +958,9 @@ function letterNode(l, contact, words) {
     const replyItem = el("button", { type: "button", class: "letter-reply" });
     replyItem.append(icon("edit"), el("span", { class: "menu-label" }, "Reply"));
     replyItem.addEventListener("click", () => {
+      const quote = selectedIn(node) || picked;
       more.open = false;
-      openReply(l);
+      openReply(l, quote);
     });
     items.unshift(replyItem);
   }
@@ -969,14 +984,14 @@ function letterNode(l, contact, words) {
     tabindex: "-1",
     "aria-label": `${mine ? "Your letter" : `A letter from ${from}`}, ${when(l.at)}`,
   }, head);
-  // What it answers (`reply_to`): a link to that letter here, or words if it is gone.
-  if (l.reply_to) {
-    const answered = page.letters.find((x) => x.with === l.with && x.letter === l.reply_to);
-    const arrow = el("span", { "aria-hidden": "true" }, "↩ ");
-    node.append(answered
-      ? el("p", { class: "mail-reply-to" }, el("a", { href: letterHref(answered) }, arrow,
-        `in reply to ${answered.dir === "out" ? "your" : "their"} letter of ${when(answered.at)}`))
-      : el("p", { class: "mail-reply-to muted" }, arrow, "in reply to an earlier letter"));
+  // A quote of the letter it answers (a reply from a letter's ⋯ → Reply): above the
+  // text, a link to that letter here (words only when it is gone).
+  if (l.quote) {
+    const answered = l.reply_to ? page.letters.find((x) => x.with === l.with && x.letter === l.reply_to) : null;
+    const said = answered ? `${writerOf(answered, contact)} wrote on ${when(answered.at)}:` : "From an earlier letter:";
+    node.append(el("blockquote", { class: "mail-quote" },
+      answered ? el("a", { class: "mail-quote-from", href: letterHref(answered) }, said) : el("span", { class: "mail-quote-from" }, said),
+      el("p", {}, l.quote)));
   }
   const text = String(l.text || "");
   if (text) {
@@ -1051,9 +1066,11 @@ function icon(name, cls = "icon") {
 
 /**
  * The form to write `to` (a conversation's contact), or to look someone up. What is
- * typed is kept in `page.drafts` until it is sent, so a drawing never loses it.
+ * typed is kept in `page.drafts` until it is sent, so a drawing never loses it; a
+ * reply's draft also holds the letter it answers and its quote (`reply_to`, `quote`,
+ * set by openReply).
  */
-function writeForm({ to = null, replyTo = null, done }) {
+function writeForm({ to = null, done }) {
   const el = ui.el;
   const p = page.p;
   const draftKey = to ? to.id : "new";
@@ -1069,9 +1086,10 @@ function writeForm({ to = null, replyTo = null, done }) {
     fields.push(el("label", { for: "hub-mail-to" }, "To"), address);
   }
   const keep = () => {
-    const value = { to: address ? address.value : "", text: text.value };
-    if (value.to || value.text) {
-      page.drafts.set(draftKey, value);
+    draft.to = address ? address.value : "";
+    draft.text = text.value;
+    if (draft.to || draft.text || draft.reply_to) {
+      page.drafts.set(draftKey, draft);
     } else {
       page.drafts.delete(draftKey);
     }
@@ -1108,7 +1126,7 @@ function writeForm({ to = null, replyTo = null, done }) {
       if (!target) {
         target = await find(p, address.value);
       }
-      const letter = await write(p, target, text.value, { replyTo });
+      const letter = await write(p, target, text.value, { replyTo: draft.reply_to || null, quote: draft.quote || null });
       status.textContent = "";
       sent();
       await kept(letter);
@@ -1274,37 +1292,93 @@ function alignReply() {
   }
 }
 
+/** Who wrote letter `l` of the conversation with `contact`: "You", or their name. */
+function writerOf(l, contact) {
+  return l.dir === "out" ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || nameOf(contact)));
+}
+
+/** The start of letter `l` quoted when nothing in it is selected: its first paragraph. */
+export function quoteStart(text) {
+  const first = String(text || "").split(/\n\s*\n/)[0].replace(/\s+/g, " ").trim();
+  if (first.length <= QUOTE_START_CHARS) {
+    return first;
+  }
+  const cut = first.slice(0, QUOTE_START_CHARS);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > QUOTE_START_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** The text selected inside the body of letter `node`, or "". */
+function selectedIn(node) {
+  const selection = window.getSelection();
+  const body = node && node.querySelector(".mail-letter-text");
+  if (!selection || selection.isCollapsed || !selection.rangeCount || !body) {
+    return "";
+  }
+  const range = selection.getRangeAt(0);
+  if (!body.contains(range.commonAncestorContainer)) {
+    return "";
+  }
+  return selection.toString().trim().slice(0, MAX_QUOTE_CHARS);
+}
+
 /**
- * Opens the reply panel for the open conversation, answering letter `to` (a letter in;
- * the last one in by default).
+ * Opens the reply panel for the open conversation. With `to` (a letter's ⋯ → Reply)
+ * the reply answers that letter and quotes `quote` (the selection in it, or its
+ * start); without, it is the next letter of the conversation, or the draft as it was
+ * left (with its quote, if it had one).
  */
-function openReply(to = null) {
+function openReply(to = null, quote = "") {
   const el = ui.el;
   const id = wanted().with;
   if (!id) {
     return;
   }
   const conv = conversationOf(id);
-  const answering = to || [...conv.letters].reverse().find((l) => l.dir === "in") || null;
+  const draft = page.drafts.get(id) || { to: "", text: "" };
+  if (to) {
+    draft.reply_to = to.letter;
+    draft.quote = quote || quoteStart(to.text);
+    page.drafts.set(id, draft);
+  }
+  const answering = draft.reply_to
+    ? conv.letters.find((l) => l.letter === draft.reply_to) || null
+    : null;
   const from = document.activeElement;
   closeReply({ focus: false });
   const label = el("span", { class: "note-label" }, `Reply to ${nameOf(conv.contact)}`);
   const head = el("div", { class: "note-head" }, label);
-  if (answering && to) {
+  if (answering) {
     head.append(el("span", { class: "muted" }, `to ${answering.dir === "out" ? "your" : "their"} letter of ${when(answering.at)}`));
   }
   const close = el("button", { type: "button", class: "icon-button note-close", title: "Close (Esc)", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => closeReply());
   head.append(close);
+  // The quote, above the field; × sends the reply without it.
+  let quoteBlock = null;
+  if (draft.quote) {
+    const drop = el("button", { type: "button", class: "icon-button mail-quote-drop", title: "Remove the quote", "aria-label": "Remove the quote" }, "×");
+    quoteBlock = el("blockquote", { class: "mail-quote mail-quote-edit" },
+      el("span", { class: "mail-quote-from" }, answering ? `${writerOf(answering, conv.contact)} wrote on ${when(answering.at)}:` : "Quoting:"),
+      el("p", {}, draft.quote), drop);
+    drop.addEventListener("click", () => {
+      delete draft.quote;
+      quoteBlock.remove();
+      form.querySelector("textarea").focus();
+      alignReply();
+    });
+  }
   const form = writeForm({
     to: { kind: conv.contact.kind, id, address: conv.contact.address, library: conv.contact.library },
-    replyTo: answering ? answering.letter : null,
     done: () => {
       closeReply({ focus: false });
       page.shown = null;
       openConversation(id);
     },
   });
+  if (quoteBlock) {
+    form.prepend(quoteBlock);
+  }
   const panel = el("div", { class: "note-panel mail-reply", role: "dialog", "aria-label": label.textContent, tabindex: "-1", lang: "en" }, head, form);
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

@@ -104,8 +104,8 @@ pub fn keep(conn: &Connection, opened: &Opened) -> Result<(), StorageError> {
     conn.execute(
         "INSERT OR IGNORE INTO hub_letters (direction, letter_id, record_id, correspondent,
            library, address, name, text, attachments, in_reply_to, mail_generation,
-           mail_public, at)
-         VALUES ('in', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+           mail_public, at, quote)
+         VALUES ('in', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             opened.letter.id,
             opened.record_id,
@@ -119,6 +119,7 @@ pub fn keep(conn: &Connection, opened: &Opened) -> Result<(), StorageError> {
             opened.key.generation,
             opened.key.public.as_slice(),
             opened.at,
+            opened.letter.quote.as_deref().unwrap_or_default(),
         ],
     )?;
     Ok(())
@@ -136,6 +137,8 @@ pub struct Row {
     pub name: String,
     /// The text.
     pub text: String,
+    /// A letter in: the part of an earlier letter it quotes (empty: none).
+    pub quote: String,
     /// Its attachments (JSON objects with a `type`).
     pub attachments: Vec<Value>,
     /// When it was written.
@@ -171,7 +174,7 @@ pub fn conversations(
 ) -> Result<Vec<Conversation>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, direction, correspondent, address, name, text, attachments, at, sent_at,
-                error
+                error, quote
          FROM hub_letters ORDER BY at, id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -186,13 +189,25 @@ pub fn conversations(
             r.get::<_, i64>(7)?,
             r.get::<_, Option<i64>>(8)?,
             r.get::<_, Option<String>>(9)?,
+            r.get::<_, String>(10)?,
         ))
     })?;
     let mut all: Vec<Conversation> = Vec::new();
     let since = now - i64::from(reply_days) * 86_400;
     for row in rows {
-        let (id, direction, correspondent, address, name, text, attachments, at, sent_at, error) =
-            row?;
+        let (
+            id,
+            direction,
+            correspondent,
+            address,
+            name,
+            text,
+            attachments,
+            at,
+            sent_at,
+            error,
+            quote,
+        ) = row?;
         let Ok(correspondent) = correspondent.parse::<AccountId>() else {
             continue;
         };
@@ -202,6 +217,7 @@ pub fn conversations(
             out,
             name: name.clone(),
             text,
+            quote,
             attachments: serde_json::from_str(&attachments).unwrap_or_default(),
             at,
             sent_at,
@@ -409,6 +425,7 @@ fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
                 auto: false,
                 by_person: true,
                 reply_to,
+                quote: None,
                 extra: Default::default(),
             },
             correspondent,
@@ -562,6 +579,47 @@ mod tests {
     use super::*;
     use shelfgauge_core::crypto::MailKey;
 
+    /// A letter in that quotes an earlier one (V3 Phase 53.2): kept with its quote and
+    /// shown with it; one without has none.
+    #[test]
+    fn a_letter_in_keeps_its_quote() {
+        let data = crate::annotations::store::UserData::open_in_memory().unwrap();
+        let conn = data.lock();
+        let person: AccountId = "0123456789abcdef0123456789abcdef".parse().unwrap();
+        let library: AccountId = "fedcba9876543210fedcba9876543210".parse().unwrap();
+        let letter = |id: &str, quote: Option<&str>| Opened {
+            record_id: format!("r-{id}"),
+            correspondent: person,
+            library,
+            address: "olga.smiths".into(),
+            key: MailKeyOf {
+                generation: 1,
+                public: [7; 32],
+            },
+            at: 100,
+            letter: Letter {
+                id: id.into(),
+                at: 100,
+                from: mail::From {
+                    name: "Olga".into(),
+                    extra: Default::default(),
+                },
+                text: "P.S. Any edition.".into(),
+                attachments: Vec::new(),
+                auto: false,
+                by_person: false,
+                reply_to: quote.map(|_| "l0".into()),
+                quote: quote.map(str::to_owned),
+                extra: Default::default(),
+            },
+        };
+        keep(&conn, &letter("l1", Some("Do you have Moby-Dick?"))).unwrap();
+        keep(&conn, &letter("l2", None)).unwrap();
+        let all = conversations(&conn, 30, 100).unwrap();
+        let quotes: Vec<&str> = all[0].letters.iter().map(|l| l.quote.as_str()).collect();
+        assert_eq!(quotes, ["Do you have Moby-Dick?", ""]);
+    }
+
     /// A reply as long as allowed fits the hub's default letter size, in Latin and in
     /// Cyrillic, with the longest name and reply id.
     #[test]
@@ -583,6 +641,7 @@ mod tests {
                 auto: false,
                 by_person: true,
                 reply_to: Some("y".repeat(mail::MAX_LETTER_ID)),
+                quote: None,
                 extra: Default::default(),
             };
             let sealed = mail::seal(

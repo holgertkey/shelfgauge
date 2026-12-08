@@ -34,6 +34,8 @@ struct LetterView {
     out: bool,
     name: String,
     text: String,
+    /// The part of an earlier letter a letter in quotes (empty: none).
+    quote: String,
     /// Attachments in words ("A book: Title by Author").
     attachments: Vec<String>,
     written: String,
@@ -197,6 +199,7 @@ pub(crate) async fn page(
                     out: l.out,
                     name: l.name,
                     text: l.text,
+                    quote: l.quote,
                     attachments: l.attachments.iter().map(attachment_text).collect(),
                     written: date(l.at),
                     state: l.out.then(|| match (l.sent_at, &l.error) {

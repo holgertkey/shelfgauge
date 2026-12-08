@@ -1530,8 +1530,9 @@ otherwise.
   and recovery carry it; the reader puts the public key on the hub
   (`PUT /api/mail/key`, only a higher generation replaces it). A library's mail key is
   one of its key pairs (Phase 48). **The letter**: `[1]` ‖ JSON (`id`, `at`,
-  `from.name`, `text`, at most 5 `attachments`, `by_person`, `reply_to`; unknown fields
-  and attachment types kept), padded, sealed with HPKE **Auth mode** from the sender's
+  `from.name`, `text`, at most 5 `attachments`, `by_person`, `reply_to`, `quote` (at
+  most 500 characters of the letter it answers, only with `reply_to`; Phase 53.2);
+  unknown fields and attachment types kept), padded, sealed with HPKE **Auth mode** from the sender's
   mail key to the recipient's current one; the context is sender id ‖ recipient id ‖
   letter id, so a letter put under another sender, recipient or id does not open.
   Readers and libraries keep the text to 6000 characters and 12 000 bytes.
@@ -1565,9 +1566,11 @@ otherwise.
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
-  Delete in its ⋯ menu; a letter's `reply_to` shown under its head as a link to the
-  letter it answers; Reply in a
-  panel at the bottom, the reader's note panel, its draft kept per conversation) and the Aa panel (plus the order of letters,
+  Delete in its ⋯ menu; Reply in a panel at the bottom, the reader's note panel, its
+  draft kept per conversation; Reply from a letter's menu answers it (`reply_to`) and
+  quotes the words selected in it or its first paragraph (`quote`, removable in the
+  panel), shown above the reply's text as a link to that letter; the top bar's Reply
+  is the next letter, without either) and the Aa panel (plus the order of letters,
   `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
   the search runs over them on the device (words in any order, case and accents
   ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed
@@ -1579,7 +1582,8 @@ otherwise.
   an older library never deletes a letter unread); the writer's key is kept with it.
   Each one writes a **reply allowance** (`mail_allowances`, `library_reply_days`): the
   library replies (`POST /api/library/mail`) only within it, never first. The library
-  opens letters in its round, keeps them in `hub_letters` (`userdata.sqlite` v23) and
+  opens letters in its round, keeps them in `hub_letters` (`userdata.sqlite` v23; v24 adds
+  `quote`, shown above a letter's text) and
   deletes them from the mailbox; **Settings → Letters** lists them by person with
   **Reply** (signed with the library's name, and the admin's after it when chosen),
   Delete and Delete the whole conversation; replies go out with the next round, sealed

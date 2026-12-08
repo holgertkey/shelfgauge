@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23,
+    V22, V23, V24,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -878,6 +878,12 @@ CREATE TABLE hub_letters (
     UNIQUE (direction, correspondent, letter_id)
 );
 CREATE INDEX hub_letters_correspondent ON hub_letters (correspondent, at);
+"#;
+
+/// Version 24 (V3 Phase 53.2): `hub_letters.quote`, the part of an earlier letter a
+/// letter in quotes (empty: none), shown above its text on Settings → Letters.
+const V24: &str = r#"
+ALTER TABLE hub_letters ADD COLUMN quote TEXT NOT NULL DEFAULT '';
 "#;
 
 /// The schema version this build creates and understands.

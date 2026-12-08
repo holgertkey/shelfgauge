@@ -61,6 +61,7 @@ fn letters_match_their_vectors() {
         auto: false,
         by_person: false,
         reply_to: None,
+        quote: None,
         extra: BTreeMap::new(),
     };
     let envelope = Envelope {
@@ -113,6 +114,7 @@ fn a_letter_from_a_library_is_sealed_with_its_mail_key() {
         auto: false,
         by_person: true,
         reply_to: Some("asked1".into()),
+        quote: None,
         extra: BTreeMap::new(),
     };
     let envelope = Envelope {

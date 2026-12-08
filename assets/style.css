@@ -2055,6 +2055,21 @@ svg.qr {
   border-left: 3px solid var(--border);
 }
 
+/* A letter's quote of an earlier letter (Settings → Letters), above its text. */
+.letter-quote {
+  margin: 0 0 0.4rem;
+  padding: 0.2rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  white-space: pre-line;
+  background: var(--hover);
+  border-radius: var(--radius);
+}
+
+.letter-quote p {
+  margin: 0;
+}
+
 .field {
   margin: 0 0 1rem;
 }
