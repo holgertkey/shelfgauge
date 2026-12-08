@@ -1113,18 +1113,24 @@ function writeForm({ to = null, done }) {
     // panel keeps above a phone's keyboard (alignReply). Ctrl+Enter sends.
     text.rows = 1;
     text.placeholder = "Write a reply…";
-    submit = el("button", { type: "submit", class: "primary mail-send", title: "Send (Ctrl+Enter)" }, icon("send"), el("span", {}, "Send"));
+    // An icon alone; dimmed and off while there is nothing to send.
+    submit = el("button", { type: "submit", class: "primary mail-send", title: "Send (Ctrl+Enter)", "aria-label": "Send" }, icon("send"));
     form = el("form", { class: "hub-mail-form" }, el("div", { class: "mail-compose" }, text, submit), status);
     const grow = () => {
       text.style.height = "auto";
       text.style.height = `${text.scrollHeight + text.offsetHeight - text.clientHeight}px`;
+      if (!form.classList.contains("sending")) {
+        submit.disabled = !text.value.trim();
+      }
       alignReply();
     };
     text.addEventListener("input", grow);
     text.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        form.requestSubmit();
+        if (!submit.disabled) {
+          form.requestSubmit();
+        }
       }
     });
     requestAnimationFrame(grow);
@@ -1145,6 +1151,7 @@ function writeForm({ to = null, done }) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
+    form.classList.add("sending");
     status.textContent = "Sending…";
     let target = to;
     try {
@@ -1187,7 +1194,9 @@ function writeForm({ to = null, done }) {
         status.textContent = e && e.message ? e.message : String(e);
       }
     } finally {
-      submit.disabled = false;
+      form.classList.remove("sending");
+      // The reply's Send stays off while its field is empty (as after sending).
+      submit.disabled = Boolean(to) && !text.value.trim();
     }
   });
   return form;

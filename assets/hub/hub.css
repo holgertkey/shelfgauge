@@ -878,19 +878,29 @@ svg.icon.star {
   padding: 0.5rem 0.9rem;
   line-height: 1.4;
 }
+/* Send: a round accent button with a filled paper plane; dimmed while the field
+   is empty (style.css `button:disabled`). */
 .hub-mail-form .mail-compose button.mail-send {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  justify-content: center;
   flex: none;
   align-self: flex-end;
-  min-height: 2.4rem;
-  padding: 0 1rem 0 0.85rem;
-  border-radius: 1.2rem;
+  width: 2.4rem;
+  height: 2.4rem;
+  padding: 0;
+  border-radius: 50%;
 }
 .mail-send .icon {
-  width: 1.1rem;
-  height: 1.1rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-left: 0.15rem;
+}
+.hub-mail-form .mail-compose button.mail-send:disabled {
+  color: var(--muted);
+  background: var(--hover);
+  border-color: var(--border);
+  opacity: 1;
 }
 .mail-reply .hub-mail-form > [role="status"]:empty {
   display: none;
