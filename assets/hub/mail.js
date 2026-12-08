@@ -736,7 +736,8 @@ function sessionSet(key, value) {
 }
 
 function newestFirst() {
-  return localGet(ORDER_KEY) === "new";
+  // Newest first unless Oldest first was chosen in Aa (2026-12-08, the user's choice).
+  return localGet(ORDER_KEY) !== "old";
 }
 
 function button(text, fn, { cls = "", status = null } = {}) {
@@ -2240,7 +2241,7 @@ function setupSettings() {
     if (input.name === "theme") {
       applyTheme(input.value);
     } else if (input.name === "order") {
-      localSet(ORDER_KEY, input.value === "new" ? "new" : null);
+      localSet(ORDER_KEY, input.value === "old" ? "old" : null);
       draw();
     } else if (input.name in settings.AUTO) {
       settings.setAuto({ [input.name]: input.value });

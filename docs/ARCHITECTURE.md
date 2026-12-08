@@ -1571,7 +1571,7 @@ otherwise.
   quotes the words selected in it or its first paragraph (`quote`, removable in the
   panel), shown above the reply's text as a link to that letter; the top bar's Reply
   is the next letter, without either) and the Aa panel (plus the order of letters,
-  `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
+  newest first unless Oldest first is chosen, `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
   the search runs over them on the device (words in any order, case and accents
   ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed
   by the letter's record id), not a field of the letter, so a star and a read mark
