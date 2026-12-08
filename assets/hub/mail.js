@@ -928,15 +928,26 @@ function letterNode(l, contact, words) {
   const mine = l.dir === "out";
   const starred = page.stars.has(l.id);
   const from = mine ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || fullOf(contact)));
-  // The letter's actions behind ⋯: Star or Unstar, Delete (later Copy, Send in a
-  // letter). A starred letter also shows a star button beside ⋯ (CSS) that unstars it.
+  // The letter's actions behind ⋯: Reply (a letter in), Star or Unstar, Delete (later
+  // Copy, Send in a letter). A starred letter also shows a star button beside ⋯ (CSS)
+  // that unstars it.
   const summary = el("summary", { class: "icon-button", title: "More", "aria-label": "More actions for this letter" });
   summary.append(icon("more"));
   const starItem = el("button", { type: "button", class: "letter-star" });
   starItem.append(icon("star", "icon star"), el("span", { class: "menu-label" }, starred ? "Unstar" : "Star"));
   const remove = el("button", { type: "button", class: "letter-delete" });
   remove.append(icon("delete"), el("span", { class: "menu-label" }, "Delete"));
-  const more = el("details", { class: "list-more letter-more" }, summary, el("div", { class: "menu" }, starItem, remove));
+  const items = [starItem, remove];
+  if (!mine) {
+    const replyItem = el("button", { type: "button", class: "letter-reply" });
+    replyItem.append(icon("edit"), el("span", { class: "menu-label" }, "Reply"));
+    replyItem.addEventListener("click", () => {
+      more.open = false;
+      openReply(l);
+    });
+    items.unshift(replyItem);
+  }
+  const more = el("details", { class: "list-more letter-more" }, summary, el("div", { class: "menu" }, ...items));
   starItem.addEventListener("click", () => {
     more.open = false;
     toggleStar(l.id).catch((e) => console.error(e));
@@ -1200,22 +1211,106 @@ function conversationNodes(conv) {
     letters.append(letterNode(l, conv.contact, words));
   }
   const last = [...conv.letters].reverse().find((l) => l.dir === "in");
-  const reply = [];
+  nodes.push(letters);
   if (conv.contact.kind === "library" && !last) {
-    reply.push(el("p", { class: "hint" }, "The library replies here when it answers."));
-  }
-  reply.push(writeForm({
-    to: { kind: conv.contact.kind, id: open, address: conv.contact.address, library: conv.contact.library },
-    replyTo: last ? last.letter : null,
-    done: () => openConversation(open),
-  }));
-  // Reply next to the newest letter.
-  if (newestFirst()) {
-    nodes.push(...reply, letters);
-  } else {
-    nodes.push(letters, ...reply);
+    nodes.push(el("p", { class: "hint" }, "The library replies here when it answers."));
   }
   return nodes;
+}
+
+// ---- The reply panel ----
+//
+// Reply (the pen in a conversation, `r`, or a letter's ⋯ → Reply) opens a panel at the
+// bottom over the column, as the reader's note panel: the conversation stays in view,
+// nothing to scroll to. What is typed is kept per conversation (`page.drafts`) when
+// it closes; sent, it closes and the letter shows in the column.
+let replyPanel = null;
+
+function closeReply({ focus = true } = {}) {
+  if (!replyPanel) {
+    return;
+  }
+  const { panel, from } = replyPanel;
+  replyPanel = null;
+  panel.remove();
+  document.querySelector(".mail-column")?.style.removeProperty("padding-bottom");
+  if (focus && from instanceof HTMLElement && from.isConnected) {
+    from.focus({ preventScroll: true });
+  }
+}
+
+/** Puts the panel under the column's text and leaves room for it below the letters. */
+function alignReply() {
+  if (!replyPanel) {
+    return;
+  }
+  const { panel } = replyPanel;
+  const text = document.querySelector(".mail-column .text");
+  const column = document.querySelector(".mail-column");
+  if (text && !phone()) {
+    const rect = text.getBoundingClientRect();
+    panel.style.left = `${Math.max(rect.left - 16, 8)}px`;
+    panel.style.right = "auto";
+    panel.style.width = `${Math.min(rect.width + 32, window.innerWidth - 16)}px`;
+    panel.style.maxWidth = "none";
+  } else {
+    for (const name of ["left", "right", "width", "max-width"]) {
+      panel.style.removeProperty(name);
+    }
+  }
+  if (column) {
+    column.style.paddingBottom = `${panel.getBoundingClientRect().height + 16}px`;
+  }
+}
+
+/**
+ * Opens the reply panel for the open conversation, answering letter `to` (a letter in;
+ * the last one in by default).
+ */
+function openReply(to = null) {
+  const el = ui.el;
+  const id = wanted().with;
+  if (!id) {
+    return;
+  }
+  const conv = conversationOf(id);
+  const answering = to || [...conv.letters].reverse().find((l) => l.dir === "in") || null;
+  const from = document.activeElement;
+  closeReply({ focus: false });
+  const label = el("span", { class: "note-label" }, `Reply to ${nameOf(conv.contact)}`);
+  const head = el("div", { class: "note-head" }, label);
+  if (answering && to) {
+    head.append(el("span", { class: "muted" }, `to the letter of ${when(answering.at)}`));
+  }
+  const close = el("button", { type: "button", class: "icon-button note-close", title: "Close (Esc)", "aria-label": "Close" }, "×");
+  close.addEventListener("click", () => closeReply());
+  head.append(close);
+  const form = writeForm({
+    to: { kind: conv.contact.kind, id, address: conv.contact.address, library: conv.contact.library },
+    replyTo: answering ? answering.letter : null,
+    done: () => {
+      closeReply({ focus: false });
+      page.shown = null;
+      openConversation(id);
+    },
+  });
+  const panel = el("div", { class: "note-panel mail-reply", role: "dialog", "aria-label": label.textContent, tabindex: "-1", lang: "en" }, head, form);
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeReply();
+    }
+  });
+  document.body.append(panel);
+  replyPanel = { panel, from, id };
+  alignReply();
+  const field = form.querySelector("textarea");
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(field.value.length, field.value.length);
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(() => alignReply()).observe(panel);
+  }
 }
 
 // ---- The sidebar ----
@@ -1239,6 +1334,9 @@ function drawDirect(current) {
     return;
   }
   const items = [];
+  // New letter first: the pen writes a reply while a conversation is open.
+  const write = el("a", { href: "#new", class: "conv-new", title: "New letter (w)" }, "+ New letter");
+  items.push(el("li", { class: `conv-new-item${wanted().write ? " current" : ""}` }, write));
   for (const conv of page.conversations) {
     const last = conv.letters[conv.letters.length - 1];
     const id = conv.contact.account;
@@ -1260,8 +1358,8 @@ function drawDirect(current) {
     }
     items.push(li);
   }
-  if (!items.length) {
-    items.push(el("li", { class: "hint" }, "No letters yet. Press the pen (or w) to write one."));
+  if (!page.conversations.length) {
+    items.push(el("li", { class: "hint" }, "No letters yet."));
   }
   ul.replaceChildren(...items);
 }
@@ -1545,6 +1643,12 @@ function updateStatus() {
     if (title) {
       title.textContent = want.write ? "New letter" : conv ? whoText(conv.contact) : "Mail";
     }
+    // The pen: Reply in a conversation, New letter elsewhere.
+    const pen = document.querySelector(".mail-write");
+    if (pen) {
+      pen.title = conv ? "Reply (r)" : "New letter (w)";
+      pen.setAttribute("aria-label", conv ? "Reply" : "New letter");
+    }
     const node = conv ? topLetter() : null;
     if (progress) {
       if (node && conv) {
@@ -1796,6 +1900,12 @@ function setupKeys() {
       case "w":
         event.preventDefault();
         location.hash = "new";
+        break;
+      case "r":
+        if (wanted().with) {
+          event.preventDefault();
+          openReply();
+        }
         break;
       case "-":
         event.preventDefault();
@@ -2120,13 +2230,19 @@ function setupMenus() {
 }
 
 function setupTopbar() {
+  // The pen: Reply in a conversation, New letter elsewhere (syncPen).
   const write = document.querySelector(".mail-write");
   if (write) {
     write.hidden = false;
     write.addEventListener("click", () => {
-      location.hash = "new";
+      if (wanted().with) {
+        openReply();
+      } else {
+        location.hash = "new";
+      }
     });
   }
+  window.addEventListener("resize", () => alignReply());
   const sidebar = document.getElementById("sidebar");
   if (sidebar) {
     sidebar.classList.add("tabbed");
@@ -2175,7 +2291,13 @@ export async function mailPage(helpers) {
     document.body.classList.add("sidebar-shown");
     document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "true");
   }
-  window.addEventListener("hashchange", () => draw());
+  window.addEventListener("hashchange", () => {
+    // Another conversation (or New letter): the panel closes, its draft is kept.
+    if (replyPanel && replyPanel.id !== wanted().with) {
+      closeReply({ focus: false });
+    }
+    draw();
+  });
   await draw();
   // Then the hub: new letters, the key put, the settings for the warning.
   try {

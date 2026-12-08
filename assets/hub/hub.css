@@ -814,6 +814,33 @@ svg.icon.star {
 .hub-mail-new {
   margin: 0 0 1rem;
 }
+/* The reply panel (mail.js): the reader's note panel (reader.css) with the form. */
+.mail-reply .hub-mail-form {
+  max-width: none;
+  margin: 0.5rem 0 0;
+}
+.mail-reply .hub-mail-form textarea {
+  min-height: 6rem;
+  max-height: 30vh;
+}
+@media (max-width: 48rem) {
+  .mail-reply {
+    right: 0;
+    bottom: 0;
+    left: 0;
+    max-height: 60vh;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+}
+/* + New letter, first in the Direct list. */
+.mail-sidebar .conv-new {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.mail-sidebar .conv-new-item {
+  padding-left: 0.3rem;
+}
 .hub-mail-form,
 .hub-mail-allow {
   display: flex;
