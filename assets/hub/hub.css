@@ -832,15 +832,7 @@ svg.icon.star {
     border-radius: var(--radius) var(--radius) 0 0;
   }
 }
-/* + New letter, first in the Direct list. */
-.mail-sidebar .conv-new {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--accent);
-}
-.mail-sidebar .conv-new-item {
-  padding-left: 0.3rem;
-}
+
 .hub-mail-form,
 .hub-mail-allow {
   display: flex;

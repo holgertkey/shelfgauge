@@ -29,8 +29,8 @@ Build numbers (`+NNN`) do not get their own sections.
   reading font, size and width (`Aa`, also oldest or newest first), focus mode (`f`),
   search in your letters on the device (`/`), and a star (in a letter's ⋯ menu, with
   Delete) that keeps a letter on the **Saved** tab on all your devices. **New letter**
-  (first in the list, `w`) to a person's address (`name.library`) or a library's;
-  **Reply** (the pen, `r`, or a letter's ⋯ menu to answer that letter) in a panel at
+  (the pen, `w`) to a person's address (`name.library`) or a library's; **Reply**
+  (the arrow beside it, `r`, or a letter's ⋯ menu to answer that letter) in a panel at
   the bottom, so the conversation stays in view; Send again for a letter the hub did
   not take; and for several conversations at once Mark read, Delete and Block. Letters are sealed on the device to the other person's key,
   made from their personal key: the hub and both libraries see who writes to whom and

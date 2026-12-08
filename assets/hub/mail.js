@@ -1220,7 +1220,7 @@ function conversationNodes(conv) {
 
 // ---- The reply panel ----
 //
-// Reply (the pen in a conversation, `r`, or a letter's ⋯ → Reply) opens a panel at the
+// Reply (the arrow in the top bar, `r`, or a letter's ⋯ → Reply) opens a panel at the
 // bottom over the column, as the reader's note panel: the conversation stays in view,
 // nothing to scroll to. What is typed is kept per conversation (`page.drafts`) when
 // it closes; sent, it closes and the letter shows in the column.
@@ -1334,9 +1334,6 @@ function drawDirect(current) {
     return;
   }
   const items = [];
-  // New letter first: the pen writes a reply while a conversation is open.
-  const write = el("a", { href: "#new", class: "conv-new", title: "New letter (w)" }, "+ New letter");
-  items.push(el("li", { class: `conv-new-item${wanted().write ? " current" : ""}` }, write));
   for (const conv of page.conversations) {
     const last = conv.letters[conv.letters.length - 1];
     const id = conv.contact.account;
@@ -1359,7 +1356,7 @@ function drawDirect(current) {
     items.push(li);
   }
   if (!page.conversations.length) {
-    items.push(el("li", { class: "hint" }, "No letters yet."));
+    items.push(el("li", { class: "hint" }, "No letters yet. Press the pen (or w) to write one."));
   }
   ul.replaceChildren(...items);
 }
@@ -1643,11 +1640,10 @@ function updateStatus() {
     if (title) {
       title.textContent = want.write ? "New letter" : conv ? whoText(conv.contact) : "Mail";
     }
-    // The pen: Reply in a conversation, New letter elsewhere.
-    const pen = document.querySelector(".mail-write");
-    if (pen) {
-      pen.title = conv ? "Reply (r)" : "New letter (w)";
-      pen.setAttribute("aria-label", conv ? "Reply" : "New letter");
+    // Reply in the top bar only while a conversation is open.
+    const reply = document.querySelector(".mail-reply-button");
+    if (reply) {
+      reply.hidden = !conv;
     }
     const node = conv ? topLetter() : null;
     if (progress) {
@@ -2230,18 +2226,15 @@ function setupMenus() {
 }
 
 function setupTopbar() {
-  // The pen: Reply in a conversation, New letter elsewhere (syncPen).
+  // The pen: New letter; the arrow: Reply (shown in a conversation, updateStatus).
   const write = document.querySelector(".mail-write");
   if (write) {
     write.hidden = false;
     write.addEventListener("click", () => {
-      if (wanted().with) {
-        openReply();
-      } else {
-        location.hash = "new";
-      }
+      location.hash = "new";
     });
   }
+  document.querySelector(".mail-reply-button")?.addEventListener("click", () => openReply());
   window.addEventListener("resize", () => alignReply());
   const sidebar = document.getElementById("sidebar");
   if (sidebar) {
