@@ -1106,8 +1106,32 @@ function writeForm({ to = null, done }) {
     }
     page.drafts.delete(draftKey);
   };
-  const submit = el("button", { type: "submit", class: "primary" }, to ? "Reply" : "Send");
-  const form = el("form", { class: "hub-mail-form" }, ...fields, text, submit, status);
+  let submit;
+  let form;
+  if (to) {
+    // The reply panel: one line that grows with the text, Send on its right; the
+    // panel keeps above a phone's keyboard (alignReply). Ctrl+Enter sends.
+    text.rows = 1;
+    text.placeholder = "Write a reply…";
+    submit = el("button", { type: "submit", class: "primary mail-send", title: "Send (Ctrl+Enter)" }, icon("send"), el("span", {}, "Send"));
+    form = el("form", { class: "hub-mail-form" }, el("div", { class: "mail-compose" }, text, submit), status);
+    const grow = () => {
+      text.style.height = "auto";
+      text.style.height = `${text.scrollHeight + text.offsetHeight - text.clientHeight}px`;
+      alignReply();
+    };
+    text.addEventListener("input", grow);
+    text.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+    requestAnimationFrame(grow);
+  } else {
+    submit = el("button", { type: "submit", class: "primary" }, "Send");
+    form = el("form", { class: "hub-mail-form" }, ...fields, text, submit, status);
+  }
   const kept = async (letter) => {
     const at = page.letters.findIndex((x) => x.id === letter.id);
     if (at >= 0) {
@@ -1277,6 +1301,18 @@ function alignReply() {
   const { panel } = replyPanel;
   const text = document.querySelector(".mail-column .text");
   const column = document.querySelector(".mail-column");
+  // Above a phone's keyboard: Chrome and Safari shrink only the visual viewport for
+  // it, and a fixed panel keeps to the layout viewport's bottom (as reader.js
+  // placeBar). The panel fits the visible height; its field then scrolls.
+  const view = window.visualViewport;
+  const lift = view ? Math.max(0, window.innerHeight - (view.offsetTop + view.height)) : 0;
+  if (lift > 0) {
+    panel.style.bottom = `${lift}px`;
+    panel.style.maxHeight = `${Math.max(view.height - 16, 120)}px`;
+  } else {
+    panel.style.removeProperty("bottom");
+    panel.style.removeProperty("max-height");
+  }
   if (text && !phone()) {
     const rect = text.getBoundingClientRect();
     panel.style.left = `${Math.max(rect.left - 16, 8)}px`;
@@ -1362,6 +1398,11 @@ function openReply(to = null, quote = "") {
     quoteBlock = el("blockquote", { class: "mail-quote mail-quote-edit" },
       el("span", { class: "mail-quote-from" }, answering ? `${writerOf(answering, conv.contact)} wrote on ${when(answering.at)}:` : "Quoting:"),
       el("p", {}, draft.quote), drop);
+    // Two lines of it at first (room above the keyboard); a tap shows all.
+    quoteBlock.querySelector("p").addEventListener("click", (event) => {
+      event.currentTarget.classList.toggle("open");
+      alignReply();
+    });
     drop.addEventListener("click", () => {
       delete draft.quote;
       quoteBlock.remove();
@@ -2326,6 +2367,9 @@ function setupTopbar() {
   }
   document.querySelector(".mail-reply-button")?.addEventListener("click", () => openReply());
   window.addEventListener("resize", () => alignReply());
+  // A phone's keyboard opens and closes: the reply panel follows it.
+  window.visualViewport?.addEventListener("resize", () => alignReply());
+  window.visualViewport?.addEventListener("scroll", () => alignReply());
   const sidebar = document.getElementById("sidebar");
   if (sidebar) {
     sidebar.classList.add("tabbed");

@@ -6057,6 +6057,7 @@ mod lookup {
             r#"class="icon-button mail-write""#,
             r#"class="icon-button mail-reply-button""#,
             r#"<symbol id="i-reply""#,
+            r#"<symbol id="i-send""#,
             r#"class="icon-button focus-button""#,
             r#"<symbol id="i-star""#,
         ] {

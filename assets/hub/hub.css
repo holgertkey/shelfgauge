@@ -857,9 +857,54 @@ svg.icon.star {
   max-width: none;
   margin: 0.5rem 0 0;
 }
-.mail-reply .hub-mail-form textarea {
-  min-height: 6rem;
+/* One line that grows with the text (mail.js), Send on its right, at the bottom. */
+.mail-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.mail-reply .mail-compose textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   max-height: 30vh;
+  margin: 0;
+  overflow-y: auto;
+  resize: none;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 1.2rem;
+  padding: 0.5rem 0.9rem;
+  line-height: 1.4;
+}
+.hub-mail-form .mail-compose button.mail-send {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  align-self: flex-end;
+  min-height: 2.4rem;
+  padding: 0 1rem 0 0.85rem;
+  border-radius: 1.2rem;
+}
+.mail-send .icon {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+.mail-reply .hub-mail-form > [role="status"]:empty {
+  display: none;
+}
+/* The quote in the panel: two lines until tapped. */
+.mail-quote-edit p {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  cursor: pointer;
+}
+.mail-quote-edit p.open {
+  display: block;
 }
 @media (max-width: 48rem) {
   .mail-reply {

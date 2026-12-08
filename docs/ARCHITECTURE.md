@@ -1566,8 +1566,9 @@ otherwise.
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
-  Delete in its ⋯ menu; Reply in a panel at the bottom, the reader's note panel, its
-  draft kept per conversation; Reply from a letter's menu answers it (`reply_to`) and
+  Delete in its ⋯ menu; Reply in a panel at the bottom, the reader's note panel (one
+  line that grows, Send on its right, lifted above a phone's keyboard by
+  `visualViewport`), its draft kept per conversation; Reply from a letter's menu answers it (`reply_to`) and
   quotes the words selected in it or its first paragraph (`quote`, removable in the
   panel), shown above the reply's text as a link to that letter; the top bar's Reply
   is the next letter, without either) and the Aa panel (plus the order of letters,
