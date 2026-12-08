@@ -1564,7 +1564,9 @@ otherwise.
   and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
-  arrow for Reply; a letter's Reply, Star and Delete in its ⋯ menu; Reply in a
+  arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
+  Delete in its ⋯ menu; a letter's `reply_to` shown under its head as a link to the
+  letter it answers; Reply in a
   panel at the bottom, the reader's note panel, its draft kept per conversation) and the Aa panel (plus the order of letters,
   `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
   the search runs over them on the device (words in any order, case and accents

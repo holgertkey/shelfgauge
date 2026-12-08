@@ -938,7 +938,9 @@ function letterNode(l, contact, words) {
   const remove = el("button", { type: "button", class: "letter-delete" });
   remove.append(icon("delete"), el("span", { class: "menu-label" }, "Delete"));
   const items = [starItem, remove];
-  if (!mine) {
+  // Reply on every letter the other side has (one's own too: a P.S.), never on one
+  // not sent.
+  if (!mine || l.state === "sent") {
     const replyItem = el("button", { type: "button", class: "letter-reply" });
     replyItem.append(icon("edit"), el("span", { class: "menu-label" }, "Reply"));
     replyItem.addEventListener("click", () => {
@@ -967,6 +969,15 @@ function letterNode(l, contact, words) {
     tabindex: "-1",
     "aria-label": `${mine ? "Your letter" : `A letter from ${from}`}, ${when(l.at)}`,
   }, head);
+  // What it answers (`reply_to`): a link to that letter here, or words if it is gone.
+  if (l.reply_to) {
+    const answered = page.letters.find((x) => x.with === l.with && x.letter === l.reply_to);
+    const arrow = el("span", { "aria-hidden": "true" }, "↩ ");
+    node.append(answered
+      ? el("p", { class: "mail-reply-to" }, el("a", { href: letterHref(answered) }, arrow,
+        `in reply to ${answered.dir === "out" ? "your" : "their"} letter of ${when(answered.at)}`))
+      : el("p", { class: "mail-reply-to muted" }, arrow, "in reply to an earlier letter"));
+  }
   const text = String(l.text || "");
   if (text) {
     const body = el("div", { class: "mail-letter-text" });
@@ -1280,7 +1291,7 @@ function openReply(to = null) {
   const label = el("span", { class: "note-label" }, `Reply to ${nameOf(conv.contact)}`);
   const head = el("div", { class: "note-head" }, label);
   if (answering && to) {
-    head.append(el("span", { class: "muted" }, `to the letter of ${when(answering.at)}`));
+    head.append(el("span", { class: "muted" }, `to ${answering.dir === "out" ? "your" : "their"} letter of ${when(answering.at)}`));
   }
   const close = el("button", { type: "button", class: "icon-button note-close", title: "Close (Esc)", "aria-label": "Close" }, "×");
   close.addEventListener("click", () => closeReply());
@@ -1721,6 +1732,10 @@ async function drawNow() {
     if (target) {
       target.scrollIntoView({ block: "start" });
       target.focus({ preventScroll: true });
+      // Flashes, as a place a link leads to in a book.
+      target.classList.remove("mail-flash");
+      void target.offsetWidth;
+      target.classList.add("mail-flash");
     }
   } else if (open) {
     // The newest letter in view: the end of the conversation, oldest first.

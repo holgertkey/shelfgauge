@@ -782,6 +782,20 @@
   right: 0;
   left: auto;
 }
+/* What a letter answers, under its head; the letter a link leads to flashes
+   (style.css `target-flash`). */
+.mail-reply-to {
+  margin: -0.2rem 0 0.4rem;
+  font-family: var(--font);
+  font-size: 0.85rem;
+}
+.mail-column .text .mail-reply-to a {
+  color: var(--muted);
+}
+.mail-letter.mail-flash {
+  border-radius: 4px;
+  animation: target-flash 2s ease-out;
+}
 .mail-letter-text p {
   margin: 0 0 0.6em;
   white-space: pre-line;
