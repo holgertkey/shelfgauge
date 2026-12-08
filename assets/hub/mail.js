@@ -1125,6 +1125,13 @@ function writeForm({ to = null, done }) {
       alignReply();
     };
     text.addEventListener("input", grow);
+    // The keyboard slides in after the focus: the panel follows it as it settles,
+    // even where the browser sends no visualViewport resize.
+    text.addEventListener("focus", () => {
+      for (const ms of [0, 150, 350, 700]) {
+        setTimeout(alignReply, ms);
+      }
+    });
     text.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
@@ -1321,6 +1328,23 @@ function alignReply() {
   } else {
     panel.style.removeProperty("bottom");
     panel.style.removeProperty("max-height");
+  }
+  // While typing, the field is in view: a panel taller than its room scrolls to it.
+  const field = panel.querySelector("textarea");
+  if (field && document.activeElement === field && panel.scrollHeight > panel.clientHeight) {
+    panel.scrollTop = panel.scrollHeight;
+  }
+  if (window.sgLog && view) {
+    const box = panel.getBoundingClientRect();
+    const f = field ? field.getBoundingClientRect() : null;
+    window.sgLog("mail reply panel", {
+      inner: window.innerHeight, view: Math.round(view.height), viewTop: Math.round(view.offsetTop),
+      lift: Math.round(lift), top: Math.round(box.top), bottom: Math.round(box.bottom),
+      scroll: [panel.scrollTop, panel.scrollHeight, panel.clientHeight],
+      field: f && [Math.round(f.top), Math.round(f.bottom)],
+      focused: document.activeElement === field, quote: !!panel.querySelector(".mail-quote"),
+      css: getComputedStyle(panel).bottom,
+    });
   }
   if (text && !phone()) {
     const rect = text.getBoundingClientRect();
