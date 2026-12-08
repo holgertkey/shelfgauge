@@ -935,14 +935,20 @@ function letterNode(l, contact, words) {
     "aria-label": starred ? "Unstar this letter" : "Star this letter",
     "aria-pressed": String(starred),
   });
-  star.append(starIcon());
+  star.append(icon("star", "icon star"));
   star.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
+  // The letter's other actions behind ⋯ (Delete; later Copy, Send in a letter).
+  const summary = el("summary", { class: "icon-button", title: "More", "aria-label": "More actions for this letter" });
+  summary.append(icon("more"));
+  const remove = el("button", { type: "button", class: "letter-delete" });
+  remove.append(icon("delete"), el("span", { class: "menu-label" }, "Delete"));
+  const more = el("details", { class: "list-more letter-more" }, summary, el("div", { class: "menu" }, remove));
   const head = el("header", { class: "mail-letter-head" },
     el("strong", {}, from), " ", el("span", { class: "muted" }, `· ${when(l.at)}`));
   if (!mine && contact.kind === "library" && l.name) {
     head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
   }
-  head.append(star);
+  head.append(star, more);
   const node = el("section", {
     class: `mail-letter ${mine ? "out" : "in"}${starred ? " starred" : ""}${!mine && !l.read ? " unread" : ""}`,
     "data-id": l.id,
@@ -986,25 +992,36 @@ function letterNode(l, contact, words) {
       draw();
     }, { status }));
   }
-  actions.append(button("Delete", async () => {
-    if (confirm("Delete this letter here? The other side keeps their copy.")) {
-      await deleteLetter(p, l.id);
-      page.letters = page.letters.filter((x) => x.id !== l.id);
-      page.stars.delete(l.id);
-      regroup();
-      draw();
+  remove.addEventListener("click", async () => {
+    more.open = false;
+    if (!confirm("Delete this letter here? The other side keeps their copy.")) {
+      return;
     }
-  }, { cls: "letter-delete", status }));
-  node.append(actions, status);
+    try {
+      await deleteLetter(p, l.id);
+    } catch (e) {
+      status.textContent = e && e.message ? e.message : String(e);
+      return;
+    }
+    page.letters = page.letters.filter((x) => x.id !== l.id);
+    page.stars.delete(l.id);
+    regroup();
+    draw();
+  });
+  if (actions.childNodes.length) {
+    node.append(actions);
+  }
+  node.append(status);
   return node;
 }
 
-function starIcon() {
+/** The icon `#i-<name>` (`cls` its classes). */
+function icon(name, cls = "icon") {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon star");
+  svg.setAttribute("class", cls);
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", "#i-star");
+  use.setAttribute("href", `#i-${name}`);
   svg.append(use);
   return svg;
 }
@@ -2093,6 +2110,34 @@ function setupSettings() {
   syncSettings();
 }
 
+/** The ⋯ menus (of a letter, of the lists) close on a click elsewhere and on Esc. */
+function setupMenus() {
+  document.addEventListener("click", (event) => {
+    for (const menu of document.querySelectorAll("details.list-more[open]")) {
+      if (!menu.contains(event.target)) {
+        menu.open = false;
+      }
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") {
+      return;
+    }
+    for (const menu of document.querySelectorAll("details.list-more[open]")) {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+  // A menu opened: its first item takes the focus.
+  document.addEventListener("toggle", (event) => {
+    const menu = event.target;
+    if (menu instanceof HTMLDetailsElement && menu.matches(".list-more") && menu.open) {
+      menu.querySelector(".menu button:not(:disabled)")?.focus();
+    }
+  }, true);
+}
+
 function setupTopbar() {
   const write = document.querySelector(".mail-write");
   if (write) {
@@ -2145,6 +2190,7 @@ export async function mailPage(helpers) {
     accountLine.hidden = false;
   }
   setupTopbar();
+  setupMenus();
   setupTools();
   setupFocus();
   setupKeys();

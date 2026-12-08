@@ -762,6 +762,14 @@
 .mail-letter-head .letter-star {
   margin-left: auto;
 }
+/* The letter's ⋯ menu (reader.css `.list-more`), opened under it from the right. */
+.letter-more {
+  position: relative;
+}
+.letter-more .menu {
+  right: 0;
+  left: auto;
+}
 .mail-letter-text p {
   margin: 0 0 0.6em;
   white-space: pre-line;
@@ -775,12 +783,6 @@
 .mail-letter-actions button {
   padding: 0.1rem 0.5rem;
   font-size: 0.85rem;
-}
-/* The actions of a letter show on its hover or focus (always on a touch screen). */
-@media (hover: hover) {
-  .mail-letter:not(:hover, :focus-within) .mail-letter-actions .letter-delete {
-    visibility: hidden;
-  }
 }
 .mail-column mark.find-hit,
 .mail-results mark.find-hit {
