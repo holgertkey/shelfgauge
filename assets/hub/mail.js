@@ -928,27 +928,28 @@ function letterNode(l, contact, words) {
   const mine = l.dir === "out";
   const starred = page.stars.has(l.id);
   const from = mine ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || fullOf(contact)));
-  const star = el("button", {
-    type: "button",
-    class: `icon-button letter-star${starred ? " starred" : ""}`,
-    title: starred ? "Unstar" : "Star",
-    "aria-label": starred ? "Unstar this letter" : "Star this letter",
-    "aria-pressed": String(starred),
-  });
-  star.append(icon("star", "icon star"));
-  star.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
-  // The letter's other actions behind ⋯ (Delete; later Copy, Send in a letter).
+  // The letter's actions behind ⋯: Star or Unstar, Delete (later Copy, Send in a
+  // letter). A starred letter also shows a star button beside ⋯ (CSS) that unstars it.
   const summary = el("summary", { class: "icon-button", title: "More", "aria-label": "More actions for this letter" });
   summary.append(icon("more"));
+  const starItem = el("button", { type: "button", class: "letter-star" });
+  starItem.append(icon("star", "icon star"), el("span", { class: "menu-label" }, starred ? "Unstar" : "Star"));
   const remove = el("button", { type: "button", class: "letter-delete" });
   remove.append(icon("delete"), el("span", { class: "menu-label" }, "Delete"));
-  const more = el("details", { class: "list-more letter-more" }, summary, el("div", { class: "menu" }, remove));
+  const more = el("details", { class: "list-more letter-more" }, summary, el("div", { class: "menu" }, starItem, remove));
+  starItem.addEventListener("click", () => {
+    more.open = false;
+    toggleStar(l.id).catch((e) => console.error(e));
+  });
+  const mark = el("button", { type: "button", class: "icon-button letter-starred", title: "Starred: press to unstar", "aria-label": "Unstar this letter" });
+  mark.append(icon("star", "icon star"));
+  mark.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
   const head = el("header", { class: "mail-letter-head" },
     el("strong", {}, from), " ", el("span", { class: "muted" }, `· ${when(l.at)}`));
   if (!mine && contact.kind === "library" && l.name) {
     head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
   }
-  head.append(star, more);
+  head.append(el("span", { class: "letter-tools" }, mark, more));
   const node = el("section", {
     class: `mail-letter ${mine ? "out" : "in"}${starred ? " starred" : ""}${!mine && !l.read ? " unread" : ""}`,
     "data-id": l.id,
@@ -1501,11 +1502,7 @@ async function toggleStar(id) {
   for (const node of document.querySelectorAll(".mail-letter")) {
     if (node.dataset.id === id) {
       node.classList.toggle("starred", on);
-      const b = node.querySelector(".letter-star");
-      b.classList.toggle("starred", on);
-      b.setAttribute("aria-pressed", String(on));
-      b.title = on ? "Unstar" : "Star";
-      b.setAttribute("aria-label", on ? "Unstar this letter" : "Star this letter");
+      node.querySelector(".letter-star .menu-label").textContent = on ? "Unstar" : "Star";
     }
   }
   drawSaved();

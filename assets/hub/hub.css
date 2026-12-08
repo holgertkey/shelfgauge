@@ -759,9 +759,21 @@
 .mail-letter.unread .mail-letter-head strong {
   color: var(--accent);
 }
-.mail-letter-head .letter-star {
+/* At the head's right: a starred letter's star (pressed, it unstars), then ⋯. */
+.mail-letter-head .letter-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
   margin-left: auto;
 }
+.letter-starred {
+  display: none;
+  color: var(--accent);
+}
+.mail-letter.starred .letter-starred {
+  display: inline-flex;
+}
+
 /* The letter's ⋯ menu (reader.css `.list-more`), opened under it from the right. */
 .letter-more {
   position: relative;
@@ -794,10 +806,11 @@ svg.icon.star {
   fill: none;
 }
 .starred > svg.icon.star,
+.letter-starred > svg.icon.star,
+.mail-letter.starred .letter-star svg.icon.star,
 .list-unstar svg.icon.star {
   fill: currentColor;
 }
-.letter-star.starred,
 .mail-star.starred {
   color: var(--accent);
 }
