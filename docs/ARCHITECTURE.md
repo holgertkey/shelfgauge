@@ -1563,7 +1563,7 @@ otherwise.
   `reader.css`, `theme.js` (the reading settings and focus mode, shared with books)
   and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
-  `/`, `b`, `w`, `Esc`) and the Aa panel (plus the order of letters,
+  `/`, `w`, `Esc`; a letter's Star and Delete in its ⋯ menu) and the Aa panel (plus the order of letters,
   `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
   the search runs over them on the device (words in any order, case and accents
   ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed

@@ -32,15 +32,13 @@
   </form>
 {%- endblock %}
 {% block topbar %}
-  {#- From the right: Star, New letter, Aa, Search; Focus mode (a wide screen) after them. #}
+  {#- From the right: New letter, Aa, Search; Focus mode (a wide screen) after them. A
+      letter is starred in its own ⋯ menu (mail.js). #}
   <button type="button" class="icon-button settings-button" popovertarget="reader-settings" title="Reading settings" aria-label="Reading settings" hidden>
     <span class="aa" aria-hidden="true">Aa</span>
   </button>
   <button type="button" class="icon-button mail-write" title="New letter (w)" aria-label="New letter" hidden>
     <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
-  </button>
-  <button type="button" class="icon-button mail-star" title="Star the letter at the top (b)" aria-label="Star this letter" aria-pressed="false" hidden>
-    <svg class="icon star" aria-hidden="true"><use href="#i-star"></use></svg>
   </button>
   <button type="button" class="icon-button focus-button" title="Focus mode (f)" aria-label="Focus mode" aria-pressed="false" hidden>
     <svg class="icon" aria-hidden="true"><use href="#i-focus"></use></svg>

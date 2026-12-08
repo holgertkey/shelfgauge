@@ -27,13 +27,13 @@ Build numbers (`+NNN`) do not get their own sections.
   tab with the number of unread letters, and Mail is laid out like the book reader:
   the conversations in the sidebar, the open one as a column of letters in your
   reading font, size and width (`Aa`, also oldest or newest first), focus mode (`f`),
-  search in your letters on the device (`/`), and a star (`b`) that keeps a letter on
-  the **Saved** tab on all your devices. **New letter** (the pen, `w`) to a person's
-  address (`name.library`) or a library's, Reply, Send again for a letter the hub did
-  not take, Delete, and for several conversations at once Mark read, Delete and Block.
-  Letters are sealed on the
-  device to the other person's key, made from their personal key: the hub and both
-  libraries see who writes to whom and when, never what is written. The reader
+  search in your letters on the device (`/`), and a star (in a letter's ⋯ menu, with
+  Delete) that keeps a letter on the **Saved** tab on all your devices. **New letter**
+  (the pen, `w`) to a person's address (`name.library`) or a library's, Reply, Send
+  again for a letter the hub did not take, and for several conversations at once Mark
+  read, Delete and Block. Letters are sealed on the device to the other person's key,
+  made from their personal key: the hub and both libraries see who writes to whom and
+  when, never what is written. The reader
   remembers each person's key and holds their letters with a warning when it changes,
   until you choose Continue. Everyone takes letters from their own library; in
   **My account → Mail settings** you can also take them from the people you write to

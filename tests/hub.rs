@@ -6054,7 +6054,6 @@ mod lookup {
             r#"class="running-head""#,
             r#"class="status-unsent""#,
             r#"id="reader-settings""#,
-            r#"class="icon-button mail-star""#,
             r#"class="icon-button mail-write""#,
             r#"class="icon-button focus-button""#,
             r#"<symbol id="i-star""#,

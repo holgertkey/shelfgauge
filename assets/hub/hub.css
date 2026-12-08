@@ -811,9 +811,6 @@ svg.icon.star {
 .list-unstar svg.icon.star {
   fill: currentColor;
 }
-.mail-star.starred {
-  color: var(--accent);
-}
 .hub-mail-new {
   margin: 0 0 1rem;
 }

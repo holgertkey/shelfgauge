@@ -1284,7 +1284,7 @@ function drawSaved() {
     items.push(el("li", { class: "saved-item", "data-id": l.id }, ...itemCheckbox(`the letter of ${when(l.at)}`), a));
   }
   if (!items.length) {
-    items.push(el("li", { class: "hint" }, "No starred letters. A star keeps a letter here: press the star in its head, or b for the letter at the top."));
+    items.push(el("li", { class: "hint" }, "No starred letters. A star keeps a letter here: choose Star in the letter's ⋯ menu."));
   }
   ul.replaceChildren(...items);
 }
@@ -1510,7 +1510,7 @@ async function toggleStar(id) {
   updateStatus();
 }
 
-/** The letter at the top of the column (or the one with the keyboard focus). */
+/** The letter at the top of the column, or the one with the keyboard focus (the status line). */
 function topLetter() {
   const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest(".mail-letter");
   if (focused) {
@@ -1540,7 +1540,6 @@ function updateStatus() {
     const progress = document.querySelector(".status-line .status-progress");
     const title = document.querySelector(".running-title");
     const unsent = document.querySelector(".status-line .status-unsent");
-    const star = document.querySelector(".mail-star");
     const want = wanted();
     const conv = want.with ? conversationOf(want.with) : null;
     if (title) {
@@ -1559,13 +1558,6 @@ function updateStatus() {
     }
     if (unsent) {
       unsent.hidden = !page.letters.some((l) => l.dir === "out" && l.state && l.state !== "sent");
-    }
-    if (star) {
-      const on = Boolean(node && page.stars.has(node.dataset.id));
-      star.hidden = !node;
-      star.classList.toggle("starred", on);
-      star.setAttribute("aria-pressed", String(on));
-      star.title = on ? "Unstar the letter at the top (b)" : "Star the letter at the top (b)";
     }
   });
 }
@@ -1801,14 +1793,6 @@ function setupKeys() {
         event.preventDefault();
         setFocus(!focused());
         break;
-      case "b": {
-        const node = wanted().with ? topLetter() : null;
-        if (node) {
-          event.preventDefault();
-          toggleStar(node.dataset.id).catch((e) => console.error(e));
-        }
-        break;
-      }
       case "w":
         event.preventDefault();
         location.hash = "new";
@@ -2141,15 +2125,6 @@ function setupTopbar() {
     write.hidden = false;
     write.addEventListener("click", () => {
       location.hash = "new";
-    });
-  }
-  const star = document.querySelector(".mail-star");
-  if (star) {
-    star.addEventListener("click", () => {
-      const node = topLetter();
-      if (node) {
-        toggleStar(node.dataset.id).catch((e) => console.error(e));
-      }
     });
   }
   const sidebar = document.getElementById("sidebar");
