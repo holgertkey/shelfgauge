@@ -30,6 +30,10 @@ const MAX_TEXT_CHARS = 6000;
 const MAX_TEXT_BYTES = 12000;
 const LETTER = "letter";
 const CONTACT = "contact";
+// A star on a letter (V3 Phase 53.2): a personal record of its own, keyed by the
+// letter's record id, so a star on one device and a read mark on another never undo
+// each other (a letter record is rewritten whole).
+const STAR = "star";
 // Accepted keys kept per contact (an older letter still opens after a key change).
 const MAX_KEYS = 4;
 
@@ -280,9 +284,13 @@ export async function unread(p) {
 
 /** The conversations of account `p`, newest first: `{ contact, letters, unread }`. */
 export async function conversations(p) {
-  const known = await contacts(p);
+  return group(await letters(p), await contacts(p));
+}
+
+/** Letters `list` (oldest first) as conversations with the `known` contacts. */
+function group(list, known) {
   const byWith = new Map();
-  for (const l of await letters(p)) {
+  for (const l of list) {
     if (!byWith.has(l.with)) {
       byWith.set(l.with, []);
     }
@@ -307,10 +315,10 @@ function lastAt(conversation) {
   return l ? l.at : Number(conversation.contact.pending && conversation.contact.pending.at) || 0;
 }
 
-/** Marks the letters from `id` read. */
-export async function markRead(p, id) {
+/** Marks the letters from `id` read (among `list`, the letters kept here by default). */
+export async function markRead(p, id, list = null) {
   let changed = false;
-  for (const l of await letters(p)) {
+  for (const l of list || await letters(p)) {
     if (l.with === id && l.dir === "in" && !l.read) {
       l.read = true;
       l.updated_at = nowS();
@@ -323,17 +331,39 @@ export async function markRead(p, id) {
   }
 }
 
-/** Deletes this account's copy of letter `id` (S19: never the other side's). */
+/** Deletes this account's copy of letter `id` (S19: never the other side's), and its star. */
 export async function deleteLetter(p, id) {
   await store.remove(p, LETTER, id);
+  if (await store.get(p, STAR, id).catch(() => null)) {
+    await store.remove(p, STAR, id);
+  }
+  store.push(p).catch(() => {});
+}
+
+/** The ids of the letters starred here (V3 Phase 53.2). */
+export async function stars(p) {
+  const list = await store.records(p, STAR).catch(() => []);
+  return new Set(list.filter((r) => r.value && r.value.starred).map((r) => r.id));
+}
+
+/**
+ * Stars (`on`) or unstars letter `id`: a personal record `star` (`starred: false`
+ * when unstarred, so the newer choice wins on every device).
+ */
+export async function setStar(p, id, on) {
+  await store.write(p, STAR, id, { id, starred: Boolean(on), updated_at: nowS() });
   store.push(p).catch(() => {});
 }
 
 /** Deletes every letter with `id` here, and the letters held from them. */
 export async function deleteConversation(p, id) {
+  const starred = await stars(p);
   for (const l of await letters(p)) {
     if (l.with === id) {
       await store.remove(p, LETTER, l.id);
+      if (starred.has(l.id)) {
+        await store.remove(p, STAR, l.id);
+      }
     }
   }
   for (const r of await store.mailRecords(p)) {
@@ -620,11 +650,85 @@ export function setPerson(p, action, id) {
   return post(p, `mail/${action}`, { account: id });
 }
 
-// ---- The page `/mail` ----
+// ---- The page `/mail` (V3 Phase 53.2: the reader's layout) ----
+//
+// templates/hub/mail.html: the conversations in the sidebar (tabs Direct, Saved and
+// the search results), the open conversation as a column of letters in the reader's
+// font, size and width (theme.js keeps them, the same as for books), the running head
+// (who) and the status line (which letter, its date, letters waiting to be sent) in
+// focus mode. reader.js does not run here: the tabs, focus mode, the keys and the Aa
+// panel are this module's. Letters are opened once per page load and kept in memory
+// (`page.letters`); drawn again from there.
 
 let ui = null;
-// A line shown once above the page at its next drawing.
+// A line shown once above the column at its next drawing.
 let flash = "";
+
+// The order of letters in a conversation (Aa): "old" (oldest first) or "new".
+const ORDER_KEY = "shelfgauge-mail-order";
+// The sidebar's tab of this tab of the browser.
+const TAB_KEY = "shelfgauge-mail-tab";
+// The search waits this long after the last key.
+const FIND_DEBOUNCE_MS = 250;
+// Search results listed per conversation at most.
+const FIND_PER_CONVERSATION = 50;
+
+// The page's state: the account, what is kept here (opened once), the search.
+const page = {
+  p: null,
+  letters: [],
+  contacts: new Map(),
+  stars: new Set(),
+  conversations: [],
+  mailFrom: null,
+  find: "",
+  // Letters being written, kept across drawings: by conversation id, `new` for New
+  // letter (`{ to, text }`).
+  drafts: new Map(),
+  // What the column shows (conversation, letter, New letter): scrolled only when it
+  // changes, so a drawing keeps the reader's place.
+  shown: null,
+};
+
+function localGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+function localSet(key, value) {
+  try {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  } catch (e) {
+    // Not remembered.
+  }
+}
+
+function sessionGet(key) {
+  try {
+    return sessionStorage.getItem(key);
+  } catch (e) {
+    return null;
+  }
+}
+
+function sessionSet(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch (e) {
+    // Not remembered.
+  }
+}
+
+function newestFirst() {
+  return localGet(ORDER_KEY) === "new";
+}
 
 function button(text, fn, { cls = "", status = null } = {}) {
   const b = ui.el("button", { type: "button", class: cls }, text);
@@ -645,14 +749,29 @@ function button(text, fn, { cls = "", status = null } = {}) {
   return b;
 }
 
+/** A contact's full address on this hub. */
+function fullOf(contact) {
+  return contact && contact.address ? `${contact.address}@${account.hubName()}` : "someone";
+}
+
+/** A contact's name, or its address for a library or someone not named yet. */
+function nameOf(contact) {
+  return contact.kind !== "library" && contact.name ? contact.name : fullOf(contact);
+}
+
 /** The name and address of a contact (S18: the address always beside the name). */
-function who(contact, full) {
+function who(contact) {
   const el = ui.el;
-  const address = full(contact);
   const name = contact.kind === "library" ? "" : contact.name;
   return name
-    ? [el("strong", {}, name), " ", el("span", { class: "muted" }, `<${address}>`)]
-    : [el("strong", {}, address)];
+    ? [el("strong", {}, name), " ", el("span", { class: "muted" }, `<${fullOf(contact)}>`)]
+    : [el("strong", {}, fullOf(contact))];
+}
+
+/** The same in one line of text (the running head). */
+function whoText(contact) {
+  const name = contact.kind === "library" ? "" : contact.name;
+  return name ? `${name} <${fullOf(contact)}>` : fullOf(contact);
 }
 
 /** An attachment in words. */
@@ -672,54 +791,274 @@ export function attachmentText(a) {
   }
 }
 
-function letterNode(p, l, contact, full, redraw) {
+// ---- Search on this device ----
+
+/**
+ * `text` folded for the search (lower case, accents dropped) with, for each code unit
+ * of the folded text, the index in `text` it came from (to mark the hits).
+ */
+export function fold(text) {
+  let out = "";
+  const map = [];
+  let i = 0;
+  for (const ch of String(text)) {
+    const f = ch.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    for (let k = 0; k < f.length; k++) {
+      map.push(i);
+    }
+    out += f;
+    i += ch.length;
+  }
+  map.push(i);
+  return { text: out, map };
+}
+
+/** The words of a search, folded (empty: no search). */
+export function findWords(raw) {
+  return fold(raw).text.split(/\s+/).filter(Boolean).slice(0, 16);
+}
+
+/**
+ * The hits of every word of `words` in `text` as `[start, end]` ranges of `text`,
+ * sorted and merged; null unless every word is in it (words in any order).
+ */
+export function hits(text, words) {
+  if (!words.length) {
+    return null;
+  }
+  const folded = fold(text);
+  const ranges = [];
+  for (const w of words) {
+    let at = folded.text.indexOf(w);
+    if (at < 0) {
+      return null;
+    }
+    while (at >= 0) {
+      ranges.push([folded.map[at], folded.map[at + w.length]]);
+      at = folded.text.indexOf(w, at + w.length);
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1]) {
+      last[1] = Math.max(last[1], r[1]);
+    } else {
+      merged.push([...r]);
+    }
+  }
+  return merged;
+}
+
+/** `text` as nodes with the `ranges` marked (text only, never markup). */
+function marked(text, ranges) {
   const el = ui.el;
+  if (!ranges || !ranges.length) {
+    return [text];
+  }
+  const nodes = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) {
+      nodes.push(text.slice(at, start));
+    }
+    nodes.push(el("mark", { class: "find-hit" }, text.slice(start, end)));
+    at = end;
+  }
+  if (at < text.length) {
+    nodes.push(text.slice(at));
+  }
+  return nodes;
+}
+
+/** A short piece of `text` around its first hit. */
+function snippet(text, ranges, room = 60) {
+  const start = ranges && ranges.length ? ranges[0][0] : 0;
+  const from = Math.max(0, start - room);
+  const to = Math.min(text.length, start + room * 2);
+  // Line breaks as spaces, one for one, so the hits keep their places (CSS folds runs).
+  const piece = text.slice(from, to).replace(/\s/g, " ");
+  const inside = (ranges || [])
+    .filter(([a, b]) => a >= from && b <= to)
+    .map(([a, b]) => [a - from, b - from]);
+  return { prefix: from > 0 ? "…" : "", piece, ranges: inside, suffix: to < text.length ? "…" : "" };
+}
+
+// ---- What is kept here ----
+
+/** Reads the letters, contacts and stars of the account once (opened here). */
+async function load() {
+  const p = page.p;
+  const [list, known, starred] = await Promise.all([letters(p), contacts(p), stars(p)]);
+  page.letters = list;
+  page.contacts = known;
+  page.stars = starred;
+  page.conversations = group(list, known);
+}
+
+function regroup() {
+  page.conversations = group(page.letters, page.contacts);
+}
+
+function conversationOf(id) {
+  return page.conversations.find((x) => x.contact.account === id)
+    || { contact: page.contacts.get(id) || newContact(id, "person", "", ""), letters: [], unread: 0 };
+}
+
+/** What the fragment asks for: `{ with, letter }`, `{ write: true }`, or `{}`. */
+function wanted() {
+  const hash = location.hash;
+  if (hash === "#new") {
+    return { write: true };
+  }
+  const m = /^#with=([0-9a-f]{32})(?:&l=([A-Za-z0-9:_-]{1,200}))?$/.exec(hash);
+  return m ? { with: m[1], letter: m[2] || null } : {};
+}
+
+function letterHref(l) {
+  return `#with=${l.with}&l=${l.id}`;
+}
+
+// ---- The column ----
+
+function letterNode(l, contact, words) {
+  const el = ui.el;
+  const p = page.p;
   const mine = l.dir === "out";
-  const head = el("p", { class: "hub-letter-head" },
-    el("strong", {}, mine ? "You" : (contact.kind === "library" ? `${full(contact)}` : (l.name || full(contact)))),
-    " ", el("span", { class: "muted" }, `· ${when(l.at)}`));
+  const starred = page.stars.has(l.id);
+  const from = mine ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || fullOf(contact)));
+  const star = el("button", {
+    type: "button",
+    class: `icon-button letter-star${starred ? " starred" : ""}`,
+    title: starred ? "Unstar" : "Star",
+    "aria-label": starred ? "Unstar this letter" : "Star this letter",
+    "aria-pressed": String(starred),
+  });
+  star.append(starIcon());
+  star.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
+  const head = el("header", { class: "mail-letter-head" },
+    el("strong", {}, from), " ", el("span", { class: "muted" }, `· ${when(l.at)}`));
   if (!mine && contact.kind === "library" && l.name) {
     head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
   }
-  const node = el("li", { class: mine ? "hub-letter out" : "hub-letter in" }, head);
-  if (l.text) {
-    node.append(el("p", { class: "hub-letter-text" }, l.text));
+  head.append(star);
+  const node = el("section", {
+    class: `mail-letter ${mine ? "out" : "in"}${starred ? " starred" : ""}${!mine && !l.read ? " unread" : ""}`,
+    "data-id": l.id,
+    tabindex: "-1",
+    "aria-label": `${mine ? "Your letter" : `A letter from ${from}`}, ${when(l.at)}`,
+  }, head);
+  const text = String(l.text || "");
+  if (text) {
+    const body = el("div", { class: "mail-letter-text" });
+    const all = hits(text, words);
+    // Paragraphs at blank lines; a single line break stays one (CSS `pre-line`).
+    let at = 0;
+    for (const part of text.split(/(\n\s*\n)/)) {
+      if (/^\n\s*\n$/.test(part) || !part) {
+        at += part.length;
+        continue;
+      }
+      const inside = (all || [])
+        .filter(([a, b]) => a < at + part.length && b > at)
+        .map(([a, b]) => [Math.max(a, at) - at, Math.min(b, at + part.length) - at]);
+      body.append(el("p", {}, ...marked(part, inside)));
+      at += part.length;
+    }
+    node.append(body);
   }
   for (const a of l.attachments || []) {
-    node.append(el("p", { class: "muted" }, attachmentText(a)));
+    node.append(el("p", { class: "muted mail-attachment" }, attachmentText(a)));
   }
   const status = el("span", { class: "muted", role: "status" });
-  const actions = el("div", { class: "hub-letter-actions" });
+  const actions = el("div", { class: "mail-letter-actions" });
   if (mine && l.state !== "sent") {
     status.textContent = l.state === "failed" ? `Not sent: ${refusal(0, l.error, "")}` : "Not sent yet.";
     actions.append(button("Send again", async () => {
-      await send(p, l);
-      redraw();
+      const sent = await send(p, l).catch((e) => {
+        if (e instanceof NotSent && e.kept) {
+          Object.assign(l, e.kept);
+        }
+        throw e;
+      });
+      Object.assign(l, sent);
+      draw();
     }, { status }));
   }
   actions.append(button("Delete", async () => {
     if (confirm("Delete this letter here? The other side keeps their copy.")) {
       await deleteLetter(p, l.id);
-      redraw();
+      page.letters = page.letters.filter((x) => x.id !== l.id);
+      page.stars.delete(l.id);
+      regroup();
+      draw();
     }
-  }, { status }));
+  }, { cls: "letter-delete", status }));
   node.append(actions, status);
   return node;
 }
 
-/** The form to write `to` (a conversation's contact), or to look someone up. */
-function writeForm(p, { to = null, replyTo = null, mailFrom = null, done }) {
+function starIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon star");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "#i-star");
+  svg.append(use);
+  return svg;
+}
+
+/**
+ * The form to write `to` (a conversation's contact), or to look someone up. What is
+ * typed is kept in `page.drafts` until it is sent, so a drawing never loses it.
+ */
+function writeForm({ to = null, replyTo = null, done }) {
   const el = ui.el;
+  const p = page.p;
+  const draftKey = to ? to.id : "new";
+  const draft = page.drafts.get(draftKey) || { to: "", text: "" };
   const status = el("p", { role: "status", class: "muted" });
   const text = el("textarea", { rows: "5", name: "text", maxlength: String(MAX_TEXT_CHARS), "aria-label": to ? "Reply" : "Your letter" });
+  text.value = draft.text;
   const fields = [];
   let address = null;
   if (!to) {
     address = el("input", { type: "text", name: "to", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "olga.smiths", id: "hub-mail-to" });
+    address.value = draft.to;
     fields.push(el("label", { for: "hub-mail-to" }, "To"), address);
   }
+  const keep = () => {
+    const value = { to: address ? address.value : "", text: text.value };
+    if (value.to || value.text) {
+      page.drafts.set(draftKey, value);
+    } else {
+      page.drafts.delete(draftKey);
+    }
+  };
+  text.addEventListener("input", keep);
+  if (address) {
+    address.addEventListener("input", keep);
+  }
+  const sent = () => {
+    text.value = "";
+    if (address) {
+      address.value = "";
+    }
+    page.drafts.delete(draftKey);
+  };
   const submit = el("button", { type: "submit", class: "primary" }, to ? "Reply" : "Send");
   const form = el("form", { class: "hub-mail-form" }, ...fields, text, submit, status);
+  const kept = async (letter) => {
+    const at = page.letters.findIndex((x) => x.id === letter.id);
+    if (at >= 0) {
+      page.letters[at] = letter;
+    } else {
+      page.letters.push(letter);
+    }
+    page.contacts = await contacts(p);
+    regroup();
+  };
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
@@ -729,11 +1068,12 @@ function writeForm(p, { to = null, replyTo = null, mailFrom = null, done }) {
       if (!target) {
         target = await find(p, address.value);
       }
-      await write(p, target, text.value, { replyTo });
+      const letter = await write(p, target, text.value, { replyTo });
       status.textContent = "";
-      text.value = "";
+      sent();
+      await kept(letter);
       const outside = target.kind === "person" && target.address && !target.address.endsWith(`.${p.handle}`);
-      const mode = outside ? (mailFrom || ((await settings(p).catch(() => null)) || {}).mail_from) : null;
+      const mode = outside ? (page.mailFrom || ((await settings(p).catch(() => null)) || {}).mail_from) : null;
       if (mode === "library") {
         flash = "Sent. You take letters only from people of your library, so they cannot reply: choose “people I write to” in My account → Mail settings.";
       }
@@ -745,9 +1085,9 @@ function writeForm(p, { to = null, replyTo = null, mailFrom = null, done }) {
             await keepContact(p, accept(e.contact, e.key));
             if (e.letter) {
               // The letter is kept: sent again with the key now trusted.
-              await send(p, e.letter);
+              await kept(await send(p, e.letter));
               status.textContent = "";
-              text.value = "";
+              sent();
               done(e.letter.with);
             } else {
               form.requestSubmit();
@@ -756,8 +1096,9 @@ function writeForm(p, { to = null, replyTo = null, mailFrom = null, done }) {
       } else if (e instanceof NotSent && e.kept) {
         // Kept here as not sent: shown in the conversation with Send again.
         flash = e.message;
-        text.value = "";
+        sent();
         status.textContent = "";
+        await kept(e.kept);
         done(e.kept.with);
       } else {
         status.textContent = e && e.message ? e.message : String(e);
@@ -769,139 +1110,1062 @@ function writeForm(p, { to = null, replyTo = null, mailFrom = null, done }) {
   return form;
 }
 
-/** The fragment's conversation (`#with=<id>`), or null. */
-function wanted() {
-  const m = /^#with=([0-9a-f]{32})$/.exec(location.hash);
-  return m ? m[1] : null;
+/** Opens conversation `id` (a letter of it: `letter`) through the fragment. */
+function openConversation(id, letter = null) {
+  const hash = letter ? `#with=${id}&l=${letter}` : `#with=${id}`;
+  if (location.hash === hash) {
+    draw();
+  } else {
+    location.hash = hash;
+  }
+}
+
+/** The column's notices: the line kept for this drawing, a device without the key. */
+function notices() {
+  const el = ui.el;
+  const nodes = [];
+  if (flash) {
+    nodes.push(el("div", { class: "notice hub-notice", role: "status" }, el("span", {}, flash)));
+    flash = "";
+  }
+  if (!page.p.personal) {
+    nodes.push(el("p", { class: "hint" }, "This device does not hold your personal key: your letters are on your other devices."));
+  }
+  return nodes;
+}
+
+function newLetterNodes() {
+  const el = ui.el;
+  return [
+    el("h1", { class: "mail-with" }, "New letter"),
+    ...notices(),
+    el("div", { class: "hub-mail-new" },
+      writeForm({ done: (id) => openConversation(id) }),
+      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. The hub sees who writes to whom and when, never what is written.")),
+  ];
+}
+
+function conversationNodes(conv) {
+  const el = ui.el;
+  const p = page.p;
+  const open = conv.contact.account;
+  const nodes = [el("h1", { class: "mail-with" }, ...who(conv.contact)), ...notices()];
+  if (conv.contact.pending) {
+    nodes.push(el("div", { class: "notice error", role: "alert" },
+      el("span", {}, `The keys of ${fullOf(conv.contact)} changed: their new letters wait. It may be a new start of their account, or someone posing as them. Continue only if you trust it, e.g. they told you so.`),
+      button("Continue", async () => {
+        await trustKey(p, open);
+        await absorb(p);
+        await load();
+        draw();
+      }),
+      button("Delete their new letters", async () => {
+        for (const r of await store.mailRecords(p)) {
+          if (r.stamp && r.stamp.sender === open) {
+            await store.remove(p, store.MAIL_KIND, r.id);
+          }
+        }
+        const contact = await contactOf(p, open);
+        if (contact) {
+          delete contact.pending;
+          await keepContact(p, contact);
+        }
+        store.push(p).catch(() => {});
+        await load();
+        draw();
+      })));
+  }
+  const words = findWords(page.find);
+  const list = newestFirst() ? [...conv.letters].reverse() : conv.letters;
+  const letters = el("div", { class: "mail-letters" });
+  for (const l of list) {
+    letters.append(letterNode(l, conv.contact, words));
+  }
+  const last = [...conv.letters].reverse().find((l) => l.dir === "in");
+  const reply = [];
+  if (conv.contact.kind === "library" && !last) {
+    reply.push(el("p", { class: "hint" }, "The library replies here when it answers."));
+  }
+  reply.push(writeForm({
+    to: { kind: conv.contact.kind, id: open, address: conv.contact.address, library: conv.contact.library },
+    replyTo: last ? last.letter : null,
+    done: () => openConversation(open),
+  }));
+  // Reply next to the newest letter.
+  if (newestFirst()) {
+    nodes.push(...reply, letters);
+  } else {
+    nodes.push(letters, ...reply);
+  }
+  return nodes;
+}
+
+// ---- The sidebar ----
+
+function itemCheckbox(label) {
+  const el = ui.el;
+  const box = el("input", { type: "checkbox", class: "item-select", "aria-label": `Select ${label}` });
+  const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  mark.setAttribute("class", "check-mark");
+  mark.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "#i-check");
+  mark.append(use);
+  return [box, mark];
+}
+
+function drawDirect(current) {
+  const el = ui.el;
+  const ul = document.querySelector(".mail-conversations");
+  if (!ul) {
+    return;
+  }
+  const items = [];
+  for (const conv of page.conversations) {
+    const last = conv.letters[conv.letters.length - 1];
+    const id = conv.contact.account;
+    const a = el("a", { href: `#with=${id}` }, el("span", { class: "conv-who" }, ...who(conv.contact)));
+    if (conv.unread) {
+      a.append(" ", el("span", { class: "hub-badge", "aria-label": `${conv.unread} unread` }, String(conv.unread)));
+    }
+    if (conv.contact.pending) {
+      a.append(" ", el("span", { class: "badge" }, "keys changed"));
+    }
+    if (last) {
+      a.append(el("span", { class: "conv-last" }, `${last.dir === "out" ? "You: " : ""}${(last.text || "").slice(0, 120)}`),
+        el("span", { class: "conv-when" }, when(last.at)));
+    }
+    const li = el("li", { class: `conv-item${conv.unread ? " unread" : ""}${id === current ? " current" : ""}`, "data-id": id },
+      ...itemCheckbox(nameOf(conv.contact)), a);
+    if (id === current) {
+      a.setAttribute("aria-current", "page");
+    }
+    items.push(li);
+  }
+  if (!items.length) {
+    items.push(el("li", { class: "hint" }, "No letters yet. Press the pen (or w) to write one."));
+  }
+  ul.replaceChildren(...items);
+}
+
+function drawSaved() {
+  const el = ui.el;
+  const ul = document.querySelector(".mail-saved");
+  if (!ul) {
+    return;
+  }
+  const items = [];
+  const starred = page.letters.filter((l) => page.stars.has(l.id)).sort((a, b) => b.at - a.at);
+  for (const l of starred) {
+    const contact = page.contacts.get(l.with) || newContact(l.with, "person", "", "");
+    const from = l.dir === "out" ? `You to ${nameOf(contact)}` : nameOf(contact);
+    const a = el("a", { href: letterHref(l) },
+      el("span", { class: "conv-who" }, el("strong", {}, from)),
+      el("span", { class: "conv-last" }, (l.text || "").slice(0, 120)),
+      el("span", { class: "conv-when" }, when(l.at)));
+    items.push(el("li", { class: "saved-item", "data-id": l.id }, ...itemCheckbox(`the letter of ${when(l.at)}`), a));
+  }
+  if (!items.length) {
+    items.push(el("li", { class: "hint" }, "No starred letters. A star keeps a letter here: press the star in its head, or b for the letter at the top."));
+  }
+  ul.replaceChildren(...items);
+}
+
+function drawFind() {
+  const el = ui.el;
+  const panel = document.querySelector(".mail-results");
+  const tab = document.querySelector('.reader-tabs [data-tab="find"]');
+  const section = document.getElementById("tab-find");
+  if (!panel || !tab || !section) {
+    return;
+  }
+  const words = findWords(page.find);
+  if (!words.length) {
+    tab.hidden = true;
+    section.hidden = true;
+    panel.replaceChildren();
+    if (activeTab() === "find") {
+      showTab("direct");
+    }
+    return;
+  }
+  let count = 0;
+  const groups = [];
+  for (const conv of page.conversations) {
+    const found = [];
+    for (const l of [...conv.letters].reverse()) {
+      const ranges = hits(String(l.text || ""), words);
+      if (ranges) {
+        found.push([l, ranges]);
+      }
+    }
+    if (!found.length) {
+      continue;
+    }
+    count += found.length;
+    const ul = el("ul", { class: "annotation-links find-list" });
+    for (const [l, ranges] of found.slice(0, FIND_PER_CONVERSATION)) {
+      const cut = snippet(String(l.text || ""), ranges);
+      ul.append(el("li", { class: "find-item", "data-id": l.id },
+        el("a", { href: letterHref(l) },
+          el("span", { class: "conv-when" }, `${l.dir === "out" ? "You · " : ""}${when(l.at)}`),
+          el("span", { class: "find-snippet" }, cut.prefix, ...marked(cut.piece, cut.ranges), cut.suffix))));
+    }
+    groups.push(el("h3", { class: "list-title" }, nameOf(conv.contact)), ul);
+  }
+  if (!groups.length) {
+    groups.push(el("p", { class: "hint" }, "No letter here has these words."));
+  }
+  panel.replaceChildren(...groups);
+  tab.hidden = false;
+  section.hidden = false;
+  tab.querySelector(".tab-count").textContent = String(count);
+  tab.setAttribute("aria-label", `Search results: ${count}`);
+}
+
+// ---- Tabs and the list toolbar ----
+
+function activeTab() {
+  const a = document.querySelector(".reader-tabs a.active");
+  return a ? a.dataset.tab : "direct";
+}
+
+function showTab(name) {
+  const sidebar = document.getElementById("sidebar");
+  if (!sidebar) {
+    return;
+  }
+  for (const a of sidebar.querySelectorAll(".reader-tabs a")) {
+    const on = a.dataset.tab === name;
+    a.classList.toggle("active", on);
+    if (on) {
+      a.setAttribute("aria-current", "true");
+    } else {
+      a.removeAttribute("aria-current");
+    }
+  }
+  for (const panel of sidebar.querySelectorAll(".tab-panel")) {
+    panel.classList.toggle("active", panel.dataset.tab === name);
+  }
+  if (name !== "find") {
+    sessionSet(TAB_KEY, name);
+  }
+  syncTools();
+}
+
+function checked() {
+  const panel = document.querySelector(".tab-panel.active");
+  return panel ? [...panel.querySelectorAll(".item-select:checked")].map((box) => box.closest("li").dataset.id) : [];
+}
+
+/** The toolbar of the lists: shown on Direct and Saved, its buttons for the checked. */
+function syncTools() {
+  const tools = document.querySelector(".sidebar-tools");
+  const actions = tools && tools.querySelector(".list-actions");
+  if (!actions) {
+    return;
+  }
+  const tab = activeTab();
+  const panel = document.querySelector(".tab-panel.active");
+  const boxes = panel ? [...panel.querySelectorAll(".item-select")] : [];
+  tools.hidden = tab === "find";
+  actions.hidden = tab === "find";
+  const ids = checked();
+  const none = ids.length === 0;
+  const direct = tab === "direct";
+  actions.querySelector(".list-read").hidden = !direct;
+  actions.querySelector(".list-delete").hidden = !direct;
+  actions.querySelector(".list-more").hidden = !direct;
+  actions.querySelector(".list-unstar").hidden = direct;
+  for (const b of actions.querySelectorAll(".icon-button, .list-more summary")) {
+    if (b.matches(".list-more summary")) {
+      b.closest("details").classList.toggle("disabled", none);
+    } else {
+      b.disabled = none;
+    }
+  }
+  // Block: one or more people (never a library).
+  const block = actions.querySelector(".list-block");
+  block.disabled = none || ids.some((id) => (page.contacts.get(id) || {}).kind === "library");
+  const all = actions.querySelector(".select-all");
+  all.disabled = boxes.length === 0;
+  all.checked = boxes.length > 0 && ids.length === boxes.length;
+  all.indeterminate = ids.length > 0 && ids.length < boxes.length;
+}
+
+function setupTools() {
+  const sidebar = document.getElementById("sidebar");
+  const actions = sidebar && sidebar.querySelector(".list-actions");
+  if (!actions) {
+    return;
+  }
+  sidebar.addEventListener("change", (event) => {
+    if (event.target.matches(".item-select")) {
+      syncTools();
+    }
+  });
+  actions.querySelector(".select-all").addEventListener("change", (event) => {
+    const panel = document.querySelector(".tab-panel.active");
+    for (const box of panel ? panel.querySelectorAll(".item-select") : []) {
+      box.checked = event.target.checked;
+    }
+    syncTools();
+  });
+  const run = (selector, fn) => actions.querySelector(selector).addEventListener("click", async () => {
+    const ids = checked();
+    if (!ids.length) {
+      return;
+    }
+    const details = actions.querySelector(".list-more");
+    details.open = false;
+    try {
+      await fn(ids);
+    } catch (e) {
+      alert(e && e.message ? e.message : String(e));
+    }
+    draw();
+  });
+  run(".list-read", async (ids) => {
+    for (const id of ids) {
+      await markRead(page.p, id, page.letters);
+    }
+    regroup();
+    refreshTab();
+  });
+  run(".list-delete", async (ids) => {
+    const text = ids.length === 1
+      ? "Delete every letter of this conversation here? The other side keeps their copies."
+      : `Delete every letter of these ${ids.length} conversations here? The other side keeps their copies.`;
+    if (!confirm(text)) {
+      return;
+    }
+    for (const id of ids) {
+      await deleteConversation(page.p, id);
+    }
+    await load();
+    if (ids.includes(wanted().with)) {
+      history.replaceState(null, "", location.pathname);
+    }
+    refreshTab();
+  });
+  run(".list-block", async (ids) => {
+    const names = ids.map((id) => fullOf(page.contacts.get(id))).join(", ");
+    if (!confirm(`Block ${names}? The hub refuses their letters to you; they are not told. Their letters here are deleted.`)) {
+      return;
+    }
+    for (const id of ids) {
+      await setPerson(page.p, "block", id);
+      await deleteConversation(page.p, id);
+    }
+    await load();
+    if (ids.includes(wanted().with)) {
+      history.replaceState(null, "", location.pathname);
+    }
+    refreshTab();
+  });
+  run(".list-unstar", async (ids) => {
+    for (const id of ids) {
+      await setStar(page.p, id, false);
+      page.stars.delete(id);
+    }
+  });
+}
+
+// ---- Stars ----
+
+async function toggleStar(id) {
+  const on = !page.stars.has(id);
+  await setStar(page.p, id, on);
+  if (on) {
+    page.stars.add(id);
+  } else {
+    page.stars.delete(id);
+  }
+  for (const node of document.querySelectorAll(".mail-letter")) {
+    if (node.dataset.id === id) {
+      node.classList.toggle("starred", on);
+      const b = node.querySelector(".letter-star");
+      b.classList.toggle("starred", on);
+      b.setAttribute("aria-pressed", String(on));
+      b.title = on ? "Unstar" : "Star";
+      b.setAttribute("aria-label", on ? "Unstar this letter" : "Star this letter");
+    }
+  }
+  drawSaved();
+  syncTools();
+  updateStatus();
+}
+
+/** The letter at the top of the column (or the one with the keyboard focus). */
+function topLetter() {
+  const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest(".mail-letter");
+  if (focused) {
+    return focused;
+  }
+  const bar = document.querySelector(".topbar");
+  const head = document.querySelector(".running-head");
+  let limit = 0;
+  for (const b of [bar, head]) {
+    if (b) {
+      const r = b.getBoundingClientRect();
+      if (r.height > 0 && getComputedStyle(b).visibility !== "hidden" && getComputedStyle(b).display !== "none") {
+        limit = Math.max(limit, r.bottom);
+      }
+    }
+  }
+  const all = [...document.querySelectorAll(".mail-letter")];
+  return all.find((node) => node.getBoundingClientRect().bottom > limit + 8) || all[all.length - 1] || null;
+}
+
+// ---- The running head and the status line ----
+
+let statusFrame = 0;
+function updateStatus() {
+  cancelAnimationFrame(statusFrame);
+  statusFrame = requestAnimationFrame(() => {
+    const progress = document.querySelector(".status-line .status-progress");
+    const title = document.querySelector(".running-title");
+    const unsent = document.querySelector(".status-line .status-unsent");
+    const star = document.querySelector(".mail-star");
+    const want = wanted();
+    const conv = want.with ? conversationOf(want.with) : null;
+    if (title) {
+      title.textContent = want.write ? "New letter" : conv ? whoText(conv.contact) : "Mail";
+    }
+    const node = conv ? topLetter() : null;
+    if (progress) {
+      if (node && conv) {
+        const index = conv.letters.findIndex((l) => l.id === node.dataset.id);
+        const l = conv.letters[index];
+        const n = newestFirst() ? conv.letters.length - index : index + 1;
+        progress.textContent = l ? `Letter ${n} of ${conv.letters.length} · ${when(l.at)}` : "";
+      } else {
+        progress.textContent = "";
+      }
+    }
+    if (unsent) {
+      unsent.hidden = !page.letters.some((l) => l.dir === "out" && l.state && l.state !== "sent");
+    }
+    if (star) {
+      const on = Boolean(node && page.stars.has(node.dataset.id));
+      star.hidden = !node;
+      star.classList.toggle("starred", on);
+      star.setAttribute("aria-pressed", String(on));
+      star.title = on ? "Unstar the letter at the top (b)" : "Star the letter at the top (b)";
+    }
+  });
+}
+
+// ---- Drawing ----
+
+let drawing = Promise.resolve();
+
+/** Draws the sidebar and the column from what is kept in memory. */
+function draw() {
+  drawing = drawing.then(drawNow).catch((e) => console.error(e));
+  return drawing;
+}
+
+async function drawNow() {
+  const want = wanted();
+  const wide = !shelfgaugeReader.phone.matches;
+  let open = want.with || null;
+  // A wide screen opens the newest conversation; a phone shows the list first.
+  if (!open && !want.write && wide && page.conversations.length) {
+    open = page.conversations[0].contact.account;
+    history.replaceState(null, "", `#with=${open}`);
+  }
+  drawDirect(open);
+  drawSaved();
+  drawFind();
+  syncTools();
+  let nodes;
+  if (want.write || (!open && !page.conversations.length)) {
+    nodes = newLetterNodes();
+  } else if (open) {
+    nodes = conversationNodes(conversationOf(open));
+  } else {
+    nodes = [ui.el("h1", { class: "mail-with" }, "Mail"), ...notices(),
+      ui.el("p", { class: "hint" }, "Choose a conversation from the list, or write a new letter (the pen, or w).")];
+  }
+  // The same view drawn again keeps its place; another one is scrolled to.
+  const key = `${open || ""}|${want.letter || ""}|${want.write ? "new" : ""}`;
+  const same = key === page.shown;
+  page.shown = key;
+  const y = window.scrollY;
+  // A field of the form being typed in gets the focus back, with its selection.
+  const active = document.activeElement;
+  const typing = same && active instanceof HTMLElement && active.closest("#hub-app .hub-mail-form")
+    ? { name: active.getAttribute("name"), start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  ui.show(...nodes);
+  if (same) {
+    window.scrollTo({ top: y });
+    const field = typing && typing.name ? document.querySelector(`#hub-app .hub-mail-form [name="${typing.name}"]`) : null;
+    if (field) {
+      field.focus({ preventScroll: true });
+      try {
+        field.setSelectionRange(typing.start, typing.end);
+      } catch (e) {
+        // Not a text field.
+      }
+    }
+  } else if (want.letter) {
+    const target = [...document.querySelectorAll(".mail-letter")].find((n) => n.dataset.id === want.letter);
+    if (target) {
+      target.scrollIntoView({ block: "start" });
+      target.focus({ preventScroll: true });
+    }
+  } else if (open) {
+    // The newest letter in view: the end of the conversation, oldest first.
+    if (newestFirst()) {
+      window.scrollTo({ top: 0 });
+    } else {
+      const all = document.querySelectorAll(".mail-letter");
+      const last = all[all.length - 1];
+      if (last) {
+        last.scrollIntoView({ block: "start" });
+      }
+    }
+  } else if (want.write) {
+    window.scrollTo({ top: 0 });
+    const field = document.getElementById("hub-mail-to");
+    if (field && wide) {
+      field.focus();
+    }
+  }
+  updateStatus();
+  updateFits();
+  if (open) {
+    const conv = conversationOf(open);
+    if (conv.unread) {
+      await markRead(page.p, open, page.letters);
+      regroup();
+      drawDirect(open);
+      refreshTab();
+    }
+  }
+}
+
+// ---- Focus mode, the keys, the Aa panel ----
+
+const root = document.documentElement;
+const focused = () => root.classList.contains("reading-focus");
+const phone = () => shelfgaugeReader.phone.matches;
+const panelOpen = () => {
+  const panel = document.getElementById("reader-settings");
+  return (Boolean(panel) && panel.matches(":popover-open"))
+    || (document.activeElement instanceof Element && document.activeElement.matches(".find-input"));
+};
+
+function peek(on) {
+  root.classList.toggle("topbar-peek", on);
+}
+
+/** Focus mode on a column that fits the window: the top bar stays (reader.js's rule). */
+function updateFits() {
+  const bar = document.querySelector(".topbar");
+  const barHeight = bar ? bar.getBoundingClientRect().height : 0;
+  const fits = root.classList.contains("page-fits");
+  const content = document.body.scrollHeight - (fits ? barHeight : 0);
+  const view = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  root.classList.toggle("page-fits", focused() && content + barHeight <= view + 1);
+}
+
+function setFocus(on) {
+  if (!phone()) {
+    shelfgaugeReader.setFocus(on);
+  }
+  updateFits();
+  peek(panelOpen());
+  syncSettings();
+  updateStatus();
+}
+
+function setupFocus() {
+  const focusButton = document.querySelector(".focus-button");
+  if (focusButton) {
+    focusButton.hidden = false;
+    focusButton.addEventListener("click", () => setFocus(!focused()));
+  }
+  // On a wide screen the sidebar toggle leaves focus mode (as in the reader).
+  document.addEventListener("click", (event) => {
+    if (!focused() || phone() || !event.target.closest(".sidebar-toggle")) {
+      return;
+    }
+    setFocus(false);
+    const toggle = document.querySelector(".sidebar-toggle");
+    if (toggle.getAttribute("aria-expanded") === "true") {
+      event.stopPropagation();
+    }
+  }, { capture: true });
+  // On a phone a conversation or letter chosen in the open sidebar closes it.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest(".sidebar a[href]");
+    if (!phone() || !link || link.closest(".reader-tabs") || !document.body.classList.contains("sidebar-shown")) {
+      return;
+    }
+    document.body.classList.remove("sidebar-shown");
+    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
+  });
+  // The top bar comes back on scroll up and at the top edge.
+  let lastY = window.scrollY;
+  window.addEventListener("scroll", () => {
+    const y = window.scrollY;
+    const delta = y - lastY;
+    updateStatus();
+    if (!focused() || panelOpen() || (Math.abs(delta) < 8 && y > 0)) {
+      return;
+    }
+    lastY = y;
+    peek(delta < 0 || y <= 0);
+  }, { passive: true });
+  let peekByMouse = false;
+  document.addEventListener("mousemove", (event) => {
+    if (!focused() || panelOpen()) {
+      return;
+    }
+    if (event.clientY <= 6) {
+      peek(true);
+      peekByMouse = true;
+    } else if (peekByMouse) {
+      const top = document.querySelector(".topbar");
+      if (top && event.clientY > top.getBoundingClientRect().bottom + 48) {
+        peek(false);
+        peekByMouse = false;
+      }
+    }
+  });
+  window.addEventListener("resize", () => {
+    updateFits();
+    updateStatus();
+  });
+  shelfgaugeReader.phone.addEventListener("change", () => {
+    updateFits();
+    syncSettings();
+  });
+}
+
+function setupKeys() {
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const target = event.target;
+    const typing = target instanceof HTMLInputElement && !["radio", "checkbox"].includes(target.type)
+      || target instanceof HTMLTextAreaElement
+      || target instanceof HTMLSelectElement
+      || (target instanceof HTMLElement && target.isContentEditable);
+    if (typing) {
+      return;
+    }
+    switch (event.key) {
+      case "Escape":
+        // The search first, then focus mode (app.js closes the phone's sidebar).
+        if (panelOpen()) {
+          break;
+        }
+        if (page.find) {
+          clearFind();
+        } else if (focused() && !phone()) {
+          setFocus(false);
+        }
+        break;
+      case "/":
+      case "s": {
+        // app.js would focus the field too; here the top bar is shown first.
+        event.preventDefault();
+        const input = document.querySelector(".mail-find .find-input");
+        if (input) {
+          peek(true);
+          input.focus();
+          input.select();
+        }
+        break;
+      }
+      case "f":
+        event.preventDefault();
+        setFocus(!focused());
+        break;
+      case "b": {
+        const node = wanted().with ? topLetter() : null;
+        if (node) {
+          event.preventDefault();
+          toggleStar(node.dataset.id).catch((e) => console.error(e));
+        }
+        break;
+      }
+      case "w":
+        event.preventDefault();
+        location.hash = "new";
+        break;
+      case "-":
+        event.preventDefault();
+        stepSetting("size", -1);
+        break;
+      case "=":
+      case "+":
+        event.preventDefault();
+        stepSetting("size", 1);
+        break;
+      case "0":
+        event.preventDefault();
+        saveSetting("size", shelfgaugeReader.OPTIONS.size[0]);
+        break;
+      default:
+    }
+  });
+}
+
+function clearFind() {
+  const input = document.querySelector(".mail-find .find-input");
+  if (input) {
+    input.value = "";
+  }
+  const had = Boolean(page.find);
+  page.find = "";
+  if (had) {
+    draw();
+  }
+  return had;
+}
+
+function setupFind() {
+  const form = document.querySelector(".mail-find");
+  const input = form && form.querySelector(".find-input");
+  if (!input) {
+    return;
+  }
+  let timer = 0;
+  const search = (raw) => {
+    const was = page.find;
+    page.find = raw.trim();
+    drawFind();
+    if (page.find && !was) {
+      showTab("find");
+    }
+    // The open conversation's hits marked.
+    if (wanted().with) {
+      draw();
+    }
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    search(input.value);
+    if (page.find) {
+      showTab("find");
+      // A phone shows the results: the sidebar opens over the column.
+      if (phone()) {
+        input.blur();
+        document.body.classList.add("sidebar-shown");
+        document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "true");
+      }
+    }
+  });
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => search(input.value), FIND_DEBOUNCE_MS);
+  });
+  // Esc in the field only leaves it (app.js blurs it); a second Esc clears the search.
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+    }
+  });
+  const close = form.querySelector(".find-close");
+  if (close) {
+    close.hidden = false;
+    for (const type of ["pointerdown", "mousedown"]) {
+      close.addEventListener(type, (e) => e.preventDefault());
+    }
+    close.addEventListener("click", () => {
+      clearFind();
+      input.blur();
+    });
+  }
+}
+
+// The Aa panel: the reader's settings (theme.js), without the ones for pages, and the
+// order of letters.
+let steps = null;
+
+function saveSetting(name, value) {
+  const current = shelfgaugeReader.current();
+  current[name] = value;
+  shelfgaugeReader.save(current);
+  syncSettings();
+  updateFits();
+  updateStatus();
+}
+
+function stepSetting(name, delta) {
+  const list = steps[name];
+  const index = list.indexOf(shelfgaugeReader.current()[name]) + delta;
+  if (index >= 0 && index < list.length) {
+    saveSetting(name, list[index]);
+  }
+}
+
+function applyTheme(theme) {
+  const value = shelfgaugeReader.setTheme(theme);
+  const select = document.querySelector(".theme-select");
+  if (select) {
+    select.value = value;
+  }
+  document.dispatchEvent(new CustomEvent("shelfgauge:theme", { detail: value }));
+}
+
+function syncSettings() {
+  const focusButton = document.querySelector(".focus-button");
+  if (focusButton) {
+    focusButton.setAttribute("aria-pressed", String(focused()));
+  }
+  const form = document.querySelector("#reader-settings form");
+  if (!form) {
+    return;
+  }
+  const settings = shelfgaugeReader;
+  const current = settings.current();
+  current.theme = settings.choice();
+  current.order = newestFirst() ? "new" : "old";
+  for (const [name, value] of Object.entries(current)) {
+    for (const input of form.querySelectorAll(`input[name="${name}"]`)) {
+      if (input.type === "radio") {
+        input.checked = input.value === value;
+      }
+    }
+  }
+  const font = form.querySelector('select[name="font"]');
+  if (font) {
+    font.value = current.font;
+    font.className = `font-select font-${current.font}`;
+  }
+  form.elements.focus.checked = focused();
+  form.elements.focus.disabled = phone();
+  if (form.elements.status) {
+    form.elements.status.checked = current.status === "on";
+  }
+  const text = document.querySelector(".mail-column .text");
+  const article = document.querySelector(".mail-column");
+  if (text && article) {
+    const style = getComputedStyle(text);
+    const fontSize = parseFloat(style.fontSize);
+    const width = getComputedStyle(article).maxWidth;
+    const shown = {
+      size: `${Math.round(fontSize)}px`,
+      leading: String(Math.round((parseFloat(style.lineHeight) / fontSize) * 100) / 100),
+      width: width === "none" ? "Full" : `${Math.round(parseFloat(width))}px`,
+    };
+    for (const fieldset of form.querySelectorAll(".stepper")) {
+      const name = fieldset.dataset.name;
+      const list = steps[name];
+      fieldset.querySelector('[data-step="-1"]').disabled = current[name] === list[0];
+      fieldset.querySelector('[data-step="1"]').disabled = current[name] === list[list.length - 1];
+      fieldset.querySelector(".step-value").textContent = shown[name];
+    }
+  }
+  // The circles of Custom and Auto in their colors (CSSOM: the CSP allows no style
+  // attributes), as reader.js draws them.
+  const palette = typeof shelfgaugePalette === "undefined" ? null : shelfgaugePalette;
+  const derived = palette && root.dataset.cbg ? palette.derive(root.dataset.cbg, root.dataset.caccent) : null;
+  if (derived) {
+    form.style.setProperty("--swatch-custom", `radial-gradient(circle, ${derived.accent} 0 32%, ${derived.bg} 35%)`);
+  } else {
+    form.style.removeProperty("--swatch-custom");
+  }
+  const pairSet = form.querySelector(".theme-pair");
+  if (pairSet) {
+    pairSet.hidden = settings.choice() !== "";
+    const backgrounds = [];
+    for (const name of Object.keys(settings.AUTO)) {
+      const select = pairSet.querySelector(`select[name="${name}"]`);
+      const value = settings.AUTO[name].includes(root.dataset[name]) ? root.dataset[name] : settings.AUTO[name][0];
+      if (select && select.value !== value) {
+        select.value = value;
+      }
+      const circle = form.querySelector(`.swatch-row .swatch-${value} span`);
+      backgrounds.push(value === "custom" && derived
+        ? derived.bg
+        : circle ? getComputedStyle(circle).backgroundColor : name === "tdark" ? "#0d1117" : "#ffffff");
+    }
+    form.style.setProperty("--swatch-auto", `linear-gradient(135deg, ${backgrounds[0]} 50%, ${backgrounds[1]} 50%)`);
+    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const [systemSide, otherSide] = dark ? ["night", "day"] : ["day", "night"];
+    const note = pairSet.querySelector(".pair-note");
+    if (note) {
+      note.textContent = settings.autoFlipped()
+        ? `The ${otherSide}'s theme for now: tap Auto again for the ${systemSide}'s.`
+        : `Tap Auto again for the ${otherSide}'s theme for now.`;
+      note.hidden = false;
+    }
+  }
+  const colorSet = form.querySelector(".theme-colors");
+  if (colorSet) {
+    const shown = settings.custom();
+    colorSet.hidden = !shown;
+    if (shown) {
+      for (const [name, value] of [["cbg", root.dataset.cbg || shown.bg], ["caccent", root.dataset.caccent || shown.accent]]) {
+        const input = colorSet.querySelector(`input[name="${name}"]`);
+        if (input.value !== value) {
+          input.value = value;
+        }
+      }
+    }
+  }
+}
+
+function setupSettings() {
+  const settings = shelfgaugeReader;
+  steps = {};
+  for (const name of ["size", "leading", "width"]) {
+    steps[name] = [...settings.OPTIONS[name]].sort((a, b) => Number(a) - Number(b));
+  }
+  const panel = document.getElementById("reader-settings");
+  const form = panel && panel.querySelector("form");
+  const button = document.querySelector(".settings-button");
+  if (!panel || !form || !button) {
+    return;
+  }
+  if (!("showPopover" in panel)) {
+    panel.remove();
+    return;
+  }
+  // Nothing turns pages here: their settings are left out.
+  for (const name of [".awake", ".highlight", ".turn"]) {
+    form.querySelector(`.setting${name}`)?.remove();
+  }
+  const el = ui.el;
+  const order = el("fieldset", { class: "setting mail-order" }, el("legend", {}, "Letters"),
+    el("label", {}, el("input", { type: "radio", name: "order", value: "old" }), el("span", {}, "Oldest first")),
+    el("label", {}, el("input", { type: "radio", name: "order", value: "new" }), el("span", {}, "Newest first")),
+    el("p", { class: "setting-note" }, "Who may write to you: ", el("a", { href: `${store.base}/device` }, "My account → Mail settings"), "."));
+  form.querySelector(".settings-foot").before(order);
+  button.hidden = false;
+  form.addEventListener("submit", (event) => event.preventDefault());
+  form.addEventListener("change", (event) => {
+    const input = event.target;
+    if (input.name === "theme") {
+      applyTheme(input.value);
+    } else if (input.name === "order") {
+      localSet(ORDER_KEY, input.value === "new" ? "new" : null);
+      draw();
+    } else if (input.name in settings.AUTO) {
+      settings.setAuto({ [input.name]: input.value });
+    } else if (input.type === "color") {
+      settings.setColors({ [input.name]: input.value });
+    } else if (input.name === "focus") {
+      setFocus(input.checked);
+    } else if (input.type === "checkbox") {
+      saveSetting(input.name, input.checked ? "on" : "off");
+    } else if (input.name in settings.OPTIONS) {
+      saveSetting(input.name, input.value);
+    }
+    syncSettings();
+  });
+  form.addEventListener("input", (event) => {
+    if (event.target.type === "color") {
+      settings.setColors({ [event.target.name]: event.target.value });
+    }
+  });
+  form.addEventListener("click", (event) => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && input.name === "theme" && input.value === "" && settings.choice() === "") {
+      settings.flipAuto();
+      syncSettings();
+      return;
+    }
+    const stepButton = event.target.closest("[data-step]");
+    if (stepButton) {
+      stepSetting(stepButton.closest(".stepper").dataset.name, Number(stepButton.dataset.step));
+    } else if (event.target.closest(".settings-reset")) {
+      settings.save({});
+      syncSettings();
+      updateFits();
+    }
+  });
+  panel.addEventListener("toggle", (event) => {
+    if (event.newState === "open") {
+      syncSettings();
+    }
+    peek(event.newState === "open");
+  });
+  document.addEventListener("shelfgauge:theme", syncSettings);
+  syncSettings();
+}
+
+function setupTopbar() {
+  const write = document.querySelector(".mail-write");
+  if (write) {
+    write.hidden = false;
+    write.addEventListener("click", () => {
+      location.hash = "new";
+    });
+  }
+  const star = document.querySelector(".mail-star");
+  if (star) {
+    star.addEventListener("click", () => {
+      const node = topLetter();
+      if (node) {
+        toggleStar(node.dataset.id).catch((e) => console.error(e));
+      }
+    });
+  }
+  const sidebar = document.getElementById("sidebar");
+  if (sidebar) {
+    sidebar.classList.add("tabbed");
+    for (const a of sidebar.querySelectorAll(".reader-tabs a")) {
+      a.addEventListener("click", (event) => {
+        event.preventDefault();
+        showTab(a.dataset.tab);
+      });
+    }
+    const saved = sessionGet(TAB_KEY);
+    showTab(saved === "saved" ? "saved" : "direct");
+  }
 }
 
 /**
- * The page `/mail`: the conversations kept here at once, then the hub's new letters.
- * `helpers` are the app's (`el`, `show`, `pageTabs`, `signedOut`, `syncAccount`).
+ * The page `/mail`: the letters kept here at once, then the hub's new letters.
+ * `helpers` are the app's (`el`, `show`, `signedOut`, `syncAccount`).
  */
 export async function mailPage(helpers) {
   ui = helpers;
   const el = ui.el;
   let p = await store.current();
   if (!p) {
-    ui.show(...ui.pageTabs("mail", { title: "Mail" }), el("p", {}, "Sign in first: letters are kept in your account."),
+    document.querySelector(".layout")?.classList.add("mail-signed-out");
+    ui.show(el("h1", { class: "mail-with" }, "Mail"), el("p", {}, "Sign in first: letters are kept in your account."),
       el("p", {}, el("a", { class: "button primary", href: `${store.base}/signin` }, "Sign in")));
     return;
   }
-  const host = account.hubName();
-  const full = (contact) => (contact.address ? `${contact.address}@${host}` : "someone");
-  let mailFrom = null;
-  const draw = async () => {
-    const list = await conversations(p);
-    const open = wanted();
-    const nodes = [...ui.pageTabs("mail", { title: "Mail" })];
-    if (flash) {
-      nodes.push(el("div", { class: "notice hub-notice", role: "status" }, el("span", {}, flash)));
-      flash = "";
-    }
-    if (!p.personal) {
-      nodes.push(el("p", { class: "hint" }, "This device does not hold your personal key: your letters are on your other devices."));
-    }
-    if (open) {
-      const conv = list.find((x) => x.contact.account === open) || { contact: newContact(open, "person", "", ""), letters: [] };
-      nodes.push(el("p", {}, el("a", { href: `${store.base}/mail` }, "← All letters")));
-      nodes.push(el("h2", { class: "hub-mail-with" }, ...who(conv.contact, full)));
-      if (conv.contact.pending) {
-        const warning = el("div", { class: "notice error", role: "alert" },
-          el("span", {}, `The keys of ${full(conv.contact)} changed: their new letters wait. It may be a new start of their account, or someone posing as them. Continue only if you trust it, e.g. they told you so.`),
-          button("Continue", async () => {
-            await trustKey(p, open);
-            await absorb(p);
-            draw();
-          }),
-          button("Delete their new letters", async () => {
-            for (const r of await store.mailRecords(p)) {
-              if (r.stamp && r.stamp.sender === open) {
-                await store.remove(p, store.MAIL_KIND, r.id);
-              }
-            }
-            const contact = await contactOf(p, open);
-            if (contact) {
-              delete contact.pending;
-              await keepContact(p, contact);
-            }
-            store.push(p).catch(() => {});
-            draw();
-          }));
-        nodes.push(warning);
-      }
-      const letters = el("ul", { class: "hub-letters" });
-      for (const l of conv.letters) {
-        letters.append(letterNode(p, l, conv.contact, full, draw));
-      }
-      nodes.push(letters);
-      const last = [...conv.letters].reverse().find((l) => l.dir === "in");
-      if (conv.contact.kind === "library" && !last) {
-        nodes.push(el("p", { class: "hint" }, "The library replies here when it answers."));
-      }
-      nodes.push(writeForm(p, {
-        to: { kind: conv.contact.kind, id: open, address: conv.contact.address, library: conv.contact.library },
-        replyTo: last ? last.letter : null,
-        mailFrom,
-        done: () => draw(),
-      }));
-      const actions = el("div", { class: "hub-device-actions" },
-        button("Delete the conversation", async () => {
-          if (confirm("Delete every letter with them here? They keep their copies.")) {
-            await deleteConversation(p, open);
-            location.hash = "";
-          }
-        }));
-      if (conv.contact.kind === "person") {
-        actions.append(button("Block", async () => {
-          if (confirm(`Block ${full(conv.contact)}? The hub refuses their letters to you; they are not told.`)) {
-            await setPerson(p, "block", open);
-            await deleteConversation(p, open);
-            location.hash = "";
-          }
-        }));
-      }
-      nodes.push(actions);
-      ui.show(...nodes);
-      if (conv.unread) {
-        await markRead(p, open);
-        refreshTab();
-      }
-      return;
-    }
-    const newLetter = el("details", { class: "hub-mail-new" }, el("summary", {}, "New letter"),
-      writeForm(p, { mailFrom, done: (id) => { location.hash = `with=${id}`; } }),
-      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. The hub sees who writes to whom and when, never what is written."));
-    nodes.push(newLetter);
-    if (!list.length) {
-      nodes.push(el("p", { class: "muted" }, "No letters yet."));
-    } else {
-      const ul = el("ul", { class: "hub-conversations" });
-      for (const conv of list) {
-        const last = conv.letters[conv.letters.length - 1];
-        const a = el("a", { href: `#with=${conv.contact.account}` }, ...who(conv.contact, full));
-        const line = el("li", { class: conv.unread ? "unread" : "" }, a);
-        if (conv.unread) {
-          line.append(" ", el("span", { class: "hub-badge" }, String(conv.unread)));
-        }
-        if (conv.contact.pending) {
-          line.append(" ", el("span", { class: "muted" }, "· keys changed"));
-        }
-        if (last) {
-          line.append(el("br"), el("span", { class: "muted" }, `${last.dir === "out" ? "You: " : ""}${(last.text || "").slice(0, 80)} · ${when(last.at)}`));
-        }
-        ul.append(line);
-      }
-      nodes.push(ul);
-    }
-    ui.show(...nodes);
-  };
+  page.p = p;
+  const accountLine = document.querySelector(".mail-account");
+  if (accountLine) {
+    accountLine.textContent = `${p.name}.${p.handle}@${account.hubName()}`;
+    accountLine.hidden = false;
+  }
+  setupTopbar();
+  setupTools();
+  setupFocus();
+  setupKeys();
+  setupFind();
+  setupSettings();
+  await load();
+  // A phone starts with the list of conversations (the sidebar over the column).
+  const want = wanted();
+  if (phone() && !want.with && !want.write && page.conversations.length) {
+    document.body.classList.add("sidebar-shown");
+    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "true");
+  }
   window.addEventListener("hashchange", () => draw());
   await draw();
   // Then the hub: new letters, the key put, the settings for the warning.
   try {
     p = await ui.syncAccount(p);
-    mailFrom = (await settings(p).catch(() => null) || {}).mail_from || null;
+    page.p = p;
+    page.mailFrom = (await settings(p).catch(() => null) || {}).mail_from || null;
+    await load();
+    // Drafts and the place in the column are kept.
     await draw();
     refreshTab();
   } catch (e) {

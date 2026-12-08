@@ -117,6 +117,23 @@ struct ReadPage {
     client_log: bool,
 }
 
+/// `/mail` (V3 Phase 53.2): letters in the reader's layout.
+#[derive(Template)]
+#[template(path = "hub/mail.html")]
+struct MailPage {
+    base: String,
+    /// Debug builds: the page sends the app's log lines to the hub.
+    client_log: bool,
+}
+
+/// `/mail` for the base path `base`.
+fn mail_page(base: String) -> MailPage {
+    MailPage {
+        base,
+        client_log: super::client_log::ENABLED,
+    }
+}
+
 /// The Search panel of the reading view, empty.
 struct FindPanel {
     results: Option<FindResults>,
@@ -149,8 +166,9 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         // A library's address passed on as a link, `/to#smiths` (V3 Phase 48): the
         // fragment never reaches the hub, which serves the same page for every address.
         .route(&state.path("/to"), get(page))
-        // Letters between people of the hub (V3 Phase 53).
-        .route(&state.path("/mail"), get(page))
+        // Letters between people of the hub (V3 Phase 53), in the reader's layout
+        // (Phase 53.2).
+        .route(&state.path("/mail"), get(mail))
         .route(&state.path("/terms"), get(terms))
         .route(&state.path("/assets/{*path}"), get(asset))
         .route(&state.path("/sw.js"), get(service_worker))
@@ -239,6 +257,7 @@ fn shell_files() -> &'static (Vec<String>, String) {
             .unwrap_or_default(),
         );
         hasher.update(read_page(String::new()).render().unwrap_or_default());
+        hasher.update(mail_page(String::new()).render().unwrap_or_default());
         let version = hex_prefix(&hasher.finalize().into());
         (names, version)
     })
@@ -366,6 +385,7 @@ pub(crate) fn expected_files(base: &str) -> Vec<(String, Vec<u8>)> {
             format!("/r/{}", PublicationId::new([0; 16])),
             page(&read_page(base.to_owned())),
         ),
+        ("/mail".to_owned(), page(&mail_page(base.to_owned()))),
         ("/sw.js".to_owned(), service_worker_text(base).into_bytes()),
         (
             "/manifest.webmanifest".to_owned(),
@@ -407,6 +427,11 @@ async fn page(State(state): State<HubState>) -> Response {
     shell(&HomePage {
         base: state.path(""),
     })
+}
+
+/// `GET /mail`: the letters' page.
+async fn mail(State(state): State<HubState>) -> Response {
+    shell(&mail_page(state.path("")))
 }
 
 /// `GET /r/{id}`: the reading view for any well-formed publication id.

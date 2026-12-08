@@ -702,13 +702,105 @@
 .hub-find-result .notice button {
   margin-left: 0.5rem;
 }
-/* Mail (`/mail`, mail.js; V3 Phase 53). */
-.hub-mail-new {
-  margin: 1rem 0;
+/* Mail (`/mail`, templates/hub/mail.html and mail.js; V3 Phases 53 and 53.2): the
+   reader's layout, the conversations in the sidebar, the open one as a column of
+   letters in the reader's font (`.text`); the head, notices and forms in the page's
+   font. */
+.mail-column .text p {
+  text-indent: 0;
 }
-.hub-mail-new summary {
-  cursor: pointer;
-  font-weight: 600;
+.mail-column .text > :is(h1, .notice, .hint, .hub-mail-form, .hub-mail-new, .hub-status),
+.mail-letter-head,
+.mail-letter-actions,
+.mail-letter > [role="status"],
+.mail-attachment {
+  font-family: var(--font);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.mail-with {
+  margin: 0 0 1rem;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+.mail-with .muted {
+  font-weight: 400;
+}
+.mail-letters {
+  overflow-wrap: anywhere;
+}
+.mail-letter {
+  padding: 0.75rem 0 0.5rem;
+  border-top: 1px solid var(--border);
+  scroll-margin-top: calc(var(--topbar-height) + 1rem);
+}
+.mail-letter:first-child {
+  border-top: none;
+}
+.mail-letter:focus {
+  outline: none;
+}
+.mail-letter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.mail-letter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.3rem;
+  margin: 0 0 0.4rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.mail-letter-head strong {
+  color: var(--fg);
+}
+.mail-letter.unread .mail-letter-head strong {
+  color: var(--accent);
+}
+.mail-letter-head .letter-star {
+  margin-left: auto;
+}
+.mail-letter-text p {
+  margin: 0 0 0.6em;
+  white-space: pre-line;
+}
+.mail-letter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.mail-letter-actions button {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.85rem;
+}
+/* The actions of a letter show on its hover or focus (always on a touch screen). */
+@media (hover: hover) {
+  .mail-letter:not(:hover, :focus-within) .mail-letter-actions .letter-delete {
+    visibility: hidden;
+  }
+}
+.mail-column mark.find-hit,
+.mail-results mark.find-hit {
+  color: inherit;
+  background-color: var(--find-bg);
+}
+/* The star: an outline, filled when starred (the symbol has no fill of its own). */
+svg.icon.star {
+  fill: none;
+}
+.starred > svg.icon.star,
+.list-unstar svg.icon.star {
+  fill: currentColor;
+}
+.letter-star.starred,
+.mail-star.starred {
+  color: var(--accent);
+}
+.hub-mail-new {
+  margin: 0 0 1rem;
 }
 .hub-mail-form,
 .hub-mail-allow {
@@ -721,22 +813,58 @@
 .hub-mail-form p {
   margin: 0;
 }
+.hub-mail-form textarea {
+  font: inherit;
+}
 .hub-mail-form button,
 .hub-mail-allow button {
   align-self: flex-start;
 }
-.hub-conversations,
-.hub-letters {
-  list-style: none;
-  padding: 0;
+/* The sidebar's lists: who (name and address), the start of the last letter (two
+   lines), its date. */
+.mail-sidebar .annotation-links a {
+  display: block;
+  color: var(--fg);
   overflow-wrap: anywhere;
 }
-.hub-conversations li {
-  padding: 0.5rem 0;
-  border-bottom: 1px solid var(--border);
+.mail-sidebar .annotation-links a:hover {
+  text-decoration: none;
 }
-.hub-conversations li.unread a {
-  font-weight: 600;
+.mail-sidebar .annotation-links li:not(.hint):hover {
+  background: var(--hover);
+}
+.mail-sidebar .annotation-links li.current {
+  background: var(--active-bg);
+}
+.mail-sidebar .conv-who {
+  display: block;
+  font-size: 0.9rem;
+}
+.mail-sidebar .conv-who strong {
+  font-weight: 500;
+}
+.mail-sidebar .conv-item.unread .conv-who strong {
+  font-weight: 700;
+}
+.mail-sidebar .conv-who .muted {
+  font-size: 0.85em;
+}
+.mail-sidebar .conv-last,
+.mail-sidebar .find-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.85rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.mail-sidebar .conv-when {
+  display: block;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.mail-sidebar li.hint {
+  padding-left: 0.3rem;
 }
 .hub-badge {
   display: inline-block;
@@ -748,33 +876,15 @@
   font-size: 0.8em;
   text-align: center;
 }
-.hub-letter {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.5rem 0.75rem;
-  margin: 0 0 0.75rem;
-}
-.hub-letter.out {
-  margin-left: 2rem;
-}
-.hub-letter.in {
-  margin-right: 2rem;
-}
-.hub-letter-head {
-  margin: 0 0 0.25rem;
-}
-.hub-letter-text {
-  white-space: pre-line;
-  margin: 0 0 0.25rem;
-}
-.hub-letter-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+/* Letters waiting to be sent: the mark at the status line's left edge, always. */
+.mail-column ~ .status-line .status-unsent:not([hidden]) {
+  display: inline-flex;
 }
 .hub-mail-settings label.check {
   display: block;
 }
-.hub-mail-with {
-  overflow-wrap: anywhere;
+/* Signed out: no lists, the column says to sign in. */
+.mail-signed-out .sidebar,
+.mail-signed-out .sidebar-resizer {
+  display: none;
 }

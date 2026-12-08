@@ -30,8 +30,9 @@ pub const VERSION: u32 = 1;
 /// The record kinds of version 1 (`pin`, a library's pinned keys, since V3 Phase 48;
 /// `access`, a request for another library's catalog and its grant, since V3 Phase
 /// 50; `contact`, a correspondent's pinned mail key, and `letter`, a letter sent or
-/// received, since V3 Phase 53: an older Import skips them as a newer build's kinds).
-pub const KINDS: [&str; 7] = [
+/// received, since V3 Phase 53; `star`, a starred letter, since V3 Phase 53.2: an
+/// older Import skips them as a newer build's kinds).
+pub const KINDS: [&str; 8] = [
     "access",
     "annotation",
     "contact",
@@ -39,6 +40,7 @@ pub const KINDS: [&str; 7] = [
     "pin",
     "position",
     "shelf_item",
+    "star",
 ];
 
 /// The largest file read (bytes): far above a person's notes, small enough for a
@@ -100,7 +102,7 @@ pub struct Parsed {
 }
 
 /// The inner id of `record` of `kind`, or `None` if the kind is unknown or the record
-/// lacks it (a non-empty `id` for an annotation or a letter, `library` for a pin or an
+/// lacks it (a non-empty `id` for an annotation, a letter or a star, `library` for a pin or an
 /// access, `account` for a contact, `content_key` otherwise).
 ///
 /// # Examples
@@ -113,11 +115,12 @@ pub struct Parsed {
 /// assert_eq!(inner_id("annotation", &json!({"id": "n1"})).as_deref(), Some("n1"));
 /// assert_eq!(inner_id("pin", &json!({"library": "00ff"})).as_deref(), Some("00ff"));
 /// assert_eq!(inner_id("letter", &json!({"id": "in:00ff:l1"})).as_deref(), Some("in:00ff:l1"));
+/// assert_eq!(inner_id("star", &json!({"id": "in:00ff:l1"})).as_deref(), Some("in:00ff:l1"));
 /// assert_eq!(inner_id("film", &json!({"id": "n1"})), None);
 /// ```
 pub fn inner_id(kind: &str, record: &Value) -> Option<String> {
     let field = match kind {
-        "annotation" | "letter" => "id",
+        "annotation" | "letter" | "star" => "id",
         "pin" | "access" => "library",
         "contact" => "account",
         "position" | "shelf_item" => "content_key",

@@ -1556,8 +1556,19 @@ otherwise.
   on first use, a library's is checked against its pin (`lookup.currentKeys`); a key
   that differs holds the letters (`pending`) until **Continue** or their deletion. A
   letter written is kept first (`sending`), then sent; refused, it stays with
-  **Send again**. The page `/mail` (the Mail tab with its unread count), My account →
-  Mail settings. **To a library**: a mailbox record of kind `letter` sealed to the
+  **Send again**. The page `/mail` (the Mail tab with its unread count; Phase 53.2)
+  is a shell page of its own, `templates/hub/mail.html`, with the reading view's
+  parts (the sidebar with tabs and the list toolbar, the column as `article.reader`,
+  the running head, the status line, `partials/reader_settings.html`), so
+  `reader.css`, `theme.js` (the reading settings and focus mode, shared with books)
+  and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
+  runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
+  `/`, `b`, `w`, `Esc`) and the Aa panel (plus the order of letters,
+  `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
+  the search runs over them on the device (words in any order, case and accents
+  ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed
+  by the letter's record id), not a field of the letter, so a star and a read mark
+  from two devices never overwrite each other. My account → Mail settings. **To a library**: a mailbox record of kind `letter` sealed to the
   library's mail key, taken only while its card is *On request* and its software said
   it reads letters (`libraries.reads_letters`, hub schema V13: `letters=1` on
   `GET /api/library/pending` and `PUT /api/library/card`; `403 closed` until then, so

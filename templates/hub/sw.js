@@ -45,6 +45,8 @@ const FONT_VERSIONS = new Map([
 // The reading view is the same page for every publication: cached once, under this.
 const READER = `${BASE}/r/00000000000000000000000000000000`;
 const HOME = `${BASE}/`;
+// The letters' page (V3 Phase 53.2): the reader's layout, a shell of its own.
+const MAIL = `${BASE}/mail`;
 const FILES = [
 {%- for file in files %}
   `${BASE}/assets/{{ file }}`,
@@ -54,7 +56,7 @@ const FILES = [
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
-    await cache.addAll([HOME, READER, ...FILES]);
+    await cache.addAll([HOME, READER, MAIL, ...FILES]);
     // A new version waits until the shelf page asks for it (hub.js): an open book
     // keeps the version it was opened with (its later imports come from that cache).
   })());
@@ -123,7 +125,7 @@ self.addEventListener("fetch", (event) => {
   const path = url.pathname.slice(BASE.length) || "/";
   if (request.mode === "navigate") {
     if (PAGE.test(path) || url.pathname === BASE) {
-      const shell = path.startsWith("/r/") ? READER : HOME;
+      const shell = path.startsWith("/r/") ? READER : path === "/mail" ? MAIL : HOME;
       event.respondWith((async () => (await caches.match(shell, { cacheName: SHELL })) || fetch(request))());
     }
   } else if (path.startsWith("/assets/fonts/") && FONT_VERSIONS.has(url.pathname)) {

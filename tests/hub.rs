@@ -2218,7 +2218,7 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
     };
     let store = text("store.js").await;
     for part in [
-        r#"export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item"];"#,
+        r#"export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item", "star"];"#,
         r#"createIndex("hub", "hub_id")"#,
         "kind: r.hub_kind || r.kind,",
         r#"await write(p, "shelf_release", deliveryId, {"#,
@@ -6030,6 +6030,58 @@ mod lookup {
         assert!(app.contains("await mail.publishKey(p)"));
         // The page is served.
         assert_eq!(hub.get("/mail", None).await.status, StatusCode::OK);
+    }
+
+    /// The Mail page in the reader's layout (V3 Phase 53.2; in a browser by
+    /// `.debug/TESTS/mail_smoke.mjs`): its own shell page with the reader's parts, kept
+    /// by the Service Worker for offline use, and the star as a personal record.
+    #[tokio::test]
+    async fn the_mail_page_is_the_readers_layout_kept_offline() {
+        let hub = TestHub::open();
+        let page = hub.get("/mail", None).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let html = String::from_utf8(page.body).unwrap();
+        for part in [
+            "/assets/reader.css",
+            r#"class="icon-button sidebar-toggle""#,
+            r#"<nav id="sidebar" class="sidebar mail-sidebar""#,
+            r#"data-tab="direct">Direct</a>"#,
+            r#"data-tab="saved">Saved</a>"#,
+            r#"class="tab-panel" id="tab-find" data-tab="find""#,
+            r#"class="list-actions" hidden"#,
+            r#"class="reader mail-column""#,
+            r#"class="text" id="hub-app""#,
+            r#"class="running-head""#,
+            r#"class="status-unsent""#,
+            r#"id="reader-settings""#,
+            r#"class="icon-button mail-star""#,
+            r#"class="icon-button mail-write""#,
+            r#"class="icon-button focus-button""#,
+            r#"<symbol id="i-star""#,
+        ] {
+            assert!(html.contains(part), "{part} missing in /mail");
+        }
+        // reader.js is not loaded here: the mail logic stays out of it.
+        assert!(!html.contains("reader.js"));
+        // The Service Worker keeps it as a shell page of its own.
+        let sw = String::from_utf8(hub.get("/sw.js", None).await.body).unwrap();
+        assert!(sw.contains("const MAIL = `${BASE}/mail`;"));
+        assert!(sw.contains("await cache.addAll([HOME, READER, MAIL, ...FILES]);"));
+        assert!(sw.contains(r#"path === "/mail" ? MAIL : HOME"#));
+        // The star: a personal record of its own kind, the newer choice winning.
+        let mail = String::from_utf8(hub.get("/assets/mail.js", None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n");
+        for part in [
+            r#"const STAR = "star";"#,
+            "await store.write(p, STAR, id, { id, starred: Boolean(on), updated_at: nowS() });",
+            "await store.remove(p, STAR, id);",
+            // Letters opened once per page load, kept in memory.
+            "const [list, known, starred] = await Promise.all([letters(p), contacts(p), stars(p)]);",
+        ] {
+            assert!(mail.contains(part), "{part} missing in mail.js");
+        }
+        assert!(!mail.contains("innerHTML"), "text goes in as text only");
     }
 
     /// The reader's side of the audience catalog (V3 Phase 51; in a browser by

@@ -1,0 +1,106 @@
+{% extends "hub/base.html" %}
+{#- `/mail` (V3 Phase 53.2): letters in the reader's layout, the conversations in the
+    sidebar and the open one as a column of text. The markup follows read.html, so
+    style.css, reader.css, theme.js and app.js (the sidebar's toggle and width, the
+    phone's overlay) work unchanged; assets/hub/mail.js fills it in and runs the tabs,
+    focus mode, the keys and the Aa panel (reader.js is not loaded here). #}
+{% block head %}
+<link rel="stylesheet" href="{{ base }}/assets/reader.css">
+{%- if client_log %}
+<meta name="sg-log" content="{{ base }}/debug/log">
+<script src="{{ base }}/assets/debuglog.js"></script>
+{%- endif %}
+{%- endblock %}
+{% block toggle %}
+  <button type="button" class="icon-button sidebar-toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle the list of letters">
+    <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+  </button>
+{%- endblock %}
+{% block home %}
+  <a class="icon-button home-link" href="{{ base }}/" title="Bookshelf" aria-label="Bookshelf">
+    <svg class="icon brand-logo" aria-hidden="true"><use href="#i-logo"></use></svg>
+  </a>
+{%- endblock %}
+{% block logo %}<svg class="icon brand-logo" aria-hidden="true"><use href="#i-logo"></use></svg>{% endblock %}
+{% block device %}{% endblock %}
+{% block search %}
+  {#- On this device only: the hub never sees the letters' text (mail.js). #}
+  <form class="search find-form mail-find" role="search">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+    <input type="search" name="find" class="find-input" value="" placeholder="Search in letters…" aria-label="Search in letters" title="Search in letters (/ or s)" maxlength="1000" autocomplete="off" spellcheck="false">
+    <button type="button" class="icon-button find-close" title="Close the search" aria-label="Close the search" hidden>✕</button>
+  </form>
+{%- endblock %}
+{% block topbar %}
+  {#- From the right: Star, New letter, Aa, Search; Focus mode (a wide screen) after them. #}
+  <button type="button" class="icon-button settings-button" popovertarget="reader-settings" title="Reading settings" aria-label="Reading settings" hidden>
+    <span class="aa" aria-hidden="true">Aa</span>
+  </button>
+  <button type="button" class="icon-button mail-write" title="New letter (w)" aria-label="New letter" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
+  </button>
+  <button type="button" class="icon-button mail-star" title="Star the letter at the top (b)" aria-label="Star this letter" aria-pressed="false" hidden>
+    <svg class="icon star" aria-hidden="true"><use href="#i-star"></use></svg>
+  </button>
+  <button type="button" class="icon-button focus-button" title="Focus mode (f)" aria-label="Focus mode" aria-pressed="false" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-focus"></use></svg>
+  </button>
+{%- endblock %}
+{% block body %}
+<div class="layout">
+  <nav id="sidebar" class="sidebar mail-sidebar" aria-label="Letters">
+<div class="sidebar-head">
+<div class="toc-book"><a class="toc-book-link" href="{{ base }}/" title="Bookshelf"><span class="toc-back" aria-hidden="true">‹</span><span class="toc-book-names"><span class="book-title">Mail</span><span class="book-authors mail-account" hidden></span></span></a>
+</div>
+<div class="sidebar-tools" hidden lang="en">
+  <div class="list-actions" hidden>
+    <label class="select-all-box"><input type="checkbox" class="select-all" title="Select all" aria-label="Select all"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg></label>
+    <button type="button" class="icon-button list-read" title="Mark read" aria-label="Mark read"><svg class="icon" aria-hidden="true"><use href="#i-done-all"></use></svg></button>
+    <button type="button" class="icon-button list-unstar" title="Unstar" aria-label="Unstar"><svg class="icon star" aria-hidden="true"><use href="#i-star"></use></svg></button>
+    <button type="button" class="icon-button list-delete" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
+    <details class="list-more">
+      <summary class="icon-button" title="More" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></summary>
+      <div class="menu">
+        <button type="button" class="list-block"><svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg><span class="menu-label">Block</span></button>
+      </div>
+    </details>
+  </div>
+</div>
+<nav class="reader-tabs" aria-label="Sidebar" lang="en">
+  <a href="#tab-direct" data-tab="direct">Direct</a>
+  <a href="#tab-saved" data-tab="saved">Saved</a>
+  <a href="#tab-find" data-tab="find" class="find-tab" title="Search results" aria-label="Search results" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count"></span></a>
+</nav>
+</div>
+<section class="tab-panel" id="tab-direct" data-tab="direct" aria-label="Direct">
+  <h2 class="panel-title">Direct</h2>
+  <ul class="annotation-links mail-conversations"></ul>
+</section>
+<section class="tab-panel" id="tab-saved" data-tab="saved" aria-label="Saved">
+  <h2 class="panel-title">Saved</h2>
+  <ul class="annotation-links mail-saved"></ul>
+</section>
+<section class="tab-panel" id="tab-find" data-tab="find" aria-label="Search results" hidden>
+  <h2 class="panel-title">Search in letters</h2>
+  <div class="find-results mail-results"></div>
+</section>
+  </nav>
+  <div class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="Sidebar width" tabindex="0" title="Drag to resize the sidebar (double-click: default width)"></div>
+  <main class="main">
+<article class="reader mail-column">
+  <div class="text" id="hub-app" aria-live="polite"><p class="hub-status" role="status">Opening your letters…</p>
+    <noscript><p>The shelfgauge reader needs JavaScript.</p></noscript>
+  </div>
+</article>
+<div class="running-head" aria-hidden="true"><div class="bar">
+  <span class="running-title"></span>
+</div></div>
+<div class="status-line" aria-hidden="true"><div class="bar">
+  {#- Shown while letters written here wait to be sent (mail.js). #}
+  <span class="status-unsent" title="Kept on this device; not sent yet" hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"></use></svg></span>
+  <span class="status-progress"></span>
+</div></div>
+{% include "partials/reader_settings.html" %}
+  </main>
+</div>
+{% endblock %}

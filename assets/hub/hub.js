@@ -3772,7 +3772,7 @@ if (route === "/pair") {
 } else if (route === "/device") {
   devicePage();
 } else if (route === "/mail") {
-  mail.mailPage({ el, show, pageTabs, syncAccount, signedOut: signedOutHelp });
+  mail.mailPage({ el, show, syncAccount, signedOut: signedOutHelp });
 } else if (route === "/showcase") {
   showcasePage({ el, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, pageTabs });
 } else if (route === "/open" || new URLSearchParams(location.search).has("shared")) {
