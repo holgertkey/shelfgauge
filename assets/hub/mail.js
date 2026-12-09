@@ -2028,6 +2028,24 @@ function setupFocus() {
     document.body.classList.remove("sidebar-shown");
     document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
   });
+  // On a touch screen a tap on the column shows or hides the top bar and the reply
+  // line (as a tap in the reader's text); not on a link, a button, a menu or a field,
+  // nor when it ends a selection.
+  const coarse = window.matchMedia("(pointer: coarse)");
+  document.querySelector(".mail-column")?.addEventListener("click", (event) => {
+    if (!focused() || panelOpen() || !(phone() || coarse.matches)
+      || document.body.classList.contains("sidebar-shown")) {
+      return;
+    }
+    if (event.target.closest("a, button, summary, details, input, textarea, select, label, [contenteditable]")) {
+      return;
+    }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) {
+      return;
+    }
+    peek(!root.classList.contains("topbar-peek"));
+  });
   // The top bar comes back on scroll up and at the top edge.
   let lastY = window.scrollY;
   window.addEventListener("scroll", () => {
