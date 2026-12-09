@@ -1483,6 +1483,8 @@ function buildReply(id, { focus = false } = {}) {
     const field = form.querySelector("textarea");
     field.focus({ preventScroll: true });
     field.setSelectionRange(field.value.length, field.value.length);
+    // In use now, even where no focusin comes (a window not focused).
+    syncReply();
   }
 }
 
@@ -1519,6 +1521,7 @@ function openReply(to = null, quote = "") {
     const field = replyPanel.panel.querySelector("textarea");
     field.focus({ preventScroll: true });
     field.setSelectionRange(field.value.length, field.value.length);
+    syncReply();
   }
 }
 
