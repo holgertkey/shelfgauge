@@ -29,11 +29,11 @@ Build numbers (`+NNN`) do not get their own sections.
   reading font, size and width (`Aa`, also oldest or newest first), focus mode (`f`),
   search in your letters on the device (`/`), and a star (in a letter's ⋯ menu, with
   Delete) that keeps a letter on the **Saved** tab on all your devices. **New letter**
-  (the pen, `w`) to a person's address (`name.library`) or a library's; **Reply**
-  (the arrow beside it, `r`, or a letter's ⋯ menu to answer that letter, one's own
-  too) in a panel at the bottom, so the conversation stays in view; a reply from a
-  letter's menu quotes the words you selected in it, or its start, with a link back
-  to it (the library sees the quote too); Send again for a letter the hub did not
+  (the pen, `w`) to a person's address (`name.library`) or a library's; a **reply**
+  line at the bottom of an open conversation (`r`), so it stays in view, also above
+  a phone's keyboard; a reply from a letter's ⋯ menu (one's own letters too) quotes
+  the words you selected in it, or its start, with a link back to it (the library
+  sees the quote too); Send again for a letter the hub did not
   take; and for several conversations at once Mark read, Delete and Block. Letters are
   sealed on the device to the other person's key, made from their personal key: the
   hub and both libraries see who writes to whom and when, never what is written. The

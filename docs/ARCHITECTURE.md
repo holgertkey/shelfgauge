@@ -1566,13 +1566,16 @@ otherwise.
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
-  Delete in its ⋯ menu; Reply in a panel at the bottom, the reader's note panel (one
-  line that grows, Send on its right as a paper plane, off while the field is empty, lifted above a phone's keyboard by
-  `visualViewport`), its draft kept per conversation; Reply from a letter's menu answers it (`reply_to`) and
-  quotes the words selected in it or its first paragraph (`quote`, removable in the
-  panel), shown above the reply's text as a link to that letter; the top bar's Reply
-  is the next letter, without either) and the Aa panel (plus the order of letters,
-  newest first unless Oldest first is chosen, `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
+  Delete in its ⋯ menu; a reply line docked at the bottom of an open conversation,
+  as the reader's note panel: one field that grows, Send on its right as a paper
+  plane, off while the field is empty, lifted above a phone's keyboard by
+  `visualViewport`; its head only while in use, `r` puts the caret in it, in focus
+  mode it goes with the top bar; its draft kept per conversation; Reply from a
+  letter's menu answers it (`reply_to`) and quotes the words selected in it or its
+  first paragraph (`quote`, removable), shown above the reply's text as a link to
+  that letter; a reply typed straight in has neither) and the Aa panel (plus the
+  order of letters, newest first unless Oldest first is chosen,
+  `shelfgauge-mail-order`). Letters are opened once per page load and kept in memory;
   the search runs over them on the device (words in any order, case and accents
   ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed
   by the letter's record id), not a field of the letter, so a star and a read mark

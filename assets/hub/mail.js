@@ -1290,23 +1290,37 @@ function conversationNodes(conv) {
 
 // ---- The reply panel ----
 //
-// Reply (the arrow in the top bar, `r`, or a letter's ⋯ → Reply) opens a panel at the
-// bottom over the column, as the reader's note panel: the conversation stays in view,
-// nothing to scroll to. What is typed is kept per conversation (`page.drafts`) when
-// it closes; sent, it closes and the letter shows in the column.
+// An open conversation has a reply line docked at the bottom over the column, as
+// the reader's note panel: one field and Send, always there (`r` puts the caret in
+// it, Esc takes it out). Its head ("Reply to …") shows only while it is in use: the
+// field focused, or a text or a quote in it. A letter's ⋯ → Reply fills it with that
+// letter's quote. What is typed is kept per conversation (`page.drafts`); sent, the
+// line is empty again and the letter shows in the column. In focus mode it hides
+// with the top bar, unless in use.
 let replyPanel = null;
 
-function closeReply({ focus = true } = {}) {
+function closeReply() {
   if (!replyPanel) {
     return;
   }
-  const { panel, from } = replyPanel;
+  replyPanel.panel.remove();
   replyPanel = null;
-  panel.remove();
   document.querySelector(".mail-column")?.style.removeProperty("padding-bottom");
-  if (focus && from instanceof HTMLElement && from.isConnected) {
-    from.focus({ preventScroll: true });
+}
+
+/** The head and the focus-mode rule follow whether the line is in use. */
+function syncReply() {
+  if (!replyPanel) {
+    return;
   }
+  const { panel, id } = replyPanel;
+  const field = panel.querySelector("textarea");
+  const draft = page.drafts.get(id);
+  const used = panel.contains(document.activeElement)
+    || Boolean(field && field.value.trim())
+    || Boolean(draft && draft.quote);
+  panel.classList.toggle("active", used);
+  alignReply();
 }
 
 /** Puts the panel under the column's text and leaves room for it below the letters. */
@@ -1393,37 +1407,22 @@ function selectedIn(node) {
 }
 
 /**
- * Opens the reply panel for the open conversation. With `to` (a letter's ⋯ → Reply)
- * the reply answers that letter and quotes `quote` (the selection in it, or its
- * start); without, it is the next letter of the conversation, or the draft as it was
- * left (with its quote, if it had one).
+ * Builds the reply line for conversation `id`, from its draft (the text, the letter
+ * it answers and its quote), in place of the one shown; `focus` puts the caret in it.
  */
-function openReply(to = null, quote = "") {
+function buildReply(id, { focus = false } = {}) {
   const el = ui.el;
-  const id = wanted().with;
-  if (!id) {
-    return;
-  }
   const conv = conversationOf(id);
   const draft = page.drafts.get(id) || { to: "", text: "" };
-  if (to) {
-    draft.reply_to = to.letter;
-    draft.quote = quote || quoteStart(to.text);
-    page.drafts.set(id, draft);
-  }
   const answering = draft.reply_to
     ? conv.letters.find((l) => l.letter === draft.reply_to) || null
     : null;
-  const from = document.activeElement;
-  closeReply({ focus: false });
+  closeReply();
   const label = el("span", { class: "note-label" }, `Reply to ${nameOf(conv.contact)}`);
   const head = el("div", { class: "note-head" }, label);
   if (answering) {
     head.append(el("span", { class: "muted" }, `to ${answering.dir === "out" ? "your" : "their"} letter of ${when(answering.at)}`));
   }
-  const close = el("button", { type: "button", class: "icon-button note-close", title: "Close (Esc)", "aria-label": "Close" }, "×");
-  close.addEventListener("click", () => closeReply());
-  head.append(close);
   // The quote, above the field; × sends the reply without it.
   let quoteBlock = null;
   if (draft.quote) {
@@ -1440,13 +1439,14 @@ function openReply(to = null, quote = "") {
       delete draft.quote;
       quoteBlock.remove();
       form.querySelector("textarea").focus();
-      alignReply();
+      syncReply();
     });
   }
   const form = writeForm({
     to: { kind: conv.contact.kind, id, address: conv.contact.address, library: conv.contact.library },
     done: () => {
-      closeReply({ focus: false });
+      // Sent: the draft is gone; the column and an empty line are drawn again.
+      closeReply();
       page.shown = null;
       openConversation(id);
     },
@@ -1454,22 +1454,71 @@ function openReply(to = null, quote = "") {
   if (quoteBlock) {
     form.prepend(quoteBlock);
   }
-  const panel = el("div", { class: "note-panel mail-reply", role: "dialog", "aria-label": label.textContent, tabindex: "-1", lang: "en" }, head, form);
+  const panel = el("div", { class: "note-panel mail-reply", role: "region", "aria-label": label.textContent, tabindex: "-1", lang: "en" }, head, form);
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      // Out of the line; what is typed stays.
       event.preventDefault();
       event.stopPropagation();
-      closeReply();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      syncReply();
     }
   });
+  panel.addEventListener("focusin", () => syncReply());
+  panel.addEventListener("focusout", (event) => {
+    if (!panel.contains(event.relatedTarget)) {
+      setTimeout(syncReply, 0);
+    }
+  });
+  panel.addEventListener("input", () => syncReply());
   document.body.append(panel);
-  replyPanel = { panel, from, id };
-  alignReply();
-  const field = form.querySelector("textarea");
-  field.focus({ preventScroll: true });
-  field.setSelectionRange(field.value.length, field.value.length);
+  replyPanel = { panel, id };
+  syncReply();
   if ("ResizeObserver" in window) {
     new ResizeObserver(() => alignReply()).observe(panel);
+  }
+  if (focus) {
+    const field = form.querySelector("textarea");
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  }
+}
+
+/** The reply line of the open conversation (`id`), or none without one. */
+function dockReply(id) {
+  if (!id) {
+    closeReply();
+  } else if (!replyPanel || replyPanel.id !== id) {
+    buildReply(id);
+  } else {
+    syncReply();
+  }
+}
+
+/**
+ * Puts the caret in the reply line of the open conversation. With `to` (a letter's
+ * ⋯ → Reply) the reply answers that letter and quotes `quote` (the selection in it,
+ * or its start); without, the draft goes on as it was left.
+ */
+function openReply(to = null, quote = "") {
+  const id = wanted().with;
+  if (!id) {
+    return;
+  }
+  if (to) {
+    const draft = page.drafts.get(id) || { to: "", text: "" };
+    draft.reply_to = to.letter;
+    draft.quote = quote || quoteStart(to.text);
+    page.drafts.set(id, draft);
+  }
+  if (to || !replyPanel || replyPanel.id !== id) {
+    buildReply(id, { focus: true });
+  } else {
+    const field = replyPanel.panel.querySelector("textarea");
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
   }
 }
 
@@ -1800,11 +1849,6 @@ function updateStatus() {
     if (title) {
       title.textContent = want.write ? "New letter" : conv ? whoText(conv.contact) : "Mail";
     }
-    // Reply in the top bar only while a conversation is open.
-    const reply = document.querySelector(".mail-reply-button");
-    if (reply) {
-      reply.hidden = !conv;
-    }
     const node = conv ? topLetter() : null;
     if (progress) {
       if (node && conv) {
@@ -1865,6 +1909,8 @@ async function drawNow() {
     ? { name: active.getAttribute("name"), start: active.selectionStart, end: active.selectionEnd }
     : null;
   ui.show(...nodes);
+  // The reply line before the scrolling: the room below the letters is made first.
+  dockReply(open && !want.write ? open : null);
   if (same) {
     window.scrollTo({ top: y });
     const field = typing && typing.name ? document.querySelector(`#hub-app .hub-mail-form [name="${typing.name}"]`) : null;
@@ -1930,6 +1976,7 @@ const panelOpen = () => {
 
 function peek(on) {
   root.classList.toggle("topbar-peek", on);
+  alignReply();
 }
 
 /** Focus mode on a column that fits the window: the top bar stays (reader.js's rule). */
@@ -2390,7 +2437,7 @@ function setupMenus() {
 }
 
 function setupTopbar() {
-  // The pen: New letter; the arrow: Reply (shown in a conversation, updateStatus).
+  // The pen: New letter. Reply is the line docked under an open conversation.
   const write = document.querySelector(".mail-write");
   if (write) {
     write.hidden = false;
@@ -2398,7 +2445,6 @@ function setupTopbar() {
       location.hash = "new";
     });
   }
-  document.querySelector(".mail-reply-button")?.addEventListener("click", () => openReply());
   window.addEventListener("resize", () => alignReply());
   // A phone's keyboard opens and closes: the reply panel follows it.
   window.visualViewport?.addEventListener("resize", () => alignReply());
@@ -2452,10 +2498,8 @@ export async function mailPage(helpers) {
     document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "true");
   }
   window.addEventListener("hashchange", () => {
-    // Another conversation (or New letter): the panel closes, its draft is kept.
-    if (replyPanel && replyPanel.id !== wanted().with) {
-      closeReply({ focus: false });
-    }
+    // Another conversation (or New letter): drawNow docks its own reply line; the
+    // draft of this one is kept.
     draw();
   });
   await draw();

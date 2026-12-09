@@ -853,6 +853,19 @@ svg.icon.star {
   margin: 0 0 1rem;
 }
 /* The reply panel (mail.js): the reader's note panel (reader.css) with the form. */
+/* The reply line: its head only while in use (mail.js `.active`); in focus mode it
+   slides away with the top bar, unless in use. */
+.mail-reply:not(.active) .note-head {
+  display: none;
+}
+.mail-reply {
+  transition: transform 0.2s ease, visibility 0s;
+}
+:root.reading-focus:not(.topbar-peek):not(.page-fits) .mail-reply:not(.active) {
+  visibility: hidden;
+  transform: translateY(calc(100% + 1rem));
+  transition: transform 0.2s ease, visibility 0s 0.2s;
+}
 .mail-reply .hub-mail-form {
   max-width: none;
   margin: 0.5rem 0 0;
@@ -922,7 +935,12 @@ svg.icon.star {
     bottom: 0;
     left: 0;
     max-height: 60vh;
+    padding-bottom: calc(0.5rem + var(--safe-bottom, 0px));
     border-radius: var(--radius) var(--radius) 0 0;
+  }
+  /* The list of conversations over the column: no reply line over it. */
+  body.sidebar-shown .mail-reply {
+    display: none;
   }
 }
 

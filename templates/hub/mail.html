@@ -32,13 +32,11 @@
   </form>
 {%- endblock %}
 {% block topbar %}
-  {#- From the right: New letter, Reply (in a conversation only), Aa, Search; Focus mode
-      (a wide screen) after them. A letter is starred in its own ⋯ menu (mail.js). #}
+  {#- From the right: New letter, Aa, Search; Focus mode (a wide screen) after them.
+      Reply is a line docked under an open conversation, a letter starred in its own
+      ⋯ menu (mail.js). #}
   <button type="button" class="icon-button settings-button" popovertarget="reader-settings" title="Reading settings" aria-label="Reading settings" hidden>
     <span class="aa" aria-hidden="true">Aa</span>
-  </button>
-  <button type="button" class="icon-button mail-reply-button" title="Reply (r)" aria-label="Reply" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-reply"></use></svg>
   </button>
   <button type="button" class="icon-button mail-write" title="New letter (w)" aria-label="New letter" hidden>
     <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>

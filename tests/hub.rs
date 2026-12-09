@@ -6055,16 +6055,16 @@ mod lookup {
             r#"class="status-unsent""#,
             r#"id="reader-settings""#,
             r#"class="icon-button mail-write""#,
-            r#"class="icon-button mail-reply-button""#,
-            r#"<symbol id="i-reply""#,
             r#"<symbol id="i-send""#,
             r#"class="icon-button focus-button""#,
             r#"<symbol id="i-star""#,
         ] {
             assert!(html.contains(part), "{part} missing in /mail");
         }
-        // reader.js is not loaded here: the mail logic stays out of it.
+        // reader.js is not loaded here: the mail logic stays out of it. No Reply in the
+        // top bar: an open conversation has its reply line (mail.js).
         assert!(!html.contains("reader.js"));
+        assert!(!html.contains("mail-reply-button"));
         // The Service Worker keeps it as a shell page of its own.
         let sw = String::from_utf8(hub.get("/sw.js", None).await.body).unwrap();
         assert!(sw.contains("const MAIL = `${BASE}/mail`;"));
