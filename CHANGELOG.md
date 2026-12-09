@@ -25,9 +25,10 @@ Build numbers (`+NNN`) do not get their own sections.
   reads. The hub's terms of use get a section on sharing while it is on.
 - People of one hub can write letters to each other. The hub reader gets a **Mail**
   tab with the number of unread letters, and Mail is laid out like the book reader:
-  the conversations in the sidebar, the open one as a column of letters in your
-  reading font, size and width (`Aa`, also oldest or newest first), focus mode (`f`),
-  search in your letters on the device (`/`), and a star (in a letter's ⋯ menu, with
+  the conversations in the sidebar, the open one as a column of letters in a font,
+  size and width of its own (`Aa`, also oldest or newest first; the theme is shared
+  with the books), focus mode (`f`), search in your letters on the device (`/`), and
+  a star (in a letter's ⋯ menu, with
   Delete) that keeps a letter on the **Saved** tab on all your devices. **New letter**
   (the pen, `w`) to a person's address (`name.library`) or a library's; a **reply**
   line at the bottom of an open conversation (`r`), so it stays in view, also above

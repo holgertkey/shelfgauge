@@ -6061,6 +6061,22 @@ mod lookup {
         ] {
             assert!(html.contains(part), "{part} missing in /mail");
         }
+        // Its text settings and focus mode are its own; the theme is shared (theme.js).
+        assert!(html.contains(r#"data-local-settings data-own-settings="shelfgauge-mail-text">"#));
+        // Other pages (the shelf) keep the shared ones.
+        let home = String::from_utf8(hub.get("/", None).await.body).unwrap();
+        assert!(home.contains("data-local-settings>") && !home.contains("data-own-settings"));
+        let theme = String::from_utf8(hub.get("/assets/theme.js", None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n");
+        for part in [
+            r#"const OWN_NAMES = ["font", "size", "leading", "width", "align", "status"];"#,
+            "const OWN_KEY = root.dataset.ownSettings || \"\";",
+            "const FOCUS = OWN_KEY ? `${OWN_KEY}-focus` : FOCUS_KEY;",
+            "localStorage.setItem(OWN_KEY, JSON.stringify(own));",
+        ] {
+            assert!(theme.contains(part), "{part} missing in theme.js");
+        }
         // reader.js is not loaded here: the mail logic stays out of it. No Reply in the
         // top bar: an open conversation has its reply line (mail.js).
         assert!(!html.contains("reader.js"));

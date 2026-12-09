@@ -22,6 +22,11 @@ const shelfgaugeReader = (() => {
   const FOCUS_KEY = "shelfgauge-focus";
   // The settings of the hub's reader app (`data-local-settings`).
   const LOCAL_KEY = "shelfgauge-hub-reader";
+  // A page with text settings of its own (`data-own-settings="<key>"`, the hub's
+  // Mail): these are kept under that key in this browser, and focus mode under
+  // `<key>-focus`; the theme stays the whole app's. They start as the shared ones,
+  // the alignment as Left.
+  const OWN_NAMES = ["font", "size", "leading", "width", "align", "status"];
   // Auto showing the other side's theme for now (flipAuto): the system scheme it was
   // turned against and when, in this browser only.
   const FLIP_KEY = "shelfgauge-auto-flip";
@@ -128,6 +133,30 @@ const shelfgaugeReader = (() => {
     clearTimeout(timer);
     timer = null;
     const body = Object.assign(current(), colors(), pair(), { theme: choice() });
+    if (OWN_KEY) {
+      // This page's text settings go under its own key; the shared ones stay as they
+      // are saved (read again: another page may have changed them).
+      const own = {};
+      for (const name of OWN_NAMES) {
+        own[name] = body[name];
+      }
+      try {
+        localStorage.setItem(OWN_KEY, JSON.stringify(own));
+      } catch (e) {
+        // Not remembered.
+      }
+      let stored = shared;
+      if ("localSettings" in root.dataset) {
+        try {
+          stored = clean(JSON.parse(localStorage.getItem(LOCAL_KEY)));
+        } catch (e) {
+          // As loaded.
+        }
+      }
+      for (const name of OWN_NAMES) {
+        body[name] = stored[name] || OPTIONS[name][0];
+      }
+    }
     if ("localSettings" in root.dataset) {
       try {
         localStorage.setItem(LOCAL_KEY, JSON.stringify(body));
@@ -425,9 +454,14 @@ const shelfgaugeReader = (() => {
   // remembers the choice. The media query is followed after the load too: a browser may
   // apply the viewport meta tag only after this script has run.
   const phone = matchMedia("(max-width: 48rem)");
+  const OWN_KEY = root.dataset.ownSettings || "";
+  // A page with its own settings remembers focus mode on its own too (at first as
+  // the shared choice).
+  const FOCUS = OWN_KEY ? `${OWN_KEY}-focus` : FOCUS_KEY;
   let remembered = false;
   try {
-    remembered = localStorage.getItem(FOCUS_KEY) === "1";
+    const kept = localStorage.getItem(FOCUS);
+    remembered = (kept === null && OWN_KEY ? localStorage.getItem(FOCUS_KEY) : kept) === "1";
   } catch (e) {
     // Storage unavailable: no focus mode on a wide screen.
   }
@@ -443,10 +477,13 @@ const shelfgaugeReader = (() => {
     remembered = on;
     applyFocus();
     try {
-      if (on) {
-        localStorage.setItem(FOCUS_KEY, "1");
+      if (OWN_KEY) {
+        // Kept either way: a missing key means "as the shared choice".
+        localStorage.setItem(FOCUS, on ? "1" : "0");
+      } else if (on) {
+        localStorage.setItem(FOCUS, "1");
       } else {
-        localStorage.removeItem(FOCUS_KEY);
+        localStorage.removeItem(FOCUS);
       }
     } catch (e) {
       // Not remembered.
@@ -472,6 +509,27 @@ const shelfgaugeReader = (() => {
       // Nothing saved, or storage unavailable: the defaults.
     }
   }
+  // The shared text settings as loaded; then this page's own over them.
+  let shared = current();
+  if (OWN_KEY) {
+    let own = null;
+    try {
+      own = JSON.parse(localStorage.getItem(OWN_KEY));
+    } catch (e) {
+      // None yet: the shared ones.
+    }
+    const value = Object.assign(current(), own && typeof own === "object" ? clean(own) : { align: "left" });
+    if (own && typeof own === "object") {
+      // A default is not stored by clean(): absent means the default.
+      for (const name of OWN_NAMES) {
+        if (!(name in clean(own))) {
+          value[name] = OPTIONS[name][0];
+        }
+      }
+    }
+    apply(clean(value));
+  }
+  shared = clean(shared);
   if (!root.dataset.theme) {
     root.dataset.auto = "";
   }

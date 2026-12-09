@@ -2394,6 +2394,9 @@ function setupSettings() {
     form.querySelector(`.setting${name}`)?.remove();
   }
   const el = ui.el;
+  // The theme is shared with the books; the rest is Mail's own (theme.js).
+  form.querySelector(".theme-colors")?.after(el("p", { class: "setting-note mail-settings-note" },
+    "The theme is the whole app's; the settings below are for Mail only."));
   const order = el("fieldset", { class: "setting mail-order" }, el("legend", {}, "Letters"),
     el("label", {}, el("input", { type: "radio", name: "order", value: "old" }), el("span", {}, "Oldest first")),
     el("label", {}, el("input", { type: "radio", name: "order", value: "new" }), el("span", {}, "Newest first")),

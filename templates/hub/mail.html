@@ -4,6 +4,9 @@
     style.css, reader.css, theme.js and app.js (the sidebar's toggle and width, the
     phone's overlay) work unchanged; assets/hub/mail.js fills it in and runs the tabs,
     focus mode, the keys and the Aa panel (reader.js is not loaded here). #}
+{#- Mail's text settings and focus mode are its own (theme.js `data-own-settings`);
+    the theme is the whole app's. #}
+{% block html_attrs %} data-own-settings="shelfgauge-mail-text"{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ base }}/assets/reader.css">
 {%- if client_log %}
