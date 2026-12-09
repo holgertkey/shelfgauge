@@ -1566,7 +1566,8 @@ otherwise.
   runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
-  Delete in its ⋯ menu; a reply line docked at the bottom of an open conversation,
+  Delete in its ⋯ menu; letters as cards, one's own tinted with the accent, a line
+  with the day before each day's first letter; a reply line docked at the bottom of an open conversation,
   as the reader's note panel: one field that grows, Send on its right as a paper
   plane, off while the field is empty, lifted above a phone's keyboard by
   `visualViewport`; its head only while in use, `r` puts the caret in it, in focus

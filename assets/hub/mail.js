@@ -48,6 +48,22 @@ export function when(seconds) {
   return WHEN.format(new Date(seconds * 1000));
 }
 
+const TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+
+/** The time of day of `seconds`, as a letter's head shows it under its day's line. */
+function timeOf(seconds) {
+  return TIME.format(new Date(seconds * 1000));
+}
+
+/** The day of `seconds` in words: Today, Yesterday, or "Tue, 8 Dec 2026". */
+export function dayOf(seconds, now = new Date()) {
+  const day = new Date(seconds * 1000);
+  const start = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((start(now) - start(day)) / 86_400_000);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : DAY.format(day);
+}
+
 function nowS() {
   return Math.floor(Date.now() / 1000);
 }
@@ -974,7 +990,7 @@ function letterNode(l, contact, words) {
   mark.append(icon("star", "icon star"));
   mark.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
   const head = el("header", { class: "mail-letter-head" },
-    el("strong", {}, from), " ", el("span", { class: "muted" }, `· ${when(l.at)}`));
+    el("strong", {}, from), " ", el("span", { class: "muted", title: when(l.at) }, `· ${timeOf(l.at)}`));
   if (!mine && contact.kind === "library" && l.name) {
     head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
   }
@@ -1277,7 +1293,14 @@ function conversationNodes(conv) {
   const words = findWords(page.find);
   const list = newestFirst() ? [...conv.letters].reverse() : conv.letters;
   const letters = el("div", { class: "mail-letters" });
+  // A line with the day before the first letter of each day (in either order).
+  let shownDay = "";
   for (const l of list) {
+    const day = dayOf(l.at);
+    if (day !== shownDay) {
+      shownDay = day;
+      letters.append(el("div", { class: "mail-day", role: "separator", "aria-label": day }, el("span", {}, day)));
+    }
     letters.append(letterNode(l, conv.contact, words));
   }
   const last = [...conv.letters].reverse().find((l) => l.dir === "in");
