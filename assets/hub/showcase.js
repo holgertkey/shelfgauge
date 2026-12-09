@@ -961,6 +961,18 @@ function heading() {
   if (switchNode) {
     nodes.push(switchNode);
   }
+  // Find a library: the way to other libraries' catalogs, which open here (in the
+  // switch once one granted access). Looked up as the current account, so only on
+  // its own Explore.
+  if (!lib) {
+    const find = ui.el("a", { class: "hub-find-tab", href: `${base}/to`, title: "Look a library up by its address" }, "+ Find a library");
+    if (switchNode) {
+      switchNode.querySelector(".hub-find-tab")?.remove();
+      switchNode.append(find);
+    } else {
+      nodes.push(ui.el("p", { class: "muted hub-find-link" }, find, " by its address"));
+    }
+  }
   if (other) {
     nodes.push(ui.el("p", { class: "muted" }, `The books ${other.name} `, ui.el("span", { class: "muted" }, `<${other.address}>`), ` shows to other libraries.${updated}`));
     const fresh = newSince();

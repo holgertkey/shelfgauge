@@ -1303,7 +1303,8 @@ otherwise.
   look-ups and `unknown_per_day` its unknown answers, after which every look-up of the
   account is refused (a 429 tells nothing). **The reader** opens `/to#<address>` (the
   address in the fragment never reaches the hub; a static page) and **Find a library**
-  on the Bookshelf; `judgeLookup` (WASM, `shelfgauge_core::card::judge`) checks card
+  from Explore (the last item of its library switch; the `/to` page shows the Explore
+  tab lit); `judgeLookup` (WASM, `shelfgauge_core::card::judge`) checks card
   and chain against the pin the person keeps (a personal record `pin` by the
   library's id, under the personal key, Export and Import included): a new pin, the
   same keys, a signed change (a quiet line), or a warning with Continue and Cancel

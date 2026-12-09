@@ -258,7 +258,8 @@ async function answerNodes(p, parsed, response, redraw) {
 
 /**
  * The page `/to#<address>`: the field, and the card of the address in the fragment.
- * `helpers` are the app's (`el`, `show`, `signedOut`, `pageTabs`).
+ * `helpers` are the app's (`el`, `show`, `signedOut`, `pageTabs`); signed in, the page
+ * tabs show Explore, where Find a library leads from.
  */
 export async function findPage(helpers) {
   ui = helpers;
@@ -304,7 +305,7 @@ export async function findPage(helpers) {
       result.replaceChildren(el("p", { role: "alert" }, navigator.onLine ? (e.message || "The hub cannot be reached.") : "Offline: a library is looked up on the hub."));
     }
   };
-  const show = (value) => ui.show(el("h1", {}, "Find a library"), form(value, redraw), result);
+  const show = (value) => ui.show(...ui.pageTabs("showcase", { title: null }), el("h1", {}, "Find a library"), form(value, redraw), result);
   window.addEventListener("hashchange", () => redraw(fragmentAddress()));
   await redraw(wanted);
 }

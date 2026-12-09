@@ -447,9 +447,6 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
     nodes.push(el("p", { class: "muted hub-sync", role: "status" }, status));
   }
   nodes.push(openFileForm());
-  if (!showLibrary) {
-    nodes.push(el("p", { class: "muted hub-find-link" }, el("a", { href: `${base}/to` }, "Find a library"), " by its address"));
-  }
   if (!items.length) {
     nodes.push(el("p", { class: "hint" }, "No books yet. Open a book link your library sent you, or a book file (.sgbook) downloaded from your library with Open file, the folder at the top. The library's admin sends books with Read on phone on a book's page."));
   }
@@ -3764,7 +3761,7 @@ if (route === "/pair") {
   const then = new URLSearchParams(location.search).get("then");
   signinPage(then && /^\/to(#[^\s]*)?$/.test(then) ? `${base}${then}` : null);
 } else if (route === "/to") {
-  findPage({ el, show, signedOut: signedOutHelp });
+  findPage({ el, show, signedOut: signedOutHelp, pageTabs });
 } else if (route === "/invite") {
   invitePage();
 } else if (route.startsWith("/r/")) {
