@@ -2789,6 +2789,97 @@ async fn a_library_quota_replaces_the_hub_value() {
     assert_eq!(info["quotas"]["max_publications"], 1, "the hub's defaults");
 }
 
+/// Phase A, decision 9: load shedding by the measured wait for the database. Over
+/// `shed_wait_ms` a held call is answered at once; over twice it a device's reads and
+/// an outsider's get `503 busy` with `Retry-After`, while syncs, writes and the
+/// library's own requests go on; after a calm spell it stops.
+#[tokio::test]
+async fn the_hub_sheds_load_when_requests_wait_for_the_database() {
+    let hub = TestHub::new(|c| c.limits.shed_wait_ms = 200);
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let slow = |hub: &TestHub, ms: u64| {
+        for _ in 0..30 {
+            hub.state.note_db_wait(std::time::Duration::from_millis(ms));
+        }
+    };
+    // Over the threshold: held calls are answered at once, reads go on.
+    slow(&hub, 300);
+    let (answer, took) = timed(hub.get("/api/sync?since=0&wait=5", Some(&olga.token))).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(took < AT_ONCE, "{took:?}");
+    assert_eq!(
+        hub.get("/api/pub", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    // Over twice it: a device's read is refused, its sync and push go on, the library's
+    // own requests too.
+    slow(&hub, 900);
+    let busy = hub.get("/api/pub", Some(&olga.token)).await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(busy.error(), "busy");
+    assert_eq!(busy.headers["retry-after"], "5");
+    slow(&hub, 900);
+    assert_eq!(
+        hub.get("/api/sync?since=0", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    slow(&hub, 900);
+    let pushed = hub
+        .sync_as(
+            &lib,
+            &olga.account,
+            Some(json!({ "records": [{ "kind": "book_request", "id": "r1", "data": null }] })),
+        )
+        .await;
+    assert_eq!(pushed.status, StatusCode::OK);
+    slow(&hub, 900);
+    for uri in ["/api/library/state", "/api/catalog", "/api/account"] {
+        assert_eq!(
+            hub.get(uri, Some(&lib.token)).await.status,
+            StatusCode::OK,
+            "{uri}"
+        );
+    }
+    slow(&hub, 900);
+    assert_eq!(hub.get("/api/info", None).await.status, StatusCode::OK);
+    slow(&hub, 900);
+    assert_eq!(
+        hub.get("/api/libraries/challenge", None).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // Counted for `hub status`.
+    hub.state.write_status().unwrap();
+    let dir = hub.dir.path();
+    let _lock = shelfgauge::hub::PidLock::acquire(dir).unwrap();
+    hub.state.write_status().unwrap();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(
+        report.warnings.iter().any(|w| w.contains("shed load")),
+        "{:?}",
+        report.warnings
+    );
+    // The waits fall; after the calm spell the reads are served again.
+    for _ in 0..30 {
+        hub.state.note_db_wait(std::time::Duration::ZERO);
+    }
+    hub.advance(shelfgauge::hub::shed::CALM_SECS);
+    hub.state.note_db_wait(std::time::Duration::ZERO);
+    assert_eq!(
+        hub.get("/api/pub", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    // The reader takes `busy` as the hub out of reach for a moment, quietly.
+    let store = String::from_utf8(hub.get("/assets/store.js", None).await.body).unwrap();
+    for part in [
+        "export class Busy extends Unreachable {",
+        r#"if (code === "busy") {"#,
+        r#"Number(response.headers.get("Retry-After")) || 5"#,
+    ] {
+        assert!(store.contains(part), "{part} missing in store.js");
+    }
+}
+
 /// Phase A, decision 3: the routes that only read are served by read-only
 /// connections. Their hourly and daily marks (`last_seen_at`, a day online, a
 /// publication opened) are kept for the minute's write, so after hours without a call

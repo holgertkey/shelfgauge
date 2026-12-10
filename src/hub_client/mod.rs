@@ -279,6 +279,20 @@ impl ClientError {
         }
     }
 
+    /// The seconds to wait when the hub sheds load (`503 busy`, Phase A): a quiet
+    /// retry after them, not a failure to count; `None` for any other error.
+    pub fn busy_after(&self) -> Option<u64> {
+        match self {
+            Self::Hub {
+                status: 503,
+                code,
+                retry_after,
+                ..
+            } if code == "busy" => Some(retry_after.unwrap_or(5).max(1)),
+            _ => None,
+        }
+    }
+
     /// Whether the token is no longer valid (the library or account is gone).
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, Self::Hub { status: 401, .. })

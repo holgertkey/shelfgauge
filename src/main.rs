@@ -1079,6 +1079,11 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
             println!("Machine limits: {machine}");
         }
         println!(
+            "Waiting for the database (last minute): median {} ms, 95 % {} ms; load shed {} \
+             times in the last hour",
+            counters.wait_p50_ms, counters.wait_p95_ms, counters.shed_last_hour
+        );
+        println!(
             "Refused by a limit: {} in the last hour; today: {}",
             counters.refused_last_hour,
             refusals_text(&counters.refused_today)

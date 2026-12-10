@@ -25,6 +25,7 @@ pub mod config;
 pub mod machine;
 pub mod operator;
 pub mod registration;
+pub mod shed;
 
 mod api;
 mod blobs;
@@ -232,6 +233,10 @@ pub enum HubError {
     /// The operator paused all outward mail (V3 Phase 56); retry after the duration.
     #[error("the hub's operator paused all mail between libraries for now; try again later")]
     MailPaused(Duration),
+    /// The hub is shedding load (Phase A): requests wait too long for the database;
+    /// retry after the duration.
+    #[error("the hub is busy; try again in a moment")]
+    Busy(Duration),
     /// The proof of work is missing, wrong, expired or used: get a new challenge.
     #[error("the proof of work is missing, wrong or expired; get a new challenge")]
     InvalidProof,
@@ -359,6 +364,7 @@ impl HubError {
             Self::RegistrationPaused(_) => (StatusCode::SERVICE_UNAVAILABLE, "registration_paused"),
             Self::RegistrationDenied => (StatusCode::FORBIDDEN, "registration_denied"),
             Self::MailPaused(_) => (StatusCode::SERVICE_UNAVAILABLE, "mail_paused"),
+            Self::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             Self::InvalidProof => (StatusCode::FORBIDDEN, "invalid_proof"),
             Self::HandleHeld => (StatusCode::CONFLICT, "handle_held"),
             Self::InviteLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "invite_limit"),
@@ -426,6 +432,7 @@ impl IntoResponse for HubError {
         | Self::LibraryLimit(wait)
         | Self::RegistrationPaused(wait)
         | Self::MailPaused(wait)
+        | Self::Busy(wait)
         | Self::BookLimit(wait)
         | Self::MailLimit(wait)
         | Self::InviteLimit(wait) = self
@@ -1531,6 +1538,13 @@ fn build_report(
     {
         warnings.push(warning);
     }
+    if let Some(shed) = own.map(|c| c.shed_last_hour).filter(|n| *n > 0) {
+        warnings.push(format!(
+            "the hub shed load {shed} times in the last hour (requests waited for the \
+             database over `limits.shed_wait_ms`): it needs a faster server, or fewer \
+             libraries"
+        ));
+    }
     if !serving {
         warnings.push(match (pid, age) {
             (None, _) => "no hub serves this data directory".to_owned(),
@@ -1928,6 +1942,7 @@ struct Inner {
     clock: Clock,
     slow_request: Duration,
     gates: Gates,
+    shedder: shed::Shedder,
 }
 
 impl fmt::Debug for HubState {
@@ -1995,6 +2010,7 @@ impl HubState {
             started_at: clock(),
             clock,
             slow_request: trace::SLOW_REQUEST,
+            shedder: shed::Shedder::default(),
             gates: Gates::new(reader_count, machine::auto_file_tasks(machine::cpus())),
         }))
     }
@@ -2081,6 +2097,7 @@ impl HubState {
     /// The counters of this hub now (for its status row).
     pub fn counters(&self) -> operator::Counters {
         let (day, refused_today, refused_last_hour) = self.0.refusals.snapshot(self.now());
+        let waits = self.0.shedder.stats(self.now());
         operator::Counters {
             held: self.0.held.total() as u64,
             held_over_cap: self.0.held.over_cap(),
@@ -2088,6 +2105,9 @@ impl HubState {
             max_held_calls: Some(self.config().max_held_calls()),
             max_total_bytes: Some(self.config().max_total_bytes()),
             machine: Some(self.config().machine_line()),
+            wait_p50_ms: waits.p50_ms,
+            wait_p95_ms: waits.p95_ms,
+            shed_last_hour: waits.shed_last_hour,
             day,
             refused_today,
             refused_last_hour,
@@ -2203,7 +2223,9 @@ impl HubState {
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, HubError> + Send + 'static,
     ) -> Result<T, HubError> {
+        let started = std::time::Instant::now();
         let _turn = self.0.gates.writer.acquire().await;
+        self.note_db_wait(started.elapsed());
         let state = self.clone();
         let run = in_current_span(move || f(&mut state.0.hub.lock()));
         match tokio::task::spawn_blocking(run).await {
@@ -2215,6 +2237,34 @@ impl HubState {
         }
     }
 
+    /// Notes how long a request waited for the database (Phase A, load shedding);
+    /// tests give made-up waits.
+    #[doc(hidden)]
+    pub fn note_db_wait(&self, wait: Duration) {
+        let threshold = Duration::from_millis(self.config().limits.shed_wait_ms.into());
+        self.0.shedder.note(wait, threshold, self.now());
+    }
+
+    /// Whether a new held call may be held: not while the hub sheds load (counted).
+    pub(crate) fn may_hold(&self) -> bool {
+        let now = self.now();
+        if self.0.shedder.level(now) >= shed::Level::NoHolding {
+            self.0.shedder.count(now);
+            return false;
+        }
+        true
+    }
+
+    /// `Busy` for a read that may be shed while the hub sheds requests (counted).
+    pub(crate) fn shed(&self) -> Result<(), HubError> {
+        let now = self.now();
+        if self.0.shedder.level(now) == shed::Level::Busy {
+            self.0.shedder.count(now);
+            return Err(HubError::Busy(shed::RETRY_AFTER));
+        }
+        Ok(())
+    }
+
     /// Runs `f` with a read-only connection on a blocking thread, in the request's
     /// span, beside the writer (Phase A, decision 3): for the requests that only read.
     /// A write in `f` fails (`SQLITE_READONLY`).
@@ -2222,7 +2272,9 @@ impl HubState {
         &self,
         f: impl FnOnce(&Connection) -> Result<T, HubError> + Send + 'static,
     ) -> Result<T, HubError> {
+        let started = std::time::Instant::now();
         let _turn = self.0.gates.readers.acquire().await;
+        self.note_db_wait(started.elapsed());
         let state = self.clone();
         let run = in_current_span(move || {
             let conn = state.0.hub.reader()?;

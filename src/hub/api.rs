@@ -353,6 +353,16 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
         tracing::debug!("refused a change of an account being deleted");
         return HubError::Deleting.into_response();
     }
+    // Load shedding (Phase A): a device's reads but a sync wait; writes, syncs and
+    // the library's own requests never do.
+    if let Auth::Device(_) = auth
+        && req.method() == Method::GET
+        && !(req.extensions().get::<MatchedPath>())
+            .is_some_and(|p| p.as_str() == state.path("/api/sync"))
+        && let Err(busy) = state.shed()
+    {
+        return busy.into_response();
+    }
     req.extensions_mut().insert(auth);
     operator::refused_for(next.run(req).await, auth.library(), refused_by(&auth))
 }
@@ -733,6 +743,7 @@ struct NewLibraryBody {
 async fn registration_challenge(
     State(state): State<HubState>,
 ) -> Result<Json<serde_json::Value>, HubError> {
+    state.shed()?;
     let config = state.config().libraries.clone();
     let now = state.now();
     let issued = state
@@ -2655,6 +2666,8 @@ async fn audience_read(
     headers: HeaderMap,
     Path(path): Path<String>,
 ) -> Result<Response, HubError> {
+    // An outsider's read waits while the hub sheds load (Phase A).
+    state.shed()?;
     let token = bearer(&headers).ok_or(HubError::Unauthorized)?;
     let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
     let path: CatalogPath = path.parse().map_err(|_| HubError::NotFound)?;
@@ -2688,6 +2701,8 @@ async fn shared_read(
     headers: HeaderMap,
     Path(address): Path<(String, String)>,
 ) -> Result<Response, HubError> {
+    // An outsider's read waits while the hub sheds load (Phase A).
+    state.shed()?;
     let token = bearer(&headers).ok_or(HubError::Unauthorized)?;
     let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
     let (id, path) = blob_address(address)?;
@@ -2792,7 +2807,7 @@ async fn pending(
     }
     let wait = held_secs(query.wait);
     // Taken before the read, so a request pushed after it wakes the call.
-    let mut slot = (wait > 0 && query.seen.is_some())
+    let mut slot = (wait > 0 && query.seen.is_some() && state.may_hold())
         .then(|| state.0.held.hold(bucket(&auth), Topic::Requests(library)))
         .flatten();
     let read = || {
@@ -2846,6 +2861,7 @@ async fn pull(
     let wait = held_secs(query.wait);
     let mut held = Duration::ZERO;
     if wait > 0
+        && state.may_hold()
         && let Some(mut slot) = state.0.held.hold(bucket(&auth), Topic::Account(account))
     {
         let current = state

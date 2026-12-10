@@ -1759,6 +1759,10 @@ fn backoff(error: &SyncError, interval: Duration, failures: u32) -> Duration {
     match error {
         // A token the hub no longer knows stays unknown: check rarely.
         SyncError::Client(e) if e.is_unauthorized() => MAX_BACKOFF,
+        // The hub sheds load (Phase A): again when it says, not doubling.
+        SyncError::Client(e) if e.busy_after().is_some() => {
+            Duration::from_secs(e.busy_after().unwrap_or(1)).min(MAX_BACKOFF)
+        }
         SyncError::Client(_) => {
             (interval * 2u32.saturating_pow(failures.saturating_sub(1))).min(MAX_BACKOFF)
         }
@@ -1891,6 +1895,29 @@ async fn round(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase A: a hub that sheds load is asked again when it says, however many
+    /// tries failed before; other refusals double.
+    #[test]
+    fn a_busy_hub_is_asked_again_when_it_says() {
+        let refusal = |status: u16, code: &str, retry_after| {
+            SyncError::Client(crate::hub_client::ClientError::Hub {
+                retry_after,
+                status,
+                code: code.to_owned(),
+                message: String::new(),
+            })
+        };
+        let busy = refusal(503, "busy", Some(5));
+        assert_eq!(backoff(&busy, TICK, 1), Duration::from_secs(5));
+        assert_eq!(backoff(&busy, TICK, 9), Duration::from_secs(5));
+        assert_eq!(
+            backoff(&refusal(503, "busy", None), TICK, 3),
+            Duration::from_secs(5)
+        );
+        let paused = refusal(503, "mail_paused", Some(5));
+        assert_eq!(backoff(&paused, TICK, 3), TICK * 4);
+    }
 
     #[test]
     fn the_watcher_never_spins() {

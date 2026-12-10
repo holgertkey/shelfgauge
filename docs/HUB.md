@@ -713,6 +713,18 @@ machine is not known (4096 held calls, no storage limit). The policy limits
 (quotas, `max_libraries`, registration, mail, expiry) are never derived; `hub check`
 only notes how many libraries the storage holds at the full quota.
 
+**Load shedding**: the formulas cannot know how fast the CPU is, nor what the proxy
+takes of it, so the hub also watches how long requests wait for the database. When
+the smoothed wait passes `limits.shed_wait_ms` (200), a new held call is answered at
+once (the readers and libraries check again in 15 to 30 s); past twice it, the reads
+of devices and of other libraries' readers get `503 busy` with `Retry-After: 5`,
+which the reader and the library take as a moment out of reach, without an error.
+Writes, syncs (`/api/sync`), a library's own requests and `/api/info` are never shed.
+It stops once the wait has stayed under half the threshold for 10 s. `hub status`
+shows the minute's median and 95th percentile wait and the sheds of the last hour;
+any shed is a warning (and so a mail from `shelfgauge-hub-watch`): the server is too
+slow for its libraries. `0` turns shedding off.
+
 ## Other proxies
 
 nginx works too: pass `proxy_set_header Host $host;` and

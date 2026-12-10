@@ -378,6 +378,17 @@ export class Suspended extends Error {}
 /** Thrown when the hub is out of reach behind its proxy (a 5xx answer). */
 export class Unreachable extends Error {}
 
+/**
+ * Thrown when the hub sheds load (`503 busy`, Phase A): as quiet as the hub being out
+ * of reach, tried again later; `retryAfter` is the hub's `Retry-After` in seconds.
+ */
+export class Busy extends Unreachable {
+  constructor(message, retryAfter) {
+    super(message);
+    this.retryAfter = retryAfter;
+  }
+}
+
 /** Thrown when the hub is full (`507 hub_full`): changes wait here. */
 export class HubFull extends Error {}
 
@@ -404,6 +415,12 @@ export async function api(path, options = {}, token) {
   }
   if (response.status === 507) {
     throw new HubFull("The hub is full: your marks wait on this device.");
+  }
+  if (response.status === 503) {
+    const code = await response.clone().json().then((b) => b.error, () => null);
+    if (code === "busy") {
+      throw new Busy("The hub is busy: trying again in a moment.", Number(response.headers.get("Retry-After")) || 5);
+    }
   }
   if (response.status >= 500) {
     throw new Unreachable(`The hub is not available (${response.status}).`);

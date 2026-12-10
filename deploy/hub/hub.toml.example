@@ -100,6 +100,9 @@ public_requests_per_hour = 60
 # limit, the memory and the CPUs carry (`shelfgauge hub limits` shows the value).
 max_held_calls = "auto"
 max_held_calls_per_token = 2
+# Load shedding (ms; 0 = never): over this wait for the database, held calls are
+# answered at once; over twice it, reads of devices and outsiders get "busy".
+shed_wait_ms = 200
 
 [lookup]
 # Looking a library up by its address (signed-in devices only): lookups per hour and

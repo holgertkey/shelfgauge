@@ -277,6 +277,14 @@ pub struct Counters {
     pub max_total_bytes: Option<u64>,
     /// The machine limits with their sources ([`super::config::HubConfig::machine_line`]).
     pub machine: Option<String>,
+    /// The median wait for the database over the last minute, in milliseconds
+    /// (Phase A, load shedding).
+    pub wait_p50_ms: u64,
+    /// The 95th percentile of that wait.
+    pub wait_p95_ms: u64,
+    /// Held calls answered at once and reads answered `busy` while shedding load, in
+    /// the last hour.
+    pub shed_last_hour: u64,
 }
 
 /// The status row of the serving hub.
