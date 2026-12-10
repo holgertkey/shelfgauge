@@ -4436,6 +4436,50 @@ async fn the_hub_speaks_http2_with_prior_knowledge() {
     server.await.unwrap().unwrap();
 }
 
+/// Phase A, decision 12: the reader pushes the reading position only when reading
+/// stops: no timed push after a save; a save as the page is hidden or left pushes at
+/// once with `keepalive`, leaving without a new place pushes what waits; marks still
+/// go a second after.
+#[tokio::test]
+async fn the_reader_pushes_the_position_when_reading_stops() {
+    let hub = TestHub::open();
+    let text = async |name: &str| {
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let hub_js = text("hub.js").await;
+    let start = hub_js
+        .find("async savePosition(body, keepalive) {")
+        .expect("savePosition");
+    let end = start + hub_js[start..].find("async find(raw) {").expect("after it");
+    let save = &hub_js[start..end];
+    assert!(
+        !save.contains("sync.later("),
+        "no timed push of the position"
+    );
+    assert!(save.contains("if (keepalive) {"));
+    assert!(save.contains("sync.push({ keepalive: true });"));
+    assert!(save.contains("leaving() {\n      sync.push({ keepalive: true });\n    },"));
+    assert!(!hub_js.contains("sync.later(10000)"));
+    assert!(
+        hub_js.matches("sync.later(1000);").count() >= 3,
+        "marks still go soon"
+    );
+    // The hidden page pushes what waits; the 5-minute round too.
+    assert!(hub_js.contains("this.push({ keepalive: true });"));
+    assert!(hub_js.contains("}, 5 * 60 * 1000);"));
+    let reader = text("reader.js").await;
+    for part in [
+        "const saving = settlePlace(leaving);",
+        "if (leaving && !saving && source.leaving) {",
+        "window.addEventListener(\"pagehide\", leave, { signal });",
+        "onAbort(leave);",
+    ] {
+        assert!(reader.contains(part), "{part} missing in reader.js");
+    }
+}
+
 #[tokio::test]
 async fn a_token_holds_at_most_two_calls() {
     let hub = TestHub::open();

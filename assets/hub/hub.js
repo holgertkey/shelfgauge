@@ -2925,9 +2925,13 @@ function deviceSource(book, item, p, sync) {
         // reader may go on reading on another device. Not awaited: leaving through a
         // link waits for the record on the device only (the request outlives the page).
         sync.push({ keepalive: true });
-      } else {
-        sync.later(10000);
       }
+      // While reading, the place stays on this device (Phase A, decision 12): it goes
+      // when reading stops (hidden, left, `leaving`), or with the 5-minute round.
+    },
+    // Leaving with the place saved before (reader.js): what waits goes now.
+    leaving() {
+      sync.push({ keepalive: true });
     },
     async find(raw) {
       await book.text();

@@ -1761,8 +1761,18 @@ function shelfgaugeReaderStart(signal) {
   }
 
   // Saves the place now if it may be; `leaving`: the page is hidden or left (sent
-  // with `keepalive`, no later try). The promise of the save, or null.
+  // with `keepalive`, no later try). The promise of the save, or null. Leaving
+  // without a new place to save tells the source (`leaving`, the hub's reader: a
+  // place saved before and not yet sent goes now).
   function settle(leaving) {
+    const saving = settlePlace(leaving);
+    if (leaving && !saving && source.leaving) {
+      source.leaving();
+    }
+    return saving;
+  }
+
+  function settlePlace(leaving) {
     clearTimeout(timer);
     if (suspended || !positionUrl) {
       return null;
