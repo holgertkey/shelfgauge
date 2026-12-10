@@ -581,7 +581,13 @@ pub struct Hub {
     config_hash: RwLock<[u8; 32]>,
     /// The text of `[operator] terms_file`, read when the hub is opened or reloaded.
     terms: RwLock<Option<Arc<str>>>,
+    /// The one writing connection (and every read of the CLI's commands).
     db: Mutex<Connection>,
+    /// Read-only connections serving the requests that only read (Phase A, decision 3):
+    /// WAL gives each read a consistent snapshot beside the writer.
+    readers: crate::storage::ReadPool,
+    /// The size of `readers`, `[server] db_readers` resolved.
+    reader_count: u32,
     blobs: BlobStore,
     /// The open-files limit the serving process raised at its start (Phase A); unset
     /// for the CLI and in tests.
@@ -641,14 +647,20 @@ impl Hub {
     /// terms; a larger one than [`MAX_TERMS_BYTES`] or one that is not UTF-8 is an
     /// error).
     pub fn with_config(dir: &Path, config: HubConfig) -> Result<Self, HubError> {
-        let conn = store::open(&dir.join(DATABASE_FILE))?;
+        let path = dir.join(DATABASE_FILE);
+        let conn = store::open(&path)?;
         let terms = read_terms(dir, &config.operator.terms_file)?;
+        let reader_count = (config.server.db_readers).or(machine::auto_db_readers(machine::cpus()));
+        // Opened after the migration: readers never change the schema.
+        let readers = crate::storage::open_read_pool(&path, reader_count)?;
         Ok(Self {
             dir: dir.to_owned(),
             config: RwLock::new(Arc::new(config)),
             config_hash: RwLock::new([0; 32]),
             terms: RwLock::new(terms.map(Arc::from)),
             db: Mutex::new(conn),
+            readers,
+            reader_count,
             blobs: BlobStore::new(dir.join("blobs")),
             open_files: std::sync::OnceLock::new(),
             seen: Mutex::new(store::SeenBatch::default()),
@@ -761,6 +773,17 @@ impl Hub {
             self.note_seen(seen);
         }
         written
+    }
+
+    /// A read-only connection of the pool (`query_only`: a write fails with
+    /// `SQLITE_READONLY`).
+    fn reader(&self) -> Result<crate::storage::PooledReader, HubError> {
+        Ok(self.readers.get().map_err(StorageError::from)?)
+    }
+
+    /// The read-only connections, `[server] db_readers` resolved.
+    pub fn reader_count(&self) -> u32 {
+        self.reader_count
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -1802,6 +1825,27 @@ type CachedNotice = (std::time::Instant, Option<(String, i64)>);
 #[derive(Clone)]
 pub struct HubState(Arc<Inner>);
 
+/// Where requests wait for the database and the blob files (Phase A, decision 4): as
+/// async tasks, before a blocking thread is taken.
+struct Gates {
+    /// One at a time: the writing connection.
+    writer: tokio::sync::Semaphore,
+    /// As many as the read-only connections.
+    readers: tokio::sync::Semaphore,
+    /// Blob file reads and writes.
+    files: tokio::sync::Semaphore,
+}
+
+impl Gates {
+    fn new(readers: u32, files: u32) -> Self {
+        Self {
+            writer: tokio::sync::Semaphore::new(1),
+            readers: tokio::sync::Semaphore::new(readers.max(1) as usize),
+            files: tokio::sync::Semaphore::new(files.max(1) as usize),
+        }
+    }
+}
+
 struct Inner {
     hub: Hub,
     hosts: HostAllowlist,
@@ -1850,6 +1894,7 @@ struct Inner {
     started_at: i64,
     clock: Clock,
     slow_request: Duration,
+    gates: Gates,
 }
 
 impl fmt::Debug for HubState {
@@ -1885,6 +1930,7 @@ impl HubState {
             .filter_map(|proxy| IpRange::parse(proxy))
             .collect();
         let outward = seeded_outward(&hub, clock());
+        let reader_count = hub.reader_count();
         Self(Arc::new(Inner {
             hub,
             hosts,
@@ -1916,6 +1962,7 @@ impl HubState {
             started_at: clock(),
             clock,
             slow_request: trace::SLOW_REQUEST,
+            gates: Gates::new(reader_count, machine::auto_file_tasks(machine::cpus())),
         }))
     }
 
@@ -2111,11 +2158,14 @@ impl HubState {
         Ok(notice)
     }
 
-    /// Runs `f` with the database on a blocking thread, in the request's span.
+    /// Runs `f` with the writing connection on a blocking thread, in the request's
+    /// span. The request waits for its turn as a task (the writer's gate), so the
+    /// blocking pool holds only work in progress (Phase A, decision 4).
     async fn db<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, HubError> + Send + 'static,
     ) -> Result<T, HubError> {
+        let _turn = self.0.gates.writer.acquire().await;
         let state = self.clone();
         let run = in_current_span(move || f(&mut state.0.hub.lock()));
         match tokio::task::spawn_blocking(run).await {
@@ -2127,11 +2177,35 @@ impl HubState {
         }
     }
 
-    /// Runs `f` with the blob store on a blocking thread, in the request's span.
+    /// Runs `f` with a read-only connection on a blocking thread, in the request's
+    /// span, beside the writer (Phase A, decision 3): for the requests that only read.
+    /// A write in `f` fails (`SQLITE_READONLY`).
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, HubError> + Send + 'static,
+    ) -> Result<T, HubError> {
+        let _turn = self.0.gates.readers.acquire().await;
+        let state = self.clone();
+        let run = in_current_span(move || {
+            let conn = state.0.hub.reader()?;
+            f(&conn)
+        });
+        match tokio::task::spawn_blocking(run).await {
+            Ok(result) => result,
+            // The panic hook has logged it.
+            Err(_) => Err(HubError::Io(std::io::Error::other(
+                "a database task failed",
+            ))),
+        }
+    }
+
+    /// Runs `f` with the blob store on a blocking thread, in the request's span,
+    /// behind a gate of its own: blob files never wait for the database.
     async fn files<T: Send + 'static>(
         &self,
         f: impl FnOnce(&BlobStore) -> std::io::Result<T> + Send + 'static,
     ) -> Result<T, HubError> {
+        let _turn = self.0.gates.files.acquire().await;
         let state = self.clone();
         let run = in_current_span(move || f(&state.0.hub.blobs));
         match tokio::task::spawn_blocking(run).await {
@@ -2380,6 +2454,55 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase A, decision 3: while a request holds the writer, reads (on the
+    /// read-only connections) and blob files go on; a write waits for its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reads_and_files_go_on_while_the_writer_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::with_config(dir.path(), HubConfig::default()).unwrap();
+        let state = HubState::new(hub);
+        let busy = state.clone();
+        let (held, release) = (
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+        );
+        let writer = {
+            let (held, release) = (held.clone(), release.clone());
+            tokio::spawn(async move {
+                busy.db(move |conn| {
+                    conn.execute_batch("BEGIN IMMEDIATE; UPDATE hub_bytes SET bytes = bytes")?;
+                    held.wait();
+                    release.wait();
+                    conn.execute_batch("COMMIT")?;
+                    Ok(())
+                })
+                .await
+            })
+        };
+        tokio::task::spawn_blocking(move || held.wait())
+            .await
+            .unwrap();
+        let soon = Duration::from_secs(2);
+        let read = state.read(store::total_bytes);
+        assert_eq!(tokio::time::timeout(soon, read).await.unwrap().unwrap(), 0);
+        let files = state.files(|_| Ok(()));
+        tokio::time::timeout(soon, files).await.unwrap().unwrap();
+        let write = state.db(|conn| store::total_bytes(conn));
+        let waited = tokio::time::timeout(Duration::from_millis(200), write).await;
+        assert!(waited.is_err(), "a write waits for the busy writer");
+        tokio::task::spawn_blocking(move || release.wait())
+            .await
+            .unwrap();
+        writer.await.unwrap().unwrap();
+        let write = state.db(|conn| store::total_bytes(conn));
+        assert_eq!(tokio::time::timeout(soon, write).await.unwrap().unwrap(), 0);
+        // The readers refuse writes.
+        let refused = state
+            .read(|conn| Ok(conn.execute_batch("UPDATE hub_bytes SET bytes = 1")?))
+            .await;
+        assert!(refused.is_err());
+    }
 
     #[test]
     fn mailbox_warnings_name_a_few_libraries_then_count_the_rest() {

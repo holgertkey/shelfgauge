@@ -43,6 +43,9 @@ base_path = "/"
 # all clients behind a proxy on this machine share one budget of
 # `public_requests_per_hour`.
 trusted_proxies = ["127.0.0.1", "::1"]
+# Read-only database connections serving reads beside the one writer (1 to 32), or
+# "auto": twice the CPUs, 2 to 16.
+db_readers = "auto"
 
 [libraries]
 # Who may create a library on this hub: "invite" (a one-time code from
@@ -251,8 +254,77 @@ pub const RESTART_ONLY: &[&str] = &[
     "server.allowed_hosts",
     "server.base_path",
     "server.trusted_proxies",
+    "server.db_readers",
     "limits.max_blob_bytes",
 ];
+
+/// The most read-only database connections, `[server] db_readers`.
+pub const MAX_DB_READERS: u32 = 32;
+
+/// A machine limit (Phase A, decision 9): `"auto"` (the default), derived by the hub
+/// from the server it runs on at start and at `hub reload`
+/// ([`super::machine`]), or a number, which always wins.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::config::{Auto, HubConfig};
+///
+/// let config: HubConfig = toml::from_str("[server]\ndb_readers = 8\n").unwrap();
+/// assert_eq!(config.server.db_readers, Auto::Value(8));
+/// let config: HubConfig = toml::from_str("[server]\ndb_readers = \"auto\"\n").unwrap();
+/// assert_eq!(config.server.db_readers, Auto::Auto);
+/// assert_eq!(Auto::Value(8).or(4), 8);
+/// assert_eq!(Auto::<u32>::Auto.or(4), 4);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Auto<T> {
+    /// Derived from the server.
+    #[default]
+    Auto,
+    /// Set by the operator.
+    Value(T),
+}
+
+impl<T: Copy> Auto<T> {
+    /// The value set, else `auto` (the derived one).
+    pub fn or(self, auto: T) -> T {
+        match self {
+            Self::Auto => auto,
+            Self::Value(value) => value,
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for Auto<T> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Value(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Auto<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw<T> {
+            Value(T),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Value(value) => Ok(Self::Value(value)),
+            Raw::Text(text) if text == "auto" => Ok(Self::Auto),
+            Raw::Text(_) => Err(serde::de::Error::custom("expected a number or \"auto\"")),
+        }
+    }
+}
 
 /// The complete configuration of a hub.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +368,9 @@ pub struct HubServerConfig {
     /// client of a request (for the per-address limits); by default loopback (a proxy
     /// or tunnel agent on the hub's machine).
     pub trusted_proxies: Vec<String>,
+    /// Read-only database connections beside the writer (1–32), or `auto`
+    /// ([`super::machine::auto_db_readers`]); restart only.
+    pub db_readers: Auto<u32>,
 }
 
 impl Default for HubServerConfig {
@@ -306,6 +381,7 @@ impl Default for HubServerConfig {
             allowed_hosts: Vec::new(),
             base_path: "/".to_owned(),
             trusted_proxies: vec!["127.0.0.1".to_owned(), "::1".to_owned()],
+            db_readers: Auto::Auto,
         }
     }
 }
@@ -865,6 +941,14 @@ impl HubConfig {
         }
         self.server.base_path = normalize_base_path(&self.server.base_path)
             .map_err(|message| ConfigError::new("server.base_path", message))?;
+        if let Auto::Value(n) = self.server.db_readers
+            && !(1..=MAX_DB_READERS).contains(&n)
+        {
+            return Err(ConfigError::new(
+                "server.db_readers",
+                format!("must be between 1 and {MAX_DB_READERS}, or \"auto\""),
+            ));
+        }
         for (key, text) in [
             ("operator.name", &self.operator.name),
             ("operator.contact", &self.operator.contact),
@@ -1169,6 +1253,7 @@ impl HubConfig {
             a.allowed_hosts != b.allowed_hosts,
             a.base_path != b.base_path,
             a.trusted_proxies != b.trusted_proxies,
+            a.db_readers != b.db_readers,
             self.limits.max_blob_bytes != new.limits.max_blob_bytes,
         ];
         (RESTART_ONLY.iter().zip(changed))
@@ -1240,6 +1325,28 @@ mod tests {
         HubConfig::from_toml(text, Path::new("hub.toml"))
     }
 
+    /// Phase A: a machine limit is a number or `"auto"` (the default).
+    #[test]
+    fn machine_limits_take_a_number_or_auto() {
+        assert_eq!(HubConfig::default().server.db_readers, Auto::Auto);
+        let set = parse("[server]\ndb_readers = 6").unwrap();
+        assert_eq!(set.server.db_readers, Auto::Value(6));
+        let auto = parse("[server]\ndb_readers = \"auto\"").unwrap();
+        assert_eq!(auto.server.db_readers, Auto::Auto);
+        let message = parse("[server]\ndb_readers = \"many\"")
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("auto"), "{message}");
+        let settings: std::collections::HashMap<_, _> = set.settings().into_iter().collect();
+        assert_eq!(settings["server.db_readers"], "6");
+        let settings: std::collections::HashMap<_, _> = auto.settings().into_iter().collect();
+        assert_eq!(settings["server.db_readers"], "\"auto\"");
+        assert_eq!(
+            HubConfig::default().restart_only_changes(&set),
+            ["server.db_readers"]
+        );
+    }
+
     #[test]
     fn password_parameters_are_read() {
         let config = parse("[passwords]\nmemory_kib = 65536\niterations = 3").unwrap();
@@ -1259,6 +1366,8 @@ mod tests {
             other => panic!("expected InvalidConfig, got {other:?}"),
         };
         assert_eq!(key("[server]\nport = 0"), "server.port");
+        assert_eq!(key("[server]\ndb_readers = 0"), "server.db_readers");
+        assert_eq!(key("[server]\ndb_readers = 33"), "server.db_readers");
         assert_eq!(key("[server]\nbase_path = \"/a/../b\""), "server.base_path");
         assert_eq!(
             key("[server]\nallowed_hosts = [\"a/b\"]"),

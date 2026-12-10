@@ -17,6 +17,9 @@ base_path = "/"
 # Caddy and the ngrok agent run on this machine and name the client in
 # X-Forwarded-For. This is the default; a proxy on another machine goes here too.
 trusted_proxies = ["127.0.0.1", "::1"]
+# Read-only database connections beside the one writer (1 to 32); "auto": twice the
+# CPUs, 2 to 16. Restart only.
+db_readers = "auto"
 
 [libraries]
 # "invite": libraries join with a code from `shelfgauge hub invite`; "open": anyone

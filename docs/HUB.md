@@ -689,6 +689,14 @@ or the container's `--ulimit nofile=65536`). When the limit is below what
 `limits.max_held_calls` needs, the start, `hub reload`, `hub status` (the serving
 hub's own limit) and `hub check` (the hard limit of the shell it runs in) warn.
 
+**The database**: one connection writes, `[server] db_readers` read-only connections
+serve the requests that only read (a sync with nothing new, the catalog, a book's
+parts) beside it, so reads never wait for a write. `"auto"` (the default) is twice the
+CPUs, 2 to 16; a number from 1 to 32 overrides it, and a change needs a restart. When
+someone was last seen (a device, an account, a library) and when a book was last
+opened are written once a minute, not by the request: a crash loses at most that
+minute, and expiry counts in days.
+
 ## Other proxies
 
 nginx works too: pass `proxy_set_header Host $host;` and

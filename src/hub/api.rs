@@ -319,7 +319,7 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
     };
     let now = state.now();
     let found = state
-        .db(move |conn| store::authenticate_seen(conn, &token, now))
+        .read(move |conn| store::authenticate_seen(conn, &token, now))
         .await;
     let (auth, read_only, deleting) = match found {
         Ok((Some(found), seen)) => {
@@ -657,7 +657,7 @@ async fn library_state(
     let libraries = config.libraries.clone();
     let now = state.now();
     let (suspended, usage, quotas, notices, standing, today) = state
-        .db(move |conn| {
+        .read(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
                 (
@@ -736,7 +736,7 @@ async fn registration_challenge(
     let config = state.config().libraries.clone();
     let now = state.now();
     let issued = state
-        .db(move |conn| store::registration_challenge(conn, &config, now))
+        .read(move |conn| store::registration_challenge(conn, &config, now))
         .await?;
     let (challenge, bits) = match issued {
         Some((challenge, bits)) => (Some(encode(&challenge)), bits),
@@ -1122,7 +1122,7 @@ async fn account(
         Auth::Library(_) => None,
     };
     let (ids, usage, quotas, owner, suspended) = state
-        .db(move |conn| {
+        .read(move |conn| {
             let owner = store::owner_account(conn, library)?;
             // The counters for everyone; the sums (accounts, devices, records) only
             // for the library's own token, which asks rarely (Phase A).
@@ -1156,7 +1156,7 @@ async fn account(
     });
     if let Auth::Device(device) = auth {
         let (id, name, role, has_password, delete_at) = state
-            .db(move |conn| {
+            .read(move |conn| {
                 let (id, name, role) = store::account_ids(conn, device.account)?;
                 let has_password = store::bundle(conn, device.account).is_ok();
                 Ok((
@@ -1246,7 +1246,7 @@ async fn bundle(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let device = device_only(auth)?;
     let (prelogin, bundle) = state
-        .db(move |conn| store::bundle(conn, device.account))
+        .read(move |conn| store::bundle(conn, device.account))
         .await?;
     Ok(Json(json!({
         "salt": encode(&prelogin.salt),
@@ -1566,7 +1566,7 @@ async fn devices(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let device = device_only(auth)?;
     let list = state
-        .db(move |conn| store::devices(conn, device.account))
+        .read(move |conn| store::devices(conn, device.account))
         .await?;
     Ok(Json(
         json!({ "devices": device_list(&list, Some(device.device)) }),
@@ -1683,7 +1683,7 @@ async fn get_library_keys(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let (keys, floor, card) = state
-        .db(move |conn| {
+        .read(move |conn| {
             Ok((
                 super::library_keys::current(conn, library)?,
                 super::library_keys::floor(conn, library)?,
@@ -1925,7 +1925,9 @@ async fn members(
     Extension(auth): Extension<Auth>,
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
-    let list = state.db(move |conn| store::members(conn, library)).await?;
+    let list = state
+        .read(move |conn| store::members(conn, library))
+        .await?;
     let days = state.config().libraries.expiry_days;
     let warning = i64::from(state.config().libraries.expiry_warning_days) * store::DAY;
     let accounts: Vec<_> = list
@@ -2219,7 +2221,7 @@ async fn owner_devices(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let list = state
-        .db(move |conn| store::devices(conn, store::owner_account(conn, library)?))
+        .read(move |conn| store::devices(conn, store::owner_account(conn, library)?))
         .await?;
     Ok(Json(json!({ "devices": device_list(&list, None) })))
 }
@@ -2311,7 +2313,7 @@ async fn publications(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = auth.library();
     let list = state
-        .db(move |conn| store::publications(conn, library))
+        .read(move |conn| store::publications(conn, library))
         .await?;
     let publications: Vec<_> = list
         .into_iter()
@@ -2453,7 +2455,7 @@ async fn get_blob(
     let device = matches!(auth, Auth::Device(_));
     let now = state.now();
     let seen = state
-        .db(move |conn| store::open_blob(conn, library, &id, path, now, device))
+        .read(move |conn| store::open_blob(conn, library, &id, path, now, device))
         .await?;
     state.hub().note_seen(seen);
     let data = state
@@ -2571,7 +2573,7 @@ async fn catalog_list(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let blobs = state
-        .db(move |conn| store::catalog_blobs(conn, library))
+        .read(move |conn| store::catalog_blobs(conn, library))
         .await?;
     let list: Vec<_> = blobs
         .into_iter()
@@ -2637,7 +2639,7 @@ async fn get_catalog_blob(
     let path = path.to_string();
     let library = auth.library();
     let data = state
-        .db(move |conn| store::catalog_blob(conn, library, &path))
+        .read(move |conn| store::catalog_blob(conn, library, &path))
         .await?;
     Ok((catalog_blob_headers(), data).into_response())
 }
@@ -2658,7 +2660,7 @@ async fn audience_read(
     let path: CatalogPath = path.parse().map_err(|_| HubError::NotFound)?;
     let path = ScopedPath::audience(path).to_string();
     let library = state
-        .db(move |conn| super::mailbox::read_token(conn, &hash))
+        .read(move |conn| super::mailbox::read_token(conn, &hash))
         .await?;
     if let Err(wait) = state.0.audience_reads.begin(hash, Instant::now()) {
         tracing::debug!(
@@ -2669,7 +2671,7 @@ async fn audience_read(
         return Ok(operator::refused_for(refused, library, RefusedBy::Library));
     }
     let data = state
-        .db(move |conn| store::catalog_blob(conn, library, &path))
+        .read(move |conn| store::catalog_blob(conn, library, &path))
         .await?;
     state.count_outward(library, OutwardEvent::AudienceRead);
     tracing::debug!(library, bytes = data.len(), "audience catalog read");
@@ -2690,7 +2692,7 @@ async fn shared_read(
     let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
     let (id, path) = blob_address(address)?;
     let library = state
-        .db(move |conn| super::mailbox::read_token(conn, &hash))
+        .read(move |conn| super::mailbox::read_token(conn, &hash))
         .await?;
     if !state.config().lending.outsiders {
         return Err(HubError::SharingOff);
@@ -2705,7 +2707,7 @@ async fn shared_read(
     }
     let now = state.now();
     state
-        .db(move |conn| store::open_shared_blob(conn, library, &id, path, now))
+        .read(move |conn| store::open_shared_blob(conn, library, &id, path, now))
         .await?;
     let data = state
         .files(move |blobs| blobs.read(&id, path))
@@ -2794,7 +2796,7 @@ async fn pending(
         .then(|| state.0.held.hold(bucket(&auth), Topic::Requests(library)))
         .flatten();
     let read = || {
-        state.db(move |conn| {
+        state.read(move |conn| {
             Ok((
                 store::pending_requests(conn, library)?,
                 super::mailbox::current_seq(conn, library)?,
@@ -2847,7 +2849,7 @@ async fn pull(
         && let Some(mut slot) = state.0.held.hold(bucket(&auth), Topic::Account(account))
     {
         let current = state
-            .db(move |conn| store::current_seq(conn, account))
+            .read(move |conn| store::current_seq(conn, account))
             .await?;
         if current <= since {
             let started = Instant::now();
@@ -2858,7 +2860,7 @@ async fn pull(
     // The library's token never gets letters, nor their stamps (V3 Phase 53).
     let devices = matches!(auth, Auth::Device(_));
     let (records, more, current, changed, stamps) = state
-        .db(move |conn| {
+        .read(move |conn| {
             let (records, more) = store::pull_records(conn, account, since, limit, devices)?;
             let mut stamps = HashMap::new();
             for r in records
@@ -3372,7 +3374,7 @@ async fn library_mail_key(
     let id: AccountId = account.parse().map_err(|_| HubError::NotFound)?;
     let now = state.now();
     let key = state
-        .db(move |conn| {
+        .read(move |conn| {
             let person = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NotFound)?;
             if !super::mail::may_reply_any(conn, library, person.account, now)? {
                 return Err(HubError::NotFound);
@@ -3428,7 +3430,7 @@ async fn mail_settings(
     let device = device_only(auth)?;
     let account = device.account;
     let settings = state
-        .db(move |conn| super::mail::settings(conn, account))
+        .read(move |conn| super::mail::settings(conn, account))
         .await?;
     let list = |l: &[(AccountId, String)]| {
         l.iter()
@@ -3655,7 +3657,7 @@ async fn mailbox_pull(
     let limit = query.limit.unwrap_or(SYNC_PAGE).clamp(1, SYNC_PAGE_MAX);
     let now = state.now();
     let (records, more, current) = state
-        .db(move |conn| super::mailbox::pull(conn, library, since, limit, now))
+        .read(move |conn| super::mailbox::pull(conn, library, since, limit, now))
         .await?;
     let seq = match records.last() {
         Some(last) if more => last.seq,
@@ -3736,7 +3738,7 @@ async fn read_tokens(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let hashes = state
-        .db(move |conn| super::mailbox::read_tokens(conn, library))
+        .read(move |conn| super::mailbox::read_tokens(conn, library))
         .await?;
     let hashes: Vec<String> = hashes.iter().map(hash_text).collect();
     Ok(Json(json!({ "hashes": hashes })))
@@ -3759,7 +3761,7 @@ async fn reply_tokens(
     let library = library_only(auth)?;
     let now = state.now();
     let tokens = state
-        .db(move |conn| super::mailbox::given_tokens(conn, library, now))
+        .read(move |conn| super::mailbox::given_tokens(conn, library, now))
         .await?;
     Ok(Json(json!({ "tokens": given_json(&tokens) })))
 }
@@ -3859,7 +3861,7 @@ async fn blocks(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let list = state
-        .db(move |conn| super::mailbox::blocks(conn, library))
+        .read(move |conn| super::mailbox::blocks(conn, library))
         .await?;
     let blocks: Vec<_> = list
         .into_iter()

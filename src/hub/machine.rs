@@ -98,6 +98,44 @@ pub fn raise_open_files() -> Option<std::io::Result<(OpenFiles, OpenFiles)>> {
     }
 }
 
+/// The CPUs this process may use (a cgroup CPU quota included, on Linux); 1 when
+/// unknown.
+pub fn cpus() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+}
+
+/// `[server] db_readers = "auto"`: twice the CPUs, 2 to 16. More readers than cores
+/// help only while a reader waits for the disk.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::machine::auto_db_readers;
+///
+/// assert_eq!(auto_db_readers(1), 2);
+/// assert_eq!(auto_db_readers(2), 4);
+/// assert_eq!(auto_db_readers(64), 16);
+/// ```
+pub fn auto_db_readers(cpus: u32) -> u32 {
+    cpus.saturating_mul(2).clamp(2, 16)
+}
+
+/// The blob file reads and writes at once: four per CPU, 4 to 64 (each is short and
+/// mostly waits for the disk).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::machine::auto_file_tasks;
+///
+/// assert_eq!(auto_file_tasks(2), 8);
+/// assert_eq!(auto_file_tasks(1), 4);
+/// assert_eq!(auto_file_tasks(32), 64);
+/// ```
+pub fn auto_file_tasks(cpus: u32) -> u32 {
+    cpus.saturating_mul(4).clamp(4, 64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

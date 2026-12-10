@@ -101,6 +101,9 @@ pub(crate) fn open_wal(path: &Path) -> Result<Connection, StorageError> {
 /// A pool of read-only connections for the web layer.
 pub type ReadPool = r2d2::Pool<SqliteConnectionManager>;
 
+/// A connection taken from a [`ReadPool`].
+pub type PooledReader = r2d2::PooledConnection<SqliteConnectionManager>;
+
 /// Opens a pool of up to `size` read-only connections.
 ///
 /// The database must already exist and be migrated: call [`open_writer`] first.

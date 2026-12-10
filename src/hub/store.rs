@@ -2,7 +2,9 @@
 //! pairings and member invites, hub invite codes, publications and their blobs, sync
 //! records.
 //!
-//! Used through one connection behind a mutex (like the user data of an instance).
+//! Written through one connection behind a mutex; the requests that only read use a
+//! pool of read-only connections beside it (Phase A), so their functions take a
+//! `&Connection` and never write.
 //! Functions take a [`Connection`] and the current time (Unix seconds), so tests set
 //! the clock. Secrets (library and device tokens, pairing and invite secrets, hub
 //! invite codes) and login keys are stored as their SHA-256 only. Every lookup by token

@@ -2784,6 +2784,45 @@ async fn a_library_quota_replaces_the_hub_value() {
     assert_eq!(info["quotas"]["max_publications"], 1, "the hub's defaults");
 }
 
+/// Phase A, decision 3: the routes that only read are served by read-only
+/// connections. Their hourly and daily marks (`last_seen_at`, a day online, a
+/// publication opened) are kept for the minute's write, so after hours without a call
+/// they still answer, and the marks arrive with the write.
+#[tokio::test]
+async fn reads_after_hours_write_nothing_until_the_minute() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let id = pub_id(1);
+    assert_eq!(hub.publish(&lib, &id, 10).await.status, StatusCode::CREATED);
+    hub.advance(2 * 3600 + DAY);
+    for uri in [
+        "/api/account".to_owned(),
+        "/api/sync".to_owned(),
+        "/api/pub".to_owned(),
+        "/api/devices".to_owned(),
+        format!("/api/pub/{id}/manifest"),
+    ] {
+        let answer = hub.get(&uri, Some(&olga.token)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    }
+    for uri in [
+        "/api/account",
+        "/api/library/pending",
+        "/api/library/state",
+        "/api/catalog",
+        "/api/library/accounts",
+    ] {
+        let answer = hub.get(uri, Some(&lib.token)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    }
+    let before = hub.state.hub().libraries().unwrap()[0].last_seen_at;
+    assert!(before < hub.now(), "not written yet");
+    hub.state.hub().flush_seen().unwrap();
+    let after = hub.state.hub().libraries().unwrap()[0].last_seen_at;
+    assert_eq!(after, hub.now(), "written with the minute");
+}
+
 /// Phase A, decision 5: the marks of calls are kept in memory and written once a
 /// minute; expiry writes them first, so a member who used the hub within the last
 /// minute is never deleted as idle.
