@@ -20,6 +20,7 @@
 //! logs counts and profile ids only.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{AppState, blocking};
@@ -128,7 +129,7 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     // the routes, a refused card) holds nothing else back.
     let name = super::routes::hub::device_name(state);
     // Retired keys are kept as long as a request sealed to them may wait on the hub.
-    let keep_days = match client.info() {
+    let keep_days = match client.info_recent(crate::hub_client::ROUND_INFO_AGE) {
         Ok(info) => info.lending.map(|l| l.access_request_days),
         Err(_) => None,
     }
@@ -968,7 +969,7 @@ async fn thumbnails_ahead(
         Some(max) => max,
         None => {
             let client = state.hub_client(&library.hub_url);
-            match blocking(move || client.info()).await? {
+            match blocking(move || client.info_recent(crate::hub_client::ROUND_INFO_AGE)).await? {
                 Ok(info) => {
                     let max = info.quotas.map_or(0, |q| q.max_bytes);
                     schedule.max_bytes = Some(max);
@@ -1215,7 +1216,7 @@ pub(crate) async fn serve_shared(
     let client = state.hub_client(&library.hub_url);
     let info = {
         let client = client.clone();
-        blocking(move || client.info()).await?
+        blocking(move || client.info_recent(crate::hub_client::ROUND_INFO_AGE)).await?
     };
     let Ok(info) = info else {
         return Ok(done);
@@ -1483,7 +1484,11 @@ fn pause_after(wait: u32, took: Duration, first: bool, moved: bool) -> Duration 
 /// seconds instead of at the next tick. Serving stays in the worker (no two rounds at
 /// once). Without a hub library, or with an older hub, it only looks again now and
 /// then; an unreachable hub backs off like the worker.
-async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notify>) {
+async fn watch_requests(
+    state: AppState,
+    wake: std::sync::Arc<tokio::sync::Notify>,
+    holding: std::sync::Arc<AtomicBool>,
+) {
     let mut hub: Option<(crate::hub_client::HubUrl, u32)> = None;
     let mut seen: Option<String> = None;
     let mut failures = 0u32;
@@ -1494,6 +1499,7 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
             Ok(Ok(Some(library))) => library,
             _ => {
                 hub = None;
+                holding.store(false, Ordering::Relaxed);
                 tokio::time::sleep(TICK).await;
                 continue;
             }
@@ -1510,6 +1516,7 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                 match info {
                     Ok(Ok(info)) => {
                         if let Some(refusal) = super::routes::hub::version_refusal(&info) {
+                            holding.store(false, Ordering::Relaxed);
                             // Nothing to hold or serve with a hub of another protocol;
                             // looked at again now and then (it may be upgraded).
                             tracing::warn!(%refusal, "the hub does not speak this library's protocol");
@@ -1523,10 +1530,12 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                     }
                     Ok(Err(e)) => {
                         failures += 1;
+                        holding.store(false, Ordering::Relaxed);
                         tokio::time::sleep(backoff(&e.into(), TICK, failures)).await;
                         continue;
                     }
                     Err(_) => {
+                        holding.store(false, Ordering::Relaxed);
                         tokio::time::sleep(TICK).await;
                         continue;
                     }
@@ -1534,6 +1543,7 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
             }
         };
         if wait == 0 {
+            holding.store(false, Ordering::Relaxed);
             tokio::time::sleep(UNHELD_RECHECK).await;
             hub = None;
             continue;
@@ -1559,10 +1569,13 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
                 }
                 let Some(mark) = answer.mark else {
                     // A hub that names `wait_max` but marks nothing: no holding.
+                    holding.store(false, Ordering::Relaxed);
                     tokio::time::sleep(UNHELD_RECHECK).await;
                     hub = None;
                     continue;
                 };
+                // Held calls answer: the worker's tick need not check (Phase A).
+                holding.store(true, Ordering::Relaxed);
                 let first = seen.is_none();
                 let moved = seen.as_deref() != Some(mark.as_str());
                 seen = Some(mark);
@@ -1594,14 +1607,26 @@ async fn watch_requests(state: AppState, wake: std::sync::Arc<tokio::sync::Notif
             }
             Ok(Err(e)) => {
                 failures += 1;
+                holding.store(false, Ordering::Relaxed);
                 // The hub may have changed (an update, another one at the address).
                 hub = None;
                 tracing::debug!(error = %e, "the held check of the hub failed");
                 tokio::time::sleep(backoff(&e.into(), TICK, failures)).await;
             }
-            Err(_) => tokio::time::sleep(TICK).await,
+            Err(_) => {
+                holding.store(false, Ordering::Relaxed);
+                tokio::time::sleep(TICK).await;
+            }
         }
     }
+}
+
+/// Whether a round checks the members' requests (`GET /api/library/pending`): always
+/// when the watcher woke it (something moved), at a tick only while the watcher is
+/// not holding calls (a hub before 0.25, or after a failure). With the watcher
+/// holding, the tick's check would only repeat what it watches (Phase A, decision 11).
+fn checks_requests(ticked: bool, watcher_holding: bool) -> bool {
+    !ticked || !watcher_holding
 }
 
 /// Aborts its task when dropped (the watcher goes with the worker).
@@ -1683,9 +1708,11 @@ struct Schedule {
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+        let holding = std::sync::Arc::new(AtomicBool::new(false));
         let _watcher = AbortOnDrop(tokio::spawn(watch_requests(
             state.clone(),
             std::sync::Arc::clone(&wake),
+            std::sync::Arc::clone(&holding),
         )));
         let mut schedules: HashMap<ProfileId, Schedule> = HashMap::new();
         let mut library_schedule = Schedule {
@@ -1712,12 +1739,14 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                     false
                 }
             };
+            let requests = checks_requests(ticked, holding.load(Ordering::Relaxed));
             if let Err(e) = round(
                 &state,
                 &mut library_schedule,
                 &mut catalog_schedule,
                 ticked.then_some(&mut ahead_schedule),
                 &mut schedules,
+                requests,
             )
             .await
             {
@@ -1749,6 +1778,7 @@ pub async fn round_once(state: &AppState) -> bool {
         &mut catalog_schedule,
         None,
         &mut HashMap::new(),
+        true,
     )
     .await
     .is_ok()
@@ -1776,6 +1806,7 @@ async fn round(
     catalog_schedule: &mut CatalogSchedule,
     ahead_schedule: Option<&mut AheadSchedule>,
     schedules: &mut HashMap<ProfileId, Schedule>,
+    check_requests: bool,
 ) -> Result<(), super::AppError> {
     let interval =
         Duration::from_secs(u64::from(state.config().hub.sync_interval_minutes.max(1)) * 60);
@@ -1822,7 +1853,9 @@ async fn round(
         .filter(|(_, s)| s.failures > 0)
         .map(|(p, _)| *p)
         .collect();
-    pull_requests(state, &library, &waiting).await?;
+    if check_requests {
+        pull_requests(state, &library, &waiting).await?;
+    }
     serve_requests(state, &library).await?;
     let userdata = state.userdata_handle();
     let accounts = blocking(move || {
@@ -1917,6 +1950,16 @@ mod tests {
         );
         let paused = refusal(503, "mail_paused", Some(5));
         assert_eq!(backoff(&paused, TICK, 3), TICK * 4);
+    }
+
+    /// Phase A, decision 11: with the watcher holding calls, a tick makes no
+    /// `pending` check of its own; a wake always does, and so does a tick without it.
+    #[test]
+    fn a_tick_checks_the_requests_only_without_a_holding_watcher() {
+        assert!(!checks_requests(true, true));
+        assert!(checks_requests(true, false));
+        assert!(checks_requests(false, true));
+        assert!(checks_requests(false, false));
     }
 
     #[test]

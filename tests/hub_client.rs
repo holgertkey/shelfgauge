@@ -726,6 +726,55 @@ async fn an_unreachable_hub_is_reported_on_the_page() {
     assert!(reply.body.contains("cannot be reached"));
 }
 
+/// Phase A, decision 11: the library's round reads `GET /api/info` once: a client
+/// and its clones (the worker's kept client) take an answer of the last
+/// `ROUND_INFO_AGE`, and ask again past it.
+#[tokio::test]
+async fn the_hubs_info_is_read_once_per_round() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use axum::routing::get;
+    use shelfgauge::hub_client::{HubClient, HubUrl, ROUND_INFO_AGE};
+
+    let hub = TestHub::start().await;
+    let (_, info) = hub.api(Method::GET, "info", None, None).await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let port = serve(axum::Router::new().route(
+        "/api/info",
+        get(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            let info = info.clone();
+            async move { axum::Json(info) }
+        }),
+    ))
+    .await;
+    let url = HubUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let calls = tokio::task::spawn_blocking(move || {
+        let client = HubClient::new(url);
+        let clone = client.clone();
+        let mut calls = Vec::new();
+        client.info_recent(ROUND_INFO_AGE).unwrap();
+        calls.push(hits.load(Ordering::Relaxed));
+        clone.info_recent(ROUND_INFO_AGE).unwrap();
+        client.info_recent(ROUND_INFO_AGE).unwrap();
+        calls.push(hits.load(Ordering::Relaxed));
+        // Past the age, and `info` itself, ask again.
+        std::thread::sleep(Duration::from_millis(20));
+        client.info_recent(Duration::from_millis(10)).unwrap();
+        calls.push(hits.load(Ordering::Relaxed));
+        clone.info().unwrap();
+        calls.push(hits.load(Ordering::Relaxed));
+        client.info_recent(ROUND_INFO_AGE).unwrap();
+        calls.push(hits.load(Ordering::Relaxed));
+        calls
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls, [1, 1, 2, 3, 3]);
+}
+
 #[tokio::test]
 async fn redirects_are_never_followed() {
     use std::sync::atomic::{AtomicUsize, Ordering};

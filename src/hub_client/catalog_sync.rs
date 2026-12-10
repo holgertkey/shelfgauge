@@ -27,7 +27,7 @@ use super::keys::AccountKey;
 use super::showcase;
 use super::store::{self, HubLibrary};
 use super::sync::SyncError;
-use super::{ClientError, HubClient};
+use super::{ClientError, HubClient, ROUND_INFO_AGE};
 use crate::publication::format::PublicationId;
 use crate::storage::StorageError;
 use crate::storage::books::catalog_rows;
@@ -379,7 +379,7 @@ pub fn sync_catalog(
     client: &HubClient,
     window: Option<ContactWindow>,
 ) -> Result<Outcome, SyncError> {
-    let info = client.info()?;
+    let info = client.info_recent(ROUND_INFO_AGE)?;
     if !info
         .catalog_formats
         .is_some_and(|range| range.contains(CATALOG_FORMAT_VERSION))
@@ -624,7 +624,7 @@ pub fn sync_audience(
     max_percent: u64,
     thumbnail: impl Fn(i64) -> Option<Vec<u8>>,
 ) -> Result<AudienceOutcome, SyncError> {
-    let info = client.info()?;
+    let info = client.info_recent(ROUND_INFO_AGE)?;
     let quota = info.quotas.as_ref().map_or(0, |q| q.max_bytes);
     let max_bytes = (quota > 0).then(|| quota / 100 * max_percent);
     if !info

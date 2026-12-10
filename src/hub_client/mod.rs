@@ -839,11 +839,19 @@ pub struct Pending {
     pub mailbox: Option<i64>,
 }
 
+/// How old a `GET /api/info` answer the library's round takes
+/// ([`HubClient::info_recent`]): under the worker's 30 s tick, so each round reads it
+/// at most once and a hub's update is seen at the next.
+pub const ROUND_INFO_AGE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// A blocking client of one hub; the device token is passed per call.
 #[derive(Debug, Clone)]
 pub struct HubClient {
     url: HubUrl,
     agent: ureq::Agent,
+    /// The last `GET /api/info` answer and when it came, shared by the clones
+    /// ([`HubClient::info_recent`]).
+    info: std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, HubInfo)>>>,
 }
 
 impl HubClient {
@@ -864,7 +872,11 @@ impl HubClient {
             .user_agent(format!("shelfgauge/{}", crate::VERSION))
             .build()
             .new_agent();
-        Self { url, agent }
+        Self {
+            url,
+            agent,
+            info: std::sync::Arc::default(),
+        }
     }
 
     /// The hub's URL.
@@ -883,7 +895,20 @@ impl HubClient {
         if info.service != "shelfgauge-hub" {
             return Err(ClientError::BadAnswer);
         }
+        let mut kept = self.info.lock().unwrap_or_else(|e| e.into_inner());
+        *kept = Some((std::time::Instant::now(), info.clone()));
         Ok(info)
+    }
+
+    /// `GET /api/info` as answered within `max_age` (by this client or a clone of it),
+    /// else asked again (V3 Phase A: the library's round reads it once, not once per
+    /// part of the round).
+    pub fn info_recent(&self, max_age: std::time::Duration) -> Result<HubInfo, ClientError> {
+        let kept = self.info.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match kept {
+            Some((at, info)) if at.elapsed() <= max_age => Ok(info),
+            _ => self.info(),
+        }
     }
 
     /// `POST /api/libraries`: creates the library `handle` with its owner account
