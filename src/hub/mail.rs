@@ -232,26 +232,25 @@ pub struct Stamp {
 /// The stamp of the `mail` record `record_id` of `account`.
 pub fn stamp(conn: &Connection, account: i64, record_id: &str) -> Result<Option<Stamp>, HubError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT letter_id, sender_kind, sender, sender_library, sender_address,
                     sender_generation, created_at, sender_public
              FROM mail_stamps WHERE account_id = ?1 AND record_id = ?2",
-            params![account, record_id],
-            |r| {
-                Ok(Stamp {
-                    letter_id: r.get(0)?,
-                    kind: r.get(1)?,
-                    sender: AccountId::new(r.get(2)?),
-                    library: AccountId::new(r.get(3)?),
-                    address: r.get(4)?,
-                    generation: r.get(5)?,
-                    public: r
-                        .get::<_, Option<Vec<u8>>>(7)?
-                        .and_then(|p| p.try_into().ok()),
-                    at: r.get(6)?,
-                })
-            },
-        )
+        )?
+        .query_row(params![account, record_id], |r| {
+            Ok(Stamp {
+                letter_id: r.get(0)?,
+                kind: r.get(1)?,
+                sender: AccountId::new(r.get(2)?),
+                library: AccountId::new(r.get(3)?),
+                address: r.get(4)?,
+                generation: r.get(5)?,
+                public: r
+                    .get::<_, Option<Vec<u8>>>(7)?
+                    .and_then(|p| p.try_into().ok()),
+                at: r.get(6)?,
+            })
+        })
         .optional()?)
 }
 

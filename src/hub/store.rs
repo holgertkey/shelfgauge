@@ -844,6 +844,48 @@ pub(crate) fn open(path: &std::path::Path) -> Result<Connection, HubError> {
     Ok(conn)
 }
 
+/// SQLite's settings for a hub's connection (Phase A, decision 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    /// The page cache, in bytes (`cache_size`).
+    pub cache_bytes: u64,
+    /// The bytes of the database mapped into memory (`mmap_size`; 0: none).
+    pub mmap_bytes: u64,
+}
+
+/// Prepared statements each connection keeps (the hot paths' `prepare_cached`; the
+/// default of 16 is fewer than they use).
+pub const STATEMENT_CACHE: usize = 128;
+
+/// Pages the WAL grows to before a commit checkpoints it itself (SQLite's default
+/// is 1000, 4 MB). The hub checkpoints once a minute on a connection of its own
+/// ([`checkpoint`]), so a request's commit rarely does it under the writer's turn.
+pub const WAL_AUTOCHECKPOINT: u32 = 10_000;
+
+/// Applies `tuning` to `conn`: the cache and mapping sizes, temporary tables in
+/// memory, the statement cache and the WAL's checkpoint threshold.
+pub(crate) fn tune(conn: &Connection, tuning: Tuning) -> rusqlite::Result<()> {
+    // A negative cache_size is in KiB.
+    conn.pragma_update(None, "cache_size", -((tuning.cache_bytes / 1024) as i64))?;
+    conn.pragma_update(None, "mmap_size", tuning.mmap_bytes as i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT)?;
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+    Ok(())
+}
+
+/// What a checkpoint did: `(busy, frames in the WAL, frames copied back)`.
+pub type Checkpoint = (bool, i64, i64);
+
+/// Copies the WAL back into the database without waiting for anyone (`PASSIVE`):
+/// frames a reader still needs stay for the next one. Run on a connection that is
+/// not the writer's, so the requests never wait for it.
+pub(crate) fn checkpoint(conn: &Connection) -> rusqlite::Result<Checkpoint> {
+    conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+        Ok((r.get::<_, i64>(0)? != 0, r.get(1)?, r.get(2)?))
+    })
+}
+
 /// Checks that `conn` is empty or a V3 hub database, brings it to the current schema
 /// and marks it with [`APPLICATION_ID`].
 fn migrate(conn: &mut Connection) -> Result<(), HubError> {
@@ -1294,7 +1336,8 @@ pub fn standing(
         probation_end_sql("?2")
     );
     Ok(conn
-        .query_row(&sql, params![library, config.probation_days], |r| {
+        .prepare_cached(&sql)?
+        .query_row(params![library, config.probation_days], |r| {
             Ok(Standing {
                 created_at: r.get(0)?,
                 probation_end: r.get(1)?,
@@ -1310,10 +1353,10 @@ pub fn standing(
 /// Marks the first use of `library` (a sign-in on a device, a publication) at `now`,
 /// once.
 fn mark_first_use(conn: &Connection, library: i64, now: i64) -> Result<(), HubError> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE libraries SET first_used_at = ?2 WHERE id = ?1 AND first_used_at IS NULL",
-        params![library, now],
-    )?;
+    )?
+    .execute(params![library, now])?;
     Ok(())
 }
 
@@ -1952,12 +1995,11 @@ pub struct Authenticated {
 /// Whether the account `account` is suspended (or its library is).
 pub fn account_suspended(conn: &Connection, account: i64) -> Result<bool, HubError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT a.state <> 'active' OR l.state <> 'active'
              FROM accounts a JOIN libraries l ON l.id = a.library_id WHERE a.id = ?1",
-            [account],
-            |r| r.get(0),
-        )
+        )?
+        .query_row([account], |r| r.get(0))
         .optional()?
         .unwrap_or(false))
 }
@@ -1981,11 +2023,8 @@ pub fn suspension(
 /// Whether the library `library` is suspended.
 pub fn library_suspended(conn: &Connection, library: i64) -> Result<bool, HubError> {
     Ok(conn
-        .query_row(
-            "SELECT state <> 'active' FROM libraries WHERE id = ?1",
-            [library],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT state <> 'active' FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))
         .optional()?
         .unwrap_or(false))
 }
@@ -2051,21 +2090,17 @@ pub fn account_by_address(
 
 /// The public id and handle of `library`.
 pub fn library_ids(conn: &Connection, library: i64) -> Result<(AccountId, String), HubError> {
-    let (id, handle): ([u8; 16], String) = conn.query_row(
-        "SELECT public_id, handle FROM libraries WHERE id = ?1",
-        [library],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (id, handle): ([u8; 16], String) = conn
+        .prepare_cached("SELECT public_id, handle FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok((AccountId::new(id), handle))
 }
 
 /// The public id, name and role of `account`.
 pub fn account_ids(conn: &Connection, account: i64) -> Result<(AccountId, String, Role), HubError> {
-    let (id, name, role): ([u8; 16], String, String) = conn.query_row(
-        "SELECT public_id, name, role FROM accounts WHERE id = ?1",
-        [account],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (id, name, role): ([u8; 16], String, String) = conn
+        .prepare_cached("SELECT public_id, name, role FROM accounts WHERE id = ?1")?
+        .query_row([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok((AccountId::new(id), name, Role::parse(&role)))
 }
 
@@ -2083,11 +2118,9 @@ pub fn library_account(conn: &Connection, library: i64, id: &AccountId) -> Resul
 
 /// The internal id of the owner account of `library`.
 pub fn owner_account(conn: &Connection, library: i64) -> Result<i64, HubError> {
-    Ok(conn.query_row(
-        "SELECT id FROM accounts WHERE library_id = ?1 AND role = 'owner'",
-        [library],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT id FROM accounts WHERE library_id = ?1 AND role = 'owner'")?
+        .query_row([library], |r| r.get(0))?)
 }
 
 /// The accounts of `library`, the owner first, then by age.
@@ -2525,33 +2558,32 @@ pub struct Bundle {
 /// The salt, parameters and sealed bundle of `account` (`NotFound` without a
 /// password).
 pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Bundle), HubError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT salt, kdf_memory, kdf_iterations, bundle, bundle_rev, bundle_generations,
                 recovery IS NOT NULL, recovery_generations, recovery_rev FROM accounts
          WHERE id = ?1 AND login_hash IS NOT NULL",
-        [account],
-        |r| {
-            Ok((
-                Prelogin {
-                    salt: r.get(0)?,
-                    kdf: Kdf {
-                        memory_kib: r.get(1)?,
-                        iterations: r.get(2)?,
-                    },
+    )?
+    .query_row([account], |r| {
+        Ok((
+            Prelogin {
+                salt: r.get(0)?,
+                kdf: Kdf {
+                    memory_kib: r.get(1)?,
+                    iterations: r.get(2)?,
                 },
-                Bundle {
-                    sealed: r.get(3)?,
-                    rev: r.get(4)?,
-                    generations: parse_generations(&r.get::<_, String>(5)?),
-                    recovery_generations: r
-                        .get::<_, bool>(6)?
-                        .then(|| r.get::<_, String>(7).map(|t| parse_generations(&t)))
-                        .transpose()?,
-                    recovery_rev: r.get(8)?,
-                },
-            ))
-        },
-    )
+            },
+            Bundle {
+                sealed: r.get(3)?,
+                rev: r.get(4)?,
+                generations: parse_generations(&r.get::<_, String>(5)?),
+                recovery_generations: r
+                    .get::<_, bool>(6)?
+                    .then(|| r.get::<_, String>(7).map(|t| parse_generations(&t)))
+                    .transpose()?,
+                recovery_rev: r.get(8)?,
+            },
+        ))
+    })
     .optional()?
     .ok_or(HubError::NotFound)
 }
@@ -2586,12 +2618,12 @@ pub fn password_change(
     conn: &Connection,
     account: i64,
 ) -> Result<Option<PasswordChange>, HubError> {
-    let (at, via, device): (Option<i64>, Option<String>, Option<i64>) = conn.query_row(
-        "SELECT password_changed_at, password_changed_via, password_changed_device
+    let (at, via, device): (Option<i64>, Option<String>, Option<i64>) = conn
+        .prepare_cached(
+            "SELECT password_changed_at, password_changed_via, password_changed_device
          FROM accounts WHERE id = ?1",
-        [account],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+        )?
+        .query_row([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(at
         .zip(via)
         .map(|(at, via)| PasswordChange { at, via, device }))
@@ -2743,11 +2775,9 @@ pub fn cancel_deletion(conn: &Connection, account: i64) -> Result<bool, HubError
 
 /// When the admin's deletion of `account` takes effect, if one is pending.
 pub fn delete_at(conn: &Connection, account: i64) -> Result<Option<i64>, HubError> {
-    Ok(conn.query_row(
-        "SELECT delete_at FROM accounts WHERE id = ?1",
-        [account],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT delete_at FROM accounts WHERE id = ?1")?
+        .query_row([account], |r| r.get(0))?)
 }
 
 /// Deletes, at most `limit`, the accounts whose pending deletion is due; returns their
@@ -3047,17 +3077,14 @@ pub fn usage(conn: &Connection, library: i64) -> Result<Usage, HubError> {
 /// The own quotas of `library` (none if there is no such library).
 pub fn library_quotas(conn: &Connection, library: i64) -> Result<Option<LibraryQuotas>, HubError> {
     let quotas = conn
-        .query_row(
-            "SELECT max_bytes, max_publications FROM libraries WHERE id = ?1",
-            [library],
-            |r| {
-                let value = |i: usize| r.get::<_, Option<i64>>(i).map(|v| v.map(|v| v as u64));
-                Ok(LibraryQuotas {
-                    max_bytes: value(0)?,
-                    max_publications: value(1)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT max_bytes, max_publications FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| {
+            let value = |i: usize| r.get::<_, Option<i64>>(i).map(|v| v.map(|v| v as u64));
+            Ok(LibraryQuotas {
+                max_bytes: value(0)?,
+                max_publications: value(1)?,
+            })
+        })
         .optional()?;
     Ok(quotas)
 }
@@ -3107,7 +3134,8 @@ pub fn effective_quotas(
             probation_end_sql("?2")
         );
         let end: Option<i64> = conn
-            .query_row(&sql, params![library, rules.probation_days], |r| r.get(0))
+            .prepare_cached(&sql)?
+            .query_row(params![library, rules.probation_days], |r| r.get(0))
             .optional()?;
         if end.is_some_and(|end| now < end) {
             quotas.max_bytes = probation_bytes(quotas.max_bytes, rules.probation_max_bytes);
@@ -3119,8 +3147,9 @@ pub fn effective_quotas(
 /// The bytes the hub stores for all libraries: blobs and records (kept in
 /// `hub_bytes` by triggers).
 pub fn total_bytes(conn: &Connection) -> Result<u64, HubError> {
-    let bytes: i64 =
-        conn.query_row("SELECT bytes FROM hub_bytes WHERE id = 1", [], |r| r.get(0))?;
+    let bytes: i64 = conn
+        .prepare_cached("SELECT bytes FROM hub_bytes WHERE id = 1")?
+        .query_row([], |r| r.get(0))?;
     Ok(bytes as u64)
 }
 
@@ -3134,7 +3163,7 @@ fn check_total(conn: &Connection, max_total_bytes: u64) -> Result<(), HubError> 
 
 /// The publications of `library`, oldest first.
 pub fn publications(conn: &Connection, library: i64) -> Result<Vec<PublicationInfo>, HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT p.public_id, p.created_at, p.last_opened_at,
                 coalesce(sum(b.size), 0), count(b.path), p.scope, p.expires_at
          FROM publications p LEFT JOIN blobs b ON b.publication_id = p.id
@@ -3161,11 +3190,8 @@ pub fn publications(conn: &Connection, library: i64) -> Result<Vec<PublicationIn
 /// its library's.
 fn own_publication(conn: &Connection, library: i64, id: &PublicationId) -> Result<i64, HubError> {
     let found: Option<(i64, i64)> = conn
-        .query_row(
-            "SELECT id, library_id FROM publications WHERE public_id = ?1",
-            [id.as_bytes()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .prepare_cached("SELECT id, library_id FROM publications WHERE public_id = ?1")?
+        .query_row([id.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     match found {
         Some((row, owner)) if owner == library => Ok(row),
@@ -3180,11 +3206,11 @@ const AUDIENCE: &str = "audience";
 
 /// Whether the publication row `row` is a shared copy, and when it goes.
 fn publication_scope(conn: &Connection, row: i64) -> Result<(bool, Option<i64>), HubError> {
-    Ok(conn.query_row(
-        "SELECT scope, expires_at FROM publications WHERE id = ?1",
-        [row],
-        |r| Ok((r.get::<_, String>(0)? == AUDIENCE, r.get(1)?)),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT scope, expires_at FROM publications WHERE id = ?1")?
+        .query_row([row], |r| {
+            Ok((r.get::<_, String>(0)? == AUDIENCE, r.get(1)?))
+        })?)
 }
 
 fn is_taken_down(conn: &Connection, id: &PublicationId) -> Result<bool, HubError> {
@@ -3270,11 +3296,8 @@ pub fn reserve_scoped_blob(
         }
         Err(HubError::NotFound) => {
             let taken: Option<i64> = tx
-                .query_row(
-                    "SELECT library_id FROM publications WHERE public_id = ?1",
-                    [id.as_bytes()],
-                    |r| r.get(0),
-                )
+                .prepare_cached("SELECT library_id FROM publications WHERE public_id = ?1")?
+                .query_row([id.as_bytes()], |r| r.get(0))
                 .optional()?;
             if taken.is_some() {
                 return Err(HubError::NotFound);
@@ -3284,22 +3307,22 @@ pub fn reserve_scoped_blob(
             {
                 return Err(HubError::Quota("publications"));
             }
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO publications
                    (public_id, library_id, created_at, last_opened_at, scope, expires_at)
                  VALUES (?1, ?2, ?3, ?3, ?4, ?5)",
-                params![
-                    id.as_bytes(),
-                    library,
-                    now,
-                    if shared.is_some() {
-                        AUDIENCE
-                    } else {
-                        "library"
-                    },
-                    shared,
-                ],
-            )?;
+            )?
+            .execute(params![
+                id.as_bytes(),
+                library,
+                now,
+                if shared.is_some() {
+                    AUDIENCE
+                } else {
+                    "library"
+                },
+                shared,
+            ])?;
             let publication = tx.last_insert_rowid();
             mark_first_use(&tx, library, now)?;
             (publication, true)
@@ -3308,17 +3331,14 @@ pub fn reserve_scoped_blob(
     };
     let path = path.to_string();
     let old_size: Option<i64> = tx
-        .query_row(
-            "SELECT size FROM blobs WHERE publication_id = ?1 AND path = ?2",
-            params![publication, path],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT size FROM blobs WHERE publication_id = ?1 AND path = ?2")?
+        .query_row(params![publication, path], |r| r.get(0))
         .optional()?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO blobs (publication_id, path, size) VALUES (?1, ?2, ?3)
          ON CONFLICT (publication_id, path) DO UPDATE SET size = excluded.size",
-        params![publication, path, size as i64],
-    )?;
+    )?
+    .execute(params![publication, path, size as i64])?;
     if quotas.max_bytes > 0 && library_bytes(&tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
@@ -3354,21 +3374,19 @@ pub fn release_blob(
 ) -> Result<(), HubError> {
     let path = path.to_string();
     match reservation.old_size {
-        Some(size) => conn.execute(
-            "UPDATE blobs SET size = ?3 WHERE publication_id = ?1 AND path = ?2",
-            params![reservation.publication, path, size],
-        )?,
-        None => conn.execute(
-            "DELETE FROM blobs WHERE publication_id = ?1 AND path = ?2",
-            params![reservation.publication, path],
-        )?,
+        Some(size) => conn
+            .prepare_cached("UPDATE blobs SET size = ?3 WHERE publication_id = ?1 AND path = ?2")?
+            .execute(params![reservation.publication, path, size])?,
+        None => conn
+            .prepare_cached("DELETE FROM blobs WHERE publication_id = ?1 AND path = ?2")?
+            .execute(params![reservation.publication, path])?,
     };
     if reservation.created {
-        conn.execute(
+        conn.prepare_cached(
             "DELETE FROM publications WHERE id = ?1
              AND NOT EXISTS (SELECT 1 FROM blobs WHERE publication_id = ?1)",
-            [reservation.publication],
-        )?;
+        )?
+        .execute([reservation.publication])?;
     }
     Ok(())
 }
@@ -3390,11 +3408,8 @@ pub fn open_blob(
         return Err(HubError::NotFound);
     }
     let exists = conn
-        .query_row(
-            "SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2",
-            params![publication, path.to_string()],
-            |_| Ok(()),
-        )
+        .prepare_cached("SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2")?
+        .query_row(params![publication, path.to_string()], |_| Ok(()))
         .optional()?
         .is_some();
     if !exists {
@@ -3428,13 +3443,10 @@ pub fn open_shared_blob(
     if !shared || expires_at.is_none_or(|at| at <= now) {
         return Err(HubError::NotFound);
     }
-    conn.query_row(
-        "SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2",
-        params![publication, path.to_string()],
-        |_| Ok(()),
-    )
-    .optional()?
-    .ok_or(HubError::NotFound)
+    conn.prepare_cached("SELECT 1 FROM blobs WHERE publication_id = ?1 AND path = ?2")?
+        .query_row(params![publication, path.to_string()], |_| Ok(()))
+        .optional()?
+        .ok_or(HubError::NotFound)
 }
 
 /// Deletes the publication `id` of `library` with its blob rows (the caller removes
@@ -3774,19 +3786,16 @@ pub fn put_catalog_blob(
     let tx = conn.transaction()?;
     let quotas = effective_quotas(&tx, library, rules, now)?;
     let old_size: Option<i64> = tx
-        .query_row(
-            "SELECT size FROM catalog_blobs WHERE library_id = ?1 AND path = ?2",
-            params![library, path],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT size FROM catalog_blobs WHERE library_id = ?1 AND path = ?2")?
+        .query_row(params![library, path], |r| r.get(0))
         .optional()?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO catalog_blobs (library_id, path, size, data, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (library_id, path) DO UPDATE SET
            size = excluded.size, data = excluded.data, updated_at = excluded.updated_at",
-        params![library, path, data.len() as i64, data, now],
-    )?;
+    )?
+    .execute(params![library, path, data.len() as i64, data, now])?;
     if quotas.max_bytes > 0 && library_bytes(&tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
@@ -3800,13 +3809,10 @@ pub fn put_catalog_blob(
 
 /// The catalog blob `path` of `library`, or `NotFound`.
 pub fn catalog_blob(conn: &Connection, library: i64, path: &str) -> Result<Vec<u8>, HubError> {
-    conn.query_row(
-        "SELECT data FROM catalog_blobs WHERE library_id = ?1 AND path = ?2",
-        params![library, path],
-        |r| r.get(0),
-    )
-    .optional()?
-    .ok_or(HubError::NotFound)
+    conn.prepare_cached("SELECT data FROM catalog_blobs WHERE library_id = ?1 AND path = ?2")?
+        .query_row(params![library, path], |r| r.get(0))
+        .optional()?
+        .ok_or(HubError::NotFound)
 }
 
 /// Deletes the catalog blob `path` of `library`; `NotFound` if there is none.
@@ -3823,7 +3829,7 @@ pub fn delete_catalog_blob(conn: &Connection, library: i64, path: &str) -> Resul
 
 /// The catalog blobs of `library`, by path.
 pub fn catalog_blobs(conn: &Connection, library: i64) -> Result<Vec<CatalogBlobInfo>, HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT path, size, updated_at FROM catalog_blobs WHERE library_id = ?1 ORDER BY path",
     )?;
     let rows = stmt.query_map([library], |r| {
@@ -3845,7 +3851,7 @@ pub fn pending_requests(
     conn: &Connection,
     library: i64,
 ) -> Result<Vec<(AccountId, i64)>, HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT a.public_id, max(r.seq) FROM records r
            JOIN accounts a ON a.id = r.account_id
           WHERE a.library_id = ?1 AND r.kind IN (?2, ?3)
@@ -3896,18 +3902,23 @@ pub fn push_records_in(
     };
     let mut seqs = Vec::with_capacity(changes.len());
     for change in changes {
-        let seq: i64 = tx.query_row(
-            "UPDATE accounts SET seq = seq + 1 WHERE id = ?1 RETURNING seq",
-            [account],
-            |r| r.get(0),
-        )?;
-        tx.execute(
+        let seq: i64 = tx
+            .prepare_cached("UPDATE accounts SET seq = seq + 1 WHERE id = ?1 RETURNING seq")?
+            .query_row([account], |r| r.get(0))?;
+        tx.prepare_cached(
             "INSERT INTO records (account_id, kind, record_id, seq, data, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (account_id, kind, record_id) DO UPDATE SET
                seq = excluded.seq, data = excluded.data, updated_at = excluded.updated_at",
-            params![account, change.kind, change.id, seq, change.data, now],
-        )?;
+        )?
+        .execute(params![
+            account,
+            change.kind,
+            change.id,
+            seq,
+            change.data,
+            now
+        ])?;
         seqs.push(seq);
     }
     if quotas.max_bytes > 0 && library_bytes(tx, library)? > quotas.max_bytes {
@@ -3972,7 +3983,7 @@ pub fn pull_records(
     limit: u32,
     with_mail: bool,
 ) -> Result<(Vec<Record>, bool), HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT kind, record_id, seq, data, updated_at FROM records
          WHERE account_id = ?1 AND seq > ?2 AND (?4 OR kind <> 'mail')
          ORDER BY seq LIMIT ?3",
@@ -3997,11 +4008,9 @@ pub fn pull_records(
 
 /// The last sequence number given out for `account`.
 pub fn current_seq(conn: &Connection, account: i64) -> Result<i64, HubError> {
-    Ok(
-        conn.query_row("SELECT seq FROM accounts WHERE id = ?1", [account], |r| {
-            r.get(0)
-        })?,
-    )
+    Ok(conn
+        .prepare_cached("SELECT seq FROM accounts WHERE id = ?1")?
+        .query_row([account], |r| r.get(0))?)
 }
 
 /// Every library with its usage, oldest first (its standing under `config`).

@@ -108,6 +108,16 @@ pub type PooledReader = r2d2::PooledConnection<SqliteConnectionManager>;
 ///
 /// The database must already exist and be migrated: call [`open_writer`] first.
 pub fn open_read_pool(path: &Path, size: u32) -> Result<ReadPool, StorageError> {
+    open_read_pool_with(path, size, |_| Ok(()))
+}
+
+/// Like [`open_read_pool`], with `init` run on every new connection after the common
+/// settings (the hub's cache and mapping sizes).
+pub fn open_read_pool_with(
+    path: &Path,
+    size: u32,
+    init: impl Fn(&Connection) -> rusqlite::Result<()> + Send + Sync + 'static,
+) -> Result<ReadPool, StorageError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_URI;
@@ -116,9 +126,10 @@ pub fn open_read_pool(path: &Path, size: u32) -> Result<ReadPool, StorageError> 
     Connection::open_with_flags(path, flags)?;
     let manager = SqliteConnectionManager::file(path)
         .with_flags(flags)
-        .with_init(|conn| {
+        .with_init(move |conn| {
             configure(conn)?;
-            conn.pragma_update(None, "query_only", true)
+            conn.pragma_update(None, "query_only", true)?;
+            init(conn)
         });
     let pool = r2d2::Pool::builder()
         .max_size(size.max(1))

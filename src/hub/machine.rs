@@ -101,6 +101,39 @@ pub fn raise_open_files() -> Option<std::io::Result<(OpenFiles, OpenFiles)>> {
     }
 }
 
+/// The share of the memory for SQLite's page caches of all the hub's connections
+/// (decision 10): an eighth, beside the held calls' quarter and the system's page
+/// cache, which holds the mapped database.
+pub const DB_CACHE_MEMORY_DIVISOR: u64 = 8;
+
+/// The smallest page cache of a connection: SQLite's own default (2 MiB).
+pub const DB_CACHE_MIN: u64 = 2 << 20;
+
+/// The largest page cache of a connection (256 MiB): more brings little to a hub
+/// whose database is a few GB, read mostly through the mapped pages.
+pub const DB_CACHE_MAX: u64 = 256 << 20;
+
+/// The share of the memory a connection may map of the database: a quarter.
+pub const DB_MMAP_MEMORY_DIVISOR: u64 = 4;
+
+/// The most a connection maps (1 GiB); the database beyond it is read as before.
+pub const DB_MMAP_MAX: u64 = 1 << 30;
+
+/// The page cache of each of `connections` connections out of `total` bytes, within
+/// [`DB_CACHE_MIN`] and [`DB_CACHE_MAX`] (SQLite's default where nothing is known).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub::machine::{cache_per_connection, DB_CACHE_MIN};
+///
+/// assert_eq!(cache_per_connection(0, 5), DB_CACHE_MIN);
+/// assert_eq!(cache_per_connection(500 << 20, 5), 100 << 20);
+/// ```
+pub fn cache_per_connection(total: u64, connections: u32) -> u64 {
+    (total / u64::from(connections.max(1))).clamp(DB_CACHE_MIN, DB_CACHE_MAX)
+}
+
 /// Bytes of memory one open held call costs (the load test of 2026-12-10:
 /// about 64 KB per call, the connection's buffers and the waiting task).
 pub const HELD_CALL_MEMORY: u64 = 64 * 1024;
@@ -146,6 +179,12 @@ pub struct Resolved {
     pub max_total_bytes: u64,
     /// `[server] db_readers`.
     pub db_readers: u32,
+    /// The SQLite page cache of all the hub's connections together, in bytes (shared
+    /// out by [`cache_per_connection`]; decision 10).
+    pub db_cache_bytes: u64,
+    /// SQLite's `mmap_size` per connection, in bytes (0: none). The mapped pages are
+    /// the system's page cache, shared by all the connections.
+    pub db_mmap_bytes: u64,
     /// What they were derived from: `2 CPUs, 3.8 GiB, 65536 files, 42.0 GiB free`.
     pub source: String,
 }
@@ -157,6 +196,8 @@ impl Default for Resolved {
             max_held_calls: super::held::MAX_HELD as u32,
             max_total_bytes: 0,
             db_readers: 4,
+            db_cache_bytes: 0,
+            db_mmap_bytes: 0,
             source: "nothing known".to_owned(),
         }
     }
@@ -217,6 +258,10 @@ impl Machine {
             max_held_calls: max_held_calls.min(u64::from(u32::MAX)) as u32,
             max_total_bytes,
             db_readers: auto_db_readers(self.cpus),
+            db_cache_bytes: self.memory.map_or(0, |m| m / DB_CACHE_MEMORY_DIVISOR),
+            db_mmap_bytes: self
+                .memory
+                .map_or(0, |m| (m / DB_MMAP_MEMORY_DIVISOR).min(DB_MMAP_MAX)),
             source: self.to_string(),
         }
     }

@@ -376,7 +376,7 @@ pub fn pull(
     limit: u32,
     now: i64,
 ) -> Result<(Vec<MailboxRecord>, bool, i64), HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT m.record_id, m.kind, m.seq, m.data, m.created_at, m.expires_at,
                 a.public_id, l.public_id, a.name, l.handle, m.sender_mail_generation,
                 m.sender_mail_public
@@ -415,21 +415,17 @@ pub fn pull(
     let mut records: Vec<MailboxRecord> = rows.collect::<Result<_, _>>()?;
     let more = records.len() > limit as usize;
     records.truncate(limit as usize);
-    let current: i64 = conn.query_row(
-        "SELECT mailbox_seq FROM libraries WHERE id = ?1",
-        [library],
-        |r| r.get(0),
-    )?;
+    let current: i64 = conn
+        .prepare_cached("SELECT mailbox_seq FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))?;
     Ok((records, more, current))
 }
 
 /// The current sequence number of `library`'s mailbox.
 pub fn current_seq(conn: &Connection, library: i64) -> Result<i64, HubError> {
-    Ok(conn.query_row(
-        "SELECT mailbox_seq FROM libraries WHERE id = ?1",
-        [library],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT mailbox_seq FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))?)
 }
 
 /// Makes the live record `id` of `library` a tombstone with a new sequence number,
@@ -785,12 +781,11 @@ pub fn release_tokens(
 /// `Unauthorized`; a suspended library's or one being deleted is refused.
 pub fn read_token(conn: &Connection, hash: &[u8; 32]) -> Result<i64, HubError> {
     let found: Option<(i64, String)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT l.id, l.state FROM read_tokens t JOIN libraries l ON l.id = t.library_id
               WHERE t.hash = ?1",
-            [hash.as_slice()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row([hash.as_slice()], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     match found {
         None => Err(HubError::Unauthorized),

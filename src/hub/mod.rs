@@ -601,6 +601,11 @@ pub struct Hub {
     open_files: std::sync::OnceLock<machine::OpenFiles>,
     /// The marks of calls that read, written once a minute ([`flush_seen`](Self::flush_seen)).
     seen: Mutex<store::SeenBatch>,
+    /// SQLite's settings of every connection (Phase A, decision 10).
+    tuning: store::Tuning,
+    /// The connection of the minute's checkpoint, opened at its first use: never the
+    /// writer's, so a request never waits for a checkpoint.
+    checkpointer: Mutex<Option<Connection>>,
 }
 
 impl fmt::Debug for Hub {
@@ -659,8 +664,22 @@ impl Hub {
         let terms = read_terms(dir, &config.operator.terms_file)?;
         config.resolve(&machine::Machine::detect(dir), store::total_bytes(&conn)?);
         let reader_count = config.db_readers();
+        let auto = config.auto();
+        let tuning = store::Tuning {
+            cache_bytes: machine::cache_per_connection(auto.db_cache_bytes, reader_count + 1),
+            mmap_bytes: auto.db_mmap_bytes,
+        };
+        store::tune(&conn, tuning)?;
+        tracing::debug!(
+            cache_mib = tuning.cache_bytes >> 20,
+            mmap_mib = tuning.mmap_bytes >> 20,
+            connections = reader_count + 1,
+            "database settings"
+        );
         // Opened after the migration: readers never change the schema.
-        let readers = crate::storage::open_read_pool(&path, reader_count)?;
+        let readers = crate::storage::open_read_pool_with(&path, reader_count, move |conn| {
+            store::tune(conn, tuning)
+        })?;
         Ok(Self {
             dir: dir.to_owned(),
             config: RwLock::new(Arc::new(config)),
@@ -672,7 +691,30 @@ impl Hub {
             blobs: BlobStore::new(dir.join("blobs")),
             open_files: std::sync::OnceLock::new(),
             seen: Mutex::new(store::SeenBatch::default()),
+            tuning,
+            checkpointer: Mutex::new(None),
         })
+    }
+
+    /// SQLite's settings of the hub's connections.
+    pub fn tuning(&self) -> store::Tuning {
+        self.tuning
+    }
+
+    /// Copies the WAL back into the database without waiting for anyone, on a
+    /// connection of its own (once a minute, beside the status row): the requests'
+    /// commits then rarely reach the WAL's threshold (`store::WAL_AUTOCHECKPOINT`)
+    /// and checkpoint under the writer's turn.
+    pub fn checkpoint(&self) -> Result<store::Checkpoint, HubError> {
+        let mut slot = self.checkpointer.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            let conn = Connection::open(self.dir.join(DATABASE_FILE))?;
+            crate::storage::configure(&conn)?;
+            *slot = Some(conn);
+        }
+        let done = store::checkpoint(slot.as_ref().expect("opened above"))?;
+        tracing::debug!(busy = done.0, wal = done.1, copied = done.2, "checkpoint");
+        Ok(done)
     }
 
     /// The configuration in force.
@@ -2134,6 +2176,9 @@ impl HubState {
         if let Err(e) = self.hub().flush_seen() {
             tracing::warn!(error = %e, "cannot write the seen marks (kept for the next minute)");
         }
+        if let Err(e) = self.hub().checkpoint() {
+            tracing::warn!(error = %e, "cannot checkpoint the database");
+        }
         {
             let mut conn = self.hub().lock();
             operator::write_status(&conn, &row)?;
@@ -2544,6 +2589,65 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase A, decision 10: the writer and every reader carry the hub's settings.
+    #[test]
+    fn the_database_settings_are_in_force_on_the_writer_and_the_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::with_config(dir.path(), HubConfig::default()).unwrap();
+        let tuning = hub.tuning();
+        assert!(tuning.cache_bytes >= machine::DB_CACHE_MIN);
+        let check = |conn: &Connection, writer: bool| {
+            let pragma =
+                |name: &str| -> i64 { conn.pragma_query_value(None, name, |r| r.get(0)).unwrap() };
+            assert_eq!(pragma("cache_size"), -((tuning.cache_bytes / 1024) as i64));
+            // SQLite gives the mapping only up to its own build's maximum.
+            assert!(pragma("mmap_size") <= tuning.mmap_bytes as i64);
+            assert_eq!(pragma("temp_store"), 2, "MEMORY");
+            assert_eq!(
+                pragma("wal_autocheckpoint"),
+                i64::from(store::WAL_AUTOCHECKPOINT)
+            );
+            assert_eq!(pragma("query_only"), i64::from(!writer));
+        };
+        check(&hub.lock(), true);
+        let (a, b) = (hub.reader().unwrap(), hub.reader().unwrap());
+        check(&a, false);
+        check(&b, false);
+    }
+
+    /// The minute's checkpoint copies the WAL back on a connection of its own, so
+    /// steady writes reuse the WAL instead of growing it.
+    #[test]
+    fn the_checkpoint_keeps_the_wal_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::with_config(dir.path(), HubConfig::default()).unwrap();
+        let wal = dir.path().join(format!("{DATABASE_FILE}-wal"));
+        hub.lock()
+            .execute_batch("CREATE TABLE filler (n INTEGER PRIMARY KEY, text TEXT)")
+            .unwrap();
+        let write = || {
+            let conn = hub.lock();
+            for n in 0..500 {
+                conn.execute(
+                    "INSERT OR REPLACE INTO filler (n, text) VALUES (?1, ?2)",
+                    rusqlite::params![n, "x".repeat(2000)],
+                )
+                .unwrap();
+            }
+        };
+        write();
+        let (busy, frames, copied) = hub.checkpoint().unwrap();
+        assert!(!busy);
+        assert!(frames > 0 && copied == frames, "{frames} {copied}");
+        let after_first = std::fs::metadata(&wal).unwrap().len();
+        for _ in 0..5 {
+            write();
+            hub.checkpoint().unwrap();
+        }
+        let size = std::fs::metadata(&wal).unwrap().len();
+        assert!(size <= after_first * 11 / 10, "{after_first} -> {size}");
+    }
 
     /// Phase A, decision 3: while a request holds the writer, reads (on the
     /// read-only connections) and blob files go on; a write waits for its turn.

@@ -24,11 +24,9 @@ use super::{AccountId, HubError};
 
 /// The public id of the library `library` as documents name it.
 fn public_id(conn: &Connection, library: i64) -> Result<String, HubError> {
-    let bytes: Vec<u8> = conn.query_row(
-        "SELECT public_id FROM libraries WHERE id = ?1",
-        [library],
-        |r| r.get(0),
-    )?;
+    let bytes: Vec<u8> = conn
+        .prepare_cached("SELECT public_id FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))?;
     let bytes: [u8; 16] = bytes
         .try_into()
         .map_err(|_| HubError::BadRequest("invalid id"))?;
@@ -44,28 +42,25 @@ fn key(bytes: Vec<u8>) -> rusqlite::Result<PublicKey> {
 /// The library's current key set, if it published one.
 pub(crate) fn current(conn: &Connection, library: i64) -> Result<Option<KeySet>, HubError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT generation, seal, mail, signing FROM library_keys WHERE library_id = ?1",
-            [library],
-            |r| {
-                Ok(KeySet {
-                    generation: r.get(0)?,
-                    seal: key(r.get(1)?)?,
-                    mail: key(r.get(2)?)?,
-                    signing: key(r.get(3)?)?,
-                })
-            },
-        )
+        )?
+        .query_row([library], |r| {
+            Ok(KeySet {
+                generation: r.get(0)?,
+                seal: key(r.get(1)?)?,
+                mail: key(r.get(2)?)?,
+                signing: key(r.get(3)?)?,
+            })
+        })
         .optional()?)
 }
 
 /// The generation a new first set must exceed.
 pub(crate) fn floor(conn: &Connection, library: i64) -> Result<u32, HubError> {
-    Ok(conn.query_row(
-        "SELECT key_floor FROM libraries WHERE id = ?1",
-        [library],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT key_floor FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))?)
 }
 
 /// What [`put_keys`] did.
@@ -245,11 +240,8 @@ pub(crate) fn put_card(
 /// The signed card of `library`, if it has one.
 pub(crate) fn card(conn: &Connection, library: i64) -> Result<Option<Signed>, HubError> {
     let row: Option<(Vec<u8>, Vec<u8>)> = conn
-        .query_row(
-            "SELECT data, signature FROM library_cards WHERE library_id = ?1",
-            [library],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .prepare_cached("SELECT data, signature FROM library_cards WHERE library_id = ?1")?
+        .query_row([library], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     Ok(row.and_then(|(data, signature)| {
         Some(Signed {
@@ -277,11 +269,10 @@ pub(crate) fn lookup(
     since: Option<u32>,
 ) -> Result<Option<Looked>, HubError> {
     let row: Option<(i64, Vec<u8>, String)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT id, public_id, handle FROM libraries WHERE handle = ?1 AND state = 'active'",
-            [handle],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        )?
+        .query_row([handle], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     let Some((library, public, handle)) = row else {
         return Ok(None);
@@ -294,7 +285,7 @@ pub(crate) fn lookup(
     let changes = match since {
         None => Vec::new(),
         Some(since) => {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT data, signature FROM library_key_changes
                  WHERE library_id = ?1 AND to_generation > ?2 ORDER BY to_generation",
             )?;

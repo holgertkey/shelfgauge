@@ -713,6 +713,14 @@ machine is not known (4096 held calls, no storage limit). The policy limits
 (quotas, `max_libraries`, registration, mail, expiry) are never derived; `hub check`
 only notes how many libraries the storage holds at the full quota.
 
+**The database's memory**: each connection (the writer and the readers) gets an
+equal share of an eighth of the memory as SQLite's page cache (2 to 256 MiB each)
+and maps up to a quarter of the memory of the database file (at most 1 GiB; the
+mapped pages are the system's page cache, shared by all of them). The WAL is copied
+back once a minute on a connection of its own, so a request's commit rarely does it
+while others wait for the writer. Nothing to set: the values are in the debug log at
+the start (`database settings`).
+
 **Load shedding**: the formulas cannot know how fast the CPU is, nor what the proxy
 takes of it, so the hub also watches how long requests wait for the database. When
 the smoothed wait passes `limits.shed_wait_ms` (200), a new held call is answered at

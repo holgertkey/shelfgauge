@@ -209,7 +209,7 @@ pub fn add_notice(
 
 /// The notices of `library`, oldest first.
 pub fn notices(conn: &Connection, library: i64) -> Result<Vec<Notice>, HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, created_at, kind, account, detail, reason FROM library_notices
          WHERE library_id = ?1 ORDER BY id",
     )?;
@@ -738,7 +738,7 @@ pub fn library_days(
     day: i64,
     only: Option<i64>,
 ) -> Result<BTreeMap<i64, LibraryDay>, HubError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT library_id, counters FROM library_days
          WHERE day = ?1 AND (?2 IS NULL OR library_id = ?2)",
     )?;
