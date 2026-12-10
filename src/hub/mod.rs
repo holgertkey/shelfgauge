@@ -586,6 +586,8 @@ pub struct Hub {
     /// The open-files limit the serving process raised at its start (Phase A); unset
     /// for the CLI and in tests.
     open_files: std::sync::OnceLock<machine::OpenFiles>,
+    /// The marks of calls that read, written once a minute ([`flush_seen`](Self::flush_seen)).
+    seen: Mutex<store::SeenBatch>,
 }
 
 impl fmt::Debug for Hub {
@@ -649,6 +651,7 @@ impl Hub {
             db: Mutex::new(conn),
             blobs: BlobStore::new(dir.join("blobs")),
             open_files: std::sync::OnceLock::new(),
+            seen: Mutex::new(store::SeenBatch::default()),
         })
     }
 
@@ -732,6 +735,32 @@ impl Hub {
     /// The open-files limit set by [`set_open_files`](Self::set_open_files).
     pub fn open_files(&self) -> Option<machine::OpenFiles> {
         self.open_files.get().copied()
+    }
+
+    /// Keeps the marks of a call that read (`last_seen_at`, a day online, a
+    /// publication opened) until the next [`flush_seen`](Self::flush_seen).
+    pub(crate) fn note_seen(&self, seen: store::SeenBatch) {
+        if !seen.is_empty() {
+            self.seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .merge(seen);
+        }
+    }
+
+    /// Writes the marks kept by `note_seen` in one transaction (Phase A, decision 5):
+    /// every minute with the status row, before expiry and at the shutdown. Marks
+    /// that cannot be written are kept for the next time.
+    pub fn flush_seen(&self) -> Result<(), HubError> {
+        let seen = std::mem::take(&mut *self.seen.lock().unwrap_or_else(|e| e.into_inner()));
+        if seen.is_empty() {
+            return Ok(());
+        }
+        let written = store::write_seen(&self.lock(), &seen);
+        if written.is_err() {
+            self.note_seen(seen);
+        }
+        written
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -1038,6 +1067,9 @@ impl Hub {
     /// transaction for 1000 idle accounts kept the hub from answering for 12 s
     /// (`.debug/perf-hub.md`).
     pub fn expire(&self, now: i64) -> Result<(usize, usize), HubError> {
+        // Expiry reads `last_seen_at` and `last_opened_at`: the marks of the last
+        // minute first.
+        self.flush_seen()?;
         let days = self.config().limits.publication_expiry_days;
         let mut publications = 0;
         loop {
@@ -1994,6 +2026,9 @@ impl HubState {
             counters: self.counters(),
         };
         let (day, days) = self.0.outward.snapshot(row.written_at);
+        if let Err(e) = self.hub().flush_seen() {
+            tracing::warn!(error = %e, "cannot write the seen marks (kept for the next minute)");
+        }
         {
             let mut conn = self.hub().lock();
             operator::write_status(&conn, &row)?;
@@ -2326,12 +2361,17 @@ pub async fn serve(
     };
     let result = axum::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown)
     .await;
     expiry.abort();
     status.abort();
+    let flushing = state.clone();
+    let flushed = tokio::task::spawn_blocking(move || flushing.hub().flush_seen()).await;
+    if let Ok(Err(e)) = flushed {
+        tracing::warn!(error = %e, "cannot write the last minute's seen marks");
+    }
     #[cfg(unix)]
     reload.abort();
     result

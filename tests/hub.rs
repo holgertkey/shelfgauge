@@ -105,7 +105,10 @@ impl TestHub {
         Self::new(|_| {})
     }
 
+    /// Moves the clock on; the marks of the calls so far are written first, as the
+    /// serving hub does every minute.
     fn advance(&self, secs: i64) {
+        self.state.hub().flush_seen().unwrap();
         self.clock.fetch_add(secs, Ordering::Relaxed);
     }
 
@@ -2781,6 +2784,34 @@ async fn a_library_quota_replaces_the_hub_value() {
     assert_eq!(info["quotas"]["max_publications"], 1, "the hub's defaults");
 }
 
+/// Phase A, decision 5: the marks of calls are kept in memory and written once a
+/// minute; expiry writes them first, so a member who used the hub within the last
+/// minute is never deleted as idle.
+#[tokio::test]
+async fn expiry_sees_a_call_of_the_last_minute() {
+    let hub = TestHub::new(|c| c.libraries.expiry_days = 30);
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    hub.advance(29 * DAY);
+    hub.get("/api/account", Some(&lib.token)).await;
+    hub.get("/api/sync", Some(&olga.token)).await;
+    // Two days on, without the minute's write in between.
+    hub.clock.fetch_add(2 * DAY, Ordering::Relaxed);
+    hub.state.hub().expire(hub.now()).unwrap();
+    assert_eq!(
+        hub.get("/api/account", Some(&olga.token)).await.status,
+        StatusCode::OK
+    );
+    // Without a call, the next sweep after the expiry days deletes her.
+    hub.advance(31 * DAY);
+    hub.get("/api/account", Some(&lib.token)).await;
+    hub.state.hub().expire(hub.now()).unwrap();
+    assert_eq!(
+        hub.get("/api/account", Some(&olga.token)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[tokio::test]
 async fn deleted_and_idle_libraries_and_members_lose_everything() {
     let hub = TestHub::new(|c| c.libraries.expiry_days = 30);
@@ -5365,6 +5396,7 @@ async fn a_changed_handle_counts_its_days_online_again() {
     hub.member(&lib, "olga", 1).await;
     let id = hub.state.hub().libraries().unwrap()[0].id;
     let active_days = || {
+        hub.state.hub().flush_seen().unwrap();
         hub.state
             .hub()
             .library(id)
@@ -5464,6 +5496,10 @@ async fn the_operator_establishes_ends_and_extends_probation() {
         )
         .await;
     assert_eq!(change.error(), "handle_held");
+    // The marks of the calls so far are written (every minute) before the reset; one
+    // still in memory at a reset counts the reset's day, as a call later that day did
+    // before Phase A.
+    operator.flush_seen().unwrap();
     assert_eq!(
         operator
             .set_established(id, false, "not after all", hub.now())

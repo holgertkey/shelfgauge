@@ -1744,50 +1744,61 @@ pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), H
 type DeviceRow = (i64, i64, i64, i64, String, i64, bool, bool);
 
 /// What a bearer token authenticates, if anything: a device (its account and library
-/// seen) or a library (its token seen), at most hourly.
+/// seen) or a library (its token seen), at most hourly; the "seen" marks written at
+/// once ([`authenticate_seen`] leaves them to the caller; the serving hub uses that).
+#[cfg(test)]
 pub fn authenticate(
     conn: &Connection,
     token: &Secret,
     now: i64,
 ) -> Result<Option<Authenticated>, HubError> {
+    let (found, seen) = authenticate_seen(conn, token, now)?;
+    write_seen(conn, &seen)?;
+    Ok(found)
+}
+
+/// What a bearer token authenticates, reading only (Phase A, decision 5): the marks
+/// of a call it makes (`last_seen_at` of the device, its account or the library at
+/// most hourly, the library's day online once a day) come back as a [`SeenBatch`] for
+/// the caller to write later ([`write_seen`]), so a request that only reads writes
+/// nothing.
+pub fn authenticate_seen(
+    conn: &Connection,
+    token: &Secret,
+    now: i64,
+) -> Result<(Option<Authenticated>, SeenBatch), HubError> {
     let hash = token.hash();
+    let mut seen = SeenBatch::default();
     let device: Option<DeviceRow> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT d.id, d.account_id, d.last_seen_at, a.library_id, a.role, a.last_seen_at,
                     a.state <> 'active' OR l.state <> 'active', a.delete_at IS NOT NULL
              FROM devices d JOIN accounts a ON a.id = d.account_id
                             JOIN libraries l ON l.id = a.library_id
              WHERE d.token_hash = ?1",
-            [hash],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            },
-        )
+        )?
+        .query_row([hash], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })
         .optional()?;
-    if let Some((device, account, seen, library, role, account_seen, read_only, deleting)) = device
+    if let Some((device, account, last, library, role, account_last, read_only, deleting)) = device
     {
-        if now - seen >= SEEN_INTERVAL {
-            conn.execute(
-                "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
-                params![device, now],
-            )?;
+        if now - last >= SEEN_INTERVAL {
+            seen.devices.insert(device, now);
         }
-        if now - account_seen >= SEEN_INTERVAL {
-            conn.execute(
-                "UPDATE accounts SET last_seen_at = ?2 WHERE id = ?1",
-                params![account, now],
-            )?;
+        if now - account_last >= SEEN_INTERVAL {
+            seen.accounts.insert(account, now);
         }
-        return Ok(Some(Authenticated {
+        let found = Authenticated {
             auth: Auth::Device(DeviceAuth {
                 library,
                 account,
@@ -1796,40 +1807,131 @@ pub fn authenticate(
             }),
             read_only,
             deleting,
-        }));
+        };
+        return Ok((Some(found), seen));
     }
     let library: Option<(i64, i64, bool, Option<i64>)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT id, last_seen_at, state <> 'active', last_active_day
              FROM libraries WHERE token_hash = ?1",
-            [hash],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
+        )?
+        .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .optional()?;
-    let Some((library, seen, read_only, last_day)) = library else {
-        return Ok(None);
+    let Some((library, last, read_only, last_day)) = library else {
+        return Ok((None, seen));
     };
-    if now - seen >= SEEN_INTERVAL {
-        conn.execute(
-            "UPDATE libraries SET last_seen_at = ?2 WHERE id = ?1",
-            params![library, now],
-        )?;
+    if now - last >= SEEN_INTERVAL {
+        seen.libraries.insert(library, now);
     }
     // A day online (decision 12): counted once per UTC day, by the library's own
     // token only.
     let today = now.div_euclid(DAY);
     if last_day.is_none_or(|day| day < today) {
-        conn.execute(
-            "UPDATE libraries SET active_days = active_days + 1, last_active_day = ?2
-             WHERE id = ?1",
-            params![library, today],
-        )?;
+        seen.active_days.insert((library, today));
     }
-    Ok(Some(Authenticated {
+    let found = Authenticated {
         auth: Auth::Library(library),
         read_only,
         deleting: false,
-    }))
+    };
+    Ok((Some(found), seen))
+}
+
+/// The marks of calls that read (Phase A, decision 5), kept in memory and written in
+/// one transaction once a minute ([`write_seen`]): `last_seen_at` of devices,
+/// accounts and libraries, the libraries' day online and the publications'
+/// `last_opened_at`, each by internal id with its time (the day for a day online).
+/// A crash loses at most the marks since the last write; expiry counts in days.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeenBatch {
+    /// Devices seen, with when.
+    pub devices: std::collections::HashMap<i64, i64>,
+    /// Accounts seen, with when.
+    pub accounts: std::collections::HashMap<i64, i64>,
+    /// Libraries whose token was seen, with when.
+    pub libraries: std::collections::HashMap<i64, i64>,
+    /// Libraries online on a UTC day (Unix seconds / 86 400), as `(library, day)`:
+    /// two days of one library between two writes are both counted.
+    pub active_days: std::collections::HashSet<(i64, i64)>,
+    /// Publications opened (their manifest fetched), with when.
+    pub publications: std::collections::HashMap<i64, i64>,
+}
+
+impl SeenBatch {
+    /// Whether there is nothing to write.
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+            && self.accounts.is_empty()
+            && self.libraries.is_empty()
+            && self.active_days.is_empty()
+            && self.publications.is_empty()
+    }
+
+    /// Adds `other`'s marks, keeping the later time of each.
+    pub fn merge(&mut self, other: SeenBatch) {
+        let later = |into: &mut std::collections::HashMap<i64, i64>, from| {
+            for (id, at) in from {
+                let entry = into.entry(id).or_insert(at);
+                *entry = (*entry).max(at);
+            }
+        };
+        later(&mut self.devices, other.devices);
+        later(&mut self.accounts, other.accounts);
+        later(&mut self.libraries, other.libraries);
+        self.active_days.extend(other.active_days);
+        later(&mut self.publications, other.publications);
+    }
+}
+
+/// Writes the marks of `seen` in one transaction (or in the caller's): a time never
+/// goes back, a day online is counted once (a mark of a day already counted, or of a
+/// row since deleted, changes nothing).
+pub fn write_seen(conn: &Connection, seen: &SeenBatch) -> Result<(), HubError> {
+    if seen.is_empty() {
+        return Ok(());
+    }
+    // Inside the caller's transaction, if there is one.
+    let tx = match conn.is_autocommit() {
+        true => Some(conn.unchecked_transaction()?),
+        false => None,
+    };
+    let set = |sql: &str, rows: &std::collections::HashMap<i64, i64>| -> Result<(), HubError> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        for (id, at) in rows {
+            stmt.execute(params![id, at])?;
+        }
+        Ok(())
+    };
+    set(
+        "UPDATE devices SET last_seen_at = max(last_seen_at, ?2) WHERE id = ?1",
+        &seen.devices,
+    )?;
+    set(
+        "UPDATE accounts SET last_seen_at = max(last_seen_at, ?2) WHERE id = ?1",
+        &seen.accounts,
+    )?;
+    set(
+        "UPDATE libraries SET last_seen_at = max(last_seen_at, ?2) WHERE id = ?1",
+        &seen.libraries,
+    )?;
+    let mut days: Vec<_> = seen.active_days.iter().copied().collect();
+    days.sort_unstable_by_key(|&(library, day)| (day, library));
+    let mut stmt = conn.prepare_cached(
+        "UPDATE libraries SET active_days = active_days + 1, last_active_day = ?2
+         WHERE id = ?1 AND (last_active_day IS NULL OR last_active_day < ?2)",
+    )?;
+    for (library, day) in days {
+        stmt.execute(params![library, day])?;
+    }
+    drop(stmt);
+    set(
+        "UPDATE publications SET last_opened_at = max(last_opened_at, ?2) WHERE id = ?1",
+        &seen.publications,
+    )?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// What a token authenticates, and whether the operator made it read only.
@@ -3271,7 +3373,7 @@ pub fn release_blob(
 
 /// Checks that `library` (its token or a device of one of its accounts) may read the
 /// blob `path` of publication `id` and that it exists; a fetch of the manifest counts
-/// as opening the publication. A copy shared with other libraries' people is "not
+/// as opening the publication (at most hourly, a mark for [`write_seen`]). A copy shared with other libraries' people is "not
 /// found" to a device (`device`): members read their library's own copies.
 pub fn open_blob(
     conn: &Connection,
@@ -3280,7 +3382,7 @@ pub fn open_blob(
     path: BlobPath,
     now: i64,
     device: bool,
-) -> Result<(), HubError> {
+) -> Result<SeenBatch, HubError> {
     let publication = own_publication(conn, library, id)?;
     if device && publication_scope(conn, publication)?.0 {
         return Err(HubError::NotFound);
@@ -3296,14 +3398,16 @@ pub fn open_blob(
     if !exists {
         return Err(HubError::NotFound);
     }
+    let mut seen = SeenBatch::default();
     if path == BlobPath::Manifest {
-        conn.execute(
-            "UPDATE publications SET last_opened_at = ?2
-             WHERE id = ?1 AND last_opened_at <= ?2 - ?3",
-            params![publication, now, SEEN_INTERVAL],
-        )?;
+        let last: i64 = conn
+            .prepare_cached("SELECT last_opened_at FROM publications WHERE id = ?1")?
+            .query_row([publication], |r| r.get(0))?;
+        if now - last >= SEEN_INTERVAL {
+            seen.publications.insert(publication, now);
+        }
     }
-    Ok(())
+    Ok(seen)
 }
 
 /// Checks that a read token of `library` may read the blob `path` of publication
@@ -4167,6 +4271,72 @@ mod tests {
         assert_eq!(seen(&conn), (later, later, 1000));
         authenticate(&conn, &lib.token, later).unwrap();
         assert_eq!(seen(&conn), (later, later, later));
+    }
+
+    /// Phase A, decision 5: authentication reads only; its marks are written later,
+    /// a time never goes back and a day online is counted once.
+    #[test]
+    fn authentication_reads_only_and_its_marks_are_written_later() {
+        let mut conn = open_in_memory();
+        let lib = library(&mut conn, "smiths");
+        let olga = member(&mut conn, lib.library, "olga", 1000);
+        let row = |conn: &Connection| -> (i64, i64, i64, i64) {
+            conn.query_row(
+                "SELECT (SELECT last_seen_at FROM devices),
+                        (SELECT last_seen_at FROM accounts WHERE role = 'reader'),
+                        (SELECT last_seen_at FROM libraries),
+                        (SELECT active_days FROM libraries)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        let before = row(&conn);
+        let later = 1000 + SEEN_INTERVAL;
+        conn.execute_batch("PRAGMA query_only = ON").unwrap();
+        let (found, device_seen) = authenticate_seen(&conn, &olga.token, later).unwrap();
+        assert!(found.is_some());
+        let (found, library_seen) = authenticate_seen(&conn, &lib.token, later).unwrap();
+        assert!(found.is_some());
+        conn.execute_batch("PRAGMA query_only = OFF").unwrap();
+        assert_eq!(row(&conn), before, "nothing written");
+        assert_eq!(device_seen.devices.len(), 1);
+        assert_eq!(device_seen.accounts.len(), 1);
+        assert_eq!(library_seen.libraries.len(), 1);
+        assert_eq!(library_seen.active_days.len(), 1);
+
+        let mut batch = device_seen;
+        batch.merge(library_seen.clone());
+        write_seen(&conn, &batch).unwrap();
+        let after = row(&conn);
+        assert_eq!((after.0, after.1, after.2), (later, later, later));
+        assert_eq!(after.3, before.3 + 1);
+        // An older time and the same day again change nothing; two new days count.
+        let mut old = library_seen;
+        old.libraries.insert(lib.library, 1000);
+        // Two days of one library between two writes count twice.
+        let day = later.div_euclid(DAY);
+        let mut two = SeenBatch::default();
+        two.active_days.insert((lib.library, day + 1));
+        let mut next_day = SeenBatch::default();
+        next_day.active_days.insert((lib.library, day + 2));
+        two.merge(next_day);
+        old.merge(two);
+        write_seen(&conn, &old).unwrap();
+        assert_eq!(row(&conn), (after.0, after.1, after.2, after.3 + 2));
+        write_seen(&conn, &old).unwrap();
+        assert_eq!(row(&conn).3, after.3 + 2, "each day once");
+        // Marks of a row since deleted change nothing either.
+        let mut gone = SeenBatch::default();
+        gone.devices.insert(9999, later);
+        write_seen(&conn, &gone).unwrap();
+        // Within the caller's transaction.
+        let tx = conn.transaction().unwrap();
+        let mut next = SeenBatch::default();
+        next.libraries.insert(lib.library, later + 5);
+        write_seen(&tx, &next).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(row(&conn).2, later + 5);
     }
 
     #[test]

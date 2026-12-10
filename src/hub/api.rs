@@ -319,11 +319,14 @@ async fn require_token(State(state): State<HubState>, mut req: Request, next: Ne
     };
     let now = state.now();
     let found = state
-        .db(move |conn| store::authenticate(conn, &token, now))
+        .db(move |conn| store::authenticate_seen(conn, &token, now))
         .await;
     let (auth, read_only, deleting) = match found {
-        Ok(Some(found)) => (found.auth, found.read_only, found.deleting),
-        Ok(None) => return HubError::Unauthorized.into_response(),
+        Ok((Some(found), seen)) => {
+            state.hub().note_seen(seen);
+            (found.auth, found.read_only, found.deleting)
+        }
+        Ok((None, _)) => return HubError::Unauthorized.into_response(),
         Err(e) => return e.into_response(),
     };
     let span = tracing::Span::current();
@@ -2449,9 +2452,10 @@ async fn get_blob(
     let library = auth.library();
     let device = matches!(auth, Auth::Device(_));
     let now = state.now();
-    state
+    let seen = state
         .db(move |conn| store::open_blob(conn, library, &id, path, now, device))
         .await?;
+    state.hub().note_seen(seen);
     let data = state
         .files(move |blobs| blobs.read(&id, path))
         .await?
