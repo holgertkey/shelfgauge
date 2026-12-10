@@ -2880,6 +2880,41 @@ async fn the_hub_sheds_load_when_requests_wait_for_the_database() {
     }
 }
 
+/// The reader's `store.api` passes the hub's own refusals for a while (`503` with
+/// its JSON, such as `mail_paused`) to their callers, which tell the person; before,
+/// every 5xx became `Unreachable` and the texts for `mail_paused` were never shown.
+/// Only `busy` and a 503 without the hub's JSON (a proxy, a hub that is down) are
+/// the hub out of reach.
+#[tokio::test]
+async fn the_reader_shows_the_hubs_own_refusals_for_a_while() {
+    let hub = TestHub::open();
+    let text = async |name: &str| {
+        String::from_utf8(hub.get(&format!("/assets/{name}"), None).await.body)
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let store = text("store.js").await;
+    let busy = store.find(r#"if (code === "busy") {"#).expect("busy");
+    let passed = store[busy..]
+        .find("if (code) {\n      // The hub's own refusal")
+        .expect("own refusal");
+    let unreachable = store[busy..]
+        .find("if (response.status >= 500) {\n    throw new Unreachable(")
+        .expect("unreachable");
+    assert!(
+        passed < unreachable,
+        "the hub's refusals are passed on before the 5xx rule"
+    );
+    for (name, part) in [
+        ("mail.js", r#"case "mail_paused":"#),
+        ("access.js", r#"case "mail_paused":"#),
+    ] {
+        assert!(text(name).await.contains(part), "{part} missing in {name}");
+    }
+    // The hub's side (`503 mail_paused` with its JSON and `Retry-After`) is checked
+    // with the operator's mail pause.
+}
+
 /// Phase A, decision 3: the routes that only read are served by read-only
 /// connections. Their hourly and daily marks (`last_seen_at`, a day online, a
 /// publication opened) are kept for the minute's write, so after hours without a call

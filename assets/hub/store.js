@@ -421,6 +421,12 @@ export async function api(path, options = {}, token) {
     if (code === "busy") {
       throw new Busy("The hub is busy: trying again in a moment.", Number(response.headers.get("Retry-After")) || 5);
     }
+    if (code) {
+      // The hub's own refusal for a while (`mail_paused`, `registration_paused`):
+      // its caller tells the person, with the hub's `Retry-After`. A 503 without the
+      // hub's JSON is a proxy's or a hub that is down.
+      return response;
+    }
   }
   if (response.status >= 500) {
     throw new Unreachable(`The hub is not available (${response.status}).`);
