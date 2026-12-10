@@ -23,7 +23,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -802,6 +802,14 @@ CREATE TRIGGER usage_records_removed AFTER DELETE ON records BEGIN
     UPDATE libraries SET used_bytes = used_bytes - coalesce(length(OLD.data), 0)
     WHERE id = (SELECT library_id FROM accounts WHERE id = OLD.account_id);
 END;
+"#;
+
+/// Version 16 (Phase A, decision 10): a catalog blob's `tag`, new and random at every write,
+/// answered as its `ETag`; a read whose `If-None-Match` names it gets `304` without
+/// the data being read.
+const V16: &str = r#"
+ALTER TABLE catalog_blobs ADD COLUMN tag BLOB NOT NULL DEFAULT x'';
+UPDATE catalog_blobs SET tag = randomblob(16);
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
@@ -3790,10 +3798,11 @@ pub fn put_catalog_blob(
         .query_row(params![library, path], |r| r.get(0))
         .optional()?;
     tx.prepare_cached(
-        "INSERT INTO catalog_blobs (library_id, path, size, data, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO catalog_blobs (library_id, path, size, data, updated_at, tag)
+         VALUES (?1, ?2, ?3, ?4, ?5, randomblob(16))
          ON CONFLICT (library_id, path) DO UPDATE SET
-           size = excluded.size, data = excluded.data, updated_at = excluded.updated_at",
+           size = excluded.size, data = excluded.data, updated_at = excluded.updated_at,
+           tag = excluded.tag",
     )?
     .execute(params![library, path, data.len() as i64, data, now])?;
     if quotas.max_bytes > 0 && library_bytes(&tx, library)? > quotas.max_bytes {
@@ -3805,6 +3814,48 @@ pub fn put_catalog_blob(
     }
     tx.commit()?;
     Ok(old_size.is_some())
+}
+
+/// A catalog blob read with the `ETag` its reader has.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CatalogRead {
+    /// The blob is still the one named: its `ETag` (the data not read).
+    NotModified(String),
+    /// The blob and its `ETag`.
+    Blob(Vec<u8>, String),
+}
+
+/// The `ETag` of a catalog blob's tag: its hex, quoted.
+fn catalog_etag(tag: &[u8]) -> String {
+    let hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+/// Whether an `If-None-Match` value names `etag` (a list, weak or not, or `*`).
+pub fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+    (if_none_match.split(','))
+        .map(|v| v.trim().trim_start_matches("W/"))
+        .any(|v| v == "*" || v == etag)
+}
+
+/// The catalog blob `path` of `library` unless `if_none_match` names its `ETag`
+/// (then only its tag is read); `NotFound` if there is none.
+pub fn catalog_blob_if(
+    conn: &Connection,
+    library: i64,
+    path: &str,
+    if_none_match: Option<&str>,
+) -> Result<CatalogRead, HubError> {
+    let tag: Vec<u8> = conn
+        .prepare_cached("SELECT tag FROM catalog_blobs WHERE library_id = ?1 AND path = ?2")?
+        .query_row(params![library, path], |r| r.get(0))
+        .optional()?
+        .ok_or(HubError::NotFound)?;
+    let etag = catalog_etag(&tag);
+    if if_none_match.is_some_and(|v| etag_matches(v, &etag)) {
+        return Ok(CatalogRead::NotModified(etag));
+    }
+    Ok(CatalogRead::Blob(catalog_blob(conn, library, path)?, etag))
 }
 
 /// The catalog blob `path` of `library`, or `NotFound`.
@@ -5308,6 +5359,58 @@ mod tests {
     }
 
     /// V15 fills the counters of a hub with data from the sums.
+    /// Version 16 gives every catalog blob kept a tag of its own.
+    #[test]
+    fn version_16_tags_the_catalog_blobs_kept() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..15]).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        let one = library(&mut conn, "one");
+        let two = library(&mut conn, "two");
+        for (library, path) in [
+            (one.library, "index"),
+            (one.library, "c/0"),
+            (two.library, "index"),
+        ] {
+            conn.execute(
+                "INSERT INTO catalog_blobs (library_id, path, size, data, updated_at)
+                 VALUES (?1, ?2, 1, x'00', 0)",
+                params![library, path],
+            )
+            .unwrap();
+        }
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let tags: Vec<Vec<u8>> = conn
+            .prepare("SELECT tag FROM catalog_blobs")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tags.len(), 3);
+        assert!(tags.iter().all(|t| t.len() == 16));
+        assert_eq!(
+            tags.iter().collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
+        // A read naming the tag's ETag reads no data.
+        let CatalogRead::Blob(_, etag) =
+            catalog_blob_if(&conn, one.library, "index", None).unwrap()
+        else {
+            panic!("a blob");
+        };
+        assert_eq!(
+            catalog_blob_if(&conn, one.library, "index", Some(&etag)).unwrap(),
+            CatalogRead::NotModified(etag.clone())
+        );
+        assert!(matches!(
+            catalog_blob_if(&conn, two.library, "index", Some(&etag)).unwrap(),
+            CatalogRead::Blob(..)
+        ));
+    }
+
     #[test]
     fn version_15_fills_the_counters_from_the_sums() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -5343,7 +5446,13 @@ mod tests {
             0,
         )
         .unwrap();
-        put_catalog_blob(&mut conn, two.library, "index", &[0; 7], &rules, 0, 0).unwrap();
+        // Written as the schema of version 14 has it (no tag yet).
+        conn.execute(
+            "INSERT INTO catalog_blobs (library_id, path, size, data, updated_at)
+             VALUES (?1, 'index', 7, zeroblob(7), 0)",
+            [two.library],
+        )
+        .unwrap();
         push_records(
             &mut conn,
             two.library,

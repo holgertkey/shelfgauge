@@ -104,9 +104,9 @@ export async function forgetOther(account, library) {
  * token alone. A 401 means the access ended (`removed`), not that this device is
  * signed out.
  */
-async function audienceFetch(path) {
+async function audienceFetch(path, headers = {}) {
   const response = await fetch(`${base}/api/audience/${path}`, {
-    headers: { Authorization: `Bearer ${other.readToken}` },
+    headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),
     cache: "no-store",
   });
   if ((response.headers.get("Content-Type") || "").startsWith("text/html") || response.status >= 500) {
@@ -207,20 +207,27 @@ async function localCatalog(account) {
  * not match its index: the library is uploading) or `{ message }`.
  */
 async function hubCatalog(account, lowest) {
-  const fetchBlob = (path) => (other ? audienceFetch(path) : store.api(`catalog/${path}`, {}, account.token));
+  const fetchBlob = (path, headers) =>
+    (other ? audienceFetch(path, headers) : store.api(`catalog/${path}`, headers ? { headers } : {}, account.token));
   // The path the blob is bound to (the audience's under `a/`).
   const place = (path) => (other ? `a/${path}` : path);
-  const response = await fetchBlob("index");
+  // The index kept here, sealed, with its ETag: a hub that has the same one answers
+  // 304 without sending it again (Phase A).
+  const kept = await store.catalogGet(account, keep("index")).catch(() => null);
+  const conditional = kept && kept.sealed && kept.etag ? { "If-None-Match": kept.etag } : undefined;
+  const response = await fetchBlob("index", conditional);
   if (other && response.status === 401) {
     return { removed: true };
   }
   if (response.status === 404) {
     return { none: true };
   }
-  if (!response.ok) {
+  const unchanged = response.status === 304 && Boolean(conditional);
+  if (!response.ok && !unchanged) {
     throw new Error(`The hub answered ${response.status}.`);
   }
-  const blob = new Uint8Array(await response.arrayBuffer());
+  const blob = unchanged ? kept.sealed : new Uint8Array(await response.arrayBuffer());
+  const etag = unchanged ? kept.etag : response.headers.get("ETag");
   let header;
   try {
     header = c.catalogHeader(blob);
@@ -265,7 +272,7 @@ async function hubCatalog(account, lowest) {
   }
   // `kept_at`: when the hub last gave it (the offline line names the day).
   const keptAt = Date.now();
-  const put = [[keep("index"), { generation: summary.generation, plain, kept_at: keptAt, window: summary.window || null }]];
+  const put = [[keep("index"), { generation: summary.generation, plain, sealed: blob, etag, kept_at: keptAt, window: summary.window || null }]];
   for (let n = 0; n < summary.chunks.length; n++) {
     const hash = summary.chunks[n];
     const local = await store.catalogGet(account, keep(`c/${n}`));

@@ -3812,7 +3812,7 @@ async fn the_catalog_is_written_by_the_library_and_read_by_its_members() {
     let read = hub.get("/api/catalog/c/1", Some(&olga.token)).await;
     assert_eq!(read.status, StatusCode::OK);
     assert_eq!(read.body, catalog_blob(50, 2));
-    assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-cache");
     assert_eq!(
         hub.get("/api/catalog/index", Some(&lib.token)).await.status,
         StatusCode::OK
@@ -6517,7 +6517,8 @@ mod lookup {
             // The read token alone: no device token goes with the read, and a 401 is
             // the access's end, not this device's sign-out.
             "fetch(`${base}/api/audience/${path}`, {",
-            "headers: { Authorization: `Bearer ${other.readToken}` },",
+            // (beside it only the catalog index's `If-None-Match`, Phase A).
+            "headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),",
             "if (other && response.status === 401) {",
             // Checked against the pinned library and the audience scope, opened with
             // a generation the grant gave, at the paths under `a/`.
@@ -7230,6 +7231,106 @@ mod mailbox {
         assert_eq!(listed.json()["hashes"], json!([b]));
     }
 
+    /// Phase A, decision 10: catalog reads are conditional. The `ETag` changes with
+    /// every write; a read naming it gets `304` without a body; an `ETag` of another
+    /// library's blob (or of the members' catalog) never matches; thumbnails may be
+    /// kept a day.
+    #[tokio::test]
+    async fn catalog_reads_answer_not_modified_for_the_etag_they_name() {
+        let hub = TestHub::open();
+        let (smiths, _, olga) = setup(&hub).await;
+        let jones = hub.library("jones").await;
+        let ann = hub.member(&smiths, "ann", 3).await;
+        let thumbnail = format!("t/{}", "ab".repeat(16));
+        for (lib, path) in [
+            (&smiths, "index"),
+            (&smiths, "a/index"),
+            (&jones, "index"),
+            (&smiths, thumbnail.as_str()),
+        ] {
+            let put = hub
+                .put(
+                    &format!("/api/catalog/{path}"),
+                    &lib.token,
+                    catalog_blob(100, 1),
+                )
+                .await;
+            assert!(put.status.is_success(), "{path}");
+        }
+        add_read_token(&hub, &smiths, "olga-reads-smiths").await;
+        let read = async |uri: &str, token: &str, etag: Option<&str>| {
+            hub.call_with(
+                Method::GET,
+                uri,
+                Some(token),
+                Body::empty(),
+                |r| match etag {
+                    Some(etag) => r.header(header::IF_NONE_MATCH, etag),
+                    None => r,
+                },
+            )
+            .await
+        };
+        for (uri, token) in [
+            ("/api/catalog/index", ann.token.as_str()),
+            ("/api/audience/index", "olga-reads-smiths"),
+        ] {
+            let first = read(uri, token, None).await;
+            assert_eq!(first.status, StatusCode::OK, "{uri}");
+            assert_eq!(first.headers[header::CACHE_CONTROL], "private, no-cache");
+            let etag = first.headers[header::ETAG].to_str().unwrap().to_owned();
+            assert!(etag.starts_with('"') && etag.len() == 34, "{etag}");
+            let same = read(uri, token, Some(&etag)).await;
+            assert_eq!(same.status, StatusCode::NOT_MODIFIED, "{uri}");
+            assert!(same.body.is_empty());
+            assert_eq!(same.headers[header::ETAG], etag.as_str());
+            let listed = read(uri, token, Some(&format!("\"x\", W/{etag}"))).await;
+            assert_eq!(listed.status, StatusCode::NOT_MODIFIED, "a list, weak");
+            // Another library's index, and the other catalog of this one, never match.
+            let jones_etag = read("/api/catalog/index", &jones.token, None).await.headers
+                [header::ETAG]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let other = read(uri, token, Some(&jones_etag)).await;
+            assert_eq!(other.status, StatusCode::OK);
+            assert_eq!(other.body, catalog_blob(100, 1));
+        }
+        let members = read("/api/catalog/index", &ann.token, None).await.headers[header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let audience = read("/api/audience/index", "olga-reads-smiths", Some(&members)).await;
+        assert_eq!(audience.status, StatusCode::OK);
+        // A new write: a new ETag, the old one no longer matches.
+        let put = hub
+            .put("/api/catalog/index", &smiths.token, catalog_blob(100, 1))
+            .await;
+        assert_eq!(put.status, StatusCode::NO_CONTENT);
+        let changed = read("/api/catalog/index", &ann.token, Some(&members)).await;
+        assert_eq!(changed.status, StatusCode::OK);
+        assert_ne!(changed.headers[header::ETAG], members.as_str());
+        // A thumbnail may be kept a day.
+        let cover = read(&format!("/api/catalog/{thumbnail}"), &ann.token, None).await;
+        assert_eq!(
+            cover.headers[header::CACHE_CONTROL],
+            "private, max-age=86400"
+        );
+        let _ = olga;
+        // The reader keeps the sealed index with its ETag and names it, for both
+        // catalogs (`fetchBlob` goes to `/api/catalog` or `/api/audience`).
+        let showcase = String::from_utf8(hub.get("/assets/showcase.js", None).await.body).unwrap();
+        for part in [
+            r#"{ "If-None-Match": kept.etag }"#,
+            "const unchanged = response.status === 304 && Boolean(conditional);",
+            "const blob = unchanged ? kept.sealed : new Uint8Array(await response.arrayBuffer());",
+            "plain, sealed: blob, etag, kept_at: keptAt,",
+            "headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),",
+        ] {
+            assert!(showcase.contains(part), "{part} missing in showcase.js");
+        }
+    }
+
     /// Registers the read token `bearer` for `lib`.
     async fn add_read_token(hub: &TestHub, lib: &Lib, bearer: &str) {
         let hash = b64(&Sha256::digest(bearer.as_bytes()));
@@ -7281,7 +7382,7 @@ mod mailbox {
             .await;
         assert_eq!(read.status, StatusCode::OK);
         assert_eq!(read.body, catalog_blob(64, 1));
-        assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(read.headers[header::CACHE_CONTROL], "private, no-cache");
         let chunk = hub
             .get("/api/audience/c/0", Some("olga-reads-smiths"))
             .await;

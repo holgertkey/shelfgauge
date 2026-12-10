@@ -2580,6 +2580,45 @@ fn catalog_blob_headers() -> [(header::HeaderName, HeaderValue); 2] {
     ]
 }
 
+/// The answer to a conditional catalog read (Phase A, decision 10): `304` with the
+/// `ETag` when the reader has the blob, else the blob with it. A thumbnail (`t/…`,
+/// never rewritten under its id) may be kept a day; the rest is checked each time.
+fn catalog_answer(read: store::CatalogRead, thumbnail: bool) -> Response {
+    let cache = HeaderValue::from_static(if thumbnail {
+        "private, max-age=86400"
+    } else {
+        "private, no-cache"
+    });
+    let (status, data, etag) = match read {
+        store::CatalogRead::NotModified(etag) => (StatusCode::NOT_MODIFIED, None, etag),
+        store::CatalogRead::Blob(data, etag) => (StatusCode::OK, Some(data), etag),
+    };
+    let mut response = match data {
+        Some(data) => (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            )],
+            data,
+        )
+            .into_response(),
+        None => status.into_response(),
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, cache);
+    if let Ok(etag) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, etag);
+    }
+    response
+}
+
+/// The `If-None-Match` of a request, if any.
+fn if_none_match(headers: &HeaderMap) -> Option<String> {
+    (headers.get(header::IF_NONE_MATCH))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
 /// `GET /api/catalog`: the library's catalog blobs `[{path, size, updated_at}]`; only
 /// the library's token.
 async fn catalog_list(
@@ -2645,18 +2684,21 @@ async fn put_catalog_blob(
 async fn get_catalog_blob(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
+    headers: HeaderMap,
     Path(path): Path<String>,
 ) -> Result<Response, HubError> {
     let path = catalog_path(&path)?;
     if path.scope == Scope::Audience && matches!(auth, Auth::Device(_)) {
         return Err(HubError::NotFound);
     }
+    let thumbnail = matches!(path.path, CatalogPath::Thumbnail(_));
     let path = path.to_string();
     let library = auth.library();
-    let data = state
-        .read(move |conn| store::catalog_blob(conn, library, &path))
+    let seen = if_none_match(&headers);
+    let read = state
+        .read(move |conn| store::catalog_blob_if(conn, library, &path, seen.as_deref()))
         .await?;
-    Ok((catalog_blob_headers(), data).into_response())
+    Ok(catalog_answer(read, thumbnail))
 }
 
 /// `GET /api/audience/{path}` with `Authorization: Bearer <read token>` (V3 Phase 51):
@@ -2675,7 +2717,9 @@ async fn audience_read(
     let token = bearer(&headers).ok_or(HubError::Unauthorized)?;
     let hash: [u8; 32] = Sha256::digest(token.as_str().as_bytes()).into();
     let path: CatalogPath = path.parse().map_err(|_| HubError::NotFound)?;
+    let thumbnail = matches!(path, CatalogPath::Thumbnail(_));
     let path = ScopedPath::audience(path).to_string();
+    let seen = if_none_match(&headers);
     let library = state
         .read(move |conn| super::mailbox::read_token(conn, &hash))
         .await?;
@@ -2687,12 +2731,16 @@ async fn audience_read(
         let refused = HubError::RateLimited(wait).into_response();
         return Ok(operator::refused_for(refused, library, RefusedBy::Library));
     }
-    let data = state
-        .read(move |conn| store::catalog_blob(conn, library, &path))
+    let read = state
+        .read(move |conn| store::catalog_blob_if(conn, library, &path, seen.as_deref()))
         .await?;
     state.count_outward(library, OutwardEvent::AudienceRead);
-    tracing::debug!(library, bytes = data.len(), "audience catalog read");
-    Ok((catalog_blob_headers(), data).into_response())
+    let bytes = match &read {
+        store::CatalogRead::Blob(data, _) => data.len(),
+        store::CatalogRead::NotModified(_) => 0,
+    };
+    tracing::debug!(library, bytes, "audience catalog read");
+    Ok(catalog_answer(read, thumbnail))
 }
 
 /// `GET /api/lent/{id}/{blob}` (V3 Phase 52): a blob of a copy the library shares
