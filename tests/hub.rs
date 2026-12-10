@@ -2790,12 +2790,13 @@ async fn a_library_quota_replaces_the_hub_value() {
 }
 
 /// Phase A, decision 9: load shedding by the measured wait for the database. Over
-/// `shed_wait_ms` a held call is answered at once; over twice it a device's reads and
-/// an outsider's get `503 busy` with `Retry-After`, while syncs, writes and the
-/// library's own requests go on; after a calm spell it stops.
+/// `shed_wait_ms` (500 by default) a device's reads and an outsider's get `503 busy`
+/// with `Retry-After`, while syncs, held calls, writes and the library's own requests
+/// go on; after a calm spell it stops.
 #[tokio::test]
 async fn the_hub_sheds_load_when_requests_wait_for_the_database() {
-    let hub = TestHub::new(|c| c.limits.shed_wait_ms = 200);
+    let hub = TestHub::open();
+    assert_eq!(hub.state.config().limits.shed_wait_ms, 500);
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
     let slow = |hub: &TestHub, ms: u64| {
@@ -2803,17 +2804,17 @@ async fn the_hub_sheds_load_when_requests_wait_for_the_database() {
             hub.state.note_db_wait(std::time::Duration::from_millis(ms));
         }
     };
-    // Over the threshold: held calls are answered at once, reads go on.
-    slow(&hub, 300);
-    let (answer, took) = timed(hub.get("/api/sync?since=0&wait=5", Some(&olga.token))).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert!(took < AT_ONCE, "{took:?}");
+    // Under the threshold: reads go on.
+    slow(&hub, 400);
     assert_eq!(
         hub.get("/api/pub", Some(&olga.token)).await.status,
         StatusCode::OK
     );
-    // Over twice it: a device's read is refused, its sync and push go on, the library's
-    // own requests too.
+    let since = hub.get("/api/sync?since=0", Some(&olga.token)).await.json()["seq"]
+        .as_i64()
+        .unwrap();
+    // Over it: a device's read is refused, its sync and push go on, a held call is
+    // held, the library's own requests go on too.
     slow(&hub, 900);
     let busy = hub.get("/api/pub", Some(&olga.token)).await;
     assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -2824,6 +2825,14 @@ async fn the_hub_sheds_load_when_requests_wait_for_the_database() {
         hub.get("/api/sync?since=0", Some(&olga.token)).await.status,
         StatusCode::OK
     );
+    slow(&hub, 900);
+    let (held, took) = timed(hub.get(
+        &format!("/api/sync?since={since}&wait=1"),
+        Some(&olga.token),
+    ))
+    .await;
+    assert_eq!(held.status, StatusCode::OK);
+    assert!(took >= SECOND, "held while shedding: {took:?}");
     slow(&hub, 900);
     let pushed = hub
         .sync_as(

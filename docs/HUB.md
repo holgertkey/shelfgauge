@@ -728,11 +728,11 @@ the start (`database settings`).
 
 **Load shedding**: the formulas cannot know how fast the CPU is, nor what the proxy
 takes of it, so the hub also watches how long requests wait for the database. When
-the smoothed wait passes `limits.shed_wait_ms` (200), a new held call is answered at
-once (the readers and libraries check again in 15 to 30 s); past twice it, the reads
-of devices and of other libraries' readers get `503 busy` with `Retry-After: 5`,
-which the reader and the library take as a moment out of reach, without an error.
-Writes, syncs (`/api/sync`), a library's own requests and `/api/info` are never shed.
+the smoothed wait passes `limits.shed_wait_ms` (500), the reads of devices and of
+other libraries' readers get `503 busy` with `Retry-After: 5`, which the reader and
+the library take as a moment out of reach, without an error. Writes, syncs
+(`/api/sync`, held or not), held checks, a library's own requests and `/api/info`
+are never shed: a held call costs the database nothing while it waits.
 It stops once the wait has stayed under half the threshold for 10 s. `hub status`
 shows the minute's median and 95th percentile wait and the sheds of the last hour;
 any shed is a warning (and so a mail from `shelfgauge-hub-watch`): the server is too

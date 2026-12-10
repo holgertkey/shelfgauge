@@ -2859,7 +2859,7 @@ async fn pending(
     }
     let wait = held_secs(query.wait);
     // Taken before the read, so a request pushed after it wakes the call.
-    let mut slot = (wait > 0 && query.seen.is_some() && state.may_hold())
+    let mut slot = (wait > 0 && query.seen.is_some())
         .then(|| state.0.held.hold(bucket(&auth), Topic::Requests(library)))
         .flatten();
     let topic = Topic::Requests(library);
@@ -2930,7 +2930,6 @@ async fn pull(
     let wait = held_secs(query.wait);
     let mut held = Duration::ZERO;
     if wait > 0
-        && state.may_hold()
         && let Some(mut slot) = state.0.held.hold(bucket(&auth), Topic::Account(account))
     {
         // The sequence number last read (Phase A): a re-poll with nothing new waits

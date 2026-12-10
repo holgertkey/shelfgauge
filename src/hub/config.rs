@@ -155,10 +155,10 @@ public_requests_per_hour = 60
 max_held_calls = "auto"
 max_held_calls_per_token = 2
 # Load shedding, in milliseconds (0 = never): when requests wait longer than this for
-# the database, new held calls are answered at once; over twice it, reads of devices
-# and outsiders are answered "busy" with Retry-After (never writes, syncs, a library's
-# own requests or /api/info) until the wait has stayed under half of it for 10 s.
-shed_wait_ms = 200
+# the database, reads of devices and outsiders are answered "busy" with Retry-After
+# (never writes, syncs, held calls, a library's own requests or /api/info) until the
+# wait has stayed under half of it for 10 s.
+shed_wait_ms = 500
 
 [lookup]
 # Looking a library up by its address (signed-in devices only): lookups per hour and
@@ -628,8 +628,7 @@ pub struct LimitsConfig {
     /// Calls held open at once per token (at most `max_held_calls`).
     pub max_held_calls_per_token: u32,
     /// Load shedding: the smoothed wait for the database, in milliseconds, over which
-    /// new held calls are answered at once and, over twice it, reads that may be shed
-    /// get `503 busy` ([`super::shed`]); 0 = never.
+    /// the reads that may be shed get `503 busy` ([`super::shed`]); 0 = never.
     pub shed_wait_ms: u32,
 }
 
@@ -643,7 +642,7 @@ impl Default for LimitsConfig {
             public_requests_per_hour: 60,
             max_held_calls: Auto::Auto,
             max_held_calls_per_token: super::held::MAX_HELD_PER_TOKEN as u32,
-            shed_wait_ms: 200,
+            shed_wait_ms: 500,
         }
     }
 }

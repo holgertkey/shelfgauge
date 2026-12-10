@@ -2300,16 +2300,6 @@ impl HubState {
         self.0.shedder.note(wait, threshold, self.now());
     }
 
-    /// Whether a new held call may be held: not while the hub sheds load (counted).
-    pub(crate) fn may_hold(&self) -> bool {
-        let now = self.now();
-        if self.0.shedder.level(now) >= shed::Level::NoHolding {
-            self.0.shedder.count(now);
-            return false;
-        }
-        true
-    }
-
     /// `Busy` for a read that may be shed while the hub sheds requests (counted).
     pub(crate) fn shed(&self) -> Result<(), HubError> {
         let now = self.now();

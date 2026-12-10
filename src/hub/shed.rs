@@ -4,14 +4,15 @@
 //! readers' gates) and sheds when that grows.
 //!
 //! The wait is smoothed (an exponentially weighted mean of the waits, so one slow
-//! moment does not trip it). Over `[limits] shed_wait_ms` a new held call is answered
-//! at once (the clients fall back to their checks of 15–30 s, as over
-//! `max_held_calls`); over twice that, the requests that may be shed (a device's or
-//! an outsider's read, never a write, a sync, the library's own token or
-//! `/api/info`) are answered `503 busy` with `Retry-After`. The hub leaves shedding
-//! only after the wait stayed under half the threshold for [`CALM_SECS`] (no
-//! flapping), or when no request waited at all for that long. Times are the hub's
-//! clock (Unix seconds), so tests can move it.
+//! moment does not trip it). Over `[limits] shed_wait_ms` the requests that may be
+//! shed (a device's or an outsider's read, never a write, a sync, the library's own
+//! token or `/api/info`) are answered `503 busy` with `Retry-After`. Held calls are
+//! always held: since the remembered sequence numbers (step 8) a waiting call costs
+//! the database nothing, and answering it early brought it back 15–30 s later with
+//! work (the load test of 2026-12-10: a cold start shed for 25 s instead of warming
+//! up in 12). The hub leaves shedding only after the wait stayed under half the
+//! threshold for [`CALM_SECS`] (no flapping), or when no request waited at all for
+//! that long. Times are the hub's clock (Unix seconds), so tests can move it.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -34,9 +35,7 @@ const SAMPLES: usize = 4096;
 pub enum Level {
     /// Nothing.
     Normal,
-    /// New held calls are answered at once.
-    NoHolding,
-    /// And the reads that may be shed get `503 busy`.
+    /// The reads that may be shed get `503 busy`.
     Busy,
 }
 
@@ -47,7 +46,7 @@ pub struct WaitStats {
     pub p50_ms: u64,
     /// The 95th percentile of the last minute, in milliseconds.
     pub p95_ms: u64,
-    /// Held calls answered at once and requests answered `503 busy` in the last hour.
+    /// Requests answered `503 busy` in the last hour.
     pub shed_last_hour: u64,
 }
 
@@ -88,22 +87,13 @@ impl Shedder {
             state.calm_since = None;
             return;
         }
-        let wanted = if state.smoothed > 2.0 * limit {
-            Level::Busy
-        } else if state.smoothed > limit {
-            Level::NoHolding
-        } else {
-            Level::Normal
-        };
         let current = state.level.unwrap_or(Level::Normal);
-        if wanted > current {
-            if current == Level::Normal {
-                tracing::warn!(
-                    wait_ms = state.smoothed as u64 / 1000,
-                    "requests wait for the database: shedding load"
-                );
-            }
-            state.level = Some(wanted);
+        if state.smoothed > limit && current == Level::Normal {
+            tracing::warn!(
+                wait_ms = state.smoothed as u64 / 1000,
+                "requests wait for the database: shedding load"
+            );
+            state.level = Some(Level::Busy);
             state.calm_since = None;
             return;
         }
@@ -129,7 +119,7 @@ impl Shedder {
         }
     }
 
-    /// Counts a held call answered at once or a request answered `503 busy` at `now`.
+    /// Counts a request answered `503 busy` at `now`.
     pub fn count(&self, now: i64) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let minute = now.div_euclid(60);
@@ -177,7 +167,7 @@ impl Shedder {
 mod tests {
     use super::*;
 
-    const T: Duration = Duration::from_millis(200);
+    const T: Duration = Duration::from_millis(500);
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -190,14 +180,14 @@ mod tests {
             shed.note(ms(1), T, 100);
         }
         assert_eq!(shed.level(100), Level::Normal);
-        // One slow moment does not trip it.
-        shed.note(ms(400), T, 100);
+        // One slow moment does not trip it, nor waits under the threshold.
+        shed.note(ms(2000), T, 100);
         assert_eq!(shed.level(100), Level::Normal);
-        // Waits over the threshold: no more holding; over twice it: busy.
         for _ in 0..20 {
-            shed.note(ms(300), T, 101);
+            shed.note(ms(400), T, 101);
         }
-        assert_eq!(shed.level(101), Level::NoHolding);
+        assert_eq!(shed.level(101), Level::Normal);
+        // Waits over it: busy.
         for _ in 0..20 {
             shed.note(ms(900), T, 102);
         }
@@ -205,7 +195,7 @@ mod tests {
         // Falling back under the threshold changes nothing until it stays under half
         // of it for the calm spell.
         for _ in 0..30 {
-            shed.note(ms(150), T, 103);
+            shed.note(ms(400), T, 103);
         }
         assert_eq!(shed.level(103), Level::Busy);
         for _ in 0..30 {
@@ -215,7 +205,7 @@ mod tests {
         assert_eq!(shed.level(104 + CALM_SECS - 1), Level::Busy);
         // A wait over half the threshold starts the spell again.
         for _ in 0..10 {
-            shed.note(ms(180), T, 104 + CALM_SECS - 1);
+            shed.note(ms(450), T, 104 + CALM_SECS - 1);
         }
         for _ in 0..30 {
             shed.note(ms(1), T, 120);
