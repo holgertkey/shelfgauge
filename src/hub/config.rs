@@ -136,8 +136,10 @@ iterations = 2
 # The largest blob (one part or image of a publication) in bytes.
 max_blob_bytes = 67108864
 # The most bytes the hub stores for all libraries together (0 = no limit); beyond it,
-# new books and marks are refused until space is freed.
-max_total_bytes = 0
+# new books and marks are refused until space is freed. "auto": 70 % of what the data
+# directory's disk holds (free space plus what the hub stores), found at the start and
+# at `hub reload`.
+max_total_bytes = "auto"
 # A publication not opened for this many days is deleted (0 = never); the devices
 # that have it keep their copies. A few days (3) make the hub a mailbox: a device
 # without the book asks its library, which sends it again when its computer is on.
@@ -148,8 +150,9 @@ requests_per_minute = 600
 # libraries), per client address (an IPv6 /64); see `server.trusted_proxies`.
 public_requests_per_hour = 60
 # Calls held open until something changes (long polling) on the whole hub, and per
-# device or library token; a call over a cap is answered at once.
-max_held_calls = 4096
+# device or library token; a call over a cap is answered at once. "auto": what the
+# open-files limit, the memory and the CPUs carry (`shelfgauge hub limits` shows it).
+max_held_calls = "auto"
 max_held_calls_per_token = 2
 
 [lookup]
@@ -350,6 +353,11 @@ pub struct HubConfig {
     pub mail: MailConfig,
     /// The `[watch]` section.
     pub watch: WatchConfig,
+    /// The values of the machine limits set to `"auto"` on the server the hub runs
+    /// on ([`HubConfig::resolve`]); `None`: not resolved, today's defaults
+    /// ([`super::machine::Resolved::default`]).
+    #[serde(skip)]
+    pub machine: Option<super::machine::Resolved>,
 }
 
 /// The `[server]` section: where the hub listens.
@@ -598,16 +606,20 @@ impl Default for PasswordsConfig {
 pub struct LimitsConfig {
     /// The largest blob in bytes (at least 1024).
     pub max_blob_bytes: u64,
-    /// The most bytes stored for all libraries together; 0 = no limit.
-    pub max_total_bytes: u64,
+    /// The most bytes stored for all libraries together; 0 = no limit; `auto`:
+    /// 70 % of the data directory's disk ([`super::machine::Machine::resolve`]).
+    /// Read it through [`HubConfig::max_total_bytes`].
+    pub max_total_bytes: Auto<u64>,
     /// Days without opens after which a publication is deleted; 0 = never.
     pub publication_expiry_days: u32,
     /// API requests per minute and device token (at least 1).
     pub requests_per_minute: u32,
     /// Requests per hour to the routes without a token, per client address (at least 1).
     pub public_requests_per_hour: u32,
-    /// Calls held open at once on the hub (0 = none is held).
-    pub max_held_calls: u32,
+    /// Calls held open at once on the hub (0 = none is held); `auto`: what the open
+    /// files, the memory and the CPUs carry. Read it through
+    /// [`HubConfig::max_held_calls`].
+    pub max_held_calls: Auto<u32>,
     /// Calls held open at once per token (at most `max_held_calls`).
     pub max_held_calls_per_token: u32,
 }
@@ -616,11 +628,11 @@ impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             max_blob_bytes: DEFAULT_MAX_BLOB_BYTES,
-            max_total_bytes: 0,
+            max_total_bytes: Auto::Auto,
             publication_expiry_days: 0,
             requests_per_minute: 600,
             public_requests_per_hour: 60,
-            max_held_calls: super::held::MAX_HELD as u32,
+            max_held_calls: Auto::Auto,
             max_held_calls_per_token: super::held::MAX_HELD_PER_TOKEN as u32,
         }
     }
@@ -1144,34 +1156,37 @@ impl HubConfig {
     /// Refuses caps that contradict each other: one that can never be reached because
     /// another, smaller one stops everything before it.
     fn check_contradictions(&self) -> Result<(), ConfigError> {
+        // Only between numbers set in the file: an `auto` value depends on the
+        // machine, and its contradictions are warnings ([`Self::warnings`]).
         let limits = &self.limits;
         let quotas = &self.quotas;
-        if limits.max_held_calls_per_token > limits.max_held_calls {
+        if let Auto::Value(held) = limits.max_held_calls
+            && limits.max_held_calls_per_token > held
+        {
             return Err(ConfigError::new(
                 "limits.max_held_calls_per_token",
-                format!(
-                    "is more than `limits.max_held_calls` ({})",
-                    limits.max_held_calls
-                ),
+                format!("is more than `limits.max_held_calls` ({held})"),
             ));
         }
-        if limits.max_total_bytes > 0 && quotas.max_bytes > limits.max_total_bytes {
-            return Err(ConfigError::new(
-                "quotas.max_bytes",
-                format!(
-                    "is more than the whole hub stores (`limits.max_total_bytes` = {})",
-                    limits.max_total_bytes
-                ),
-            ));
-        }
-        if limits.max_total_bytes > 0 && limits.max_blob_bytes > limits.max_total_bytes {
-            return Err(ConfigError::new(
-                "limits.max_blob_bytes",
-                format!(
-                    "is more than the whole hub stores (`limits.max_total_bytes` = {})",
-                    limits.max_total_bytes
-                ),
-            ));
+        if let Auto::Value(total) = limits.max_total_bytes
+            && total > 0
+        {
+            if quotas.max_bytes > total {
+                return Err(ConfigError::new(
+                    "quotas.max_bytes",
+                    format!(
+                        "is more than the whole hub stores (`limits.max_total_bytes` = {total})"
+                    ),
+                ));
+            }
+            if limits.max_blob_bytes > total {
+                return Err(ConfigError::new(
+                    "limits.max_blob_bytes",
+                    format!(
+                        "is more than the whole hub stores (`limits.max_total_bytes` = {total})"
+                    ),
+                ));
+            }
         }
         let probation = self.libraries.probation_max_bytes;
         if self.libraries.probation_days > 0 && probation > 0 && limits.max_blob_bytes > probation {
@@ -1232,7 +1247,7 @@ impl HubConfig {
                         .to_owned(),
                 );
             }
-            if self.limits.max_total_bytes == 0 {
+            if self.max_total_bytes() == 0 {
                 warnings.push(
                     "registration is open and `limits.max_total_bytes` is 0: the hub \
                      stores until the disk is full"
@@ -1240,7 +1255,123 @@ impl HubConfig {
                 );
             }
         }
+        let auto = self.auto();
+        if self.limits.max_held_calls == Auto::Auto
+            && self.limits.max_held_calls_per_token > auto.max_held_calls
+        {
+            warnings.push(format!(
+                "`limits.max_held_calls_per_token` ({}) is more than `limits.max_held_calls` \
+                 (auto: {}) on this machine",
+                self.limits.max_held_calls_per_token, auto.max_held_calls
+            ));
+        }
+        if self.limits.max_total_bytes == Auto::Auto
+            && auto.max_total_bytes > 0
+            && self.quotas.max_bytes > auto.max_total_bytes
+        {
+            warnings.push(format!(
+                "`quotas.max_bytes` ({}) is more than `limits.max_total_bytes` (auto: {}): \
+                 the disk holds less than one library's quota",
+                self.quotas.max_bytes, auto.max_total_bytes
+            ));
+        }
         warnings
+    }
+
+    /// The values of the machine limits on this machine (`auto`), or today's defaults
+    /// before [`resolve`](Self::resolve).
+    pub fn auto(&self) -> super::machine::Resolved {
+        self.machine.clone().unwrap_or_default()
+    }
+
+    /// Puts in the values of the machine limits set to `"auto"` for `machine` and a
+    /// hub that stores `stored` bytes; numbers set in the file stay as they are.
+    pub fn resolve(&mut self, machine: &super::machine::Machine, stored: u64) {
+        self.machine = Some(machine.resolve(stored));
+    }
+
+    /// `[limits] max_held_calls` in force: the number set, or the `auto` value.
+    pub fn max_held_calls(&self) -> u32 {
+        self.limits.max_held_calls.or(self.auto().max_held_calls)
+    }
+
+    /// `[limits] max_total_bytes` in force (0: no limit): the number set, or the
+    /// `auto` value.
+    pub fn max_total_bytes(&self) -> u64 {
+        self.limits.max_total_bytes.or(self.auto().max_total_bytes)
+    }
+
+    /// `[server] db_readers` in force: the number set, or the `auto` value.
+    pub fn db_readers(&self) -> u32 {
+        self.server.db_readers.or(self.auto().db_readers)
+    }
+
+    /// The machine limits as `(dotted key, value in force, source)`: `hub.toml` for a
+    /// number set, else `auto: 2 CPUs, 3.8 GiB, ...`.
+    pub fn machine_limits(&self) -> Vec<(&'static str, u64, String)> {
+        let auto = self.auto();
+        let source = |set: bool| match set {
+            true => "set".to_owned(),
+            false => format!("auto: {}", auto.source),
+        };
+        vec![
+            (
+                "limits.max_held_calls",
+                u64::from(self.max_held_calls()),
+                source(self.limits.max_held_calls != Auto::Auto),
+            ),
+            (
+                "limits.max_total_bytes",
+                self.max_total_bytes(),
+                source(self.limits.max_total_bytes != Auto::Auto),
+            ),
+            (
+                "server.db_readers",
+                u64::from(self.db_readers()),
+                source(self.server.db_readers != Auto::Auto),
+            ),
+        ]
+    }
+
+    /// What the machine suggests for the policy limits, which are never derived
+    /// (decision 9): how many libraries the storage holds at the full quota against
+    /// `libraries.max_libraries`. For `hub check`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub::config::{Auto, HubConfig};
+    ///
+    /// let mut config = HubConfig::default();
+    /// config.limits.max_total_bytes = Auto::Value(1000);
+    /// config.quotas.max_bytes = 100;
+    /// config.libraries.max_libraries = 30;
+    /// let notes = config.suggestions();
+    /// assert!(notes[0].contains("about 10 libraries"), "{notes:?}");
+    /// ```
+    pub fn suggestions(&self) -> Vec<String> {
+        let (total, quota) = (self.max_total_bytes(), self.quotas.max_bytes);
+        if total == 0 || quota == 0 {
+            return Vec::new();
+        }
+        let fit = total / quota;
+        let max = match self.libraries.max_libraries {
+            0 => "no limit".to_owned(),
+            n => n.to_string(),
+        };
+        vec![format!(
+            "the storage (`limits.max_total_bytes` = {total}) holds about {fit} libraries at \
+             the full quota (`quotas.max_bytes` = {quota}); `libraries.max_libraries` is {max}"
+        )]
+    }
+
+    /// The machine limits for the log and `hub limits`:
+    /// `limits.max_held_calls=10000 (auto: 2 CPUs, 3.8 GiB, 65536 files, ...) ...`.
+    pub fn machine_line(&self) -> String {
+        (self.machine_limits().iter())
+            .map(|(key, value, source)| format!("{key}={value} ({source})"))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// The keys of [`RESTART_ONLY`] whose values differ between `self` (the running
@@ -1266,6 +1397,10 @@ impl HubConfig {
     pub fn reloaded(&self, mut new: Self) -> Self {
         new.server = self.server.clone();
         new.limits.max_blob_bytes = self.limits.max_blob_bytes;
+        // The read pool keeps its size until a restart.
+        if let Some(machine) = new.machine.as_mut() {
+            machine.db_readers = self.auto().db_readers;
+        }
         new
     }
 
@@ -1518,6 +1653,78 @@ mod tests {
         parse("[limits]\nmax_total_bytes = 0\nmax_blob_bytes = 1024\n[quotas]\nmax_bytes = 4096\n")
             .unwrap();
         parse("[limits]\nmax_held_calls = 0\nmax_held_calls_per_token = 0\n").unwrap();
+    }
+
+    /// Phase A, decision 9: `auto` takes the machine's value, a number always wins,
+    /// a hub.toml of 0.27 (numbers only) keeps its numbers, and a reload that finds
+    /// more disk raises `max_total_bytes` while the read pool keeps its size.
+    #[test]
+    fn auto_values_come_from_the_machine_and_numbers_win() {
+        use super::super::machine::Machine;
+        let gib = 1u64 << 30;
+        let vps = Machine {
+            cpus: 2,
+            memory: Some(4 * gib),
+            disk_free: Some(10 * gib),
+            open_files: Some(65_536),
+        };
+        let mut auto = parse("").unwrap();
+        assert_eq!(
+            auto.max_held_calls(),
+            4096,
+            "before resolving: today's defaults"
+        );
+        assert_eq!(auto.max_total_bytes(), 0);
+        auto.resolve(&vps, 0);
+        assert_eq!(auto.max_held_calls(), 10_000);
+        assert_eq!(auto.max_total_bytes(), 7 * gib);
+        assert_eq!(auto.db_readers(), 4);
+        let line = auto.machine_line();
+        assert!(
+            line.contains("limits.max_held_calls=10000 (auto: 2 CPUs, 4.0 GiB, 65536 files"),
+            "{line}"
+        );
+        let mut old = parse(
+            "[server]\ndb_readers = 3\n[limits]\nmax_held_calls = 4096\nmax_total_bytes = 0\n",
+        )
+        .unwrap();
+        old.resolve(&vps, 0);
+        assert_eq!(
+            (
+                old.max_held_calls(),
+                old.max_total_bytes(),
+                old.db_readers()
+            ),
+            (4096, 0, 3)
+        );
+        assert!(
+            old.machine_line()
+                .contains("limits.max_total_bytes=0 (set)")
+        );
+        // A bigger disk at the reload; the readers stay until a restart.
+        let mut new = parse("").unwrap();
+        new.resolve(
+            &Machine {
+                cpus: 8,
+                disk_free: Some(100 * gib),
+                ..vps
+            },
+            0,
+        );
+        let reloaded = auto.reloaded(new);
+        assert_eq!(reloaded.max_total_bytes(), 70 * gib);
+        assert_eq!(reloaded.db_readers(), 4);
+        // An `auto` value below a number set is a warning, not an error.
+        let mut tight = parse("[quotas]\nmax_bytes = 107374182400\n").unwrap();
+        tight.resolve(&vps, 0);
+        let warnings = tight.warnings();
+        assert!(
+            warnings.iter().any(|w| w.contains("one library's quota")),
+            "{warnings:?}"
+        );
+        let mut notes = parse("[quotas]\nmax_bytes = 268435456\n").unwrap();
+        notes.resolve(&vps, 0);
+        assert!(notes.suggestions()[0].contains("about 28 libraries"));
     }
 
     #[test]

@@ -646,11 +646,12 @@ impl Hub {
     /// directory must exist), and reads the terms of use file (a missing one is no
     /// terms; a larger one than [`MAX_TERMS_BYTES`] or one that is not UTF-8 is an
     /// error).
-    pub fn with_config(dir: &Path, config: HubConfig) -> Result<Self, HubError> {
+    pub fn with_config(dir: &Path, mut config: HubConfig) -> Result<Self, HubError> {
         let path = dir.join(DATABASE_FILE);
         let conn = store::open(&path)?;
         let terms = read_terms(dir, &config.operator.terms_file)?;
-        let reader_count = (config.server.db_readers).or(machine::auto_db_readers(machine::cpus()));
+        config.resolve(&machine::Machine::detect(dir), store::total_bytes(&conn)?);
+        let reader_count = config.db_readers();
         // Opened after the migration: readers never change the schema.
         let readers = crate::storage::open_read_pool(&path, reader_count)?;
         Ok(Self {
@@ -712,8 +713,11 @@ impl Hub {
     /// file that cannot be read or is invalid (an unknown key included) changes
     /// nothing: the error says why.
     pub fn reload(&self) -> Result<Reloaded, HubError> {
-        let (new, hash) = load_config(&self.dir.join(CONFIG_FILE))?;
+        let (mut new, hash) = load_config(&self.dir.join(CONFIG_FILE))?;
         let terms = read_terms(&self.dir, &new.operator.terms_file)?;
+        // The machine again (a bigger disk, more memory): never continuously.
+        let stored = store::total_bytes(&self.lock())?;
+        new.resolve(&machine::Machine::detect(&self.dir), stored);
         let old = self.config();
         let restart_needed = old.restart_only_changes(&new);
         let new = old.reloaded(new);
@@ -724,7 +728,7 @@ impl Hub {
             .collect();
         let mut warnings = new.warnings();
         if let Some(warning) = (self.open_files())
-            .and_then(|files| machine::open_files_warning(files.soft, new.limits.max_held_calls))
+            .and_then(|files| machine::open_files_warning(files.soft, new.max_held_calls()))
         {
             warnings.push(warning);
         }
@@ -1508,14 +1512,22 @@ fn build_report(
     let counts = hub.counts(now)?;
     let age = row.as_ref().map(|row| now - row.written_at);
     let serving = pid.is_some() && age.is_some_and(|age| age <= operator::STATUS_STALE_SECS);
-    let max = config.limits.max_total_bytes;
+    // The serving hub's own machine limits (found on its start or reload), not those
+    // this command finds.
+    let own = row.as_ref().filter(|_| serving).map(|row| &row.counters);
+    let max = own
+        .and_then(|c| c.max_total_bytes)
+        .unwrap_or_else(|| config.max_total_bytes());
+    let max_held_calls = own
+        .and_then(|c| c.max_held_calls)
+        .unwrap_or_else(|| config.max_held_calls());
     let storage_percent = (max > 0).then(|| counts.bytes as f64 * 100.0 / max as f64);
     let accepting = max == 0 || counts.bytes < max;
     let mut warnings = config.warnings();
     // The serving hub's own limit (raised at its start), not this command's.
     if let Some(warning) = (row.as_ref().filter(|_| serving))
         .and_then(|row| row.counters.open_files)
-        .and_then(|soft| machine::open_files_warning(soft, config.limits.max_held_calls))
+        .and_then(|soft| machine::open_files_warning(soft, max_held_calls))
     {
         warnings.push(warning);
     }
@@ -1720,18 +1732,39 @@ pub fn config_file_hash(dir: &Path) -> Option<[u8; 32]> {
 }
 
 /// Checks the `hub.toml` of the data directory `dir` and its terms file without
-/// opening the database (`shelfgauge hub check` without a URL): an error when the hub
-/// would refuse to start with them, else the configuration and its
+/// writing the database (`shelfgauge hub check` without a URL): an error when the hub
+/// would refuse to start with them, else the configuration, with its `auto` values
+/// found on this machine as a hub started here would (the hard open-files limit, which
+/// it raises to; what the database stores, read if it exists), and its
 /// [`HubConfig::warnings`].
 pub fn check_config(dir: &Path) -> Result<(HubConfig, Vec<String>), HubError> {
     let path = dir.join(CONFIG_FILE);
     if !path.is_file() {
         return Err(HubError::NotAHub(dir.to_owned()));
     }
-    let config = HubConfig::load(&path)?;
+    let mut config = HubConfig::load(&path)?;
     read_terms(dir, &config.operator.terms_file)?;
+    let mut found = machine::Machine::detect(dir);
+    if let Some(files) = machine::open_files() {
+        found.open_files = Some(files.hard);
+    }
+    config.resolve(&found, stored_bytes(&dir.join(DATABASE_FILE)));
     let warnings = config.warnings();
     Ok((config, warnings))
+}
+
+/// What the hub database at `path` stores, read without writing it; 0 when there is
+/// none yet or it cannot be read.
+fn stored_bytes(path: &Path) -> u64 {
+    if !path.is_file() {
+        return 0;
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
+        .ok()
+        .and_then(|conn| store::total_bytes(&conn).ok())
+        .unwrap_or(0)
 }
 
 /// The lock of a serving hub on its [`LOCK_FILE`], held until dropped (the process
@@ -1954,7 +1987,7 @@ impl HubState {
             online: Mutex::new(std::collections::HashMap::new()),
             held: Arc::new(held::Held::with_caps(
                 config.limits.max_held_calls_per_token as usize,
-                config.limits.max_held_calls as usize,
+                config.max_held_calls() as usize,
             )),
             refusals: operator::Refusals::default(),
             outward,
@@ -2004,8 +2037,10 @@ impl HubState {
         (self.0.shared_reads).set_limit(config.lending.book_reads_per_minute);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
-            limits.max_held_calls as usize,
+            config.max_held_calls() as usize,
         );
+        // Found again on the machine: logged each time, so a bigger disk shows.
+        tracing::info!(values = %config.machine_line(), "machine limits in force");
         // `accepting` depends on max_total_bytes: check again at the next request; the
         // operator's notice is read again too.
         *self.0.accepting.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -2050,6 +2085,9 @@ impl HubState {
             held: self.0.held.total() as u64,
             held_over_cap: self.0.held.over_cap(),
             open_files: self.hub().open_files().map(|files| files.soft),
+            max_held_calls: Some(self.config().max_held_calls()),
+            max_total_bytes: Some(self.config().max_total_bytes()),
+            machine: Some(self.config().machine_line()),
             day,
             refused_today,
             refused_last_hour,
@@ -2121,7 +2159,7 @@ impl HubState {
     /// Whether the hub accepts new data (below `max_total_bytes`); checked at most once
     /// a minute, since `GET /api/info` asks without a token.
     async fn accepting(&self) -> Result<bool, HubError> {
-        let max = self.config().limits.max_total_bytes;
+        let max = self.config().max_total_bytes();
         if max == 0 {
             return Ok(true);
         }

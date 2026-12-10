@@ -7,7 +7,7 @@ default-members = [".", "crates/*"]
 # requirement on `shelfgauge-core` below as well (publishing needs it, and Cargo refuses
 # to build while the two differ); the `+BUILD` counter is changed only here.
 [workspace.package]
-version = "0.27.0+028"
+version = "0.27.0+029"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/holgertkey/shelfgauge"
@@ -89,6 +89,9 @@ mimalloc = "0.1.52"
 # The hub raises its soft open-files limit to the hard one at start (Phase A).
 [target.'cfg(unix)'.dependencies]
 rlimit = "0.12.0"
+# The free space of the data directory's file system (`statvfs`), for
+# `max_total_bytes = "auto"`.
+rustix = { version = "1.1.5", features = ["fs"] }
 
 [dev-dependencies]
 # The reader app's bindings, run natively (path only: dropped when publishing).

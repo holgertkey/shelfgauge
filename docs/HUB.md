@@ -136,7 +136,7 @@ These are the steps by hand; "Automatic setup" below does them with one script.
 
    Edit `/srv/shelfgauge-hub/hub.toml` (the example lists every setting with its
    default; an unknown key is an error): the lines marked `CHANGE` (`allowed_hosts`
-   with your name, `[operator]`, `max_total_bytes` at about 80 % of the free disk), and
+   with your name, `[operator]`; `max_total_bytes` and `max_held_calls` are `"auto"`), and
    `registration` (`"invite"` for people you know, `"open"` for anyone, see
    "Registration and probation"). Write the
    terms of use to `/srv/shelfgauge-hub/terms.txt` if the hub is open to people you do
@@ -696,6 +696,22 @@ CPUs, 2 to 16; a number from 1 to 32 overrides it, and a change needs a restart.
 someone was last seen (a device, an account, a library) and when a book was last
 opened are written once a minute, not by the request: a crash loses at most that
 minute, and expiry counts in days.
+
+**Limits that fit the server**: the machine limits `limits.max_held_calls`,
+`limits.max_total_bytes` and `server.db_readers` take `"auto"` (the default of a new
+hub.toml). The hub derives them from what it finds at its start and at `hub reload`
+(never while it runs), each the smallest of its bounds: held calls from the open-files
+limit (half of it, less 256), a quarter of the memory (64 KiB a call; in a container
+its cgroup's `memory.max`) and 5 000 per CPU; the storage as 70 % of the data
+directory's disk (free space plus what the hub stores); the readers as twice the CPUs,
+2 to 16. A number always wins; a hub.toml of 0.27 keeps its numbers until you change
+them to `"auto"`. The start's log line `machine limits in force`, `hub limits`,
+`hub status` (the serving hub's own) and `hub check` show each value with its source,
+such as `limits.max_held_calls=10000 (auto: 2 CPUs, 3.8 GiB, 65536 files, 42.0 GiB
+free)`. Windows and macOS tell less: there `auto` is the old default where the
+machine is not known (4096 held calls, no storage limit). The policy limits
+(quotas, `max_libraries`, registration, mail, expiry) are never derived; `hub check`
+only notes how many libraries the storage holds at the full quota.
 
 ## Other proxies
 

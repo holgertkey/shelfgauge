@@ -412,7 +412,7 @@ pub fn deliver(
         recipient.account,
         &[change],
         &QuotaRules::of(config),
-        config.limits.max_total_bytes,
+        config.max_total_bytes(),
         now,
     )?;
     let (kind, library, address, sender_generation, sender_public) = match sender {

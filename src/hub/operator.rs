@@ -270,6 +270,13 @@ pub struct Counters {
     /// The soft open-files limit the hub raised at its start (Phase A); `None` where
     /// there is none (Windows) or before 0.28.
     pub open_files: Option<u64>,
+    /// `[limits] max_held_calls` in force (an `auto` value found on the hub's
+    /// machine); `None` before 0.28.
+    pub max_held_calls: Option<u32>,
+    /// `[limits] max_total_bytes` in force; `None` before 0.28.
+    pub max_total_bytes: Option<u64>,
+    /// The machine limits with their sources ([`super::config::HubConfig::machine_line`]).
+    pub machine: Option<String>,
 }
 
 /// The status row of the serving hub.

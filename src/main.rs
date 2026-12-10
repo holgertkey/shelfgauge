@@ -95,6 +95,10 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
     }
 
     let create = explicit && action == HubAction::Serve;
+    // Before the hub is opened, which finds the machine's limits with it (Phase A):
+    // every held call is an open connection. Every command raises it, so `hub limits`
+    // shows what a hub started here gets.
+    let raised = hub::machine::raise_open_files();
     let opened = Hub::open(data, create)?;
     let config_path = data.join(hub::CONFIG_FILE);
     if opened.created {
@@ -117,8 +121,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
     match action {
         HubAction::Serve => {
             let config = hub.config();
-            // Before binding: every held call is an open connection (Phase A).
-            let open_files = match hub::machine::raise_open_files() {
+            let open_files = match raised {
                 Some(Ok((before, after))) => {
                     tracing::info!(
                         soft = after.soft,
@@ -139,12 +142,13 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             let listener = hub::bind(&config)?;
             hub::log_start_hints(&config);
             let open_files_warning = open_files.and_then(|files| {
-                hub::machine::open_files_warning(files.soft, config.limits.max_held_calls)
+                hub::machine::open_files_warning(files.soft, config.max_held_calls())
             });
             for warning in config.warnings().into_iter().chain(open_files_warning) {
                 tracing::warn!("{warning}");
             }
             tracing::info!(values = %config.log_line(), "hub settings in force");
+            tracing::info!(values = %config.machine_line(), "machine limits in force");
             let _pid_lock = pid_lock;
             if let Some(files) = open_files {
                 hub.set_open_files(files);
@@ -713,11 +717,18 @@ fn check_hub_config(data: &std::path::Path) -> anyhow::Result<()> {
     // The hub raises its soft limit to the hard one at start: the hard limit here is
     // what a hub started from this shell gets (a systemd unit sets its own).
     warnings.extend(shelfgauge::hub::machine::open_files().and_then(|files| {
-        shelfgauge::hub::machine::open_files_warning(files.hard, config.limits.max_held_calls)
+        shelfgauge::hub::machine::open_files_warning(files.hard, config.max_held_calls())
     }));
     for warning in &warnings {
         println!("warning: {warning}");
     }
+    for note in config.suggestions() {
+        println!("note: {note}");
+    }
+    println!(
+        "Machine limits for a hub started here: {}",
+        config.machine_line()
+    );
     let path = data.join(shelfgauge::hub::CONFIG_FILE);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     println!(
@@ -802,6 +813,13 @@ fn print_limits(hub: &shelfgauge::hub::Hub, config_path: &std::path::Path) -> an
             ""
         };
         println!("  {key:<width$}  {value:<12}  {source}{restart}");
+    }
+    println!(
+        "Machine limits in force for a hub started here (\"auto\" found on this machine; \
+         `shelfgauge hub status` shows the serving hub's own):"
+    );
+    for (key, value, source) in config.machine_limits() {
+        println!("  {key:<width$}  {value:<12}  {source}");
     }
     println!("Fixed by the protocol (published in /api/info):");
     for (key, value) in shelfgauge::hub::fixed_limits() {
@@ -1051,8 +1069,15 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
     if let Some(counters) = &r.counters {
         println!(
             "Held calls: {} of {} (answered at once over a cap since the start: {})",
-            counters.held, config.limits.max_held_calls, counters.held_over_cap
+            counters.held,
+            counters
+                .max_held_calls
+                .unwrap_or_else(|| config.max_held_calls()),
+            counters.held_over_cap
         );
+        if let Some(machine) = &counters.machine {
+            println!("Machine limits: {machine}");
+        }
         println!(
             "Refused by a limit: {} in the last hour; today: {}",
             counters.refused_last_hour,

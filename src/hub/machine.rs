@@ -1,6 +1,9 @@
 //! What the server the hub runs on carries (Phase A): the process's open-files limit,
 //! raised at start from the soft to the hard one, and the check of it against
-//! `[limits] max_held_calls`.
+//! `[limits] max_held_calls`; the resources found at start and at `hub reload`
+//! ([`Machine`]) and the values of the machine limits set to `"auto"`
+//! ([`Machine::resolve`], decision 9). Each formula takes the smallest of its bounds
+//! (strict first); an explicit number in `hub.toml` always wins.
 //!
 //! Every held call is an open connection from the proxy, so a hub that holds `n`
 //! calls needs about `2 × n` file descriptors (the connection and, while a call is
@@ -98,6 +101,204 @@ pub fn raise_open_files() -> Option<std::io::Result<(OpenFiles, OpenFiles)>> {
     }
 }
 
+/// Bytes of memory one open held call costs (the load test of 2026-12-10:
+/// about 64 KB per call, the connection's buffers and the waiting task).
+pub const HELD_CALL_MEMORY: u64 = 64 * 1024;
+
+/// Held calls one CPU carries in the background (the load test of 2026-12-10: about
+/// 0.07 ms of CPU a second per held call, so 5 000 take a third of a core).
+pub const HELD_CALLS_PER_CPU: u64 = 5_000;
+
+/// The share of the memory held calls may take: a quarter.
+pub const HELD_CALLS_MEMORY_DIVISOR: u64 = 4;
+
+/// The share of the data directory's disk (free plus what the hub stores) the hub
+/// fills at most with `max_total_bytes = "auto"`, in percent; the rest is for the
+/// database's own growth, the WAL, the log and the system.
+pub const DISK_PERCENT: u64 = 70;
+
+/// The fewest held calls `auto` gives, however small the machine.
+pub const MIN_AUTO_HELD: u64 = 64;
+
+/// The resources of the server, as found at start and at `hub reload` (never
+/// continuously): what [`Machine::resolve`] turns into the `auto` limits. `None`
+/// where the platform does not tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    /// The CPUs this process may use.
+    pub cpus: u32,
+    /// The memory in bytes: the system's, or a container's (cgroup v2 `memory.max`)
+    /// when smaller.
+    pub memory: Option<u64>,
+    /// The free bytes on the data directory's file system (for unprivileged users).
+    pub disk_free: Option<u64>,
+    /// The open-files limit in force (soft).
+    pub open_files: Option<u64>,
+}
+
+/// The values of the machine limits for `"auto"` on a [`Machine`], with the words
+/// that say where they come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// `[limits] max_held_calls`.
+    pub max_held_calls: u32,
+    /// `[limits] max_total_bytes` (0: no limit, where the disk is not known).
+    pub max_total_bytes: u64,
+    /// `[server] db_readers`.
+    pub db_readers: u32,
+    /// What they were derived from: `2 CPUs, 3.8 GiB, 65536 files, 42.0 GiB free`.
+    pub source: String,
+}
+
+impl Default for Resolved {
+    /// Today's defaults, where nothing is known (before [`Machine::resolve`]).
+    fn default() -> Self {
+        Self {
+            max_held_calls: super::held::MAX_HELD as u32,
+            max_total_bytes: 0,
+            db_readers: 4,
+            source: "nothing known".to_owned(),
+        }
+    }
+}
+
+impl Machine {
+    /// The resources of this machine; `data` is the hub's data directory (its file
+    /// system's free space).
+    pub fn detect(data: &std::path::Path) -> Self {
+        Self {
+            cpus: cpus(),
+            memory: memory(),
+            disk_free: disk_free(data),
+            open_files: open_files().map(|files| files.soft),
+        }
+    }
+
+    /// The `auto` values on this machine, for a hub that stores `stored` bytes now
+    /// (they count as free: the hub may keep them).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub::machine::Machine;
+    ///
+    /// // The public hub's VPS: 2 vCPU, 3.8 GiB, LimitNOFILE=65536, 44 GB free.
+    /// let vps = Machine {
+    ///     cpus: 2,
+    ///     memory: Some(3_900_000_000),
+    ///     disk_free: Some(44_000_000_000),
+    ///     open_files: Some(65_536),
+    /// };
+    /// let auto = vps.resolve(0);
+    /// assert_eq!(auto.max_held_calls, 10_000);
+    /// assert_eq!(auto.db_readers, 4);
+    /// assert_eq!(auto.max_total_bytes, 30_800_000_000);
+    /// ```
+    pub fn resolve(&self, stored: u64) -> Resolved {
+        let mut bounds = Vec::new();
+        if let Some(files) = self.open_files {
+            bounds.push((files / 2).saturating_sub(OPEN_FILES_RESERVE));
+        }
+        if let Some(memory) = self.memory {
+            bounds.push(memory / HELD_CALLS_MEMORY_DIVISOR / HELD_CALL_MEMORY);
+        }
+        // Without the open files nor the memory: today's default, not a guess from
+        // the CPUs alone.
+        let max_held_calls = if bounds.is_empty() {
+            super::held::MAX_HELD as u64
+        } else {
+            bounds.push(u64::from(self.cpus) * HELD_CALLS_PER_CPU);
+            bounds.into_iter().min().unwrap_or(0).max(MIN_AUTO_HELD)
+        };
+        let max_total_bytes = self.disk_free.map_or(0, |free| {
+            (u128::from(free.saturating_add(stored)) * u128::from(DISK_PERCENT) / 100) as u64
+        });
+        Resolved {
+            max_held_calls: max_held_calls.min(u64::from(u32::MAX)) as u32,
+            max_total_bytes,
+            db_readers: auto_db_readers(self.cpus),
+            source: self.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Machine {
+    /// `2 CPUs, 3.8 GiB, 65536 files, 42.0 GiB free`; what is not known is left out.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        write!(
+            f,
+            "{} CPU{}",
+            self.cpus,
+            if self.cpus == 1 { "" } else { "s" }
+        )?;
+        if let Some(memory) = self.memory {
+            write!(f, ", {:.1} GiB", gib(memory))?;
+        }
+        if let Some(files) = self.open_files {
+            write!(f, ", {files} files")?;
+        }
+        if let Some(free) = self.disk_free {
+            write!(f, ", {:.1} GiB free", gib(free))?;
+        }
+        Ok(())
+    }
+}
+
+/// The memory of this machine in bytes, a container's when smaller; `None` off Linux.
+fn memory() -> Option<u64> {
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| parse_meminfo(&text))?;
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|text| cgroup_memory_max(&text, |path| std::fs::read_to_string(path).ok()));
+    Some(cgroup.map_or(total, |cap| cap.min(total)))
+}
+
+/// `MemTotal` of a `/proc/meminfo` text, in bytes.
+fn parse_meminfo(text: &str) -> Option<u64> {
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kib * 1024)
+}
+
+/// The smallest cgroup v2 `memory.max` of this process's cgroup and its parents (a
+/// limit set higher up holds below it too); `None` without cgroup v2 or a limit.
+/// `read` reads a file (`/sys/fs/cgroup/...`).
+fn cgroup_memory_max(cgroup: &str, read: impl Fn(&str) -> Option<String>) -> Option<u64> {
+    // cgroup v2: the one line `0::/path`.
+    let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
+    let mut dir = std::path::PathBuf::from("/sys/fs/cgroup");
+    let mut least: Option<u64> = None;
+    let mut check = |dir: &std::path::Path| {
+        let file = dir.join("memory.max");
+        let value = read(file.to_str()?)?;
+        let value: u64 = value.trim().parse().ok()?;
+        least = Some(least.map_or(value, |least| least.min(value)));
+        Some(())
+    };
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        dir.push(part);
+        check(&dir);
+    }
+    least
+}
+
+/// The free bytes (for unprivileged users) on the file system of `path`.
+fn disk_free(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let stat = rustix::fs::statvfs(path).ok()?;
+        Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// The CPUs this process may use (a cgroup CPU quota included, on Linux); 1 when
 /// unknown.
 pub fn cpus() -> u32 {
@@ -154,6 +355,122 @@ mod tests {
         assert!(open_files_warning(8448, 4096).is_none(), "exactly enough");
         assert!(open_files_warning(8447, 4096).is_some());
         assert!(open_files_warning(65536, 16_000).is_none());
+    }
+
+    /// The formulas of decision 9 on given machines.
+    #[test]
+    fn auto_limits_take_the_smallest_bound() {
+        let gib = 1u64 << 30;
+        let vps = Machine {
+            cpus: 2,
+            memory: Some(4 * gib),
+            disk_free: Some(44 * gib),
+            open_files: Some(65_536),
+        };
+        let auto = vps.resolve(6 * gib);
+        // min(32 512 files, 16 384 by memory, 10 000 by CPUs)
+        assert_eq!(auto.max_held_calls, 10_000);
+        assert_eq!(auto.db_readers, 4);
+        assert_eq!(
+            auto.max_total_bytes,
+            50 * gib * 70 / 100,
+            "free plus stored"
+        );
+        assert_eq!(auto.source, "2 CPUs, 4.0 GiB, 65536 files, 44.0 GiB free");
+        // A large server: the open files bound it.
+        let large = Machine {
+            cpus: 32,
+            memory: Some(256 * gib),
+            disk_free: Some(4000 * gib),
+            open_files: Some(65_536),
+        };
+        assert_eq!(large.resolve(0).max_held_calls, 32_512);
+        assert_eq!(large.resolve(0).db_readers, 16);
+        // A container whose memory is a quarter gigabyte: the memory bounds it.
+        let small = Machine {
+            memory: Some(gib / 4),
+            ..vps
+        };
+        assert_eq!(small.resolve(0).max_held_calls, 1024);
+        // The open-files limit of 1024 of a unit without LimitNOFILE.
+        let unraised = Machine {
+            open_files: Some(1024),
+            ..vps
+        };
+        assert_eq!(unraised.resolve(0).max_held_calls, 256);
+        assert_eq!(
+            Machine {
+                open_files: Some(100),
+                ..vps
+            }
+            .resolve(0)
+            .max_held_calls,
+            MIN_AUTO_HELD as u32
+        );
+        // Nothing known but the CPUs (Windows): today's defaults.
+        let windows = Machine {
+            cpus: 8,
+            memory: None,
+            disk_free: None,
+            open_files: None,
+        };
+        let auto = windows.resolve(10);
+        assert_eq!(auto.max_held_calls, 4096);
+        assert_eq!(auto.max_total_bytes, 0);
+        assert_eq!(auto.source, "8 CPUs");
+        assert_eq!(auto_db_readers(1), 2);
+    }
+
+    #[test]
+    fn memory_is_read_from_meminfo_and_the_cgroup() {
+        let meminfo = "MemTotal:       15779028 kB\nMemFree:  1 kB\n";
+        assert_eq!(parse_meminfo(meminfo), Some(15_779_028 * 1024));
+        assert_eq!(parse_meminfo("MemFree: 1 kB\n"), None);
+        let files = |limits: &'static [(&'static str, &'static str)]| {
+            move |path: &str| {
+                (limits.iter())
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let cgroup = "0::/system.slice/hub.service\n";
+        // The unit's limit, below its slice's.
+        let read = files(&[
+            ("/sys/fs/cgroup/system.slice/memory.max", "4294967296\n"),
+            (
+                "/sys/fs/cgroup/system.slice/hub.service/memory.max",
+                "1073741824\n",
+            ),
+        ]);
+        assert_eq!(cgroup_memory_max(cgroup, read), Some(1 << 30));
+        // A slice's limit holds below it; `max` is no limit.
+        let read = files(&[
+            ("/sys/fs/cgroup/system.slice/memory.max", "536870912\n"),
+            (
+                "/sys/fs/cgroup/system.slice/hub.service/memory.max",
+                "max\n",
+            ),
+        ]);
+        assert_eq!(cgroup_memory_max(cgroup, read), Some(1 << 29));
+        let read = files(&[(
+            "/sys/fs/cgroup/system.slice/hub.service/memory.max",
+            "max\n",
+        )]);
+        assert_eq!(cgroup_memory_max(cgroup, read), None);
+        // cgroup v1 (no `0::` line), or none.
+        assert_eq!(cgroup_memory_max("4:memory:/x\n", files(&[])), None);
+        assert_eq!(cgroup_memory_max("", files(&[])), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_machine_is_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = Machine::detect(dir.path());
+        assert!(machine.cpus >= 1);
+        assert!(machine.memory.is_some_and(|m| m > 0));
+        assert!(machine.disk_free.is_some());
+        assert!(machine.open_files.is_some());
     }
 
     /// Run in a child process (this test binary again, this test only), so the test

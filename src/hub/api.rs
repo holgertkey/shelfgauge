@@ -2087,7 +2087,7 @@ async fn restore_member(
         });
     }
     let quotas = store::QuotaRules::of(&state.config());
-    let total = state.config().limits.max_total_bytes;
+    let total = state.config().max_total_bytes();
     let now = state.now();
     let count = changes.len();
     state
@@ -2416,7 +2416,7 @@ async fn put_blob(
         ));
     }
     let quotas = store::QuotaRules::of(&state.config());
-    let total = state.config().limits.max_total_bytes;
+    let total = state.config().max_total_bytes();
     let now = state.now();
     let size = body.len() as u64;
     let shared = share_days.map(|days| now + i64::from(days) * 86_400);
@@ -2610,7 +2610,7 @@ async fn put_catalog_blob(
         ));
     }
     let quotas = store::QuotaRules::of(&state.config());
-    let total = state.config().limits.max_total_bytes;
+    let total = state.config().max_total_bytes();
     let now = state.now();
     let replaced = state
         .db(move |conn| store::put_catalog_blob(conn, library, &path, &body, &quotas, total, now))
@@ -2985,7 +2985,7 @@ async fn push(
         });
     }
     let quotas = store::QuotaRules::of(&state.config());
-    let total = state.config().limits.max_total_bytes;
+    let total = state.config().max_total_bytes();
     let now = state.now();
     let count = changes.len();
     // A member asking: wakes the library's held check (its own answers need not).

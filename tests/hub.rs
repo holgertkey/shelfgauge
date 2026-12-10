@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use shelfgauge::hub::config::{HubConfig, Registration};
+use shelfgauge::hub::config::{Auto, HubConfig, Registration};
 use shelfgauge::hub::{Hub, HubError, HubState};
 use shelfgauge::publication::format::PublicationId;
 use tower::ServiceExt;
@@ -801,7 +801,12 @@ fn a_hub_toml_with_an_unknown_key_or_a_contradiction_does_not_open() {
     .unwrap();
     let error = Hub::open(dir.path(), false).unwrap_err().to_string();
     assert!(error.contains("max_held_calls_per_token"), "{error}");
-    std::fs::write(&path, "[libraries]\nregistration = \"open\"\n").unwrap();
+    // `max_total_bytes` set to 0: "auto" would find the disk (Phase A).
+    std::fs::write(
+        &path,
+        "[libraries]\nregistration = \"open\"\n[limits]\nmax_total_bytes = 0\n",
+    )
+    .unwrap();
     let (_, warnings) = shelfgauge::hub::check_config(dir.path()).unwrap();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     let empty = tempfile::tempdir().unwrap();
@@ -834,8 +839,8 @@ async fn the_status_report_warns_about_a_small_open_files_limit() {
     use shelfgauge::hub::machine::OpenFiles;
     let hub = TestHub::new(|c| {
         c.libraries.max_libraries = 10;
-        c.limits.max_total_bytes = 1 << 30;
-        c.limits.max_held_calls = 4096;
+        c.limits.max_total_bytes = Auto::Value(1 << 30);
+        c.limits.max_held_calls = Auto::Value(4096);
     });
     let dir = hub.dir.path();
     let _lock = shelfgauge::hub::PidLock::acquire(dir).unwrap();
@@ -874,7 +879,7 @@ async fn the_status_report_warns_about_a_small_open_files_limit() {
 async fn the_status_report_warns_about_what_needs_the_operator() {
     let hub = TestHub::new(|c| {
         c.libraries.max_libraries = 10;
-        c.limits.max_total_bytes = 1 << 30;
+        c.limits.max_total_bytes = Auto::Value(1 << 30);
     });
     let dir = hub.dir.path();
     let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
@@ -916,7 +921,7 @@ async fn the_serving_hub_writes_its_warnings_for_a_watch_script() {
     let path = file.to_str().unwrap().to_owned();
     let hub = TestHub::new(move |c| {
         c.libraries.max_libraries = 1;
-        c.limits.max_total_bytes = 1 << 30;
+        c.limits.max_total_bytes = Auto::Value(1 << 30);
         c.watch.status_file = path;
     });
     hub.state.write_status().unwrap();
@@ -2722,7 +2727,7 @@ async fn invite_codes_are_not_counted_per_address() {
 
 #[tokio::test]
 async fn a_full_hub_refuses_new_data_and_says_so() {
-    let hub = TestHub::new(|c| c.limits.max_total_bytes = 1000);
+    let hub = TestHub::new(|c| c.limits.max_total_bytes = Auto::Value(1000));
     assert_eq!(hub.get("/api/info", None).await.json()["accepting"], true);
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
@@ -2752,7 +2757,7 @@ async fn a_full_hub_refuses_new_data_and_says_so() {
     assert_eq!(hub.blob_files(), 1, "a refused blob is not written");
     // A new state for the info route (its answer is cached for a minute); the smallest
     // test blob takes 32 bytes with its framing, so the hub is then exactly full.
-    let again = TestHub::new(|c| c.limits.max_total_bytes = 32);
+    let again = TestHub::new(|c| c.limits.max_total_bytes = Auto::Value(32));
     let lib = again.library("smiths").await;
     again.publish(&lib, &pub_id(1), 10).await;
     assert_eq!(
@@ -3054,7 +3059,7 @@ fn the_example_hub_toml_is_valid() {
     });
     assert_eq!(config.libraries.registration, Registration::Invite);
     assert_ne!(config.libraries.max_libraries, 0);
-    assert_ne!(config.limits.max_total_bytes, 0);
+    assert_ne!(config.limits.max_total_bytes, Auto::Value(0));
     // It lists every setting.
     let listed = shelfgauge::hub::config::keys_in(&text);
     let all: std::collections::BTreeSet<String> =
@@ -3600,7 +3605,11 @@ fn a_hub_is_created_only_when_asked() {
     drop(opened);
     let reopened = Hub::open(&data, false).unwrap();
     assert!(!reopened.created);
-    assert_eq!(*reopened.hub.config(), HubConfig::default());
+    // The file's values are the defaults; `auto` was found on this machine.
+    let mut config = (*reopened.hub.config()).clone();
+    assert!(config.machine.is_some());
+    config.machine = None;
+    assert_eq!(config, HubConfig::default());
 }
 
 #[tokio::test]

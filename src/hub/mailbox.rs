@@ -271,7 +271,7 @@ pub fn write(
     if held as u64 + record.data.len() as u64 > lending.max_mailbox_bytes {
         return Err(HubError::MailboxFull);
     }
-    let max_total = config.limits.max_total_bytes;
+    let max_total = config.max_total_bytes();
     if max_total > 0 && store::total_bytes(&tx)? + record.data.len() as u64 > max_total {
         return Err(HubError::Full);
     }
@@ -674,7 +674,7 @@ pub fn reply_write(
         token.account,
         &[change],
         &rules,
-        config.limits.max_total_bytes,
+        config.max_total_bytes(),
         now,
     )?;
     conn.execute(

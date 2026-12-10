@@ -302,9 +302,8 @@ hub_toml() {
   mv "$data/hub.toml.new" "$data/hub.toml"
   echo "changed: $data/hub.toml (check it: docs/HUB.md)"
 }
-free=$(df --output=avail -B1 /srv 2>/dev/null | tail -1 || df --output=avail -B1 / | tail -1)
-# About 70 % of the free disk, leaving room for the staging hub and the backup spool.
-hub_toml hub.toml.example /srv/shelfgauge-hub "$HUB_DOMAIN" $((free * 7 / 10))
+# max_total_bytes stays "auto": the hub takes 70 % of the disk it finds (0.28).
+hub_toml hub.toml.example /srv/shelfgauge-hub "$HUB_DOMAIN" ''
 [ -z "$STAGING_DOMAIN" ] || hub_toml hub-staging.toml.example /srv/shelfgauge-hub-staging "$STAGING_DOMAIN" ''
 
 # Binaries: /usr/local/lib/shelfgauge/<version>/shelfgauge, one link per hub, and

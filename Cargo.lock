@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge"
-version = "0.27.0+028"
+version = "0.27.0+029"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2244,6 +2244,7 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -2268,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-core"
-version = "0.27.0+028"
+version = "0.27.0+029"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2289,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-wasm"
-version = "0.27.0+028"
+version = "0.27.0+029"
 dependencies = [
  "askama",
  "base64",
