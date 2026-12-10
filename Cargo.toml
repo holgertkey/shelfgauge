@@ -7,7 +7,7 @@ default-members = [".", "crates/*"]
 # requirement on `shelfgauge-core` below as well (publishing needs it, and Cargo refuses
 # to build while the two differ); the `+BUILD` counter is changed only here.
 [workspace.package]
-version = "0.27.0+033"
+version = "0.27.0+034"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/holgertkey/shelfgauge"
@@ -37,7 +37,9 @@ build = "build.rs"
 shelfgauge-core.workspace = true
 anyhow = "1.0.104"
 askama = "0.16.1"
-axum = "0.8.9"
+# `http2`: the hub speaks HTTP/2 with prior knowledge (h2c) to its proxy (V3 Phase A),
+# beside HTTP/1.1 on the same port.
+axum = { version = "0.8.9", features = ["http2"] }
 base64 = "0.23.1"
 chardetng = "1.0.0"
 clap = { version = "4.6.7", features = ["derive"] }
@@ -98,6 +100,10 @@ rustix = { version = "1.1.5", features = ["fs"] }
 shelfgauge-wasm = { path = "crates/shelfgauge-wasm" }
 tokio = { version = "1.53.2", features = ["sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
+# An HTTP/2 client with prior knowledge, as a proxy's h2c (the hub's tests, V3 Phase A).
+hyper = { version = "1.12.0", features = ["client", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1.5"
 
 # Argon2 (profile PINs) is far too slow unoptimized: tests hash and verify PINs.
 [profile.dev.package.argon2]

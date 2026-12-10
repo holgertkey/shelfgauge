@@ -4350,6 +4350,92 @@ async fn a_repoll_with_nothing_new_reads_the_database_once() {
     assert_ne!(answer["mark"], mark.as_str());
 }
 
+/// Phase A, decision 10: the hub also speaks HTTP/2 with prior knowledge (h2c, as
+/// Caddy's `transport http { versions h2c 2 }` does) on its one port: `/api/info`, a
+/// held pull and a push over one connection, the host taken from the authority.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hub_speaks_http2_with_prior_knowledge() {
+    use http_body_util::{BodyExt as _, Full};
+    // The host only in the authority, as HTTP/2 carries it.
+    let hub = TestHub::new(|c| c.server.allowed_hosts = vec!["hub.example.org".into()]);
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let since = push_one(&hub, &olga.token, "p", "p").await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(shelfgauge::hub::serve(
+        listener,
+        hub.state.clone(),
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let (sender, connection) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        hyper_util::rt::TokioIo::new(stream),
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    let send = |method: &str, path: &str, body: Option<Value>| {
+        let mut sender = sender.clone();
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("http://hub.example.org{path}"))
+            .header("authorization", format!("Bearer {}", olga.token))
+            .header("content-type", "application/json")
+            .body(Full::new(axum::body::Bytes::from(
+                body.map(|b| b.to_string()).unwrap_or_default(),
+            )))
+            .unwrap();
+        async move {
+            let response = sender.send_request(request).await.unwrap();
+            assert_eq!(response.version(), axum::http::Version::HTTP_2);
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+            )
+        }
+    };
+    let (status, info) = send("GET", "/api/info", None).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert_eq!(info["wait_max"], 25);
+    // A held pull and the push that wakes it, as two streams of one connection.
+    let held = send("GET", &format!("/api/sync?since={since}&wait=5"), None);
+    let push = async {
+        pause(300).await;
+        send(
+            "POST",
+            "/api/sync",
+            Some(json!({ "records": [{ "kind": "p", "id": "q", "data": b64(&[1; 40]) }] })),
+        )
+        .await
+    };
+    let (((status, pulled), took), (pushed, answer)) = tokio::join!(timed(held), push);
+    assert_eq!((status, pushed), (StatusCode::OK, StatusCode::OK));
+    assert!(took < AT_ONCE, "{took:?}");
+    assert_eq!(pulled["seq"], answer["seq"]);
+    // An address of this hub is known by the authority (no `Host` header in HTTP/2).
+    let (status, found) = send(
+        "POST",
+        "/api/lookup",
+        Some(json!({ "address": "smiths@hub.example.org" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["library"], lib.id.as_str());
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_token_holds_at_most_two_calls() {
     let hub = TestHub::open();

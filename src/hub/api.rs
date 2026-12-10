@@ -1829,6 +1829,7 @@ async fn lookup(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     headers: HeaderMap,
+    uri: axum::http::Uri,
     body: Result<Json<LookupBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HubError> {
     use shelfgauge_core::address::{Address, Bare, Here, normalize_hub, parse};
@@ -1859,8 +1860,11 @@ async fn lookup(
             .await?;
         return found.map(Json).ok_or(HubError::NoSuchAddress);
     }
+    // HTTP/2 carries the host only in the URI's authority (Phase A: h2c from the
+    // proxy), as `web::security::request_host` reads it.
     let host = (headers.get(header::HOST))
         .and_then(|h| h.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
         .and_then(normalize_hub)
         .unwrap_or_default();
     let here = Here {

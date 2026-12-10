@@ -713,6 +713,11 @@ machine is not known (4096 held calls, no storage limit). The policy limits
 (quotas, `max_libraries`, registration, mail, expiry) are never derived; `hub check`
 only notes how many libraries the storage holds at the full quota.
 
+**HTTP/2 from the proxy**: the hub takes HTTP/1.1 and HTTP/2 with prior knowledge
+(h2c) on the same port, so a proxy may carry many held calls over a few connections
+(Caddy: `reverse_proxy h2c://127.0.0.1:8743`). The kit's `Caddyfile` stays on
+HTTP/1.1 until a load test shows what h2c gains.
+
 **The database's memory**: each connection (the writer and the readers) gets an
 equal share of an eighth of the memory as SQLite's page cache (2 to 256 MiB each)
 and maps up to a quarter of the memory of the database file (at most 1 GiB; the
