@@ -1985,6 +1985,8 @@ struct Inner {
     slow_request: Duration,
     gates: Gates,
     shedder: shed::Shedder,
+    /// Reads served by the read-only connections since the start (tests count them).
+    reads: std::sync::atomic::AtomicU64,
 }
 
 impl fmt::Debug for HubState {
@@ -2053,6 +2055,7 @@ impl HubState {
             clock,
             slow_request: trace::SLOW_REQUEST,
             shedder: shed::Shedder::default(),
+            reads: std::sync::atomic::AtomicU64::new(0),
             gates: Gates::new(reader_count, machine::auto_file_tasks(machine::cpus())),
         }))
     }
@@ -2282,6 +2285,13 @@ impl HubState {
         }
     }
 
+    /// The reads served by the read-only connections since the start (Phase A: tests
+    /// check that a held call's re-poll with nothing new reads less).
+    #[doc(hidden)]
+    pub fn reads(&self) -> u64 {
+        self.0.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Notes how long a request waited for the database (Phase A, load shedding);
     /// tests give made-up waits.
     #[doc(hidden)]
@@ -2320,6 +2330,7 @@ impl HubState {
         let started = std::time::Instant::now();
         let _turn = self.0.gates.readers.acquire().await;
         self.note_db_wait(started.elapsed());
+        (self.0.reads).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let state = self.clone();
         let run = in_current_span(move || {
             let conn = state.0.hub.reader()?;

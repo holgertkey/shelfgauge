@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 use super::address::{account_key, normalize_label, parse_sign_in};
 use super::config::{MIN_PASSWORD_ITERATIONS, MIN_PASSWORD_MEMORY_KIB, Registration};
-use super::held::{Topic, WAIT_MAX};
+use super::held::{Known, Topic, WAIT_MAX};
 use super::limits::{LoginKey, client_key};
 use super::operator::{self, OutwardEvent, RefusedBy};
 use super::store::{
@@ -2810,28 +2810,45 @@ async fn pending(
     let mut slot = (wait > 0 && query.seen.is_some() && state.may_hold())
         .then(|| state.0.held.hold(bucket(&auth), Topic::Requests(library)))
         .flatten();
-    let read = || {
-        state.read(move |conn| {
-            Ok((
-                store::pending_requests(conn, library)?,
-                super::mailbox::current_seq(conn, library)?,
-            ))
-        })
+    let topic = Topic::Requests(library);
+    // Each read is remembered (Phase A): a re-poll whose mark is still the one last
+    // read waits without reading first.
+    let read = || async {
+        let generation = state.0.held.generation(topic);
+        let (pending, mailbox) = state
+            .read(move |conn| {
+                Ok((
+                    store::pending_requests(conn, library)?,
+                    super::mailbox::current_seq(conn, library)?,
+                ))
+            })
+            .await?;
+        let mark = pending_mark(&pending, mailbox);
+        state
+            .0
+            .held
+            .learn(topic, generation, Known::Mark(mark.clone()));
+        Ok::<_, HubError>((pending, mailbox, mark))
     };
-    let (mut pending, mut mailbox) = read().await?;
-    let mut mark = pending_mark(&pending, mailbox);
+    let unchanged = slot.is_some()
+        && (query.seen.as_ref())
+            .is_some_and(|seen| state.0.held.known(topic) == Some(Known::Mark(seen.clone())));
+    let mut answer = if unchanged { None } else { Some(read().await?) };
     let mut held = Duration::ZERO;
     if let Some(slot) = slot.as_mut()
-        && query.seen.as_deref() == Some(mark.as_str())
+        && (answer.as_ref()).is_none_or(|(_, _, mark)| query.seen.as_deref() == Some(mark))
     {
         let started = Instant::now();
         slot.wait(Duration::from_secs(wait.into())).await;
         held = started.elapsed();
-        (pending, mailbox) = read().await?;
-        mark = pending_mark(&pending, mailbox);
+        answer = Some(read().await?);
         state.set_online(library, online);
     }
     drop(slot);
+    let (pending, mailbox, mark) = match answer {
+        Some(answer) => answer,
+        None => read().await?,
+    };
     let accounts: Vec<_> = pending
         .into_iter()
         .map(|(id, seq)| json!({ "id": id.to_string(), "seq": seq }))
@@ -2864,9 +2881,20 @@ async fn pull(
         && state.may_hold()
         && let Some(mut slot) = state.0.held.hold(bucket(&auth), Topic::Account(account))
     {
-        let current = state
-            .read(move |conn| store::current_seq(conn, account))
-            .await?;
+        // The sequence number last read (Phase A): a re-poll with nothing new waits
+        // without reading first.
+        let topic = Topic::Account(account);
+        let current = match state.0.held.known(topic) {
+            Some(Known::Seq(current)) => current,
+            _ => {
+                let generation = state.0.held.generation(topic);
+                let current = state
+                    .read(move |conn| store::current_seq(conn, account))
+                    .await?;
+                state.0.held.learn(topic, generation, Known::Seq(current));
+                current
+            }
+        };
         if current <= since {
             let started = Instant::now();
             slot.wait(Duration::from_secs(wait.into())).await;
@@ -2875,6 +2903,7 @@ async fn pull(
     }
     // The library's token never gets letters, nor their stamps (V3 Phase 53).
     let devices = matches!(auth, Auth::Device(_));
+    let generation = state.0.held.generation(Topic::Account(account));
     let (records, more, current, changed, stamps) = state
         .read(move |conn| {
             let (records, more) = store::pull_records(conn, account, since, limit, devices)?;
@@ -2896,6 +2925,7 @@ async fn pull(
             ))
         })
         .await?;
+    (state.0.held).learn(Topic::Account(account), generation, Known::Seq(current));
     let seq = match records.last() {
         Some(last) if more => last.seq,
         _ => current.max(since),
@@ -3014,6 +3044,9 @@ async fn push(
     state.0.held.signal(Topic::Account(account));
     if asks {
         state.0.held.signal(Topic::Requests(library));
+    } else if matches!(auth, Auth::Library(_)) {
+        // The library's own answers change its pending mark: its next check reads it.
+        state.0.held.forget(Topic::Requests(library));
     }
     tracing::debug!(account, count, "records pushed");
     let seq = seqs.last().copied();
@@ -3737,6 +3770,8 @@ async fn mailbox_delete(
     let deleted = state
         .db(move |conn| super::mailbox::delete(conn, library, &ids, days, now))
         .await?;
+    // The mailbox's number moved: the library's next check reads it.
+    state.0.held.forget(Topic::Requests(library));
     tracing::debug!(count = deleted, "mailbox records deleted");
     Ok(Json(json!({ "deleted": deleted })))
 }
@@ -3862,6 +3897,7 @@ async fn delete_read_token(
     let deleted = state
         .db(move |conn| super::mailbox::delete_read_token(conn, library, &hash))
         .await?;
+    state.0.held.forget(Topic::Requests(library));
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {

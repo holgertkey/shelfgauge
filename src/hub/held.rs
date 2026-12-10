@@ -11,6 +11,15 @@
 //! dropping the calls held); a call over a cap,
 //! or after the hub began to shut down, is answered at once (no error, so the client
 //! falls back to its interval). Shutting down wakes every held call.
+//!
+//! Held also remembers what was last read of each topic (Phase A, decision 10): an
+//! account's sequence number, a library's pending mark. A held call whose cursor or
+//! mark is still the one remembered waits without reading the database first; it
+//! reads once at its end, as before. A signal forgets the topic's value, and a value
+//! is remembered only when no signal came since its read began ([`Held::generation`]),
+//! so it is never newer than the database and never hides a change made in this
+//! process. A change made elsewhere (the CLI, expiry) that signals nothing is seen
+//! at the latest when the call ends.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -29,6 +38,22 @@ pub const MAX_HELD_PER_TOKEN: usize = 2;
 
 /// The default of `[limits] max_held_calls`: the most calls the hub holds at once.
 pub const MAX_HELD: usize = 4096;
+
+/// The most topics remembered; past it, all are forgotten (an extra read each).
+const MAX_KNOWN: usize = 200_000;
+
+/// What was last read of a topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Known {
+    /// An account's current sequence number.
+    Seq(i64),
+    /// A library's pending mark.
+    Mark(String),
+}
+
+/// A topic's generation, taken before a read: `(forgettings of all, its signals)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Generation(u64, u64);
 
 /// What a held call waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,6 +81,10 @@ struct Inner {
     /// The held calls per token (its rate-limit bucket).
     per_token: HashMap<i64, usize>,
     total: usize,
+    /// Per topic its signals so far and what was last read of it.
+    known: HashMap<Topic, (u64, Option<Known>)>,
+    /// How often `known` was emptied (part of every [`Generation`]).
+    cleared: u64,
 }
 
 impl Default for Held {
@@ -128,11 +157,55 @@ impl Held {
         })
     }
 
-    /// Wakes the calls waiting on `topic` (if any).
+    /// Wakes the calls waiting on `topic` (if any), and forgets what was read of it.
     pub(super) fn signal(&self, topic: Topic) {
-        if let Some(sender) = self.lock().topics.get(&topic) {
+        let mut inner = self.lock();
+        Self::forget_in(&mut inner, topic);
+        if let Some(sender) = inner.topics.get(&topic) {
             sender.send_replace(());
         }
+    }
+
+    /// Forgets what was read of `topic` without waking anyone: a change its waiters
+    /// need not hear of at once (the library's own answers), which their next call
+    /// must still read.
+    pub(super) fn forget(&self, topic: Topic) {
+        Self::forget_in(&mut self.lock(), topic);
+    }
+
+    fn forget_in(inner: &mut Inner, topic: Topic) {
+        if inner.known.len() >= MAX_KNOWN && !inner.known.contains_key(&topic) {
+            inner.known.clear();
+            inner.cleared += 1;
+        }
+        let entry = inner.known.entry(topic).or_insert((0, None));
+        entry.0 += 1;
+        entry.1 = None;
+    }
+
+    /// `topic`'s generation, to be taken before reading it from the database.
+    pub(super) fn generation(&self, topic: Topic) -> Generation {
+        let inner = self.lock();
+        Generation(inner.cleared, inner.known.get(&topic).map_or(0, |e| e.0))
+    }
+
+    /// Remembers `value`, read of `topic` after `generation` was taken, unless a
+    /// signal came since (the value may then be older than the database).
+    pub(super) fn learn(&self, topic: Topic, generation: Generation, value: Known) {
+        let mut inner = self.lock();
+        let signals = inner.known.get(&topic).map_or(0, |e| e.0);
+        if Generation(inner.cleared, signals) != generation {
+            return;
+        }
+        if inner.known.len() >= MAX_KNOWN && !inner.known.contains_key(&topic) {
+            return;
+        }
+        inner.known.insert(topic, (signals, Some(value)));
+    }
+
+    /// What was last read of `topic`, if nothing changed it since.
+    pub(super) fn known(&self, topic: Topic) -> Option<Known> {
+        self.lock().known.get(&topic).and_then(|e| e.1.clone())
     }
 
     /// Wakes every held call and holds no more (the hub shuts down).
@@ -191,6 +264,33 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_remembered_only_without_a_signal_since_its_read() {
+        let held = Held::default();
+        let topic = Topic::Account(7);
+        assert_eq!(held.known(topic), None);
+        let before = held.generation(topic);
+        held.learn(topic, before, Known::Seq(5));
+        assert_eq!(held.known(topic), Some(Known::Seq(5)));
+        // A signal forgets it; a read begun before the signal is not remembered.
+        let stale = held.generation(topic);
+        held.signal(topic);
+        assert_eq!(held.known(topic), None);
+        held.learn(topic, stale, Known::Seq(5));
+        assert_eq!(held.known(topic), None);
+        let fresh = held.generation(topic);
+        held.learn(topic, fresh, Known::Seq(6));
+        assert_eq!(held.known(topic), Some(Known::Seq(6)));
+        // Forgetting wakes nobody but forgets as a signal does.
+        let library = Topic::Requests(1);
+        held.learn(library, held.generation(library), Known::Mark("a".into()));
+        let read = held.generation(library);
+        held.forget(library);
+        held.learn(library, read, Known::Mark("a".into()));
+        assert_eq!(held.known(library), None);
+        assert_eq!(held.known(topic), Some(Known::Seq(6)), "other topics stay");
+    }
 
     #[tokio::test]
     async fn caps_are_kept_and_slots_released() {

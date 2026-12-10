@@ -4289,6 +4289,67 @@ async fn a_held_sync_answers_on_any_push_to_the_account() {
     assert_eq!(answer.json()["records"], json!([]));
 }
 
+/// Phase A, decision 10: a held call's re-poll with nothing new waits without
+/// reading the database first (the sequence number and the pending mark last read
+/// are remembered); a push makes the next call read and answer the change; a change
+/// that signals nothing (another process) is seen when the call ends.
+#[tokio::test]
+async fn a_repoll_with_nothing_new_reads_the_database_once() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let since = push_one(&hub, &olga.token, "p", "p").await;
+    let reads = async |uri: &str, token: &str| {
+        let before = hub.state.reads();
+        let (answer, took) = timed(hub.get(uri, Some(token))).await;
+        (answer.json(), took, hub.state.reads() - before)
+    };
+    let uri = format!("/api/sync?since={since}&wait=1");
+    // The push forgot the number: the first call reads it, the next does not.
+    let (_, took, first) = reads(&uri, &olga.token).await;
+    assert!(took >= SECOND, "{took:?}");
+    let (answer, took, again) = reads(&uri, &olga.token).await;
+    assert!(took >= SECOND, "{took:?}");
+    assert_eq!(again, first - 1, "{first} then {again}");
+    assert_eq!(answer["seq"], since);
+    // A push: the next call reads and answers at once.
+    let pushed = push_one(&hub, &olga.token, "p", "q").await;
+    let (answer, took, _) = reads(&format!("/api/sync?since={since}&wait=5"), &olga.token).await;
+    assert!(took < AT_ONCE, "{took:?}");
+    assert_eq!(answer["seq"], pushed);
+    // Another process moves the account without a signal: the held call still answers
+    // it, at its end.
+    let uri = format!("/api/sync?since={pushed}&wait=1");
+    reads(&uri, &olga.token).await;
+    let other = rusqlite::Connection::open(hub.dir.path().join("hub.sqlite")).unwrap();
+    let moved = other
+        .execute("UPDATE accounts SET seq = seq + 1 WHERE seq = ?1", [pushed])
+        .unwrap();
+    assert_eq!(moved, 1);
+    let (answer, took, _) = reads(&uri, &olga.token).await;
+    assert!(took >= SECOND, "{took:?}");
+    assert_eq!(answer["seq"], pushed + 1);
+    // The library's check: the mark it read is remembered too.
+    let mark = hub
+        .get("/api/library/pending", Some(&lib.token))
+        .await
+        .json()["mark"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let uri = format!("/api/library/pending?wait=1&seen={mark}");
+    let (answer, took, held) = reads(&uri, &lib.token).await;
+    assert!(took >= SECOND, "{took:?}");
+    assert_eq!(answer["mark"], mark.as_str());
+    let (_, _, fresh) = reads("/api/library/pending", &lib.token).await;
+    assert_eq!(held, fresh, "a held check reads as much as one at once");
+    // A request: read again, at once.
+    push_one(&hub, &olga.token, "book_request", "r1").await;
+    let (answer, took, _) = reads(&uri, &lib.token).await;
+    assert!(took < AT_ONCE, "{took:?}");
+    assert_ne!(answer["mark"], mark.as_str());
+}
+
 #[tokio::test]
 async fn a_token_holds_at_most_two_calls() {
     let hub = TestHub::open();
