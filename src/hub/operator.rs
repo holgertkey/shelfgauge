@@ -267,6 +267,9 @@ pub struct Counters {
     pub refused_today: BTreeMap<String, u64>,
     /// Requests refused by a limit in the last hour.
     pub refused_last_hour: u64,
+    /// The soft open-files limit the hub raised at its start (Phase A); `None` where
+    /// there is none (Windows) or before 0.28.
+    pub open_files: Option<u64>,
 }
 
 /// The status row of the serving hub.

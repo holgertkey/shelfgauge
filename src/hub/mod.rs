@@ -22,6 +22,7 @@
 
 pub mod check;
 pub mod config;
+pub mod machine;
 pub mod operator;
 pub mod registration;
 
@@ -582,6 +583,9 @@ pub struct Hub {
     terms: RwLock<Option<Arc<str>>>,
     db: Mutex<Connection>,
     blobs: BlobStore,
+    /// The open-files limit the serving process raised at its start (Phase A); unset
+    /// for the CLI and in tests.
+    open_files: std::sync::OnceLock<machine::OpenFiles>,
 }
 
 impl fmt::Debug for Hub {
@@ -644,6 +648,7 @@ impl Hub {
             terms: RwLock::new(terms.map(Arc::from)),
             db: Mutex::new(conn),
             blobs: BlobStore::new(dir.join("blobs")),
+            open_files: std::sync::OnceLock::new(),
         })
     }
 
@@ -702,7 +707,12 @@ impl Hub {
             .filter(|(key, value)| before.get(key) != Some(value))
             .map(|(key, _)| key)
             .collect();
-        let warnings = new.warnings();
+        let mut warnings = new.warnings();
+        if let Some(warning) = (self.open_files())
+            .and_then(|files| machine::open_files_warning(files.soft, new.limits.max_held_calls))
+        {
+            warnings.push(warning);
+        }
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
         *self.terms.write().unwrap_or_else(|e| e.into_inner()) = terms.map(Arc::from);
         *self.config_hash.write().unwrap_or_else(|e| e.into_inner()) = hash;
@@ -711,6 +721,17 @@ impl Hub {
             changed,
             warnings,
         })
+    }
+
+    /// Records the open-files limit the serving process raised at its start: checked
+    /// by `reload` and written to the status row.
+    pub fn set_open_files(&self, files: machine::OpenFiles) {
+        let _ = self.open_files.set(files);
+    }
+
+    /// The open-files limit set by [`set_open_files`](Self::set_open_files).
+    pub fn open_files(&self) -> Option<machine::OpenFiles> {
+        self.open_files.get().copied()
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -1436,6 +1457,13 @@ fn build_report(
     let storage_percent = (max > 0).then(|| counts.bytes as f64 * 100.0 / max as f64);
     let accepting = max == 0 || counts.bytes < max;
     let mut warnings = config.warnings();
+    // The serving hub's own limit (raised at its start), not this command's.
+    if let Some(warning) = (row.as_ref().filter(|_| serving))
+        .and_then(|row| row.counters.open_files)
+        .and_then(|soft| machine::open_files_warning(soft, config.limits.max_held_calls))
+    {
+        warnings.push(warning);
+    }
     if !serving {
         warnings.push(match (pid, age) {
             (None, _) => "no hub serves this data directory".to_owned(),
@@ -1942,6 +1970,7 @@ impl HubState {
         operator::Counters {
             held: self.0.held.total() as u64,
             held_over_cap: self.0.held.over_cap(),
+            open_files: self.hub().open_files().map(|files| files.soft),
             day,
             refused_today,
             refused_last_hour,

@@ -15,6 +15,9 @@ ExecStart=/usr/local/bin/shelfgauge-hub-staging hub --data /srv/shelfgauge-hub-s
 # `systemctl reload shelfgauge-hub-staging` rereads hub.toml.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
+# Every held call is an open connection from the proxy; the hub raises its soft
+# limit to this hard one at start (docs/HUB.md, Many libraries).
+LimitNOFILE=65536
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

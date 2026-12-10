@@ -16,6 +16,9 @@ ExecStart=/usr/local/bin/shelfgauge-hub hub --data /srv/shelfgauge-hub --log-for
 # `systemctl reload shelfgauge-hub` rereads hub.toml (as `shelfgauge hub reload`).
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
+# Every held call is an open connection from the proxy; the hub raises its soft
+# limit to this hard one at start (docs/HUB.md, Many libraries).
+LimitNOFILE=65536
 # hub.toml's [watch] status_file, readable by shelfgauge-hub-watch.
 RuntimeDirectory=shelfgauge-hub
 RuntimeDirectoryMode=0755

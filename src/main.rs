@@ -117,13 +117,38 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
     match action {
         HubAction::Serve => {
             let config = hub.config();
+            // Before binding: every held call is an open connection (Phase A).
+            let open_files = match hub::machine::raise_open_files() {
+                Some(Ok((before, after))) => {
+                    tracing::info!(
+                        soft = after.soft,
+                        hard = after.hard,
+                        was = before.soft,
+                        "open files: soft {}, hard {}",
+                        after.soft,
+                        after.hard
+                    );
+                    Some(after)
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "cannot raise the open-files limit");
+                    hub::machine::open_files()
+                }
+                None => None,
+            };
             let listener = hub::bind(&config)?;
             hub::log_start_hints(&config);
-            for warning in config.warnings() {
+            let open_files_warning = open_files.and_then(|files| {
+                hub::machine::open_files_warning(files.soft, config.limits.max_held_calls)
+            });
+            for warning in config.warnings().into_iter().chain(open_files_warning) {
                 tracing::warn!("{warning}");
             }
             tracing::info!(values = %config.log_line(), "hub settings in force");
             let _pid_lock = pid_lock;
+            if let Some(files) = open_files {
+                hub.set_open_files(files);
+            }
             let state = HubState::new(hub);
             let url = state.display_url();
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -684,7 +709,12 @@ fn hub_registration(
 
 /// `shelfgauge hub check` without a URL: checks the hub.toml in `data`.
 fn check_hub_config(data: &std::path::Path) -> anyhow::Result<()> {
-    let (config, warnings) = shelfgauge::hub::check_config(data)?;
+    let (config, mut warnings) = shelfgauge::hub::check_config(data)?;
+    // The hub raises its soft limit to the hard one at start: the hard limit here is
+    // what a hub started from this shell gets (a systemd unit sets its own).
+    warnings.extend(shelfgauge::hub::machine::open_files().and_then(|files| {
+        shelfgauge::hub::machine::open_files_warning(files.hard, config.limits.max_held_calls)
+    }));
     for warning in &warnings {
         println!("warning: {warning}");
     }

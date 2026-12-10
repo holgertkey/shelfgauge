@@ -20,8 +20,9 @@ use shelfgauge_core::address::handle_skeleton;
 /// Schema migrations of the hub database; index `i` upgrades version `i` to `i + 1`.
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
-pub(crate) const MIGRATIONS: &[&str] =
-    &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
+pub(crate) const MIGRATIONS: &[&str] = &[
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
 /// another id (a V2 hub, another program's) is refused ([`HubError::OtherDatabase`]).
@@ -712,6 +713,95 @@ const V14: &str = r#"
 ALTER TABLE mail_stamps ADD COLUMN sender_public BLOB;
 "#;
 
+/// Version 15 (Phase A): what each library stores, kept by triggers as `hub_bytes` is,
+/// so the quota checks and `GET /api/account` read two numbers instead of summing
+/// every blob and record of the library ([`usage`] keeps the sums, the same three).
+///
+/// - `libraries.used_bytes`: its blobs, catalog blobs and its accounts' records
+///   (`length(data)`, tombstones 0); `publication_count`: its publications. Filled from
+///   the sums here.
+/// - A cascade deletes the parent row before its children, so a child's trigger finds
+///   no parent then: a deleted publication (or account) takes its blobs' (records')
+///   bytes off in a `BEFORE DELETE` trigger of its own, and the children's triggers do
+///   nothing in a cascade. A deleted library needs nothing.
+const V15: &str = r#"
+ALTER TABLE libraries ADD COLUMN used_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE libraries ADD COLUMN publication_count INTEGER NOT NULL DEFAULT 0;
+
+UPDATE libraries SET
+    used_bytes =
+        coalesce((SELECT sum(b.size) FROM blobs b
+                  JOIN publications p ON p.id = b.publication_id
+                  WHERE p.library_id = libraries.id), 0)
+      + coalesce((SELECT sum(size) FROM catalog_blobs WHERE library_id = libraries.id), 0)
+      + coalesce((SELECT sum(length(r.data)) FROM records r
+                  JOIN accounts a ON a.id = r.account_id
+                  WHERE a.library_id = libraries.id), 0),
+    publication_count = (SELECT count(*) FROM publications WHERE library_id = libraries.id);
+
+CREATE TRIGGER usage_publications_added AFTER INSERT ON publications BEGIN
+    UPDATE libraries SET publication_count = publication_count + 1 WHERE id = NEW.library_id;
+END;
+
+CREATE TRIGGER usage_publications_removed BEFORE DELETE ON publications BEGIN
+    UPDATE libraries SET
+        publication_count = publication_count - 1,
+        used_bytes = used_bytes
+            - coalesce((SELECT sum(size) FROM blobs WHERE publication_id = OLD.id), 0)
+    WHERE id = OLD.library_id;
+END;
+
+CREATE TRIGGER usage_blobs_added AFTER INSERT ON blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes + NEW.size
+    WHERE id = (SELECT library_id FROM publications WHERE id = NEW.publication_id);
+END;
+
+CREATE TRIGGER usage_blobs_resized AFTER UPDATE OF size ON blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes - OLD.size + NEW.size
+    WHERE id = (SELECT library_id FROM publications WHERE id = NEW.publication_id);
+END;
+
+CREATE TRIGGER usage_blobs_removed AFTER DELETE ON blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes - OLD.size
+    WHERE id = (SELECT library_id FROM publications WHERE id = OLD.publication_id);
+END;
+
+CREATE TRIGGER usage_catalog_blobs_added AFTER INSERT ON catalog_blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes + NEW.size WHERE id = NEW.library_id;
+END;
+
+CREATE TRIGGER usage_catalog_blobs_resized AFTER UPDATE OF size ON catalog_blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes - OLD.size + NEW.size
+    WHERE id = NEW.library_id;
+END;
+
+CREATE TRIGGER usage_catalog_blobs_removed AFTER DELETE ON catalog_blobs BEGIN
+    UPDATE libraries SET used_bytes = used_bytes - OLD.size WHERE id = OLD.library_id;
+END;
+
+CREATE TRIGGER usage_accounts_removed BEFORE DELETE ON accounts BEGIN
+    UPDATE libraries SET used_bytes = used_bytes
+        - coalesce((SELECT sum(length(data)) FROM records WHERE account_id = OLD.id), 0)
+    WHERE id = OLD.library_id;
+END;
+
+CREATE TRIGGER usage_records_added AFTER INSERT ON records BEGIN
+    UPDATE libraries SET used_bytes = used_bytes + coalesce(length(NEW.data), 0)
+    WHERE id = (SELECT library_id FROM accounts WHERE id = NEW.account_id);
+END;
+
+CREATE TRIGGER usage_records_changed AFTER UPDATE OF data ON records BEGIN
+    UPDATE libraries SET used_bytes = used_bytes
+        - coalesce(length(OLD.data), 0) + coalesce(length(NEW.data), 0)
+    WHERE id = (SELECT library_id FROM accounts WHERE id = NEW.account_id);
+END;
+
+CREATE TRIGGER usage_records_removed AFTER DELETE ON records BEGIN
+    UPDATE libraries SET used_bytes = used_bytes - coalesce(length(OLD.data), 0)
+    WHERE id = (SELECT library_id FROM accounts WHERE id = OLD.account_id);
+END;
+"#;
+
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
 /// above every number the table ever gave, so a deleted row's number is never given
 /// again.
@@ -982,7 +1072,7 @@ pub struct PasswordChange {
 }
 
 /// What a library stores.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Usage {
     /// Bytes of its blobs and of its accounts' records.
     pub bytes: u64,
@@ -2770,7 +2860,57 @@ pub fn remove_device(conn: &Connection, account: i64, device: i64) -> Result<boo
     Ok(changed > 0)
 }
 
-/// What `library` stores.
+/// What `library` stores in bytes (blobs, catalog blobs, its accounts' records), from
+/// its counter (V15): what the byte quota is checked against; 0 for no such library.
+pub fn library_bytes(conn: &Connection, library: i64) -> Result<u64, HubError> {
+    let bytes: Option<i64> = conn
+        .prepare_cached("SELECT used_bytes FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))
+        .optional()?;
+    Ok(bytes.unwrap_or(0).max(0) as u64)
+}
+
+/// The publications of `library`, from its counter (V15); 0 for no such library.
+pub fn library_publications(conn: &Connection, library: i64) -> Result<u64, HubError> {
+    let count: Option<i64> = conn
+        .prepare_cached("SELECT publication_count FROM libraries WHERE id = ?1")?
+        .query_row([library], |r| r.get(0))
+        .optional()?;
+    Ok(count.unwrap_or(0).max(0) as u64)
+}
+
+/// The accounts of `library`, the owner's included.
+pub fn library_accounts(conn: &Connection, library: i64) -> Result<u64, HubError> {
+    let count: i64 = conn
+        .prepare_cached("SELECT count(*) FROM accounts WHERE library_id = ?1")?
+        .query_row([library], |r| r.get(0))?;
+    Ok(count as u64)
+}
+
+/// What `library` stores: bytes and publications from its counters, accounts,
+/// devices and records counted.
+pub fn library_usage(conn: &Connection, library: i64) -> Result<Usage, HubError> {
+    let (accounts, devices, records): (i64, i64, i64) = conn
+        .prepare_cached(
+            "SELECT (SELECT count(*) FROM accounts WHERE library_id = ?1),
+                    (SELECT count(*) FROM devices d JOIN accounts a ON a.id = d.account_id
+                     WHERE a.library_id = ?1),
+                    (SELECT count(*) FROM records r JOIN accounts a ON a.id = r.account_id
+                     WHERE a.library_id = ?1)",
+        )?
+        .query_row([library], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(Usage {
+        bytes: library_bytes(conn, library)?,
+        publications: library_publications(conn, library)?,
+        accounts: accounts as u64,
+        devices: devices as u64,
+        records: records as u64,
+    })
+}
+
+/// What `library` stores, summed over every row (the counters of [`library_bytes`]
+/// and [`library_publications`] give the first two in O(1)): for the operator's
+/// commands and the library's own view.
 pub fn usage(conn: &Connection, library: i64) -> Result<Usage, HubError> {
     Ok(conn.query_row(
         "SELECT
@@ -3036,7 +3176,7 @@ pub fn reserve_scoped_blob(
                 return Err(HubError::NotFound);
             }
             if quotas.max_publications > 0
-                && usage(&tx, library)?.publications >= quotas.max_publications
+                && library_publications(&tx, library)? >= quotas.max_publications
             {
                 return Err(HubError::Quota("publications"));
             }
@@ -3075,7 +3215,7 @@ pub fn reserve_scoped_blob(
          ON CONFLICT (publication_id, path) DO UPDATE SET size = excluded.size",
         params![publication, path, size as i64],
     )?;
-    if quotas.max_bytes > 0 && usage(&tx, library)?.bytes > quotas.max_bytes {
+    if quotas.max_bytes > 0 && library_bytes(&tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
     if old_size.is_none_or(|old| size as i64 > old) {
@@ -3541,7 +3681,7 @@ pub fn put_catalog_blob(
            size = excluded.size, data = excluded.data, updated_at = excluded.updated_at",
         params![library, path, data.len() as i64, data, now],
     )?;
-    if quotas.max_bytes > 0 && usage(&tx, library)?.bytes > quotas.max_bytes {
+    if quotas.max_bytes > 0 && library_bytes(&tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
     if old_size.is_none_or(|old| data.len() as i64 > old) {
@@ -3664,7 +3804,7 @@ pub fn push_records_in(
         )?;
         seqs.push(seq);
     }
-    if quotas.max_bytes > 0 && usage(tx, library)?.bytes > quotas.max_bytes {
+    if quotas.max_bytes > 0 && library_bytes(tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
     }
     if max_total_bytes > 0 {
@@ -4841,6 +4981,206 @@ mod tests {
         check(&conn, 9);
         delete_account(&conn, olga.account).unwrap();
         check(&conn, 0);
+    }
+
+    /// The counters of V15 against `usage()`'s sums, for every library.
+    fn check_counters(conn: &Connection, step: &str) {
+        let libraries: Vec<i64> = conn
+            .prepare("SELECT id FROM libraries")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for library in libraries {
+            let summed = usage(conn, library).unwrap();
+            assert_eq!(
+                (
+                    library_bytes(conn, library).unwrap(),
+                    library_publications(conn, library).unwrap()
+                ),
+                (summed.bytes, summed.publications),
+                "library {library} after {step}"
+            );
+        }
+    }
+
+    /// Phase A: every kind of change, in a random order, refusals (rolled back)
+    /// included, keeps each library's counters equal to the sums.
+    #[test]
+    fn the_usage_counters_follow_every_change() {
+        let mut conn = open_in_memory();
+        // Small quotas, so some changes are refused and rolled back.
+        let rules = QuotaRules::from(QuotasConfig {
+            max_bytes: 4000,
+            max_publications: 5,
+            ..QuotasConfig::default()
+        });
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut libraries: Vec<(i64, i64)> = Vec::new();
+        let mut members: Vec<(i64, i64)> = Vec::new();
+        let mut made = 0;
+        for step in 0..3000 {
+            if libraries.len() < 2 || next(200) == 0 {
+                made += 1;
+                let lib = library(&mut conn, &format!("lib{made}"));
+                libraries.push((lib.library, lib.owner));
+            }
+            let (library, owner) = libraries[next(libraries.len() as u64) as usize];
+            let id = PublicationId::new([next(8) as u8 + 1; 16]);
+            let size = next(600);
+            let op = next(11);
+            let what = match op {
+                0..=2 => {
+                    let path = BlobPath::Part(next(4) as u32);
+                    let reserved = reserve_blob(&mut conn, library, &id, path, size, &rules, 0, 0);
+                    if let Ok(reservation) = reserved
+                        && next(4) == 0
+                    {
+                        release_blob(&conn, reservation, path).unwrap();
+                    }
+                    "a blob"
+                }
+                3 => {
+                    let _ = delete_publication(&conn, library, &id);
+                    "a deleted publication"
+                }
+                4 => {
+                    let path = format!("c/{}", next(3));
+                    let data = vec![0u8; size as usize];
+                    let _ = put_catalog_blob(&mut conn, library, &path, &data, &rules, 0, 0);
+                    "a catalog blob"
+                }
+                5 => {
+                    let _ = delete_catalog_blob(&conn, library, &format!("c/{}", next(3)));
+                    "a deleted catalog blob"
+                }
+                6 | 7 => {
+                    let account = match next(3) {
+                        0 => owner,
+                        _ => match members.iter().find(|m| m.0 == library) {
+                            Some(m) => m.1,
+                            None => {
+                                made += 1;
+                                let m = member(&mut conn, library, &format!("m{made}"), 0);
+                                members.push((library, m.account));
+                                m.account
+                            }
+                        },
+                    };
+                    let id = format!("r{}", next(5));
+                    let record = if next(4) == 0 {
+                        RecordChange {
+                            data: None,
+                            ..change(&id, &[])
+                        }
+                    } else {
+                        change(&id, &vec![7u8; next(300) as usize])
+                    };
+                    let _ = push_records(&mut conn, library, account, &[record], &rules, 0, 0);
+                    "a record"
+                }
+                8 => {
+                    if let Some(at) = members.iter().position(|m| m.0 == library) {
+                        let (_, account) = members.remove(at);
+                        if next(2) == 0 {
+                            delete_account(&conn, account).unwrap();
+                        } else {
+                            let changes = [change("restored", &[1u8; 40])];
+                            let _ = restore_records(
+                                &mut conn,
+                                library,
+                                account,
+                                "shelf_item",
+                                &changes,
+                                &rules,
+                                0,
+                                0,
+                            );
+                            members.push((library, account));
+                        }
+                    }
+                    "an account"
+                }
+                9 => {
+                    let _ = expire(&conn, 1, 10 * DAY, 2);
+                    "expiry"
+                }
+                _ => {
+                    if next(10) == 0 && libraries.len() > 2 {
+                        delete_library(&mut conn, library, 0).unwrap();
+                        libraries.retain(|l| l.0 != library);
+                        members.retain(|m| m.0 != library);
+                    }
+                    "a deleted library"
+                }
+            };
+            check_counters(&conn, &format!("step {step}: {what}"));
+        }
+        assert!(made > 3, "libraries were made and deleted");
+    }
+
+    /// V15 fills the counters of a hub with data from the sums.
+    #[test]
+    fn version_15_fills_the_counters_from_the_sums() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..14]).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        let rules = QuotaRules::default();
+        let one = library(&mut conn, "one");
+        let two = library(&mut conn, "two");
+        let olga = member(&mut conn, two.library, "olga", 0);
+        let a = PublicationId::new([1; 16]);
+        let b = PublicationId::new([2; 16]);
+        reserve_blob(
+            &mut conn,
+            one.library,
+            &a,
+            BlobPath::Part(0),
+            10,
+            &rules,
+            0,
+            0,
+        )
+        .unwrap();
+        reserve_blob(
+            &mut conn,
+            one.library,
+            &b,
+            BlobPath::Part(0),
+            20,
+            &rules,
+            0,
+            0,
+        )
+        .unwrap();
+        put_catalog_blob(&mut conn, two.library, "index", &[0; 7], &rules, 0, 0).unwrap();
+        push_records(
+            &mut conn,
+            two.library,
+            olga.account,
+            &[change("x", &[0; 5])],
+            &rules,
+            0,
+            0,
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+        assert_eq!(library_bytes(&conn, one.library).unwrap(), 30);
+        assert_eq!(library_publications(&conn, one.library).unwrap(), 2);
+        assert_eq!(library_bytes(&conn, two.library).unwrap(), 12);
+        assert_eq!(library_publications(&conn, two.library).unwrap(), 0);
+        assert_eq!(library_bytes(&conn, 999).unwrap(), 0, "no such library");
+        check_counters(&conn, "the migration");
     }
 
     #[test]

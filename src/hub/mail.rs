@@ -316,7 +316,7 @@ fn room_for_mail(
     if quotas.max_bytes == 0 {
         return Ok(true);
     }
-    let used = store::usage(tx, library)?.bytes + adding as u64;
+    let used = store::library_bytes(tx, library)? + adding as u64;
     Ok(u128::from(used) * 100
         <= u128::from(quotas.max_bytes) * u128::from(config.mail.quota_percent))
 }

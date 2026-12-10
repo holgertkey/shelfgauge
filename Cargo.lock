@@ -1832,6 +1832,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rlimit"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89be6f31978e7fb890f29af88b6040c1524cb9b254d20724190c2bb4d438d550"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2205,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge"
-version = "0.27.0+025"
+version = "0.27.0+026"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2230,6 +2239,7 @@ dependencies = [
  "r2d2",
  "r2d2_sqlite",
  "rayon",
+ "rlimit",
  "roxmltree",
  "rpassword",
  "rusqlite",
@@ -2258,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-core"
-version = "0.27.0+025"
+version = "0.27.0+026"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2279,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-wasm"
-version = "0.27.0+025"
+version = "0.27.0+026"
 dependencies = [
  "askama",
  "base64",

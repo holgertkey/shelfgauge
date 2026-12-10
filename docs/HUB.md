@@ -677,6 +677,18 @@ address, a handle or a reason. Keep it short: in `/etc/systemd/journald.conf`, s
 `MaxRetentionSec=14day` (and `systemctl restart systemd-journald`), so two weeks of
 request lines are all the server holds.
 
+## Many libraries
+
+**Open files**: every held call (a library's check, a reader's sync) is an open
+connection from the proxy, so a hub holding `n` calls needs about `2 × n + 256` open
+files. A process starts with the soft limit its parent gives it, often 1 024: the hub
+raises its soft limit to the hard one at start and logs both
+(`open files: soft 65536, hard 65536`). The units in `deploy/hub/` set
+`LimitNOFILE=65536`; started otherwise, raise the hard limit yourself (`ulimit -Hn`,
+or the container's `--ulimit nofile=65536`). When the limit is below what
+`limits.max_held_calls` needs, the start, `hub reload`, `hub status` (the serving
+hub's own limit) and `hub check` (the hard limit of the shell it runs in) warn.
+
 ## Other proxies
 
 nginx works too: pass `proxy_set_header Host $host;` and

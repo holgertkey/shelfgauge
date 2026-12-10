@@ -824,6 +824,49 @@ async fn refusals_are_counted_and_reach_the_status_row() {
     assert_eq!(row.counters.held, 0);
 }
 
+/// Phase A: the serving hub writes the open-files limit it raised at its start to its
+/// status row, and `hub status` warns when it is too small for `max_held_calls`.
+#[tokio::test]
+async fn the_status_report_warns_about_a_small_open_files_limit() {
+    use shelfgauge::hub::machine::OpenFiles;
+    let hub = TestHub::new(|c| {
+        c.libraries.max_libraries = 10;
+        c.limits.max_total_bytes = 1 << 30;
+        c.limits.max_held_calls = 4096;
+    });
+    let dir = hub.dir.path();
+    let _lock = shelfgauge::hub::PidLock::acquire(dir).unwrap();
+    hub.state.write_status().unwrap();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(
+        report.warnings.is_empty(),
+        "unknown: no warning {:?}",
+        report.warnings
+    );
+
+    hub.state.hub().set_open_files(OpenFiles {
+        soft: 1024,
+        hard: 1024,
+    });
+    hub.state.write_status().unwrap();
+    let report = shelfgauge::hub::status_report(hub.state.hub(), dir, hub.now()).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("open-files limit is 1024")),
+        "{:?}",
+        report.warnings
+    );
+    std::fs::write(dir.join("hub.toml"), "[limits]\nmax_held_calls = 4096\n").unwrap();
+    let reloaded = hub.state.hub().reload().unwrap();
+    assert!(
+        reloaded.warnings.iter().any(|w| w.contains("8448")),
+        "{:?}",
+        reloaded.warnings
+    );
+}
+
 #[tokio::test]
 async fn the_status_report_warns_about_what_needs_the_operator() {
     let hub = TestHub::new(|c| {

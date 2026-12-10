@@ -657,7 +657,11 @@ async fn library_state(
         .db(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
-                store::usage(conn, library)?,
+                (
+                    store::library_bytes(conn, library)?,
+                    store::library_publications(conn, library)?,
+                    store::library_accounts(conn, library)?,
+                ),
                 store::effective_quotas(conn, library, &rules, now)?,
                 operator::notices(conn, library)?,
                 store::standing(conn, library, &libraries)?.ok_or(HubError::NotFound)?,
@@ -691,9 +695,9 @@ async fn library_state(
             .established_earliest(config.libraries.established_active_days, now),
         "invites_per_day": invites_per_day,
         "usage": {
-            "bytes": usage.bytes,
-            "publications": usage.publications,
-            "accounts": usage.accounts,
+            "bytes": usage.0,
+            "publications": usage.1,
+            "accounts": usage.2,
         },
         "quotas": {
             "max_bytes": quotas.max_bytes,
@@ -1101,7 +1105,8 @@ async fn pair(
 }
 
 /// `GET /api/account`: for a device its account (address parts, role) and the
-/// library's usage and quotas; for a library's token the library's.
+/// library's stored bytes and publications and quotas; for a library's token the
+/// library's, with its accounts, devices and records counted.
 async fn account(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -1116,9 +1121,18 @@ async fn account(
     let (ids, usage, quotas, owner, suspended) = state
         .db(move |conn| {
             let owner = store::owner_account(conn, library)?;
+            // The counters for everyone; the sums (accounts, devices, records) only
+            // for the library's own token, which asks rarely (Phase A).
+            let usage = match account {
+                None => json!(store::library_usage(conn, library)?),
+                Some(_) => json!({
+                    "bytes": store::library_bytes(conn, library)?,
+                    "publications": store::library_publications(conn, library)?,
+                }),
+            };
             Ok((
                 store::library_ids(conn, library)?,
-                store::usage(conn, library)?,
+                usage,
                 store::effective_quotas(conn, library, &rules, now)?,
                 store::account_ids(conn, owner)?.0,
                 store::suspension(conn, library, account)?,
@@ -1130,13 +1144,7 @@ async fn account(
         "library": ids.0.to_string(),
         "handle": ids.1,
         "owner": owner.to_string(),
-        "usage": {
-            "bytes": usage.bytes,
-            "publications": usage.publications,
-            "accounts": usage.accounts,
-            "devices": usage.devices,
-            "records": usage.records,
-        },
+        "usage": usage,
         "quotas": {
             "max_bytes": quotas.max_bytes,
             "max_publications": quotas.max_publications,
