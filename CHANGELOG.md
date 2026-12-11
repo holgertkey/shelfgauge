@@ -52,9 +52,41 @@ Build numbers (`+NNN`) do not get their own sections.
   quota left for books, how long a library may reply, and the most allowed and blocked
   people. `shelfgauge hub status` and `hub library <n>` count the day's letters and
   library replies, and `hub mail pause` stops letters too.
+- A hub sheds load when its server is too slow: once requests wait for the database
+  longer than `[limits] shed_wait_ms` (500 ms), devices' and other libraries'
+  readers' reads are answered "busy" for a moment, which the reader and the library
+  treat as the hub being briefly out of reach. Writes, syncs, held calls and a
+  library's own requests always go on. `shelfgauge hub status` shows the wait for the
+  database and warns about any shed.
+
+### Changed
+
+- A hub serves many more libraries on the same server. Reads are answered beside
+  writes (`[server] db_readers` read-only connections), a library's usage is kept as
+  counters instead of summed at every write, the times someone was last seen are
+  written once a minute, and a check with nothing new no longer reads the database.
+  A push or an account page of a library with many books costs up to 20 times less,
+  and 1 000 busy libraries no longer see answers taking seconds.
+- A hub fits its limits to the server: `max_held_calls`, `max_total_bytes` and
+  `db_readers` are `"auto"` in a new `hub.toml`, worked out from the CPUs, memory,
+  free disk and open files at the start and at `hub reload`. A number still wins;
+  `shelfgauge hub limits`, `hub status` and `hub check` show each value with where it
+  came from.
+- A hub answers a catalog that has not changed with `304 Not Modified`, so a reader
+  opening Explore again downloads nothing, and covers may be kept for a day.
+- A hub also speaks HTTP/2 to its proxy (h2c on the same port).
+- A library checks the hub less often while nothing happens: about 4 requests a
+  minute instead of 7.
+- The hub reader sends the reading position when you stop reading (when the page is
+  hidden or you leave the book), instead of 10 seconds after every page turn.
 
 ### Fixed
 
+- A hub raises its limit of open files at start (often 1 024, which a few hundred
+  online readers could reach) and warns when it is still too low for
+  `max_held_calls`; the systemd units in `deploy/hub/` set `LimitNOFILE=65536`.
+- A hub with more than about 4 000 devices active within a minute spent a fifth of
+  its CPU on its request limits, and every sync made SQLite parse its query again.
 - A hub no longer gives a deleted library's, account's or device's number to a new
   one. A library created right after the newest one was deleted took over its
   numbers, and with them its limits of the day (its owner could be refused looking up

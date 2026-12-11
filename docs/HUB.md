@@ -738,6 +738,23 @@ shows the minute's median and 95th percentile wait and the sheds of the last hou
 any shed is a warning (and so a mail from `shelfgauge-hub-watch`): the server is too
 slow for its libraries. `0` turns shedding off.
 
+**What to watch**: `hub status` warns about each of these, and so does
+`shelfgauge-hub-watch` by mail: open files short of what `max_held_calls` needs,
+held calls near their limit (clients then check every 15 to 30 s instead, which
+costs more), the storage percent, and any shed. The 95th percentile wait for the
+database should stay at 0 or a few ms; growing towards `shed_wait_ms`, the server
+is near its end. The process's resident memory (RSS) includes the mapped database
+file (`mmap_size`), which is the system's page cache, not the hub's own memory: a
+hub with a 2 GB database may show over 1 GB without any pressure.
+
+**How far one server goes** (a load test of 0.28 on a laptop, the hub pinned to 2
+cores, the database on tmpfs): 3 000
+small libraries with 10 500 devices online, an evening's reading, take about 40 % of
+one core, with answers under 10 ms for 95 % of them; 1 000 mid-size libraries
+pushing a position a minute per device take about a third of a core. TLS in the
+proxy comes on top (not measured). In a container, give the hub its own
+`--ulimit nofile=65536` and a memory limit (`memory.max`, which `auto` reads).
+
 ## Other proxies
 
 nginx works too: pass `proxy_set_header Host $host;` and

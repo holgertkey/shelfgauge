@@ -1638,6 +1638,79 @@ otherwise.
 - **What the hub sees, Phase 56 additions:** nothing new is learned; the day's
   counts per library are kept in the database for the day (before, in memory only
   for the limits). Never per person, no history.
+- **The hub's capacity (V3 Phase A, for 0.28.0; `hub::machine`, `hub::shed`,
+  `hub::limits::Pruned`):** a load test (`.debug/perf-hub-v3.md`) showed tails of
+  seconds at 1 000 mid-size libraries and an open-files limit of 1024 near.
+  - *Open files*: the hub raises its soft `RLIMIT_NOFILE` to the hard limit before it
+    binds (`machine::raise_open_files`), needs `2 × max_held_calls + 256`, warns in
+    its log, `hub status` and `hub check` when short; the units set
+    `LimitNOFILE=65536`.
+  - *Usage counters* (hub schema V15): `libraries.used_bytes` and
+    `publication_count`, kept by triggers on publications, blobs, catalog blobs,
+    records and accounts (a cascade takes the children's bytes off in the parent's own
+    `BEFORE DELETE` trigger, since a child's trigger no longer sees its parent), so
+    every quota check and `GET /api/account` reads one row (before, sums over the
+    library at every write).
+  - *Readers beside the writer*: one writer connection plus a pool of read-only
+    connections (`[server] db_readers`, `query_only` and `SQLITE_OPEN_READ_ONLY`; WAL
+    lets them read while the writer writes). `HubState::db` is the writer,
+    `HubState::read` a reader; each waits at a semaphore (`Gates`: the writer 1, the
+    readers the pool's size, blob files their own) before its blocking task, so the
+    blocking pool holds only work in progress. The token check and every `GET` that
+    only reads run on a reader. So that a read never writes, the marks of being seen
+    (`last_seen_at` of devices, accounts and libraries, the days online, the last
+    opening of a publication) are kept in memory and written once a minute in one
+    transaction (`Hub::flush_seen`, also before expiry and at shutdown; a crash
+    loses at most a minute of marks).
+  - *SQLite tuning*: every statement on a hot path is `prepare_cached` (128 per
+    connection); the page cache per connection and `mmap_size` follow the machine's
+    memory (`machine::cache_per_connection`); `wal_autocheckpoint` 10 000 pages and a
+    `PASSIVE` checkpoint every minute on its own connection keep the WAL bounded. No
+    bound `LIMIT ?` on a hot path: SQLite 3.53 prepares such a statement again at
+    every run, parsing its SQL (`pull_records` and `mailbox::pull` take `limit + 1`
+    rows from the iterator instead).
+  - *Held calls remember what they read* (`held::Known`): the account's sequence
+    number and the library's pending mark last read are kept per topic with a
+    generation; a re-poll with nothing new waits without reading first and reads
+    once at its end. Every signal forgets the topic, and a value is learned only when
+    no signal came since its read began, so it is never newer than the database; the
+    library's own answers, mailbox deletes and read-token deletes forget without
+    waking. A change by another process (the CLI) is seen when the call ends.
+  - *Limits that fit the server* (`machine::Machine::resolve`): `[limits]
+    max_held_calls` and `max_total_bytes` and `[server] db_readers` are `"auto"` by
+    default (`config::Auto`), computed from the CPUs, the memory (with the cgroup v2
+    limit), the free disk and the open files: held calls min(files / 2 − 256,
+    memory / 4 / 64 KiB, CPUs × 5 000), storage 70 % of free + stored, readers CPUs ×
+    2 (2–16). A number in `hub.toml` wins. Resolved at start and reload; `hub
+    limits`, `hub status` and `hub check` show the values with their source.
+  - *Load shedding* (`hub::shed`, `[limits] shed_wait_ms`, 500): every wait at a
+    gate is noted; when the smoothed wait passes the threshold, devices' and
+    outsiders' reads get `503 busy` with `Retry-After: 5` (the reader and the library
+    take it as a moment out of reach) until the wait stayed under half of it for
+    10 s. Writes, syncs, held calls, the library's own requests and `/api/info` are
+    never shed. Held calls are always held: a waiting call costs the database
+    nothing, and answering it early brought it back with work 15–30 s later (a first
+    version did that; the load test made it worse). `hub status` shows the minute's
+    wait and the hour's sheds; any shed is a warning.
+  - *Rate limiter maps* (`limits::Pruned`): the device buckets, the address windows
+    and the failed sign-ins drop their stale entries when the map doubles since the
+    last pruning (at a fixed size, more than 4 096 live keys made every request scan
+    them all).
+  - *Conditional catalog reads* (hub schema V16): each catalog blob gets a random
+    `tag` at every write, answered as its `ETag`; `GET /api/catalog` and
+    `/api/audience` answer `304` without reading the data when `If-None-Match` names
+    it. Thumbnails may be kept a day (`private, max-age=86400`), the rest is
+    `no-cache`. The reader keeps the sealed index with its tag.
+  - *HTTP/2*: the hub also speaks HTTP/2 with prior knowledge (h2c) on its port, so
+    a proxy could carry many held calls over a few connections; the kit's
+    `Caddyfile` stays on HTTP/1.1. `POST /api/lookup` takes the hub's name from the
+    URI's authority when there is no `Host` header (HTTP/2 sends none).
+  - *A quieter library*: the worker's round reads `GET /api/info` once (the client
+    keeps the answer 20 s, `ROUND_INFO_AGE`, shared by its clones), and its 30 s tick
+    checks `pending` only while the watcher is not holding a call. Idle: 4 requests
+    a minute (7 before).
+  - *What the hub sees, Phase A additions:* nothing new. The marks of being seen are
+    written up to a minute later; the shedding counts are per hub, never per client.
 - **Instance data** (`userdata.sqlite` v6): `hub_library` (one row: hub, public id,
   handle, token), `hub_library_keys`, `hub_accounts` (per profile: role, account key,
   name, pending invite, `keys_sent`, the hub's device count and last sighting,
@@ -2000,8 +2073,11 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   delete form posts to `?delete=<id>` (a tombstone with `deleted_at`). A mark is
   refused unless the manifest's content key is the shelf item's.
 - **Sync on the device** (`store.push`/`store.pull`, `hub.js` `Sync`): pushes soon
-  after a change (a mark 1 s after it, a position 10 s after the last one and at once
-  when the page is hidden or left; the instance pushes its queue every 30 s), pulls when
+  after a change (a mark 1 s after it; a position when reading stops: at once when
+  the page is hidden or left, also through a link with the place saved before
+  (`reader.js` `settle` calls the source's `leaving()`), else with the five-minute
+  round (V3 Phase A; before, 10 s after the last save); the instance pushes its queue
+  every 30 s), pulls when
   the page opens, when the device comes online and every five minutes while visible,
   pushes when the page is hidden. Pulled records merge by the instance's rule (newer
   `updated_at`, ties by plaintext bytes); a pending local change that loses leaves the
@@ -2304,8 +2380,10 @@ and away, and the circles of libraries later.
   account has nothing after `N`, until any push to it. A wake is an in-memory hint
   (a `watch` channel per library or account, taken before the database is read and
   signalled after the push commits); the answer is read from the database as without
-  waiting, and nothing is read while held. At most 2 held calls per token and 4096 on
-  the hub (over a cap: answered at once); a held call counts once in the token's
+  waiting, and nothing is read while held (since Phase A a re-poll with nothing new
+  does not read before it waits either: "The hub's capacity" above). At most 2 held
+  calls per token and `max_held_calls` on the hub (4096 before Phase A, `auto` since;
+  over a cap: answered at once); a held call counts once in the token's
   bucket; the shutdown signal answers them all (a restart does not wait 25 s);
   `wait_max` in `/api/info` names the hold; the trace does not log the held time as
   a slow request. A hub restart loses nothing: the mark is stateless.
