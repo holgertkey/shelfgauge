@@ -384,9 +384,11 @@ pub fn pull(
          JOIN accounts a ON a.id = m.sender_account_id
          JOIN libraries l ON l.id = a.library_id
          WHERE m.library_id = ?1 AND m.seq > ?2 AND (m.data IS NULL OR m.expires_at > ?3)
-         ORDER BY m.seq LIMIT ?4",
+         ORDER BY m.seq",
     )?;
-    let rows = stmt.query_map(params![library, since, now, i64::from(limit) + 1], |r| {
+    // No `LIMIT ?` (SQLite prepares such a statement again at every run): the first
+    // `limit + 1` rows are taken below.
+    let rows = stmt.query_map(params![library, since, now], |r| {
         let data: Option<Vec<u8>> = r.get(3)?;
         let sender = match data {
             Some(_) => {
@@ -412,7 +414,8 @@ pub fn pull(
             sender,
         })
     })?;
-    let mut records: Vec<MailboxRecord> = rows.collect::<Result<_, _>>()?;
+    let mut records: Vec<MailboxRecord> =
+        rows.take(limit as usize + 1).collect::<Result<_, _>>()?;
     let more = records.len() > limit as usize;
     records.truncate(limit as usize);
     let current: i64 = conn

@@ -4024,6 +4024,11 @@ pub fn restore_records(
     Ok(())
 }
 
+/// The query of [`pull_records`].
+const PULL_RECORDS: &str = "SELECT kind, record_id, seq, data, updated_at FROM records
+     WHERE account_id = ?1 AND seq > ?2 AND (?3 OR kind <> 'mail')
+     ORDER BY seq";
+
 /// The records of `account` changed after `since`, in sequence order, at most
 /// `limit`; and whether more follow. Letters (kind `mail`) only `with_mail`: the
 /// account's devices get them, the library's token never (V3 Phase 53).
@@ -4034,24 +4039,20 @@ pub fn pull_records(
     limit: u32,
     with_mail: bool,
 ) -> Result<(Vec<Record>, bool), HubError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT kind, record_id, seq, data, updated_at FROM records
-         WHERE account_id = ?1 AND seq > ?2 AND (?4 OR kind <> 'mail')
-         ORDER BY seq LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(
-        params![account, since, i64::from(limit) + 1, with_mail],
-        |r| {
-            Ok(Record {
-                kind: r.get(0)?,
-                id: r.get(1)?,
-                seq: r.get(2)?,
-                data: r.get(3)?,
-                updated_at: r.get(4)?,
-            })
-        },
-    )?;
-    let mut records: Vec<Record> = rows.collect::<Result<_, _>>()?;
+    // No `LIMIT ?`: SQLite (3.53) prepares a statement again at every run that binds
+    // its LIMIT, parsing the SQL; the rows come in the index's order, so taking
+    // `limit + 1` of them reads no more (the load test of 2026-12-11).
+    let mut stmt = conn.prepare_cached(PULL_RECORDS)?;
+    let rows = stmt.query_map(params![account, since, with_mail], |r| {
+        Ok(Record {
+            kind: r.get(0)?,
+            id: r.get(1)?,
+            seq: r.get(2)?,
+            data: r.get(3)?,
+            updated_at: r.get(4)?,
+        })
+    })?;
+    let mut records: Vec<Record> = rows.take(limit as usize + 1).collect::<Result<_, _>>()?;
     let more = records.len() > limit as usize;
     records.truncate(limit as usize);
     Ok((records, more))
@@ -4929,6 +4930,39 @@ mod tests {
             id: id.into(),
             data: Some(data.to_vec()),
         }
+    }
+
+    /// A pull pages by `limit` and never makes SQLite prepare its statement again (a
+    /// bound `LIMIT ?` did at every run: the load test of 2026-12-11).
+    #[test]
+    fn pulls_page_without_preparing_the_statement_again() {
+        let mut conn = open_in_memory();
+        let lib = library(&mut conn, "smiths");
+        let changes: Vec<_> = (0..5).map(|n| change(&format!("a{n}"), b"x")).collect();
+        push_records(
+            &mut conn,
+            lib.library,
+            lib.owner,
+            &changes,
+            &QuotaRules::default(),
+            0,
+            5,
+        )
+        .unwrap();
+        let (page, more) = pull_records(&conn, lib.owner, 0, 2, true).unwrap();
+        assert_eq!(page.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2]);
+        assert!(more);
+        let (page, more) = pull_records(&conn, lib.owner, 2, 3, true).unwrap();
+        assert_eq!(page.iter().map(|r| r.seq).collect::<Vec<_>>(), [3, 4, 5]);
+        assert!(!more);
+        let (page, more) = pull_records(&conn, lib.owner, 5, 3, false).unwrap();
+        assert!(page.is_empty() && !more);
+        let stmt = conn.prepare_cached(PULL_RECORDS).unwrap();
+        assert_eq!(
+            stmt.get_status(rusqlite::StatementStatus::RePrepare),
+            0,
+            "prepared again"
+        );
     }
 
     #[test]

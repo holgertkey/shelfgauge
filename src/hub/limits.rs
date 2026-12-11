@@ -25,6 +25,55 @@ use std::time::{Duration, Instant};
 /// The number of keys kept before stale entries are dropped.
 const PRUNE_AT: usize = 4096;
 
+/// A map of a limiter that drops its stale entries now and then: when it reaches
+/// twice the size it had after the last pruning (at least [`PRUNE_AT`]). Pruning at a
+/// fixed size instead scanned the whole map at every request once more than
+/// [`PRUNE_AT`] keys were live (10 500 devices: a fifth of the hub's CPU, the load
+/// test of 2026-12-11); now a scan is paid for by as many new keys.
+#[derive(Debug)]
+struct Pruned<K, V> {
+    map: HashMap<K, V>,
+    /// The size at which the next pruning runs.
+    next: usize,
+    /// Prunings so far (for tests).
+    scans: u64,
+}
+
+impl<K, V> Default for Pruned<K, V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            next: PRUNE_AT,
+            scans: 0,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> Pruned<K, V> {
+    /// Keeps only the entries `keep` accepts, when the map has grown enough.
+    fn prune(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
+        if self.map.len() >= self.next {
+            self.map.retain(keep);
+            self.next = PRUNE_AT.max(2 * self.map.len());
+            self.scans += 1;
+        }
+    }
+}
+
+impl<K, V> std::ops::Deref for Pruned<K, V> {
+    type Target = HashMap<K, V>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<K, V> std::ops::DerefMut for Pruned<K, V> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.map
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Bucket {
     tokens: f64,
@@ -36,7 +85,7 @@ struct Bucket {
 pub(crate) struct DeviceLimiter {
     /// Changed by a reload ([`set_rate`](Self::set_rate)).
     per_minute: AtomicU32,
-    buckets: Mutex<HashMap<i64, Bucket>>,
+    buckets: Mutex<Pruned<i64, Bucket>>,
 }
 
 impl DeviceLimiter {
@@ -44,7 +93,7 @@ impl DeviceLimiter {
     pub(crate) fn new(per_minute: u32) -> Self {
         Self {
             per_minute: AtomicU32::new(per_minute.max(1)),
-            buckets: Mutex::new(HashMap::new()),
+            buckets: Mutex::new(Pruned::default()),
         }
     }
 
@@ -60,10 +109,8 @@ impl DeviceLimiter {
         let per_minute = f64::from(self.per_minute.load(Ordering::Relaxed));
         let rate = per_minute / 60.0;
         let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= PRUNE_AT {
-            // A bucket that has been refilled completely (in a minute) is the same as none.
-            map.retain(|_, b| now.saturating_duration_since(b.updated) < Duration::from_secs(60));
-        }
+        // A bucket that has been refilled completely (in a minute) is the same as none.
+        map.prune(|_, b| now.saturating_duration_since(b.updated) < Duration::from_secs(60));
         let bucket = map.entry(device).or_insert(Bucket {
             tokens: per_minute,
             updated: now,
@@ -219,7 +266,7 @@ pub(crate) struct WindowLimiter<K = Option<IpAddr>> {
     /// 0 = no limit; changed by a reload ([`set_limit`](Self::set_limit)).
     per_window: AtomicU32,
     length: Duration,
-    windows: Mutex<HashMap<K, Window>>,
+    windows: Mutex<Pruned<K, Window>>,
 }
 
 impl<K: Eq + std::hash::Hash + Copy> WindowLimiter<K> {
@@ -229,7 +276,7 @@ impl<K: Eq + std::hash::Hash + Copy> WindowLimiter<K> {
         Self {
             per_window: AtomicU32::new(per_window),
             length,
-            windows: Mutex::new(HashMap::new()),
+            windows: Mutex::new(Pruned::default()),
         }
     }
 
@@ -265,9 +312,7 @@ impl<K: Eq + std::hash::Hash + Copy> WindowLimiter<K> {
             return Ok(());
         }
         let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= PRUNE_AT {
-            map.retain(|_, w| now.saturating_duration_since(w.started) < self.length);
-        }
+        map.prune(|_, w| now.saturating_duration_since(w.started) < self.length);
         let window = map.entry(address).or_insert(Window {
             started: now,
             requests: 0,
@@ -329,7 +374,7 @@ struct Strikes {
 /// any hashing; a success clears its address or account. Times are Unix seconds.
 #[derive(Debug, Default)]
 pub(crate) struct LoginLimiter {
-    strikes: Mutex<HashMap<LoginKey, Strikes>>,
+    strikes: Mutex<Pruned<LoginKey, Strikes>>,
 }
 
 impl LoginLimiter {
@@ -351,9 +396,7 @@ impl LoginLimiter {
     /// Counts a failure of each of `keys` at `now`.
     pub(crate) fn fail(&self, keys: &[LoginKey], now: i64) {
         let mut map = self.strikes.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= PRUNE_AT {
-            map.retain(|_, s| now - s.last < LOGIN_MEMORY);
-        }
+        map.prune(|_, s| now - s.last < LOGIN_MEMORY);
         for key in keys {
             let strikes = map.entry(*key).or_insert(Strikes {
                 failures: 0,
@@ -399,6 +442,32 @@ mod tests {
         assert!(limiter.take(2, start).is_ok(), "per device");
         assert!(limiter.take(1, start + Duration::from_secs(1)).is_ok());
         assert!(limiter.take(1, start + Duration::from_secs(1)).is_err());
+    }
+
+    /// Many live devices (more than [`PRUNE_AT`]) do not make every request scan the
+    /// whole map (the load test of 2026-12-11: a fifth of the hub's CPU), and stale
+    /// buckets are still dropped.
+    #[test]
+    fn many_live_devices_do_not_scan_the_buckets_at_every_request() {
+        let limiter = DeviceLimiter::new(60);
+        let start = Instant::now();
+        let devices = 3 * PRUNE_AT as i64;
+        for round in 0..10u64 {
+            let now = start + Duration::from_secs(round * 5);
+            for device in 0..devices {
+                limiter.take(device, now).unwrap();
+            }
+        }
+        let scans = limiter.buckets.lock().unwrap().scans;
+        assert!(scans <= 3, "{scans} scans for {} requests", 10 * devices);
+        // A minute later the stale ones go once the map grows again.
+        let later = start + Duration::from_secs(120);
+        for device in devices..3 * devices {
+            limiter.take(device, later).unwrap();
+        }
+        let buckets = limiter.buckets.lock().unwrap();
+        assert!(buckets.len() <= 2 * devices as usize, "{}", buckets.len());
+        assert!(!buckets.contains_key(&0), "a stale bucket was dropped");
     }
 
     #[test]
