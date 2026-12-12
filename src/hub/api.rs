@@ -171,6 +171,14 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/pair"), post(pair))
         .route(&state.path("/api/recover/open"), post(recover_open))
         .route(&state.path("/api/recover"), post(recover))
+        .route(
+            &state.path("/api/library-recovery/start"),
+            post(library_recovery_start),
+        )
+        .route(
+            &state.path("/api/library-recovery/finish"),
+            post(library_recovery_finish),
+        )
         .layer(small())
         .route_layer(public());
     let mailbox_limit = || DefaultBodyLimit::max(MAILBOX_BODY_LIMIT);
@@ -231,6 +239,14 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             get(get_library_keys).put(put_library_keys),
         )
         .route(&state.path("/api/library/card"), put(put_library_card))
+        .route(
+            &state.path("/api/library/vault"),
+            get(get_vault).put(put_vault.layer(DefaultBodyLimit::max(SYNC_BODY_LIMIT))),
+        )
+        .route(
+            &state.path("/api/library/recovery"),
+            delete(cancel_library_recovery),
+        )
         .route(&state.path("/api/lookup"), post(lookup))
         .route(&state.path("/api/mail"), post(mail_write))
         .route(&state.path("/api/mail/key"), put(put_mail_key))
@@ -391,6 +407,10 @@ const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     // Taking back what one gave another library (V3 Phase 49).
     (Method::POST, "/api/mailbox/withdraw"),
     (Method::POST, "/api/tokens/revoke"),
+    // The library's recovery code (V3 Phase 48.1): keeping it current and refusing a
+    // restore someone else started.
+    (Method::PUT, "/api/library/vault"),
+    (Method::DELETE, "/api/library/recovery"),
 ];
 
 /// Whether `req` may be made by a suspended library or account.
@@ -1542,6 +1562,197 @@ async fn recover(
         "recovered with the code"
     );
     Ok(issued(device))
+}
+
+/// `GET /api/library/vault` (the library's token only, V3 Phase 48.1): the
+/// revision, size and time of the library's vault (`vault` null without one) and a
+/// restore from its recovery code that waits (`recovery` null without one), which the
+/// library shows its admin with **Cancel**.
+async fn get_vault(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let (vault, pending) = state
+        .read(move |conn| super::recovery::state(conn, library))
+        .await?;
+    Ok(Json(json!({
+        "vault": vault.map(|v| json!({
+            "rev": v.rev,
+            "size": v.size,
+            "updated_at": v.updated_at,
+        })),
+        "recovery": pending.map(|p| json!({
+            "started_at": p.started_at,
+            "ready_at": p.ready_at,
+        })),
+    })))
+}
+
+/// The body of `PUT /api/library/vault`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutVault {
+    data: String,
+    rev: i64,
+    login_key: Option<String>,
+}
+
+/// `PUT /api/library/vault` (the library's token only): the library's vault sealed
+/// under its recovery code, if it is still at `rev` (0 for the first); `login_key`
+/// (the recovery login of a new code) with the first vault and with a new code, which
+/// also ends a restore started with the old one. `409 bundle_changed` when the vault
+/// moved on, `413 too_large` above `[libraries] max_vault_bytes`.
+async fn put_vault(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<PutVault>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let body = json_body(body)?;
+    let max = state.config().libraries.max_vault_bytes;
+    let data = decode(
+        &body.data,
+        usize::try_from(max).unwrap_or(usize::MAX),
+        "invalid vault",
+    )?;
+    let key = body.login_key.as_deref().map(login_key).transpose()?;
+    let (rev, new_code) = (body.rev, key.is_some());
+    let now = state.now();
+    let rev = state
+        .db(move |conn| {
+            super::recovery::put_vault(conn, library, &data, key.as_deref(), rev, max, now)
+        })
+        .await?;
+    tracing::info!(library, rev, new_code, "library vault written");
+    Ok(Json(json!({ "rev": rev })))
+}
+
+/// `DELETE /api/library/recovery` (the library's token only): cancels a restore of
+/// the library from its recovery code that waits; `404` without one.
+async fn cancel_library_recovery(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let now = state.now();
+    let cancelled = state
+        .db(move |conn| super::recovery::cancel(conn, library, now))
+        .await?;
+    if !cancelled {
+        return Err(HubError::NotFound);
+    }
+    tracing::warn!(
+        library,
+        "a restore of the library was cancelled by its token"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The body of `POST /api/library-recovery/start` and `/finish`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryRecoveryBody {
+    handle: String,
+    login_key: String,
+}
+
+/// The rate-limit keys of a restore of the library `handle` from `client`, checked
+/// first: the handle (so a stranger cannot flood a library with notices of restores)
+/// and the client.
+fn library_recovery_keys(
+    state: &HubState,
+    handle: &str,
+    client: Option<std::net::IpAddr>,
+    now: i64,
+) -> Result<Vec<LoginKey>, HubError> {
+    // A name cannot hold a space, so this never meets an account's address.
+    let mut keys = vec![LoginKey::Address(
+        Sha256::digest(format!("library {handle}").as_bytes()).into(),
+    )];
+    keys.extend(client.map(LoginKey::Client));
+    state
+        .0
+        .logins
+        .check(&keys, now)
+        .map_err(HubError::RateLimited)?;
+    Ok(keys)
+}
+
+/// `POST /api/library-recovery/start` (V3 Phase 48.1, S36): starts a restore of the
+/// library `handle` with its recovery code's login; answers when it is ready
+/// (`ready_at`, `[libraries] recovery_delay_hours` from the first start: a second start
+/// does not move it). An unknown handle, a library without a code and a wrong code
+/// are all `invalid_login`, and failures slow the handle and the client down as a
+/// sign-in's do.
+async fn library_recovery_start(
+    State(state): State<HubState>,
+    Extension(ClientKey(client)): Extension<ClientKey>,
+    body: Result<Json<LibraryRecoveryBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let body = json_body(body)?;
+    let handle = label(&body.handle, "invalid handle")?;
+    let key = login_key(&body.login_key)?;
+    let now = state.now();
+    let keys = library_recovery_keys(&state, &handle, client, now)?;
+    let delay = i64::from(state.config().libraries.recovery_delay_hours) * 3600;
+    let result = state
+        .db(move |conn| super::recovery::start(conn, &handle, &key, delay, now))
+        .await;
+    match result {
+        Ok((library, ready_at)) => {
+            state.0.logins.succeed(keys[0]);
+            tracing::Span::current().record("library", library);
+            tracing::warn!(library, ready_at, "a restore of the library was started");
+            Ok(Json(json!({ "ready_at": ready_at })))
+        }
+        Err(HubError::InvalidLogin) => {
+            state.0.logins.fail(&keys, now);
+            tracing::info!("failed library recovery");
+            Err(HubError::InvalidLogin)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `POST /api/library-recovery/finish`: once the restore's delay is over, a new token
+/// for the library (the old one stops working) with its public id and its vault.
+/// `409 recovery_pending` (with `ready_at`) before its time, `409
+/// recovery_not_started` without a restore that waits (never started, or cancelled by
+/// the library); `invalid_login` as for the start.
+async fn library_recovery_finish(
+    State(state): State<HubState>,
+    Extension(ClientKey(client)): Extension<ClientKey>,
+    body: Result<Json<LibraryRecoveryBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let body = json_body(body)?;
+    let handle = label(&body.handle, "invalid handle")?;
+    let key = login_key(&body.login_key)?;
+    let now = state.now();
+    let keys = library_recovery_keys(&state, &handle, client, now)?;
+    let result = state
+        .db(move |conn| super::recovery::finish(conn, &handle, &key, now))
+        .await;
+    let restored = match result {
+        Ok(restored) => restored,
+        Err(HubError::InvalidLogin) => {
+            state.0.logins.fail(&keys, now);
+            tracing::info!("failed library recovery");
+            return Err(HubError::InvalidLogin);
+        }
+        Err(e) => return Err(e),
+    };
+    state.0.logins.succeed(keys[0]);
+    tracing::Span::current().record("library", restored.library);
+    tracing::warn!(
+        library = restored.library,
+        "the library was restored from its recovery code"
+    );
+    Ok(Json(json!({
+        "library": restored.public_id.to_string(),
+        "token": restored.token.as_str(),
+        "vault": encode(&restored.vault),
+    })))
 }
 
 /// The body of `POST /api/name`.

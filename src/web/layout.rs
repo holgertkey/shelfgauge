@@ -235,6 +235,9 @@ pub(crate) struct Layout {
     pub(crate) lang: String,
     /// The request's profile.
     pub(crate) profile: LayoutProfile,
+    /// For an admin: someone started to restore this library from its recovery code
+    /// on the hub (V3 Phase 48.1), and when it would be handed out.
+    pub(crate) recovery_alert: Option<String>,
 }
 
 impl Layout {
@@ -254,6 +257,10 @@ impl Layout {
         title: impl Into<String>,
         sidebar: SidebarView,
     ) -> Self {
+        let recovery_alert = state
+            .library_recovery()
+            .filter(|_| profile.admin)
+            .map(|p| recovery_alert(p.ready_at));
         Self {
             urls: state.urls().clone(),
             title: title.into(),
@@ -262,6 +269,7 @@ impl Layout {
             sidebar,
             lang: "en".to_owned(),
             profile,
+            recovery_alert,
         }
     }
 
@@ -294,6 +302,17 @@ impl Layout {
         }
         self
     }
+}
+
+/// What every admin page says while a restore of the library from its recovery code
+/// waits on the hub (ready at `ready_at`).
+pub(crate) fn recovery_alert(ready_at: i64) -> String {
+    format!(
+        "Someone started to restore this library from its recovery code: on {} the hub \
+         gives them the library and this computer is signed out of it. Cancel it on \
+         Settings → Hub unless it is you, and make a new code.",
+        crate::hub::operator::time_text(ready_at)
+    )
 }
 
 /// A 1-based page of a list of known length.

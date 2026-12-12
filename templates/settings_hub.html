@@ -80,6 +80,79 @@
   {%- endif %}
 </section>
 
+{%- if let Some(recovery) = recovery %}
+<section class="settings-section" id="hub-recovery">
+  <h2>The library's recovery code</h2>
+  {%- if let Some(pending) = recovery.pending %}
+  <div class="notice settings-notice error" role="alert"><span>{{ pending }}</span></div>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="cancel_restore">
+    <div class="form-actions">
+      <button type="submit" class="danger">Cancel the restore</button>
+    </div>
+  </form>
+  {%- endif %}
+  {%- if let Some(code) = new_code %}
+  <div class="notice settings-notice ok" role="status">
+    <p>The library's recovery code: <code class="recovery-code">{{ code.grouped }}</code></p>
+    <p><a href="{{ code.download }}" download="{{ code.file_name }}">Download it as a text file</a>, print it or write it down, and keep it apart from this computer. It is shown only now.</p>
+  </div>
+  {%- endif %}
+  <p class="muted">If this computer and every copy of the library's folder are lost, this code restores the library on its hub on another computer with the books: its members, their accounts, the library's keys and what it sent to the hub, as they were. Whoever holds it can take the library over (after a delay that the library sees and can cancel), but reads no one's personal notes. It is not your own recovery code (My account on a phone): that one is for your notes.</p>
+  {%- if let Some(made) = recovery.made %}
+  <p>The library has a recovery code since {{ made }}.</p>
+  {%- if let Some(behind) = recovery.behind %}
+  <div class="notice settings-notice error" role="note"><span>{{ behind }}</span></div>
+  {%- endif %}
+  {%- else %}
+  <div class="notice settings-notice error" role="note"><span>The library has no recovery code yet: if its folder is lost, it cannot be restored, and everyone must be invited again on a new library.</span></div>
+  {%- endif %}
+  {%- if remote %}
+  <p class="muted">Made only on the computer with the library.</p>
+  {%- else %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="make_code">
+    <div class="form-actions">
+      <button type="submit"{% if recovery.made.is_none() %} class="primary"{% endif %}>{% if recovery.made.is_some() %}New library recovery code{% else %}Make the library's recovery code{% endif %}</button>
+    </div>
+  </form>
+  {%- endif %}
+  <p class="hint">Keep a copy of the library's folder as well (<code>.shelfgauge</code>, above all <code>userdata.sqlite</code> and <code>backup.sqlite</code>): the code restores the library's place on the hub, not what lives only here (PINs and passwords, settings, letters, notes of profiles that are not on the hub).</p>
+</section>
+
+{%- if recovery.owner_key_missing %}
+<section class="settings-section" id="hub-owner-notes">
+  <h2>Your notes after the restore</h2>
+  <p>This library was restored{% if let Some(at) = recovery.restored %} on {{ at }}{% endif %} from its recovery code, which never carries anyone's personal notes, yours included. Your notes, positions and shelf are still on the hub under your personal key: bring it back with your own recovery code (shown in My account on a phone). Until then nothing of yours is written here, and your hub password cannot change.</p>
+  {%- if remote %}
+  <p class="muted">Only on the computer with the library.</p>
+  {%- else %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="owner_key">
+    <div class="field">
+      <label for="owner-code">Your recovery code</label>
+      <input type="text" id="owner-code" name="code" autocomplete="off" spellcheck="false" maxlength="64" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Bring my notes back</button>
+    </div>
+  </form>
+  <p class="hint">Lost your code but still have a phone or another device with your notes? Make a new recovery code there (My account → New recovery code) and enter it above: nothing is lost.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="owner_anew">
+    <p class="hint">No code and no other device with your notes? Start them anew here (after the library's first sync since the restore): the earlier ones stay on the hub, out of this library's reach.</p>
+    <div class="field">
+      <label class="check"><input type="checkbox" name="confirm" value="anew"> I have no recovery code and no other device: start my notes anew</label>
+    </div>
+    <div class="form-actions">
+      <button type="submit">Start my notes anew</button>
+    </div>
+  </form>
+  {%- endif %}
+</section>
+{%- endif %}
+{%- endif %}
+
 <section class="settings-section" id="handle">
   <h2>The library's handle</h2>
   <p>Every member's address ends in <code>{{ library.address_end }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
@@ -201,6 +274,58 @@
   <p class="muted">Enter the hub’s address above first.</p>
 </section>
 {%- endif %}
+{%- endif %}
+
+{%- if let Some(restore) = restore %}
+<section class="settings-section" id="hub-restore">
+  <h2>Restore a library from its recovery code</h2>
+  <p class="muted">If the computer or the folder of a library on a hub was lost without a copy, its recovery code brings it back here: its members, their accounts, its keys and what it sent to the hub, as they were. Put the books in this library's folder first. The hub hands the library out only after a delay, which the old library, if it still runs, can cancel.</p>
+  {%- if let Some(pending) = restore.pending %}
+  <p>Restoring <code>@{{ pending.handle }}</code> on <code>{{ pending.hub_url }}</code>, started {{ pending.started }}. {% if pending.ready_now %}Ready: enter the code again to finish.{% else %}The hub hands it out on {{ pending.ready }}: come back then and enter the code again.{% endif %}</p>
+  {%- if remote %}
+  <p class="muted">Only on the computer with the library.</p>
+  {%- else %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="restore_finish">
+    <div class="field">
+      <label for="restore-code">The library's recovery code</label>
+      <input type="text" id="restore-code" name="code" autocomplete="off" spellcheck="false" maxlength="64" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Finish the restore</button>
+    </div>
+  </form>
+  <form action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="restore_forget">
+    <button type="submit">Forget this restore</button>
+  </form>
+  {%- endif %}
+  {%- else if !restore.fresh %}
+  <p class="muted">Only into a fresh library: one that is on no hub and has no profiles but the owner's.</p>
+  {%- else if remote %}
+  <p class="muted">Only on the computer with the library.</p>
+  {%- else %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="restore_start">
+    <input type="hidden" name="rev" value="{{ rev }}">
+    <div class="field">
+      <label for="restore-hub">The hub's address</label>
+      <input type="url" id="restore-hub" name="hub_url" value="{{ restore.hub_url }}" placeholder="https://hub.example.org" required>
+    </div>
+    <div class="field">
+      <label for="restore-handle">The library's handle</label>
+      <input type="text" id="restore-handle" name="handle" autocomplete="off" spellcheck="false" maxlength="32" required>
+    </div>
+    <div class="field">
+      <label for="restore-code-start">The library's recovery code</label>
+      <input type="text" id="restore-code-start" name="code" autocomplete="off" spellcheck="false" maxlength="64" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit">Start the restore</button>
+    </div>
+  </form>
+  {%- endif %}
+</section>
 {%- endif %}
 
 <section class="settings-section" id="hub-settings">

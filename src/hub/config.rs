@@ -103,6 +103,12 @@ member_invite_max_days = 7
 # The most accounts of a library, its own included (pending invites of new people
 # count too); at most 16, the profile limit of a library.
 max_members = 16
+# A library restored from its recovery code gets its keys and a new token only this
+# many hours after the restore started; meanwhile the library holding the current
+# token sees it and can cancel (0 = at once).
+recovery_delay_hours = 72
+# The largest sealed vault of a library (what its recovery code restores), in bytes.
+max_vault_bytes = 4194304
 
 [operator]
 # Shown by the hub's /terms page, GET /api/info and the reader's This device page.
@@ -444,6 +450,10 @@ pub const DEFAULT_REGISTRATION_POW: u8 = 18;
 /// load, a minute or more on a fast computer.
 pub const MAX_REGISTRATION_POW: u8 = 24;
 
+/// The smallest `[libraries] max_vault_bytes`: a library with its most members and
+/// keys fits in it.
+pub const MIN_VAULT_BYTES: u64 = 64 * 1024;
+
 /// The `[libraries]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -493,6 +503,11 @@ pub struct LibrariesConfig {
     /// The most accounts of a library, the owner's included, with the pending invites
     /// of new people (1 to [`MAX_LIBRARY_ACCOUNTS`]).
     pub max_members: u64,
+    /// Hours between the start of a library's recovery with its code and the vault
+    /// and new token being handed out (V3 Phase 48.1, S36); 0 = at once.
+    pub recovery_delay_hours: u32,
+    /// The largest sealed vault of a library, in bytes (V3 Phase 48.1).
+    pub max_vault_bytes: u64,
 }
 
 impl Default for LibrariesConfig {
@@ -517,6 +532,8 @@ impl Default for LibrariesConfig {
             deletion_delay_days: 14,
             member_invite_max_days: 7,
             max_members: MAX_LIBRARY_ACCOUNTS,
+            recovery_delay_hours: 72,
+            max_vault_bytes: 4 * 1024 * 1024,
         }
     }
 }
@@ -1129,6 +1146,12 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "libraries.probation_max_members",
                 format!("must be between 1 and {MAX_LIBRARY_ACCOUNTS}"),
+            ));
+        }
+        if self.libraries.max_vault_bytes < MIN_VAULT_BYTES {
+            return Err(ConfigError::new(
+                "libraries.max_vault_bytes",
+                format!("must be at least {MIN_VAULT_BYTES}"),
             ));
         }
         let version = &self.operator.terms_version;

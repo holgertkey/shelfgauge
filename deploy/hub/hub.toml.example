@@ -58,6 +58,10 @@ deletion_delay_days = 14
 member_invite_max_days = 7
 # The most accounts of a library, its own included (1 to 16, the profile limit).
 max_members = 16
+# A library restored from its recovery code gets its keys only after 72 hours, which
+# the running library can cancel (0 = at once); its sealed vault is at most 4 MiB.
+recovery_delay_hours = 72
+max_vault_bytes = 4194304
 
 [operator]
 # CHANGE: who runs the hub and where to report abuse (an e-mail address or an

@@ -1226,6 +1226,53 @@ otherwise.
   (counted, never logged with an address), a pending deletion's date. The library sees
   a member's recovery code only if they trusted it to it. Never logged: the code, its
   login and wrapping key, the copy, exports.
+- **The library's recovery code** (since 0.28, V3 Phase 48.1, concept 3.7, decision 18,
+  S36): the library's own code, of a person's form (`RecoveryCode`) but apart from the
+  owner's personal one. HKDF-SHA256 of it with the infos of `hub_client::vault`
+  (`LOGIN_INFO`, `VAULT_INFO`; no salt: a library being restored knows only its
+  handle) gives the recovery login (the hub keeps its SHA-256 in
+  `library_vaults.recovery_hash`, hub schema V17) and the vault key, which the library
+  keeps (`hub_vault`, userdata v25), never the code. **The vault** is JSON
+  (`shelfgauge-library-vault` version 1, with the userdata schema version) of the rows
+  of `vault::PARTS`: the profiles of the accounts on the hub (no PIN or password),
+  `hub_library` without its token, the library key generations, the key pairs' seeds,
+  the card's text, each account's id and key (never the owner's personal key, a
+  trusted `recovery_code` or a sync cursor), the shelves, the lent copies, the audience
+  keys, the grants with their keys and tokens, the Showcase and audience folders and
+  the sharing settings. It is sealed under the vault key (kind `library_vault`) and
+  kept on the hub, compressed, with `PUT /api/library/vault` (library token, compare-and-swap on
+  `rev`, at most `[libraries] max_vault_bytes`; the recovery login with the first
+  vault and with **New library recovery code**, which also ends a restore started with
+  the old code). Each round's `refresh` reads `GET /api/library/vault` and uploads the
+  vault only when the SHA-256 of its rows changed; a refused upload is logged as a
+  warning and kept (`hub_vault.error`), and Settings → Hub says the vault on the hub
+  is behind while what a round would upload differs from what it uploaded last. **A restore** goes into a fresh
+  library (no hub, no profile but the owner's): `POST /api/library-recovery/start`
+  (handle and recovery login; an unknown handle, no vault and a wrong code are all
+  `invalid_login`, rate limited per handle and client as sign-in) opens
+  `library_recoveries` with `ready_at` `[libraries] recovery_delay_hours` (72) ahead (a
+  second start keeps it; never finished, it is dropped 30 days after); the running
+  library sees it in `GET /api/library/vault`, shows it on every admin page
+  (`AppState::library_recovery`) and can cancel it (`DELETE /api/library/recovery`);
+  `POST /api/library-recovery/finish` after `ready_at` gives a new token (the old one
+  stops working), the public id and the vault; the library keeps that answer in
+  `hub_restore` until the rows are written (`vault::restore`, one transaction: the
+  columns this build has, the owner profile updated, uploads not finished marked
+  expired). The library keeps its id, handle, standing, accounts, grants and keys, so
+  readers who pinned them see no change (S35 untouched). The owner's personal key is
+  not in the vault: `hub_library.owner_key_missing` stops `owner_personal_key` from
+  making a fresh generation 1 beside the real one (and the owner's password from
+  being set, and the owner's devices from being paired: such a device would never
+  get the key) until **Bring my notes back** opens the owner's own recovery copy
+  (`POST /api/recover/open` with the owner's code; its account key must be the
+  library's for the owner) or **Start my notes anew** takes one generation above every
+  generation of the owner's records kept in the backup (refused until a sync of the
+  owner's account succeeded since the restore); both pull the
+  owner's account again from the start. A library under restore is not expired.
+  Steps are told to the library as notices (`recovery_started`, `recovery_cancelled`,
+  `recovered`), not written to the operator log. The hub sees whether a library has a
+  vault, its size, revision and times, and when a restore was started, cancelled or
+  finished. Never logged: the code, its keys, the vault.
 - **Registration and probation** (since 0.26, V3 Phase 44, concept 3.5, decision 15,
   S12, S17): `[libraries] registration` is `invite`, `open` or `closed` (checked before
   an invite code is spent). With open registration `GET /api/libraries/challenge`

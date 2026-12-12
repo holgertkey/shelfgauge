@@ -165,6 +165,9 @@ struct Inner {
     /// The library's registration on its hub, while it runs in the background or
     /// until its refusal is shown (V3 Phase 44).
     registering: Mutex<routes::hub_settings::Registering>,
+    /// A restore of the library from its recovery code that someone started on the
+    /// hub, as the last round saw it (V3 Phase 48.1): every admin page shows it.
+    library_recovery: Mutex<Option<crate::hub_client::PendingRecovery>>,
     /// A restart asked for on the settings page (the server stops, the program starts
     /// again with the same arguments).
     restart: Arc<Restart>,
@@ -337,6 +340,7 @@ impl AppState {
             catalog_cache: Mutex::new(None),
             hub_client: Mutex::new(None),
             registering: Mutex::default(),
+            library_recovery: Mutex::new(None),
             restart: Arc::default(),
         }))
     }
@@ -478,6 +482,28 @@ impl AppState {
         self.0
             .catalog_epoch
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A restore of the library from its recovery code that waits on the hub, as the
+    /// last round saw it.
+    pub(crate) fn library_recovery(&self) -> Option<crate::hub_client::PendingRecovery> {
+        *self
+            .0
+            .library_recovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes what the last round saw of a restore of the library.
+    pub(crate) fn set_library_recovery(&self, pending: Option<crate::hub_client::PendingRecovery>) {
+        let mut kept = (self.0.library_recovery.lock()).unwrap_or_else(|e| e.into_inner());
+        if pending.is_some() && *kept != pending {
+            tracing::warn!(
+                "someone started to restore this library on its hub from its recovery code; \
+                 cancel it on Settings, Hub unless it is you"
+            );
+        }
+        *kept = pending;
     }
 
     /// The library's registration on its hub.

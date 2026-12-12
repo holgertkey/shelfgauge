@@ -589,6 +589,13 @@ button:hover {
   flex: 0 1 16rem;
 }
 
+/* A restore of the library someone started (Phase 48.1): the same banner, marked. */
+.banner.alert {
+  border-left: 4px solid var(--error);
+  background: var(--warning-bg);
+  font-weight: 600;
+}
+
 /* ---------- Layout ---------- */
 
 .layout {

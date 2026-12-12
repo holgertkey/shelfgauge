@@ -142,6 +142,12 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
         Ok(_) => {}
         Err(e) => tracing::info!(error = %e, "the library's keys and card were not published"),
     }
+    // The library's vault (V3 Phase 48.1): uploaded when it changed; a restore someone
+    // started is shown on every admin page. A failure holds nothing else back.
+    match crate::hub_client::vault::sync(state.userdata(), &client, library, now()) {
+        Ok((vault_state, _)) => state.set_library_recovery(vault_state.recovery),
+        Err(e) => tracing::info!(error = %e, "the library's vault was not looked at"),
+    }
     // The profiles the admin deleted go once the hub deleted their accounts (V3 S5).
     let due = store::deleted_with_hub(&state.userdata().lock())?;
     for profile in due {

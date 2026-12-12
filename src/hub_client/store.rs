@@ -131,14 +131,18 @@ pub fn save_library(
 
 /// The owner's personal key: `fresh` is stored as its first generation if it has none
 /// yet (the caller makes one each time; it is dropped when a key exists). `None`
-/// without an owner account.
+/// without an owner account, and while a restored library waits for the owner's key
+/// ([`super::vault::owner_key_missing`]).
 pub fn owner_personal_key(
     conn: &Connection,
     fresh: &PersonalKey,
 ) -> Result<Option<PersonalKey>, StorageError> {
+    // A restored library makes none (V3 Phase 48.1): the owner's generations are on
+    // the hub, and a fresh generation 1 would seal new notes beside the real one.
     conn.execute(
         "UPDATE hub_accounts SET personal_key = ?1, personal_key_id = ?2
-          WHERE role = 'owner' AND personal_key IS NULL",
+          WHERE role = 'owner' AND personal_key IS NULL
+            AND NOT EXISTS (SELECT 1 FROM hub_library WHERE owner_key_missing = 1)",
         params![fresh.key.as_bytes().as_slice(), fresh.key_id],
     )?;
     Ok(conn
@@ -171,7 +175,7 @@ pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
          DELETE FROM hub_answered; DELETE FROM hub_audience_keys;
          DELETE FROM hub_audience_catalog; DELETE FROM hub_audience_chunks;
          DELETE FROM hub_audience_covers; DELETE FROM hub_lent; DELETE FROM hub_shared;
-         DELETE FROM hub_letters;",
+         DELETE FROM hub_letters; DELETE FROM hub_vault;",
     )?;
     super::backup::forget_all(&tx)?;
     tx.commit()?;

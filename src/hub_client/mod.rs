@@ -30,6 +30,7 @@ pub mod sharing;
 pub mod showcase;
 pub mod store;
 pub mod sync;
+pub mod vault;
 
 use std::fmt;
 use std::time::Duration;
@@ -844,6 +845,46 @@ pub struct Pending {
 /// at most once and a hub's update is seen at the next.
 pub const ROUND_INFO_AGE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// The library's vault on its hub (`GET /api/library/vault`, V3 Phase 48.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct VaultState {
+    /// The vault as the hub holds it; `None` before the library made a recovery code.
+    pub vault: Option<VaultInfo>,
+    /// A restore from the library's recovery code that waits, if someone started one.
+    pub recovery: Option<PendingRecovery>,
+}
+
+/// The vault on the hub, without its bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct VaultInfo {
+    /// How many times it was written.
+    pub rev: i64,
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was written last (Unix seconds).
+    pub updated_at: i64,
+}
+
+/// A restore from the library's recovery code that waits for its delay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct PendingRecovery {
+    /// When it was started (Unix seconds).
+    pub started_at: i64,
+    /// When the hub hands the vault and a new token out, unless it is cancelled.
+    pub ready_at: i64,
+}
+
+/// What a finished restore hands out (`POST /api/library-recovery/finish`).
+#[derive(Debug)]
+pub struct FinishedRecovery {
+    /// The library's public id.
+    pub library: AccountId,
+    /// Its new token.
+    pub token: Secret,
+    /// Its vault, sealed under the recovery code.
+    pub vault: Vec<u8>,
+}
+
 /// A blocking client of one hub; the device token is passed per call.
 #[derive(Debug, Clone)]
 pub struct HubClient {
@@ -981,6 +1022,129 @@ impl HubClient {
             .call()
             .map_err(transport)?;
         empty(response)
+    }
+
+    /// `GET /api/library/vault` (V3 Phase 48.1): the library's vault on the hub and a
+    /// restore of it from its recovery code that waits.
+    pub fn vault_state(&self, token: &Secret) -> Result<VaultState, ClientError> {
+        let response = self
+            .agent
+            .get(self.url.api("library/vault"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        answer(response)
+    }
+
+    /// `PUT /api/library/vault`: the sealed vault if the hub's is still at `rev`;
+    /// `login_key` with a new recovery code. Returns the new revision.
+    pub fn put_vault(
+        &self,
+        token: &Secret,
+        sealed: &[u8],
+        rev: i64,
+        login_key: Option<&[u8; 32]>,
+    ) -> Result<i64, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            rev: i64,
+        }
+        let response = self
+            .agent
+            .put(self.url.api("library/vault"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "data": URL_SAFE_NO_PAD.encode(sealed),
+                "rev": rev,
+                "login_key": login_key.map(|k| URL_SAFE_NO_PAD.encode(k)),
+            }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(body.rev)
+    }
+
+    /// `DELETE /api/library/recovery`: cancels a restore of the library someone
+    /// started with its recovery code.
+    pub fn cancel_library_recovery(&self, token: &Secret) -> Result<(), ClientError> {
+        let response = self
+            .agent
+            .delete(self.url.api("library/recovery"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `POST /api/library-recovery/start`: starts a restore of the library `handle`
+    /// with its recovery code's login; when it is ready (Unix seconds).
+    pub fn start_library_recovery(
+        &self,
+        handle: &str,
+        login_key: &[u8; 32],
+    ) -> Result<i64, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            ready_at: i64,
+        }
+        let response = self
+            .agent
+            .post(self.url.api("library-recovery/start"))
+            .send_json(json!({ "handle": handle, "login_key": URL_SAFE_NO_PAD.encode(login_key) }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(body.ready_at)
+    }
+
+    /// `POST /api/library-recovery/finish`: once the restore is ready, the library's
+    /// public id, its new token and its sealed vault.
+    pub fn finish_library_recovery(
+        &self,
+        handle: &str,
+        login_key: &[u8; 32],
+    ) -> Result<FinishedRecovery, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            library: String,
+            token: String,
+            vault: String,
+        }
+        let response = self
+            .agent
+            .post(self.url.api("library-recovery/finish"))
+            .send_json(json!({ "handle": handle, "login_key": URL_SAFE_NO_PAD.encode(login_key) }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(FinishedRecovery {
+            library: body.library.parse().map_err(|_| ClientError::BadAnswer)?,
+            token: Secret::from_text(&body.token),
+            vault: URL_SAFE_NO_PAD
+                .decode(&body.vault)
+                .map_err(|_| ClientError::BadAnswer)?,
+        })
+    }
+
+    /// `POST /api/recover/open`: the hub's copy of the key slots of the account
+    /// `address` (`name.handle`) under its recovery code, for the code's login.
+    pub fn recover_open(
+        &self,
+        address: &str,
+        login_key: &[u8; 32],
+    ) -> Result<Vec<u8>, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            recovery: String,
+        }
+        let response = self
+            .agent
+            .post(self.url.api("recover/open"))
+            .send_json(
+                json!({ "address": address, "login_key": URL_SAFE_NO_PAD.encode(login_key) }),
+            )
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        URL_SAFE_NO_PAD
+            .decode(&body.recovery)
+            .map_err(|_| ClientError::BadAnswer)
     }
 
     /// `GET /api/library/state`: the library's suspension, usage, quotas and the

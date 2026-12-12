@@ -10,6 +10,19 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Added
 
+- **The library's recovery code.** A library on a hub can make a recovery code of its
+  own on Settings → Hub (shown once, with a text file to download; **New library
+  recovery code** replaces it). If the library's computer or folder is lost without a
+  copy, the code restores the library on its hub into a fresh library on another
+  computer (Settings → Hub → **Restore a library from its recovery code**): its
+  members, their accounts, its keys, its handle and what it sent to the hub, as they
+  were, with a new token. The hub hands it out only after a delay (`[libraries]
+  recovery_delay_hours`, 72 by default) during which the library, if it still runs,
+  shows the restore on every admin page and can cancel it. The code is apart from
+  anyone's personal recovery code and gives no one's notes: after a restore the owner
+  brings their own notes back with their own code, or starts them anew. The library's
+  sealed vault on the hub follows its changes by itself (`[libraries]
+  max_vault_bytes`). The page also advises a copy of the library's folder.
 - Libraries can share books with people of other libraries they gave access to their
   catalog. It is off twice by default: the hub's operator turns it on with
   `[lending] outsiders = true` in `hub.toml` (with `book_requests_per_day`,

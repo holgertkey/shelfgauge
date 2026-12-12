@@ -35,6 +35,7 @@ mod library_keys;
 mod limits;
 mod mail;
 mod mailbox;
+mod recovery;
 mod shell;
 mod store;
 
@@ -207,6 +208,13 @@ pub enum HubError {
     /// again.
     #[error("the key bundle changed since it was read; read it again")]
     BundleChanged,
+    /// A library's restore from its recovery code waits for its delay (V3 Phase 48.1,
+    /// S36); the Unix time it ends.
+    #[error("the library's restore waits until its delay ends")]
+    RecoveryPending(i64),
+    /// A library's restore was not started (or was cancelled by the library).
+    #[error("no restore of this library was started, or the library cancelled it")]
+    RecoveryNotStarted,
     /// A restore of a backup was refused: the account holds records already.
     #[error("the account holds personal records already; a restore goes only into an empty one")]
     NotEmpty,
@@ -356,6 +364,8 @@ impl HubError {
             Self::HandleTaken => (StatusCode::CONFLICT, "handle_taken"),
             Self::DeviceLimit(_) => (StatusCode::CONFLICT, "device_limit"),
             Self::BundleChanged => (StatusCode::CONFLICT, "bundle_changed"),
+            Self::RecoveryPending(_) => (StatusCode::CONFLICT, "recovery_pending"),
+            Self::RecoveryNotStarted => (StatusCode::CONFLICT, "recovery_not_started"),
             Self::NotEmpty => (StatusCode::CONFLICT, "not_empty"),
             Self::Quota(_) => (StatusCode::FORBIDDEN, "quota_exceeded"),
             Self::Full => (StatusCode::INSUFFICIENT_STORAGE, "hub_full"),
@@ -416,6 +426,9 @@ impl IntoResponse for HubError {
             self.to_string()
         };
         let mut body = serde_json::json!({ "error": code, "message": message });
+        if let Self::RecoveryPending(ready_at) = &self {
+            body["ready_at"] = serde_json::json!(ready_at);
+        }
         if let Self::DeviceLimit(devices) = &self {
             body["devices"] = api::device_list(devices, None);
         }
@@ -1207,6 +1220,11 @@ impl Hub {
             tracing::info!(count = unused, "unused libraries deleted");
         }
         self.sweep_standing(now)?;
+        // Restores from a library's recovery code nobody finished (Phase 48.1).
+        let stale = recovery::sweep(&self.lock(), recovery::STALE_DAYS, now)?;
+        if stale > 0 {
+            tracing::info!(count = stale, "unfinished library restores dropped");
+        }
         // Mailbox records, tombstones and reply tokens past their time (Phase 49).
         let swept = mailbox::sweep(&self.lock(), now)?;
         if swept.records > 0 || swept.reply_tokens > 0 {

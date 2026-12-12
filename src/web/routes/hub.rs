@@ -472,6 +472,15 @@ pub(crate) async fn save(
             }
             None => Outcome::Refused("This profile has no account on the hub.".to_owned()),
         },
+        ("pair", Some(_))
+            if owner
+                && super::profiles::user(&state, |_, conn| {
+                    Ok(crate::hub_client::vault::owner_key_missing(conn)?)
+                })
+                .await? =>
+        {
+            Outcome::Refused(OWNER_KEY_MISSING.to_owned())
+        }
         ("pair", Some(library)) if owner => {
             let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
             let slots = owner_slots(&state, &key).await?;
@@ -541,11 +550,20 @@ pub(crate) async fn save(
         ("password", Some(library)) if owner => {
             let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
             let fresh = keys::PersonalKey::generate().map_err(random_error)?;
-            let personal = super::profiles::user(&state, move |_, conn| {
-                Ok(store::owner_personal_key(conn, &fresh)?)
+            let (personal, missing) = super::profiles::user(&state, move |_, conn| {
+                Ok((
+                    store::owner_personal_key(conn, &fresh)?,
+                    crate::hub_client::vault::owner_key_missing(conn)?,
+                ))
             })
             .await?;
-            set_owner_password(&library, &key, personal, &form.password, &form.repeat).await?
+            if missing {
+                // The bundle on the hub holds the owner's personal key: a password set
+                // now would seal one without it (V3 Phase 48.1).
+                Outcome::Refused(OWNER_KEY_MISSING.to_owned())
+            } else {
+                set_owner_password(&library, &key, personal, &form.password, &form.repeat).await?
+            }
         }
         ("sync" | "pair" | "remove" | "name" | "password", None) => {
             Outcome::Refused("The library is not on the hub yet.".to_owned())
@@ -590,6 +608,12 @@ pub(crate) enum Outcome {
     Refused(String),
 }
 
+/// Why the owner's password cannot change in a restored library before the owner's
+/// notes are back.
+pub(crate) const OWNER_KEY_MISSING: &str = "This library was restored from its recovery code \
+     and does not hold your notes yet: bring them back on Settings → Hub (with your own \
+     recovery code) before you set a password or pair a device here.";
+
 /// The rules of a name or handle, for refusals.
 pub(crate) const NAME_RULES: &str = "Use 3 to 32 characters: Latin letters, digits, dashes \
      and underscores, starting and ending with a letter or digit.";
@@ -600,15 +624,23 @@ pub(crate) fn random_error(e: getrandom::Error) -> AppError {
 
 /// The owner's key slots for a pairing: the account key `key` and the owner's
 /// personal key (made now if the library has none yet).
+/// Refused while a restored library waits for the owner's key (V3 Phase 48.1): a
+/// device paired then would never get it.
 pub(crate) async fn owner_slots(
     state: &AppState,
     key: &AccountKey,
 ) -> Result<shelfgauge_core::keys::KeySlots, AppError> {
     let fresh = keys::PersonalKey::generate().map_err(random_error)?;
-    let personal = super::profiles::user(state, move |_, conn| {
-        Ok(store::owner_personal_key(conn, &fresh)?)
+    let (personal, missing) = super::profiles::user(state, move |_, conn| {
+        Ok((
+            store::owner_personal_key(conn, &fresh)?,
+            crate::hub_client::vault::owner_key_missing(conn)?,
+        ))
     })
     .await?;
+    if missing {
+        return Err(AppError::BadRequest(OWNER_KEY_MISSING.to_owned()));
+    }
     Ok(keys::slots(key, personal.as_ref()))
 }
 

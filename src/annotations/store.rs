@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24,
+    V22, V23, V24, V25,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -884,6 +884,43 @@ CREATE INDEX hub_letters_correspondent ON hub_letters (correspondent, at);
 /// letter in quotes (empty: none), shown above its text on Settings → Letters.
 const V24: &str = r#"
 ALTER TABLE hub_letters ADD COLUMN quote TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Version 25 (V3 Phase 48.1): the library's recovery code.
+///
+/// - `hub_vault`: the key from the library's recovery code that seals its vault on
+///   the hub (never the code itself, nor its recovery login), the vault's revision on
+///   the hub, the SHA-256 of what was uploaded last (a round uploads only a change)
+///   and the last upload's refusal (`error`: the page says the vault is behind).
+/// - `hub_restore`: a restore of a library from its code that waits for its delay on
+///   the hub (no secret: the code is asked again to finish it); once the hub handed it
+///   out, the library's id, new token and sealed vault until they are written here (so
+///   a failure after the hub's answer loses nothing: the new token exists only here).
+/// - `hub_library.owner_key_missing`: a restored library holds no personal key of the
+///   owner (the vault never carries one); none is made until the owner brings it back
+///   or starts their notes anew. `restored_at`: when the library was restored.
+const V25: &str = r#"
+CREATE TABLE hub_vault (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    vault_key     BLOB    NOT NULL,
+    made_at       INTEGER NOT NULL,
+    rev           INTEGER NOT NULL DEFAULT 0,
+    uploaded_hash BLOB,
+    uploaded_at   INTEGER,
+    error         TEXT
+);
+CREATE TABLE hub_restore (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    hub_url    TEXT    NOT NULL,
+    handle     TEXT    NOT NULL,
+    started_at INTEGER NOT NULL,
+    ready_at   INTEGER NOT NULL,
+    library    BLOB,
+    token      TEXT,
+    vault      BLOB
+);
+ALTER TABLE hub_library ADD COLUMN owner_key_missing INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_library ADD COLUMN restored_at INTEGER;
 "#;
 
 /// The schema version this build creates and understands.

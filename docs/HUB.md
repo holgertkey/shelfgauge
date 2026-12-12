@@ -224,6 +224,20 @@ the library's admin cannot restore them by themselves.
 | the data on the hub | the library's sealed backup (`shelfgauge profiles restore-backup <name>`), or the devices |
 | all of it, with no code | the notes are lost; the account and the books stay |
 
+**What a library gets back** (V3 Phase 48.1): a library makes its own recovery code
+on Settings → Hub, apart from anyone's personal code. Its vault, sealed under that
+code, waits on the hub and follows the library's changes. A restore from the code goes
+into a fresh library and is handed out only after `[libraries] recovery_delay_hours`
+(72; 0 = at once), which the library holding the current token sees on every admin
+page and can cancel. The operator has no command to give a library a new token or
+move its handle: the hub cannot tell an owner from someone who wants the handle.
+
+| Lost | Restored from |
+|---|---|
+| the library's folder, with a copy | the copy: everything, local profiles included |
+| the folder, no copy, with the library's code | the code: the library on the hub with its id, handle, keys, members and grants; profiles without PINs and passwords; the owner's notes come back with the owner's own code |
+| the folder, no copy, no code | the library on the hub is lost: the operator deletes it (`hub delete-library`), a new registration (an established handle stays retired), invites again; the members move their notes by Export and Import |
+
 **Updates**: replace the binary and `systemctl restart shelfgauge-hub`; the database
 migrates itself. The
 migrations go forward only: copy the database first

@@ -23,7 +23,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -812,6 +812,29 @@ ALTER TABLE catalog_blobs ADD COLUMN tag BLOB NOT NULL DEFAULT x'';
 UPDATE catalog_blobs SET tag = randomblob(16);
 "#;
 
+/// Version 17 (V3 Phase 48.1): the library's recovery code.
+///
+/// - `library_vaults`: the library's vault, sealed by the library under a key from
+///   its recovery code (opaque to the hub), with the SHA-256 of the code's recovery
+///   login; `rev` counts its writes (compare-and-swap).
+/// - `library_recoveries`: a restore started with the code, handed out at `ready_at`
+///   unless the library holding the current token cancels it first.
+const V17: &str = r#"
+CREATE TABLE library_vaults (
+    library_id    INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    recovery_hash BLOB    NOT NULL,
+    data          BLOB    NOT NULL,
+    rev           INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE library_recoveries (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries (id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL,
+    ready_at   INTEGER NOT NULL
+);
+"#;
+
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
 /// above every number the table ever gave, so a deleted row's number is never given
 /// again.
@@ -1420,7 +1443,7 @@ pub struct Redeem<'a> {
 }
 
 /// Whether two hashes are equal, in constant time.
-fn same_hash(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn same_hash(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -3540,7 +3563,9 @@ impl Expired {
 }
 
 /// Deletes, at most `limit` together, the libraries neither whose token nor any of
-/// whose accounts' devices made a request for `days` days, then the reader accounts
+/// whose accounts' devices made a request for `days` days (not while a restore from
+/// the library's recovery code waits: its folder is gone, so it is not seen), then the
+/// reader accounts
 /// none of whose devices did (the library's token keeps no member account alive; the
 /// owner account lives with its library); none if `days` is 0.
 pub fn expire_libraries(
@@ -3560,6 +3585,7 @@ pub fn expire_libraries(
              WHERE max(l.last_seen_at,
                        coalesce((SELECT max(last_seen_at) FROM accounts
                                  WHERE library_id = l.id), 0)) <= ?1
+               AND l.id NOT IN (SELECT library_id FROM library_recoveries)
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![cutoff, limit as i64], |r| r.get(0))?;
@@ -3604,6 +3630,7 @@ pub fn expire_unused(
         let mut stmt = tx.prepare(
             "SELECT id FROM libraries
              WHERE first_used_at IS NULL AND established_at IS NULL AND created_at <= ?1
+               AND id NOT IN (SELECT library_id FROM library_recoveries)
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![cutoff, limit as i64], |r| r.get(0))?;

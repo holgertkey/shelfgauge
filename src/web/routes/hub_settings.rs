@@ -116,6 +116,12 @@ struct HubSettingsPage {
     devices_action: String,
     /// Settings → Readers from other libraries (V3 Phase 50).
     readers_link: String,
+    /// The library's recovery code (V3 Phase 48.1), when it is on its hub.
+    recovery: Option<super::hub_recovery::RecoveryView>,
+    /// A code just made, shown once.
+    new_code: Option<super::hub_recovery::NewCode>,
+    /// Restoring a lost library into this one, when it is on no hub.
+    restore: Option<super::hub_recovery::RestoreView>,
 }
 
 /// The query of `GET /settings/hub`: what was just done.
@@ -157,6 +163,26 @@ fn done_text(done: Option<&str>) -> Option<String> {
                 "The library has new keys. They reach the hub with its next sync, signed \
                  by the old ones, so everyone who looked the library up sees a signed \
                  change. Requests sealed to the old keys still open for 30 days."
+            }
+            "restore_cancelled" => {
+                "The restore was cancelled. Whoever started it knows the library's recovery \
+                 code: make a new one now (below)."
+            }
+            "restore_started" => {
+                "The restore is started: the hub hands the library out after its delay \
+                 (the date is below). Come back then and enter the code again."
+            }
+            "restore_forgotten" => "The restore is forgotten here.",
+            "restored" => {
+                "The library is restored: its members, keys and books on the hub are as \
+                 before, and it publishes its catalog again. Bring your own notes back \
+                 below, set PINs and passwords on Settings → Profiles, and make a new \
+                 recovery code."
+            }
+            "owner_key" => "Your notes are back: they come from the hub with the next sync.",
+            "owner_anew" => {
+                "Your notes start anew here; the earlier ones stay on the hub, out of reach \
+                 of this library."
             }
             "rotated" => {
                 "The library has a new key: books sent from now on use it, and it reaches \
@@ -244,6 +270,7 @@ async fn page_response(
     notice: Option<String>,
     error: Option<String>,
     status: StatusCode,
+    new_code: Option<super::hub_recovery::NewCode>,
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
     let mut library = super::hub::hub_library(state).await?;
@@ -277,6 +304,29 @@ async fn page_response(
         (None, Some(url)) if registering.is_none() => create_view(state, &url, &mut error).await?,
         _ => None,
     };
+    // The library's recovery code (V3 Phase 48.1): the vault's state and a restore
+    // someone started, read now (the round reads it too, for every admin page).
+    let recovery = match &library {
+        Some(library) => {
+            let token = library.token.clone();
+            let read = call(state, library.hub_url.clone(), move |c| {
+                c.vault_state(&token)
+            })
+            .await?;
+            let read = read.ok();
+            if let Some(read) = &read {
+                state.set_library_recovery(read.recovery);
+            }
+            Some(super::hub_recovery::recovery_view(state, read.as_ref()).await?)
+        }
+        None => None,
+    };
+    let restore = match &library {
+        None if registering.is_none() => {
+            Some(super::hub_recovery::restore_view(state, &config.hub.url).await?)
+        }
+        _ => None,
+    };
     let urls = state.urls();
     let page = HubSettingsPage {
         layout: layout(state, current, mode).await?,
@@ -305,6 +355,9 @@ async fn page_response(
         profiles_action: urls.manage_profiles(),
         devices_action: urls.profile_devices(),
         readers_link: urls.settings_readers(),
+        recovery,
+        new_code,
+        restore,
     };
     Ok((
         status,
@@ -357,6 +410,7 @@ pub(crate) async fn page(
         done_text(query.done.as_deref()),
         None,
         StatusCode::OK,
+        None,
     )
     .await
 }
@@ -395,6 +449,9 @@ pub(crate) struct HubSettingsForm {
     card_description: String,
     #[serde(default)]
     card_languages: String,
+    /// A recovery code typed in (the library's, or the owner's own; V3 Phase 48.1).
+    #[serde(default)]
+    code: String,
 }
 
 /// `POST /settings/hub` (admin): `address` writes the hub's address and `save` the
@@ -410,10 +467,54 @@ pub(crate) async fn save(
 ) -> Result<Response, AppError> {
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
     let mode = SidebarMode::from_headers(&headers);
-    if matches!(form.action.as_str(), "address" | "save" | "handle") {
+    if matches!(
+        form.action.as_str(),
+        "address"
+            | "save"
+            | "handle"
+            | "make_code"
+            | "owner_key"
+            | "owner_anew"
+            | "restore_start"
+            | "restore_finish"
+            | "restore_forget"
+    ) {
         local_only(&current)?;
     }
     let library = super::hub::hub_library(&state).await?;
+    // A new recovery code is shown on the answer itself, once (never in a URL).
+    if let ("make_code", Some(library)) = (form.action.as_str(), &library) {
+        return match super::hub_recovery::make_code(&state, library).await? {
+            Ok(code) => {
+                page_response(
+                    &state,
+                    &current,
+                    mode,
+                    Some(
+                        "The library has a new recovery code: keep it now, it is shown only \
+                         this once. The old code, if any, no longer opens anything."
+                            .to_owned(),
+                    ),
+                    None,
+                    StatusCode::OK,
+                    Some(code),
+                )
+                .await
+            }
+            Err(error) => {
+                page_response(
+                    &state,
+                    &current,
+                    mode,
+                    None,
+                    Some(error),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    None,
+                )
+                .await
+            }
+        };
+    }
     let outcome = match (form.action.as_str(), library) {
         ("address", Some(_)) => Outcome::Refused(
             "The library is on its hub: delete it there first to use another one.".to_owned(),
@@ -492,9 +593,36 @@ pub(crate) async fn save(
             state.ask_library_refresh();
             Outcome::Done("keys")
         }
-        ("handle" | "rotate" | "delete" | "card" | "mode" | "change_keys", None) => {
-            Outcome::Refused("The library is not on the hub yet.".to_owned())
+        ("cancel_restore", Some(library)) => super::hub_recovery::cancel(&state, &library).await?,
+        ("owner_key", Some(library)) => {
+            super::hub_recovery::owner_key(&state, &library, &form.code).await?
         }
+        ("owner_anew", Some(_)) => {
+            super::hub_recovery::owner_anew(&state, form.confirm == "anew").await?
+        }
+        ("restore_start", None) => {
+            // The hub's address first: `config.toml` went with the lost folder.
+            let address = match configured_hub(&state) {
+                Some(url) if url.to_string() == form.hub_url.trim() => Ok(true),
+                _ => save_config(&state, &form, Part::Address).await?,
+            };
+            match address {
+                Ok(_) => {
+                    super::hub_recovery::restore_start(&state, &form.handle, &form.code).await?
+                }
+                Err(error) => Outcome::Refused(error),
+            }
+        }
+        ("restore_finish", None) => super::hub_recovery::restore_finish(&state, &form.code).await?,
+        ("restore_forget", None) => super::hub_recovery::restore_forget(&state).await?,
+        ("restore_start" | "restore_finish" | "restore_forget", Some(_)) => {
+            Outcome::Refused("The library is on the hub already.".to_owned())
+        }
+        (
+            "handle" | "rotate" | "delete" | "card" | "mode" | "change_keys" | "make_code"
+            | "cancel_restore" | "owner_key" | "owner_anew",
+            None,
+        ) => Outcome::Refused("The library is not on the hub yet.".to_owned()),
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
     };
     match outcome {
@@ -511,6 +639,7 @@ pub(crate) async fn save(
                 None,
                 Some(error),
                 StatusCode::UNPROCESSABLE_ENTITY,
+                None,
             )
             .await
         }
