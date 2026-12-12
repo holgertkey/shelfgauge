@@ -225,7 +225,8 @@ the library's admin cannot restore them by themselves.
 | all of it, with no code | the notes are lost; the account and the books stay |
 
 **What a library gets back** (V3 Phase 48.1): a library makes its own recovery code
-on Settings → Hub, apart from anyone's personal code. Its vault, sealed under that
+on Settings → Hub (or `shelfgauge recovery code`), apart from anyone's personal
+code. Its vault, sealed under that
 code, waits on the hub and follows the library's changes. A restore from the code goes
 into a fresh library and is handed out only after `[libraries] recovery_delay_hours`
 (72; 0 = at once), which the library holding the current token sees on every admin

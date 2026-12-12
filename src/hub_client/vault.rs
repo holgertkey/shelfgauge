@@ -645,6 +645,158 @@ pub fn keep_finished(
     Ok(())
 }
 
+/// Why a step of a restore did not go on.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreError {
+    /// The vault or the database (see [`VaultError`]).
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    /// The hub refused the step or was not reached.
+    #[error("{}", refusal_text(.0))]
+    Hub(ClientError),
+    /// The hub's version does not work with this library: the text to show.
+    #[error("{0}")]
+    Version(String),
+    /// The hub hands the library out only at this time (Unix seconds).
+    #[error("the hub hands the library out only later")]
+    Pending(i64),
+    /// No restore waits in this library.
+    #[error("no restore waits here: start one first")]
+    NotWaiting,
+    /// The kept hub address does not parse.
+    #[error("the kept hub address: {0}")]
+    KeptUrl(String),
+}
+
+impl From<ClientError> for RestoreError {
+    fn from(e: ClientError) -> Self {
+        Self::Hub(e)
+    }
+}
+
+impl From<StorageError> for RestoreError {
+    fn from(e: StorageError) -> Self {
+        Self::Vault(e.into())
+    }
+}
+
+/// What a refusal of the hub during a restore means for the person.
+pub fn refusal_text(e: &ClientError) -> String {
+    match e.code() {
+        Some("invalid_login") => {
+            "The hub knows no library with this handle and code: check both (the code is \
+             the library's, not a person's)."
+                .to_owned()
+        }
+        Some("recovery_not_started") => {
+            "The restore is no longer waiting on the hub: the library cancelled it, or it \
+             was not finished in time. Start it again."
+                .to_owned()
+        }
+        _ => e.user_text(),
+    }
+}
+
+/// What starting a restore led to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// The hub hands the library out at this time (Unix seconds); finish it then
+    /// ([`finish_restore`]).
+    Waiting(i64),
+    /// The hub has no delay: the library is restored.
+    Restored,
+}
+
+/// Starts restoring the library `handle` of `client`'s hub with its `code` into this
+/// fresh library (checked first, and the hub's version), notes the restore here and
+/// finishes it at once when the hub has no delay.
+pub fn start_restore(
+    userdata: &UserData,
+    client: &HubClient,
+    handle: &str,
+    code: &RecoveryCode,
+    now: i64,
+) -> Result<Started, RestoreError> {
+    if !is_fresh(&userdata.lock())? {
+        return Err(VaultError::NotFresh.into());
+    }
+    let info = client.info()?;
+    if let Some(refusal) = super::version_refusal(&info) {
+        return Err(RestoreError::Version(refusal));
+    }
+    let keys = code_keys(code);
+    let ready_at = client.start_library_recovery(handle, &keys.login_key)?;
+    note_restore(
+        &userdata.lock(),
+        &Restore {
+            hub_url: client.url().to_string(),
+            handle: handle.to_owned(),
+            started_at: now,
+            ready_at,
+        },
+    )?;
+    tracing::info!(ready_at, "a restore of a library was started");
+    if ready_at > now {
+        return Ok(Started::Waiting(ready_at));
+    }
+    finish_restore(userdata, |_| client.clone(), code, now)?;
+    Ok(Started::Restored)
+}
+
+/// Finishes the restore that waits here with its `code` (typed again: it is never
+/// kept): takes the library from the hub (a client of the kept hub address made by
+/// `client_for`), keeps the hub's answer until the rows are written, opens the vault
+/// and writes it ([`restore`]). A restore the hub no longer knows is forgotten here.
+pub fn finish_restore(
+    userdata: &UserData,
+    client_for: impl FnOnce(&HubUrl) -> HubClient,
+    code: &RecoveryCode,
+    now: i64,
+) -> Result<(), RestoreError> {
+    let (pending, kept, fresh) = {
+        let conn = userdata.lock();
+        (pending_restore(&conn)?, finished(&conn)?, is_fresh(&conn)?)
+    };
+    let Some(pending) = pending else {
+        return Err(RestoreError::NotWaiting);
+    };
+    if !fresh {
+        return Err(VaultError::NotFresh.into());
+    }
+    let url = HubUrl::parse(&pending.hub_url).map_err(|e| RestoreError::KeptUrl(e.to_string()))?;
+    let keys = code_keys(code);
+    let (library, token, sealed) = match kept {
+        Some(kept) => kept,
+        None => match client_for(&url).finish_library_recovery(&pending.handle, &keys.login_key) {
+            Ok(done) => {
+                keep_finished(&userdata.lock(), &done.library, &done.token, &done.vault)?;
+                (done.library, done.token, done.vault)
+            }
+            Err(e) if e.code() == Some("recovery_pending") => {
+                return Err(RestoreError::Pending(pending.ready_at));
+            }
+            Err(e) => {
+                if e.code() == Some("recovery_not_started") {
+                    forget_restore(&userdata.lock())?;
+                }
+                return Err(e.into());
+            }
+        },
+    };
+    let opened = Vault::open(&keys.vault_key, &sealed)?;
+    restore(
+        &userdata.lock(),
+        &opened,
+        &keys.vault_key,
+        &library,
+        &url,
+        &token,
+        now,
+    )?;
+    tracing::warn!("the library was restored from its recovery code");
+    Ok(())
+}
+
 /// Forgets the restore that waits here (the hub drops it after a while by itself).
 pub fn forget_restore(conn: &Connection) -> Result<(), StorageError> {
     conn.execute("DELETE FROM hub_restore", [])?;

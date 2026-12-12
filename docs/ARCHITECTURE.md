@@ -1272,7 +1272,13 @@ otherwise.
   Steps are told to the library as notices (`recovery_started`, `recovery_cancelled`,
   `recovered`), not written to the operator log. The hub sees whether a library has a
   vault, its size, revision and times, and when a restore was started, cancelled or
-  finished. Never logged: the code, its keys, the vault.
+  finished. Never logged: the code, its keys, the vault. The command line does the
+  same (`shelfgauge recovery code|status|cancel|restore|forget`, `main.rs`; the
+  code is asked without echo or read from standard input, never an argument): the
+  restore steps are `vault::start_restore` and `vault::finish_restore`, shared with
+  Settings → Hub; `recovery restore HUB HANDLE PATH` makes a library in PATH, writes
+  the hub's address into its config.toml, and finishes a waiting restore when run
+  again.
 - **Registration and probation** (since 0.26, V3 Phase 44, concept 3.5, decision 15,
   S12, S17): `[libraries] registration` is `invite`, `open` or `closed` (checked before
   an invite code is spent). With open registration `GET /api/libraries/challenge`

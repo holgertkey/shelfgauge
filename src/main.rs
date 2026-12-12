@@ -22,7 +22,7 @@ use shelfgauge::web;
 
 use cli::{
     AccountCommand, Cli, DenyCommand, HubAction, MailCommand, Mode, ProbationCommand,
-    ProfilesAction, RegistrationCommand, StateCommand,
+    ProfilesAction, RecoveryAction, RegistrationCommand, StateCommand,
 };
 
 /// The allocator of the static Linux build (musl's own is slow under many threads).
@@ -77,6 +77,7 @@ fn main() -> anyhow::Result<()> {
             export_annotations(&library, &config, profile.as_deref())
         }
         Mode::Profiles(action) => profiles(&library, &config, action),
+        Mode::Recovery(action) => recovery(&library, action),
         Mode::Errors => errors(&library),
         Mode::Hub(_) => unreachable!("handled before the library is opened"),
     }
@@ -1312,6 +1313,233 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
             );
         }
     }
+    Ok(())
+}
+
+/// `shelfgauge recovery …`: the library's recovery code and restores from it (V3
+/// Phase 48.1), as on Settings → Hub.
+fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
+    use shelfgauge::hub::operator::time_text;
+    use shelfgauge::hub_client::vault::{self, RestoreError, Started};
+    use shelfgauge::hub_client::{ClientError, HubClient, HubUrl, store as hub_store};
+
+    let user = open_userdata(library)?;
+    let now = shelfgauge::annotations::now();
+    let on_hub = || -> anyhow::Result<hub_store::HubLibrary> {
+        hub_store::library(&user.lock())?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "this library is not on a hub; to restore a lost one here, run \
+                 `shelfgauge recovery restore <hub> <handle>`"
+            )
+        })
+    };
+    let restore_error = |e: RestoreError| match e {
+        RestoreError::Pending(at) => anyhow::anyhow!(
+            "the hub hands the library out at {}; run the same command again then",
+            time_text(at)
+        ),
+        e => anyhow::anyhow!("{e}"),
+    };
+    match action {
+        RecoveryAction::Code { yes } => {
+            let hub_library = on_hub()?;
+            if let Some(made) = vault::made_at(&user.lock())?
+                && !yes
+                && !confirm(&format!(
+                    "The library has a recovery code since {}: a new one voids it. Make a \
+                     new code? [y/N] ",
+                    time_text(made)
+                ))?
+            {
+                println!("Nothing was changed.");
+                return Ok(());
+            }
+            let client = HubClient::new(hub_library.hub_url.clone());
+            let code =
+                vault::make_code(&user, &client, &hub_library, now).map_err(|e| match e {
+                    vault::VaultError::Client(e) if e.code() == Some("too_large") => {
+                        anyhow::anyhow!(
+                            "the library's vault is larger than the hub takes (its operator's \
+                     max_vault_bytes)"
+                        )
+                    }
+                    e => anyhow::anyhow!("{e}"),
+                })?;
+            tracing::info!("a new recovery code of the library was made");
+            println!(
+                "The recovery code of @{} on {}:\n\n    {}\n\n\
+                 It is shown only now: keep it as you would keep the library's folder. If \
+                 this computer and every copy of the folder are lost, it restores the \
+                 library on its hub (`shelfgauge recovery restore {} {} <folder>` on \
+                 another computer, or Settings → Hub there), after a delay this library \
+                 sees. It gives no one's personal notes.",
+                hub_library.handle,
+                hub_library.hub_url,
+                code.grouped(),
+                hub_library.hub_url,
+                hub_library.handle,
+            );
+        }
+        RecoveryAction::Status => {
+            if let Some(restore) = vault::pending_restore(&user.lock())? {
+                println!(
+                    "A restore of @{} from {} waits here since {}; the hub hands the \
+                     library out at {}{}.",
+                    restore.handle,
+                    restore.hub_url,
+                    time_text(restore.started_at),
+                    time_text(restore.ready_at),
+                    if vault::finished(&user.lock())?.is_some() {
+                        " (it did: finish it with the same command that started it)"
+                    } else {
+                        ""
+                    }
+                );
+                return Ok(());
+            }
+            let hub_library = on_hub()?;
+            let conn = user.lock();
+            match vault::made_at(&conn)? {
+                Some(made) => {
+                    println!("The library has a recovery code since {}.", time_text(made))
+                }
+                None => println!(
+                    "The library has no recovery code yet: `shelfgauge recovery code` makes one."
+                ),
+            }
+            match vault::behind(&conn, now).map_err(|e| anyhow::anyhow!("{e}"))? {
+                Some(Some(error)) => println!(
+                    "Its vault on the hub is behind: the hub refused the last upload ({error})."
+                ),
+                Some(None) => println!("Its vault on the hub goes up with the next sync."),
+                None => {}
+            }
+            if vault::owner_key_missing(&conn)? {
+                println!(
+                    "The library was restored; the owner's notes are not back yet (Settings → \
+                     Hub)."
+                );
+            }
+            drop(conn);
+            let client = HubClient::new(hub_library.hub_url.clone());
+            let state = client
+                .vault_state(&hub_library.token)
+                .map_err(|e| anyhow::anyhow!("{}", e.user_text()))?;
+            match state.recovery {
+                Some(pending) => println!(
+                    "Someone started restoring this library from its code at {}; the hub \
+                     hands it out at {}. Unless it is you, run `shelfgauge recovery cancel`.",
+                    time_text(pending.started_at),
+                    time_text(pending.ready_at)
+                ),
+                None => println!("No restore of this library waits on the hub."),
+            }
+        }
+        RecoveryAction::Cancel => {
+            let hub_library = on_hub()?;
+            let client = HubClient::new(hub_library.hub_url.clone());
+            match client.cancel_library_recovery(&hub_library.token) {
+                Ok(()) => {
+                    tracing::warn!("a restore of the library was cancelled here");
+                    println!("Cancelled the restore: the code's holder must start again.");
+                }
+                Err(ClientError::Hub { status: 404, .. }) => {
+                    println!("No restore of this library waits on the hub.");
+                }
+                Err(e) => anyhow::bail!("{}", e.user_text()),
+            }
+        }
+        RecoveryAction::Restore { hub, handle } => {
+            let url = HubUrl::parse(&hub).map_err(|e| anyhow::anyhow!("the hub's address: {e}"))?;
+            let handle = shelfgauge::hub::address::normalize_label(&handle)
+                .ok_or_else(|| anyhow::anyhow!("{handle:?} is not a library's handle"))?;
+            let waiting = vault::pending_restore(&user.lock())?;
+            if let Some(waiting) = &waiting
+                && (waiting.hub_url != url.to_string() || waiting.handle != handle)
+            {
+                anyhow::bail!(
+                    "a restore of @{} from {} waits here; run `shelfgauge recovery forget` \
+                     first to start another",
+                    waiting.handle,
+                    waiting.hub_url
+                );
+            }
+            if !vault::is_fresh(&user.lock())? {
+                anyhow::bail!("{}", vault::VaultError::NotFresh);
+            }
+            let code = read_recovery_code()?;
+            set_hub_address(library, &url)?;
+            if waiting.is_some() {
+                vault::finish_restore(&user, |url| HubClient::new(url.clone()), &code, now)
+                    .map_err(restore_error)?;
+                println!("{}", RESTORED);
+                return Ok(());
+            }
+            let client = HubClient::new(url);
+            match vault::start_restore(&user, &client, &handle, &code, now)
+                .map_err(restore_error)?
+            {
+                Started::Waiting(at) => println!(
+                    "Started the restore of @{handle}. The hub hands the library out at {} \
+                     (the library, if it still runs, can cancel it until then): run the same \
+                     command again then, with the code.",
+                    time_text(at)
+                ),
+                Started::Restored => println!("{}", RESTORED),
+            }
+        }
+        RecoveryAction::Forget => {
+            let conn = user.lock();
+            if vault::pending_restore(&conn)?.is_none() {
+                println!("No restore waits here.");
+            } else if vault::finished(&conn)?.is_some() {
+                anyhow::bail!(
+                    "the hub has handed the library out already: finish the restore with \
+                     the code (the library's new token is kept only here)"
+                );
+            } else {
+                vault::forget_restore(&conn)?;
+                println!("Forgot the restore that waited here.");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What `shelfgauge recovery restore` says when the library is back.
+const RESTORED: &str = "Restored the library: its members, keys and books on the hub are as \
+                        they were, with a new token. Start shelfgauge here; the owner's notes \
+                        come back on Settings → Hub with the owner's own recovery code.";
+
+/// The library's recovery code: asked on the terminal without echo, or one line of
+/// standard input.
+fn read_recovery_code() -> anyhow::Result<shelfgauge_core::recovery::RecoveryCode> {
+    let text = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password("The library's recovery code: ")?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line
+    };
+    shelfgauge_core::recovery::RecoveryCode::parse(text.trim()).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Writes `url` as the hub's address into the library's config.toml, as Settings →
+/// Hub does before a restore (the restored library uses it).
+fn set_hub_address(library: &Library, url: &shelfgauge::hub_client::HubUrl) -> anyhow::Result<()> {
+    use shelfgauge::config::edit::{edit_restart_keys, read, write};
+    let path = library.config_path();
+    let text = read(&path)?;
+    let (mut new, _) = Config::parse_unvalidated(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if new.hub.url == url.to_string() {
+        return Ok(());
+    }
+    new.hub.url = url.to_string();
+    new.validate()
+        .map_err(|e| anyhow::anyhow!("`{}` {}", e.key, e.message))?;
+    let edited = edit_restart_keys(&text, &new)?;
+    write(&path, &edited)?;
+    tracing::info!("the hub's address was written to config.toml");
     Ok(())
 }
 

@@ -118,6 +118,11 @@ pub enum Command {
     /// `remove`, `reset-pin`, `set-password`, `remove-password`, `restore-backup`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
+    /// The library's recovery code on its hub (`recovery code`, `status`, `cancel`),
+    /// and restoring a lost library from it into a fresh one here (`recovery restore`,
+    /// `forget`).
+    #[command(subcommand)]
+    Recovery(RecoveryCommand),
     /// Run a hub: encrypted books and reading data for the phones and other devices of
     /// shelfgauge libraries (`hub status`, `libraries`, `library`, `account`, `log`
     /// show it; `invite`, `registration`, `deny`, `probation`, `quota`, `takedown`,
@@ -592,6 +597,49 @@ pub enum ProfilesCommand {
     },
 }
 
+/// `shelfgauge recovery` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RecoveryCommand {
+    /// Make the library's recovery code (a new one voids the old) and print it once;
+    /// its sealed vault goes to the hub at once and follows the library's changes.
+    Code {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+        /// Do not ask before replacing an existing code.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Show whether the library has a code, whether its vault on the hub is current,
+    /// and a restore someone started with the code.
+    Status {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
+    /// Cancel a restore of this library someone started with its code.
+    Cancel {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
+    /// Restore a lost library from its recovery code into a fresh library here (not on
+    /// a hub, no profiles but the owner's). The code is asked on the terminal without
+    /// echo, or read as one line from standard input. The hub hands the library out
+    /// after its delay: run the same command again then to finish.
+    Restore {
+        /// The hub's address, e.g. https://hub.example.org.
+        hub: String,
+        /// The library's handle on it (its address without the hub).
+        handle: String,
+        /// Library directory (default: the current directory; a library is made in a
+        /// directory given here).
+        path: Option<PathBuf>,
+    },
+    /// Forget a restore that waits here (to start another).
+    Forget {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
+}
+
 /// `shelfgauge annotations` subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum AnnotationsCommand {
@@ -622,10 +670,35 @@ pub enum Mode {
     },
     /// Manage the profiles and exit.
     Profiles(ProfilesAction),
+    /// The library's recovery code, or a restore from it, and exit.
+    Recovery(RecoveryAction),
     /// List the books that could not be parsed and exit.
     Errors,
     /// Run or manage a hub (the path is its data directory).
     Hub(HubAction),
+}
+
+/// What `shelfgauge recovery` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryAction {
+    /// Make a new code.
+    Code {
+        /// Whether not to ask before replacing one.
+        yes: bool,
+    },
+    /// Show the code's and the vault's state.
+    Status,
+    /// Cancel a restore someone started.
+    Cancel,
+    /// Start or finish a restore.
+    Restore {
+        /// The hub's address as given.
+        hub: String,
+        /// The handle as given.
+        handle: String,
+    },
+    /// Forget a waiting restore.
+    Forget,
 }
 
 /// What `shelfgauge hub` does.
@@ -839,6 +912,27 @@ impl Cli {
                     overrides: ConfigOverrides::default(),
                 }
             }
+            Some(Command::Recovery(command)) => {
+                let (action, path, explicit) = match command {
+                    RecoveryCommand::Code { path, yes } => {
+                        (RecoveryAction::Code { yes }, path, false)
+                    }
+                    RecoveryCommand::Status { path } => (RecoveryAction::Status, path, false),
+                    RecoveryCommand::Cancel { path } => (RecoveryAction::Cancel, path, false),
+                    RecoveryCommand::Restore { hub, handle, path } => {
+                        // A restore goes into a new library on another computer.
+                        let explicit = path.is_some();
+                        (RecoveryAction::Restore { hub, handle }, path, explicit)
+                    }
+                    RecoveryCommand::Forget { path } => (RecoveryAction::Forget, path, false),
+                };
+                Invocation {
+                    mode: Mode::Recovery(action),
+                    explicit_path: explicit,
+                    path: path.unwrap_or_else(current_dir),
+                    overrides: ConfigOverrides::default(),
+                }
+            }
             Some(Command::Hub(args)) => {
                 let action = match args.command {
                     None => HubAction::Serve,
@@ -1028,6 +1122,42 @@ mod tests {
         assert_eq!(
             parse(&["scan", "books"]).unwrap().path,
             PathBuf::from("books")
+        );
+    }
+
+    #[test]
+    fn only_a_restore_may_make_a_library() {
+        let inv = parse(&[
+            "recovery",
+            "restore",
+            "https://hub.example.org",
+            "home",
+            "lib",
+        ])
+        .unwrap();
+        assert_eq!(
+            inv.mode,
+            Mode::Recovery(RecoveryAction::Restore {
+                hub: "https://hub.example.org".to_owned(),
+                handle: "home".to_owned()
+            })
+        );
+        assert!(inv.explicit_path);
+        assert_eq!(inv.path, PathBuf::from("lib"));
+        assert!(
+            !parse(&["recovery", "restore", "h", "home"])
+                .unwrap()
+                .explicit_path
+        );
+        let inv = parse(&["recovery", "code", "lib", "--yes"]).unwrap();
+        assert_eq!(inv.mode, Mode::Recovery(RecoveryAction::Code { yes: true }));
+        assert!(!inv.explicit_path);
+        for command in ["status", "cancel", "forget"] {
+            assert!(!parse(&["recovery", command, "lib"]).unwrap().explicit_path);
+        }
+        assert!(
+            parse(&["recovery", "restore", "h"]).is_err(),
+            "the handle is needed"
         );
     }
 

@@ -23,7 +23,7 @@ use super::{date, date_time, render};
 use crate::hub::address::normalize_label;
 use crate::hub_client::keys::{self, AccountKey};
 use crate::hub_client::store::{self, HubAccount, HubLibrary, Role};
-use crate::hub_client::{ClientError, HubClient, HubInfo, HubUrl, PasswordUpload};
+use crate::hub_client::{ClientError, HubClient, HubUrl, PasswordUpload};
 use crate::profiles::ProfileId;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
@@ -173,51 +173,7 @@ pub(super) async fn call<T: Send + 'static>(
     blocking(move || f(&client)).await
 }
 
-/// `(major, minor)` of a version text `MAJOR.MINOR.PATCH[+BUILD]`.
-fn major_minor(version: &str) -> Option<(u32, u32)> {
-    let mut parts = version.split(['.', '+', '-']);
-    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
-}
-
-/// The refusal of a hub older than this library (its API is another), if it is.
-pub(crate) fn version_refusal(info: &HubInfo) -> Option<String> {
-    let base = crate::VERSION.split('+').next().unwrap_or(crate::VERSION);
-    match info.protocol {
-        None => {
-            return Some(format!(
-                "This hub runs shelfgauge {}, an older version without the network of \
-                 libraries; the library needs a hub of {base} or newer. Ask the hub’s operator \
-                 to upgrade it.",
-                info.version
-            ));
-        }
-        Some(range) if range.max < crate::hub::PROTOCOL => {
-            return Some(format!(
-                "This hub runs shelfgauge {}; the library needs {base} or newer. Ask the \
-                 hub’s operator to upgrade it.",
-                info.version
-            ));
-        }
-        Some(range) if range.min > crate::hub::PROTOCOL => {
-            return Some(format!(
-                "This hub runs shelfgauge {}, which no longer works with this library \
-                 ({base}): update shelfgauge on this computer.",
-                info.version
-            ));
-        }
-        Some(_) => {}
-    }
-    let ours = major_minor(crate::VERSION)?;
-    let theirs = major_minor(&info.version)?;
-    (theirs < ours).then(|| {
-        let base = crate::VERSION.split('+').next().unwrap_or(crate::VERSION);
-        format!(
-            "This hub runs shelfgauge {}; the library needs {base} or newer. Ask the hub’s \
-             operator to upgrade it.",
-            info.version
-        )
-    })
-}
+pub(crate) use crate::hub_client::version_refusal;
 
 async fn layout(
     state: &AppState,
@@ -717,6 +673,7 @@ async fn set_owner_password(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub_client::{HubInfo, major_minor};
 
     #[test]
     fn labels_are_suggested_within_the_format() {

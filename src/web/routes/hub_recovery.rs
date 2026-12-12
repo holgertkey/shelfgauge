@@ -7,13 +7,13 @@
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use shelfgauge_core::recovery::RecoveryCode;
 
-use super::hub::{Outcome, call, configured_hub, version_refusal};
+use super::hub::{Outcome, call, configured_hub};
 use super::{date, date_time};
 use crate::annotations::now;
 use crate::hub::address::normalize_label;
 use crate::hub_client::store::HubLibrary;
-use crate::hub_client::vault::{self, OwnerKeyError, Restore, Vault, VaultError};
-use crate::hub_client::{ClientError, HubUrl, VaultState};
+use crate::hub_client::vault::{self, OwnerKeyError, RestoreError, Started, VaultError};
+use crate::hub_client::{ClientError, VaultState};
 use crate::web::{AppError, AppState, blocking};
 
 /// The code just made, shown once.
@@ -138,7 +138,8 @@ fn code_file(code: &RecoveryCode, library: &HubLibrary, now: i64) -> NewCode {
          Made: {made}\n\n\
          If this computer and every copy of the library's folder are lost, this code \
          restores the library on its hub: install shelfgauge on another computer with \
-         the books, open Settings, Hub, Restore a library from its recovery code. \
+         the books, open Settings, Hub, Restore a library from its recovery code (or run \
+         shelfgauge recovery restore {hub} {handle} <folder>). \
          Keep it as you would keep the library's folder: whoever holds it can take the \
          library over (after a delay the library sees), but no one's personal notes.\n",
         handle = library.handle,
@@ -253,20 +254,19 @@ pub(crate) async fn owner_anew(state: &AppState, confirmed: bool) -> Result<Outc
     }
 }
 
-/// What a refusal of the hub during a restore means for the person.
-fn restore_refusal(e: &ClientError) -> String {
-    match e.code() {
-        Some("invalid_login") => {
-            "The hub knows no library with this handle and code: check both (the code is \
-             the library's, not a person's)."
-                .to_owned()
-        }
-        Some("recovery_not_started") => {
-            "The restore is no longer waiting on the hub: the library cancelled it, or it \
-             was not finished in time. Start it again."
-                .to_owned()
-        }
-        _ => e.user_text(),
+/// The outcome of a restore step that did not go on.
+fn restore_outcome(e: RestoreError) -> Result<Outcome, AppError> {
+    match e {
+        RestoreError::Vault(VaultError::Storage(e)) => Err(AppError::Internal(e.to_string())),
+        RestoreError::KeptUrl(e) => Err(AppError::Internal(e)),
+        RestoreError::Pending(at) => Ok(Outcome::Refused(format!(
+            "The hub hands the library out on {}; come back then.",
+            date_time(at)
+        ))),
+        RestoreError::NotWaiting => Ok(Outcome::Refused(
+            "No restore waits here: start it below.".to_owned(),
+        )),
+        e => Ok(Outcome::Refused(e.to_string())),
     }
 }
 
@@ -289,43 +289,17 @@ pub(crate) async fn restore_start(
         Ok(code) => code,
         Err(e) => return Ok(Outcome::Refused(e.to_string())),
     };
-    let fresh = super::profiles::user(state, |_, conn| Ok(vault::is_fresh(conn)?)).await?;
-    if !fresh {
-        return Ok(Outcome::Refused(VaultError::NotFresh.to_string()));
-    }
-    let info = match call(state, url.clone(), |c| c.info()).await? {
-        Ok(info) => info,
-        Err(e) => return Ok(Outcome::Refused(e.user_text())),
-    };
-    if let Some(refusal) = version_refusal(&info) {
-        return Ok(Outcome::Refused(refusal));
-    }
-    let keys = vault::code_keys(&code);
-    let (sent, login) = (handle.clone(), keys.login_key);
-    let ready_at = match call(state, url.clone(), move |c| {
-        c.start_library_recovery(&sent, &login)
-    })
-    .await?
+    let (st, client) = (state.clone(), state.hub_client(&url));
+    match blocking(move || vault::start_restore(st.userdata(), &client, &handle, &code, now()))
+        .await?
     {
-        Ok(at) => at,
-        Err(e) => return Ok(Outcome::Refused(restore_refusal(&e))),
-    };
-    let now = now();
-    let restore = Restore {
-        hub_url: url.to_string(),
-        handle,
-        started_at: now,
-        ready_at,
-    };
-    super::profiles::user(state, move |_, conn| {
-        Ok(vault::note_restore(conn, &restore)?)
-    })
-    .await?;
-    tracing::info!(ready_at, "a restore of a library was started");
-    if ready_at <= now {
-        return finish(state, &code).await;
+        Ok(Started::Waiting(_)) => Ok(Outcome::Done("restore_started")),
+        Ok(Started::Restored) => {
+            state.ask_library_refresh();
+            Ok(Outcome::Done("restored"))
+        }
+        Err(e) => restore_outcome(e),
     }
-    Ok(Outcome::Done("restore_started"))
 }
 
 /// Finishes the restore that waits here with the code typed again.
@@ -334,88 +308,18 @@ pub(crate) async fn restore_finish(state: &AppState, text: &str) -> Result<Outco
         Ok(code) => code,
         Err(e) => return Ok(Outcome::Refused(e.to_string())),
     };
-    finish(state, &code).await
-}
-
-async fn finish(state: &AppState, code: &RecoveryCode) -> Result<Outcome, AppError> {
-    let (pending, kept, fresh) = super::profiles::user(state, |_, conn| {
-        Ok((
-            vault::pending_restore(conn)?,
-            vault::finished(conn)?,
-            vault::is_fresh(conn)?,
-        ))
+    let st = state.clone();
+    let clients = state.clone();
+    match blocking(move || {
+        vault::finish_restore(st.userdata(), |url| clients.hub_client(url), &code, now())
     })
-    .await?;
-    let Some(pending) = pending else {
-        return Ok(Outcome::Refused(
-            "No restore waits here: start it below.".to_owned(),
-        ));
-    };
-    if !fresh {
-        return Ok(Outcome::Refused(VaultError::NotFresh.to_string()));
-    }
-    let url = HubUrl::parse(&pending.hub_url)
-        .map_err(|e| AppError::Internal(format!("the kept hub address: {e}")))?;
-    let keys = vault::code_keys(code);
-    let (library, token, sealed) = match kept {
-        Some(kept) => kept,
-        None => {
-            let (handle, login) = (pending.handle.clone(), keys.login_key);
-            match call(state, url.clone(), move |c| {
-                c.finish_library_recovery(&handle, &login)
-            })
-            .await?
-            {
-                Ok(done) => {
-                    let (library, token, vault) = (done.library, done.token, done.vault);
-                    let (l, t, v) = (library, token.clone(), vault.clone());
-                    super::profiles::user(state, move |_, conn| {
-                        Ok(vault::keep_finished(conn, &l, &t, &v)?)
-                    })
-                    .await?;
-                    (library, token, vault)
-                }
-                Err(ClientError::Hub { code: c, .. }) if c == "recovery_pending" => {
-                    return Ok(Outcome::Refused(format!(
-                        "The hub hands the library out on {}; come back then.",
-                        date_time(pending.ready_at)
-                    )));
-                }
-                Err(e) => {
-                    if e.code() == Some("recovery_not_started") {
-                        super::profiles::user(state, |_, conn| Ok(vault::forget_restore(conn)?))
-                            .await?;
-                    }
-                    return Ok(Outcome::Refused(restore_refusal(&e)));
-                }
-            }
-        }
-    };
-    let opened = match Vault::open(&keys.vault_key, &sealed) {
-        Ok(vault) => vault,
-        Err(e) => return Ok(Outcome::Refused(e.to_string())),
-    };
-    let vault_key = keys.vault_key.clone();
-    let result = super::profiles::user(state, move |_, conn| {
-        Ok(vault::restore(
-            conn,
-            &opened,
-            &vault_key,
-            &library,
-            &url,
-            &token,
-            now(),
-        ))
-    })
-    .await?;
-    match result {
+    .await?
+    {
         Ok(()) => {
-            tracing::warn!("the library was restored from its recovery code");
             state.ask_library_refresh();
             Ok(Outcome::Done("restored"))
         }
-        Err(VaultError::Storage(e)) => Err(AppError::Internal(e.to_string())),
-        Err(e) => Ok(Outcome::Refused(e.to_string())),
+        Err(e) => restore_outcome(e),
     }
 }
 

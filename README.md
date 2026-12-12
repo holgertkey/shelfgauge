@@ -58,6 +58,8 @@ shelfgauge profiles reset-pin NAME [PATH]       # remove a forgotten PIN
 shelfgauge profiles set-password NAME [PATH]    # set a profile's password (logins from other devices)
 shelfgauge profiles remove-password NAME [PATH] # remove a forgotten password
 shelfgauge profiles restore-backup NAME [PATH]  # put a member's notes back on the hub (see Running a hub)
+shelfgauge recovery code|status|cancel [PATH]   # the library's recovery code on its hub
+shelfgauge recovery restore HUB HANDLE [PATH]   # restore a lost library from its code into PATH
 shelfgauge hub [--data DIR]                     # run a hub (see Running a hub)
 ```
 

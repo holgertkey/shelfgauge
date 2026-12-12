@@ -438,6 +438,53 @@ pub struct HubInfo {
     pub mail: Option<HubMail>,
 }
 
+/// `(major, minor)` of a version text `MAJOR.MINOR.PATCH[+BUILD]`.
+pub(crate) fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split(['.', '+', '-']);
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// The refusal of a hub older than this library (its API is another), or of one
+/// newer than it works with, if it is: the text to show.
+pub fn version_refusal(info: &HubInfo) -> Option<String> {
+    let base = crate::VERSION.split('+').next().unwrap_or(crate::VERSION);
+    match info.protocol {
+        None => {
+            return Some(format!(
+                "This hub runs shelfgauge {}, an older version without the network of \
+                 libraries; the library needs a hub of {base} or newer. Ask the hub’s operator \
+                 to upgrade it.",
+                info.version
+            ));
+        }
+        Some(range) if range.max < crate::hub::PROTOCOL => {
+            return Some(format!(
+                "This hub runs shelfgauge {}; the library needs {base} or newer. Ask the \
+                 hub’s operator to upgrade it.",
+                info.version
+            ));
+        }
+        Some(range) if range.min > crate::hub::PROTOCOL => {
+            return Some(format!(
+                "This hub runs shelfgauge {}, which no longer works with this library \
+                 ({base}): update shelfgauge on this computer.",
+                info.version
+            ));
+        }
+        Some(_) => {}
+    }
+    let ours = major_minor(crate::VERSION)?;
+    let theirs = major_minor(&info.version)?;
+    (theirs < ours).then(|| {
+        let base = crate::VERSION.split('+').next().unwrap_or(crate::VERSION);
+        format!(
+            "This hub runs shelfgauge {}; the library needs {base} or newer. Ask the hub’s \
+             operator to upgrade it.",
+            info.version
+        )
+    })
+}
+
 /// The mail settings in [`HubInfo`] (V3 Phase 53).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HubMail {

@@ -22,7 +22,9 @@ Build numbers (`+NNN`) do not get their own sections.
   anyone's personal recovery code and gives no one's notes: after a restore the owner
   brings their own notes back with their own code, or starts them anew. The library's
   sealed vault on the hub follows its changes by itself (`[libraries]
-  max_vault_bytes`). The page also advises a copy of the library's folder.
+  max_vault_bytes`). The page also advises a copy of the library's folder. The same
+  from the command line: `shelfgauge recovery code`, `status` and `cancel`, and
+  `shelfgauge recovery restore HUB HANDLE PATH` (run it again after the delay).
 - Libraries can share books with people of other libraries they gave access to their
   catalog. It is off twice by default: the hub's operator turns it on with
   `[lending] outsiders = true` in `hub.toml` (with `book_requests_per_day`,

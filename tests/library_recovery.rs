@@ -319,3 +319,148 @@ async fn a_restored_library_is_the_same_library_with_a_new_token() {
     assert!(shelfgauge::web::hub_sync::round_once(&fresh.state).await);
     assert!(vault::stored(&fresh.userdata.lock()).unwrap().is_some());
 }
+
+/// Runs the binary with `args` (and `input` on standard input) off the runtime, which
+/// serves the hub meanwhile: stdout and stderr together, and whether it succeeded.
+async fn shelfgauge(args: Vec<String>, input: &str) -> (bool, String) {
+    let input = input.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_shelfgauge"))
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// `shelfgauge recovery` does on the command line what Settings → Hub does: the code
+/// (printed once), the status with a restore someone started, Cancel, and a restore
+/// into a new folder that waits for the hub's delay and is finished by the same
+/// command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_line_makes_the_code_and_restores_the_library() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let dir = lib.library.root().display().to_string();
+    let (ok, out) = shelfgauge(args(&["recovery", "status", &dir]), "").await;
+    assert!(ok, "{out}");
+    assert!(out.contains("no recovery code yet"), "{out}");
+    let (ok, out) = shelfgauge(args(&["recovery", "code", &dir]), "n\n").await;
+    assert!(ok && !out.contains("Make a new code?"), "{out}");
+    let code: String = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 26 + 6 && l.chars().filter(|c| *c == '-').count() == 6)
+        .unwrap_or_else(|| panic!("the code in {out}"))
+        .to_owned();
+    assert_eq!(vault_state(&hub, &lib).await["vault"]["rev"], 1);
+    // A second code is asked about; no means nothing changes.
+    let (ok, out) = shelfgauge(args(&["recovery", "code", &dir]), "n\n").await;
+    assert!(ok && out.contains("Nothing was changed"), "{out}");
+    let (_, out) = shelfgauge(args(&["recovery", "status", &dir]), "").await;
+    assert!(out.contains("has a recovery code since"), "{out}");
+    assert!(out.contains("No restore of this library waits"), "{out}");
+
+    // A restore into a new folder waits for the hub's delay.
+    let target = tempfile::tempdir().unwrap();
+    let new_dir = target.path().display().to_string();
+    let restore = args(&["recovery", "restore", &hub.url, "home", &new_dir]);
+    let (ok, out) = shelfgauge(restore.clone(), &format!("{code}\n")).await;
+    assert!(ok && out.contains("Started the restore of @home"), "{out}");
+    let config = std::fs::read_to_string(format!("{new_dir}/.shelfgauge/config.toml")).unwrap();
+    assert!(config.contains(&hub.url), "{config}");
+    let (_, out) = shelfgauge(restore.clone(), &format!("{code}\n")).await;
+    assert!(out.contains("the hub hands the library out at"), "{out}");
+    // The running library sees it and cancels it; the restore is then forgotten there.
+    let (_, out) = shelfgauge(args(&["recovery", "status", &dir]), "").await;
+    assert!(
+        out.contains("Someone started restoring this library"),
+        "{out}"
+    );
+    let (ok, out) = shelfgauge(args(&["recovery", "cancel", &dir]), "").await;
+    assert!(ok && out.contains("Cancelled the restore"), "{out}");
+    let (ok, out) = shelfgauge(restore.clone(), &format!("{code}\n")).await;
+    assert!(!ok && out.contains("no longer waiting on the hub"), "{out}");
+    let (_, out) = shelfgauge(args(&["recovery", "forget", &new_dir]), "").await;
+    assert!(out.contains("No restore waits here"), "{out}");
+    // A wrong code is refused like an unknown handle.
+    let (ok, out) = shelfgauge(restore.clone(), "0000-0000-0000-0000-0000-0000-00\n").await;
+    assert!(!ok, "{out}");
+}
+
+/// Without a delay the command finishes the restore at once: the same library id
+/// and handle with a new token, in a library that was not there before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_line_restores_at_once_without_a_delay() {
+    let hub = TestHub::start_with(|c| c.libraries.recovery_delay_hours = 0).await;
+    let lib = Lib::registered(&hub).await;
+    let old = lib.hub_library();
+    let dir = lib.library.root().display().to_string();
+    let (ok, out) = shelfgauge(args(&["recovery", "code", &dir, "--yes"]), "").await;
+    assert!(ok, "{out}");
+    let code = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 26 + 6)
+        .unwrap()
+        .to_owned();
+    let target = tempfile::tempdir().unwrap();
+    let new_dir = target.path().to_path_buf();
+    let (ok, out) = shelfgauge(
+        args(&[
+            "recovery",
+            "restore",
+            &hub.url,
+            "home",
+            &new_dir.display().to_string(),
+        ]),
+        &format!("{code}\n"),
+    )
+    .await;
+    assert!(ok && out.contains("Restored the library"), "{out}");
+    let userdata = shelfgauge::annotations::store::UserData::open(
+        &new_dir.join(".shelfgauge/userdata.sqlite"),
+    )
+    .unwrap();
+    let restored = hub_store::library(&userdata.lock()).unwrap().unwrap();
+    assert_eq!(restored.library_id, old.library_id);
+    assert_eq!(restored.handle, "home");
+    assert_ne!(restored.token.as_str(), old.token.as_str());
+    // Restoring again into it is refused: it is not fresh any more.
+    let (ok, out) = shelfgauge(
+        args(&[
+            "recovery",
+            "restore",
+            &hub.url,
+            "home",
+            &new_dir.display().to_string(),
+        ]),
+        &format!("{code}\n"),
+    )
+    .await;
+    assert!(!ok && out.contains("restore into a fresh library"), "{out}");
+}
