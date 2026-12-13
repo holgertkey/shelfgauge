@@ -221,7 +221,7 @@
     </div>
     <div class="field">
       <label class="check"><input type="checkbox" name="here" value="on" checked aria-describedby="hub-here-hint"> This computer is my device</label>
-      <p class="hint" id="hub-here-hint">Makes your own account on the hub with this computer as its device, so your marks and reading positions made here reach your phone. This computer then keeps your personal key: whoever administers it can read the notes you make here. Leave it unticked to make no account now; you can invite yourself later like anyone else.</p>
+      <p class="hint" id="hub-here-hint">Makes your own account on the hub with this computer as its device, so your marks and reading positions made here reach your phone. This computer then keeps your personal key: whoever administers it can read the notes you make here. Leave it unticked to make no account now; you can invite yourself later like anyone else.{% if let Some(days) = create.unused_days %} <strong>Then sign in on a device or send a book within {{ days }} days:</strong> this hub deletes a library nobody used by then, with its handle and invites.{% endif %}</p>
     </div>
     <div class="field">
       <label for="hub-owner">Your name</label>

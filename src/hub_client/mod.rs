@@ -648,6 +648,10 @@ pub struct HubLimits {
     pub max_sync_records: u64,
     /// Days without opens before a publication is deleted; 0 = never.
     pub publication_expiry_days: u32,
+    /// Days after which the hub deletes a library nobody used (no device signed in,
+    /// no publication); 0 = never (absent before 0.26).
+    #[serde(default)]
+    pub unused_library_days: Option<u32>,
 }
 
 /// A library just created on the hub.

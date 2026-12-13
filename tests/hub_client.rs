@@ -121,6 +121,24 @@ async fn a_new_hub_address_is_used_without_a_restart() {
     assert_eq!(lib.hub_library().handle, "home");
 }
 
+/// A hub that keeps unused libraries gets no warning about their deletion.
+#[tokio::test]
+async fn no_unused_warning_from_a_hub_that_keeps_unused_libraries() {
+    let hub = TestHub::start_with(|c| c.libraries.unused_library_days = 0).await;
+    let lib = Lib::new(&hub.url, "Home library");
+    let page = lib.get("/settings/hub").await;
+    assert!(
+        page.body.contains("Put the library on the hub"),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("Then sign in on a device"),
+        "{}",
+        page.body
+    );
+}
+
 #[tokio::test]
 async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let hub = TestHub::start().await;
@@ -138,6 +156,13 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     assert!(
         page.body.contains("value=\"home-library\""),
         "a suggested handle"
+    );
+    // Without "This computer is my device" the library must be used in time.
+    assert!(
+        page.body
+            .contains("Then sign in on a device or send a book within 7 days:"),
+        "{}",
+        page.body
     );
     assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
 

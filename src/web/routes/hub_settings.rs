@@ -84,6 +84,8 @@ struct CreateView {
     operator: Option<String>,
     /// The hub's terms page, if it has terms.
     terms: Option<String>,
+    /// Days after which the hub deletes a library nobody used, if it does.
+    unused_days: Option<u32>,
 }
 
 #[derive(Template)]
@@ -258,6 +260,7 @@ async fn create_view(
         closed: info.registration == "closed",
         operator,
         terms,
+        unused_days: info.limits.unused_library_days.filter(|&days| days > 0),
     }))
 }
 

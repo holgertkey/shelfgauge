@@ -797,6 +797,7 @@ mod tests {
                 max_record_bytes: 1,
                 max_sync_records: 1,
                 publication_expiry_days: 0,
+                unused_library_days: None,
             },
             passwords: None,
             operator: None,
