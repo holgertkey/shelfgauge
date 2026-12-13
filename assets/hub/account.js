@@ -44,9 +44,9 @@ export async function normalizeAddress(text) {
 }
 
 
-/** A name in its stored form, or null if it breaks the rules. */
+/** A typed name in its stored form (one leading `@` allowed), or null if it breaks the rules. */
 export async function normalizeName(text) {
-  return (await wasm()).normalizeLabel(text) || null;
+  return (await wasm()).readLabel(text) || null;
 }
 
 /** The login key and the wrapping key (an AES key) of `password`. */

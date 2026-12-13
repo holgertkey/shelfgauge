@@ -133,6 +133,11 @@ Build numbers (`+NNN`) do not get their own sections.
   minute instead of 7.
 - The hub reader sends the reading position when you stop reading (when the page is
   hidden or you leave the book), instead of 10 seconds after every page turn.
+- A field that takes only a library's handle or a person's name also takes it with a
+  leading `@`, as the short form shows it (`@mylib` for `mylib`): putting a library on
+  a hub, changing its handle, restoring it from its recovery code (on Settings → Hub
+  and `shelfgauge recovery restore`), changing one's name, and choosing one's address
+  in an invitation. Full addresses already took it.
 
 ### Fixed
 

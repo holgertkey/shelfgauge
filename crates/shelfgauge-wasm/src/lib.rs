@@ -300,6 +300,14 @@ pub fn normalize_label(text: &str) -> Option<String> {
     address::normalize_label(text)
 }
 
+/// A name or handle typed into a field of its own, in its stored form (one leading `@`
+/// allowed), or `undefined` if it breaks the hub's format (see
+/// [`shelfgauge_core::address::read_label`]).
+#[wasm_bindgen(js_name = readLabel)]
+pub fn read_label(text: &str) -> Option<String> {
+    address::read_label(text)
+}
+
 /// The QR code of `text` as inline SVG with `label` as its accessible name, or
 /// `undefined` if the text is too long (the reader's Add a device: made here, so the
 /// link's fragment never reaches the hub).

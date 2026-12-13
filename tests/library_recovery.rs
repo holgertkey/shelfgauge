@@ -46,6 +46,11 @@ async fn vault_state(hub: &TestHub, lib: &Lib) -> serde_json::Value {
 
 /// A fresh library that starts restoring `home` from `hub` with `code`.
 async fn start_restore(hub: &TestHub, code: &str) -> (Lib, common::hub::Reply) {
+    start_restore_as(hub, "home", code).await
+}
+
+/// A fresh library that starts restoring the library typed as `handle` from `hub`.
+async fn start_restore_as(hub: &TestHub, handle: &str, code: &str) -> (Lib, common::hub::Reply) {
     let fresh = Lib::new("", "Restored");
     std::fs::write(fresh.library.config_path(), "# Mine.\n").unwrap();
     let page = fresh.get("/settings/hub").await;
@@ -63,7 +68,7 @@ async fn start_restore(hub: &TestHub, code: &str) -> (Lib, common::hub::Reply) {
                 ("action", "restore_start"),
                 ("rev", &rev),
                 ("hub_url", &hub.url),
-                ("handle", "home"),
+                ("handle", handle),
                 ("code", code),
             ],
         )
@@ -141,6 +146,26 @@ async fn the_code_is_made_once_and_the_vault_follows_the_library() {
             .contains("knows no library with this handle and code"),
         "{}",
         reply.body
+    );
+}
+
+#[tokio::test]
+async fn a_restore_takes_the_handle_with_a_leading_mark() {
+    let hub = TestHub::start_with(|c| c.libraries.recovery_delay_hours = 72).await;
+    let lib = Lib::registered(&hub).await;
+    let code = make_code(&lib).await;
+    let (fresh, reply) = start_restore_as(&hub, " @Home ", &code).await;
+    assert_eq!(
+        reply.location(),
+        "/settings/hub?done=restore_started",
+        "{}",
+        reply.body
+    );
+    let page = fresh.get("/settings/hub?done=restore_started").await;
+    assert!(
+        page.body.contains("Restoring <code>@home</code>"),
+        "{}",
+        page.body
     );
 }
 

@@ -59,6 +59,26 @@ pub fn normalize_label(text: &str) -> Option<String> {
     valid.then_some(label)
 }
 
+/// A name or handle as a person typed it into a field of its own, in its stored form:
+/// like [`normalize_label`], but one leading `@` is allowed (the short form shows a
+/// handle as `@smiths`, so a copied one keeps it). Only for input; the hub's API and
+/// everything stored take [`normalize_label`]'s strict form.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::address::read_label;
+///
+/// assert_eq!(read_label(" @MyLib ").as_deref(), Some("mylib"));
+/// assert_eq!(read_label("mylib").as_deref(), Some("mylib"));
+/// assert_eq!(read_label("@@mylib"), None);
+/// assert_eq!(read_label("mylib@"), None);
+/// assert_eq!(read_label("@"), None);
+/// ```
+pub fn read_label(text: &str) -> Option<String> {
+    normalize_label(strip_handle_mark(text.trim()))
+}
+
 /// The lookalike skeleton of a normalized handle (V3 S12, Phase 44 decision 4): `_`
 /// and `-` dropped, then `rn` read as `m`, `0` as `o`, and `i` and `1` as `l`. Two
 /// handles with the same skeleton look alike, and a hub refuses a new handle whose
@@ -689,5 +709,17 @@ mod tests {
             "Eve eve.x@evil.example <olga.smiths>"
         );
         assert_eq!(with_display_name(" \n ", "olga.smiths"), "olga.smiths");
+    }
+
+    #[test]
+    fn a_typed_label_may_keep_one_leading_mark() {
+        for typed in ["mylib", "@mylib", " @MyLib ", "\t@mylib", "@ mylib"] {
+            assert_eq!(read_label(typed).as_deref(), Some("mylib"), "{typed:?}");
+        }
+        for typed in ["@@mylib", "mylib@", "my@lib", "@", "", "@ab", "@-mylib"] {
+            assert_eq!(read_label(typed), None, "{typed:?}");
+        }
+        // The stored form stays strict.
+        assert_eq!(normalize_label("@mylib"), None);
     }
 }

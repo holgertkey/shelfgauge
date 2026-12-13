@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::{date, date_time, render};
-use crate::hub::address::normalize_label;
+use crate::hub::address::{normalize_label, read_label};
 use crate::hub_client::keys;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
 use crate::hub_client::{ClientError, HubClient, HubUrl};
@@ -552,7 +552,7 @@ pub(crate) async fn save(
         }
         ("name", Some(library)) if here.is_some() => {
             let (account, (_, token)) = here.expect("checked");
-            let Some(name) = normalize_label(&form.name) else {
+            let Some(name) = read_label(&form.name) else {
                 return refused(&state, &current, mode, NAME_RULES.to_owned()).await;
             };
             let client = state.hub_client(&library.hub_url);

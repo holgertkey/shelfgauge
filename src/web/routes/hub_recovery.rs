@@ -9,7 +9,7 @@ use shelfgauge_core::recovery::RecoveryCode;
 use super::hub::{Outcome, call, configured_hub};
 use super::{date, date_time};
 use crate::annotations::now;
-use crate::hub::address::normalize_label;
+use crate::hub::address::read_label;
 use crate::hub_client::store::HubLibrary;
 use crate::hub_client::vault::{self, RestoreError, Started, VaultError};
 use crate::hub_client::{ClientError, VaultState};
@@ -213,7 +213,7 @@ pub(crate) async fn restore_start(
             "Enter the hub's address first.".to_owned(),
         ));
     };
-    let Some(handle) = normalize_label(handle) else {
+    let Some(handle) = read_label(handle) else {
         return Ok(Outcome::Refused(super::hub::NAME_RULES.to_owned()));
     };
     let code = match RecoveryCode::parse(text) {

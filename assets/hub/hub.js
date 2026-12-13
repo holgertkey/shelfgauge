@@ -1429,7 +1429,7 @@ async function accountSection(p) {
   if (owner) {
     section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and devices), its devices there too; Add a device above adds one from here."));
   } else {
-    const nameField = textField("New address", p.name, { maxlength: "32", autocomplete: "username" });
+    const nameField = textField("New address", p.name, { maxlength: "33", autocomplete: "username" });
     const namePw = passwordField("Your password");
     const oldPw = passwordField("Current password");
     const newPw = passwordField("New password", "new-password");
@@ -1741,10 +1741,10 @@ async function invitePage() {
     );
     return;
   }
-  const field = textField("Your address", "", { maxlength: "32", placeholder: "grandma", autocomplete: "username" });
+  const field = textField("Your address", "", { maxlength: "33", placeholder: "grandma", autocomplete: "username" });
   const address = el("p", { class: "hint" }, `Your address: ….${preview.handle}@${account.hubName()}`);
   field.input.addEventListener("input", () => {
-    address.textContent = `Your address: ${field.input.value.trim().toLowerCase() || "…"}.${preview.handle}@${account.hubName()}`;
+    address.textContent = `Your address: ${field.input.value.trim().replace(/^@/, "").toLowerCase() || "…"}.${preview.handle}@${account.hubName()}`;
   });
   // The address as it will read, and its rules, right under its field.
   const name = {

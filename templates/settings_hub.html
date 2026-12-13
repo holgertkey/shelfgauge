@@ -139,7 +139,7 @@
     <input type="hidden" name="action" value="handle">
     <div class="field">
       <label for="new-handle">New handle</label>
-      <input type="text" id="new-handle" name="handle" maxlength="32" autocomplete="off" spellcheck="false" required>
+      <input type="text" id="new-handle" name="handle" maxlength="33" autocomplete="off" spellcheck="false" required>
     </div>
     <div class="form-actions">
       <button type="submit">Change handle</button>
@@ -216,7 +216,7 @@
     <input type="hidden" name="action" value="create">
     <div class="field">
       <label for="hub-handle">The library’s handle</label>
-      <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-handle-hint">
+      <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="33" required aria-describedby="hub-handle-hint">
       <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
     </div>
     <div class="field">
@@ -225,7 +225,7 @@
     </div>
     <div class="field">
       <label for="hub-owner">Your name</label>
-      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="hub-owner-hint">
+      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="33" aria-describedby="hub-owner-hint">
       <p class="hint" id="hub-owner-hint">With the box ticked, your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
     </div>
     {%- if create.invite %}
@@ -287,7 +287,7 @@
     </div>
     <div class="field">
       <label for="restore-handle">The library's handle</label>
-      <input type="text" id="restore-handle" name="handle" autocomplete="off" spellcheck="false" maxlength="32" required>
+      <input type="text" id="restore-handle" name="handle" autocomplete="off" spellcheck="false" maxlength="33" required>
     </div>
     <div class="field">
       <label for="restore-code-start">The library's recovery code</label>

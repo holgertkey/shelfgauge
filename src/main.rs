@@ -1528,7 +1528,7 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
         }
         RecoveryAction::Restore { hub, handle } => {
             let url = HubUrl::parse(&hub).map_err(|e| anyhow::anyhow!("the hub's address: {e}"))?;
-            let handle = shelfgauge::hub::address::normalize_label(&handle)
+            let handle = shelfgauge::hub::address::read_label(&handle)
                 .ok_or_else(|| anyhow::anyhow!("{handle:?} is not a library's handle"))?;
             let waiting = vault::pending_restore(&user.lock())?;
             if let Some(waiting) = &waiting

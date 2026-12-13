@@ -2147,6 +2147,54 @@ async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
     assert_eq!(status, StatusCode::CREATED);
 }
 
+#[tokio::test]
+async fn typed_names_and_handles_may_keep_a_leading_mark() {
+    // The short form shows a handle as `@home`; one copied with its `@` is taken.
+    let hub = TestHub::start().await;
+    let lib = Lib::new(&hub.url, "Home library");
+    let reply = lib
+        .post(
+            "/settings/hub",
+            &[
+                ("action", "create"),
+                ("handle", " @Home "),
+                ("owner_name", "@Admin"),
+                ("here", "on"),
+                ("invite", &hub.invite()),
+            ],
+        )
+        .await;
+    assert_eq!(
+        reply.location(),
+        "/settings/hub?done=registering",
+        "{}",
+        reply.body
+    );
+    lib.registration_done().await;
+    assert_eq!(lib.hub_library().handle, "home");
+    assert_eq!(lib.account().unwrap().name.as_deref(), Some("admin"));
+    // Two marks, or one at the end, are still refused.
+    for handle in ["@@other", "other@"] {
+        let bad = lib
+            .post("/settings/hub", &[("action", "handle"), ("handle", handle)])
+            .await;
+        assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY, "{handle}");
+    }
+    let changed = lib
+        .post(
+            "/settings/hub",
+            &[("action", "handle"), ("handle", "@Smiths")],
+        )
+        .await;
+    assert_eq!(changed.location(), "/settings/hub?done=handle");
+    assert_eq!(lib.hub_library().handle, "smiths");
+    let renamed = lib
+        .post("/profile/devices", &[("action", "name"), ("name", "@Olga")])
+        .await;
+    assert_eq!(renamed.location(), "/profile/devices?done=renamed");
+    assert_eq!(lib.account().unwrap().name.as_deref(), Some("olga"));
+}
+
 // ---------- The library's catalog (Phase 31) ----------
 
 fn fb2_book(title: &str, author: &str) -> Vec<u8> {

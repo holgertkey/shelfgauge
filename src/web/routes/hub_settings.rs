@@ -30,7 +30,7 @@ use super::{date, date_time, render};
 use crate::annotations::now;
 use crate::config::Config;
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
-use crate::hub::address::normalize_label;
+use crate::hub::address::read_label;
 use crate::hub_client::keys::AccountKey;
 use crate::hub_client::library_keys;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
@@ -641,7 +641,10 @@ pub(crate) async fn save(
     if let Some(act) = act {
         let detail = match act {
             admin_log::Act::RestoreCancelled => String::new(),
-            _ => format!("@{}", form.handle.trim()),
+            _ => format!(
+                "@{}",
+                read_label(&form.handle).unwrap_or_else(|| form.handle.trim().to_owned())
+            ),
         };
         log_act(&state, &current, act, detail).await?;
     }
@@ -672,7 +675,7 @@ async fn change_handle(
     library: &HubLibrary,
     handle: &str,
 ) -> Result<Outcome, AppError> {
-    let Some(handle) = normalize_label(handle) else {
+    let Some(handle) = read_label(handle) else {
         return Ok(Outcome::Refused(NAME_RULES.to_owned()));
     };
     let token = library.token.clone();
@@ -1051,12 +1054,12 @@ async fn create_library(
             "No hub is set: enter its address above first.".to_owned(),
         ));
     };
-    let Some(handle) = normalize_label(handle) else {
+    let Some(handle) = read_label(handle) else {
         return Ok(Outcome::Refused(NAME_RULES.to_owned()));
     };
     let first = match first {
         None => None,
-        Some((profile, name)) => match normalize_label(name) {
+        Some((profile, name)) => match read_label(name) {
             Some(name) => Some((profile, name)),
             None => return Ok(Outcome::Refused(NAME_RULES.to_owned())),
         },

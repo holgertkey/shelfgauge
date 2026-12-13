@@ -1403,6 +1403,32 @@ export function readExport(text) {
 }
 
 /**
+ * A name or handle typed into a field of its own, in its stored form (one leading `@`
+ * allowed), or `undefined` if it breaks the hub's format (see
+ * [`shelfgauge_core::address::read_label`]).
+ * @param {string} text
+ * @returns {string | undefined}
+ */
+export function readLabel(text) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.readLabel(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        let v2;
+        if (r0 !== 0) {
+            v2 = getStringFromWasm0(r0, r1);
+            wasm.__wbindgen_export2(r0, r1 * 1, 1);
+        }
+        return v2;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * A new recovery code made from 17 fresh random bytes (`crypto.getRandomValues`), as
  * it is shown: groups of four joined by dashes (see
  * [`shelfgauge_core::recovery::RecoveryCode`]). Throws for another length.
