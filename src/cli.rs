@@ -123,6 +123,21 @@ pub enum Command {
     /// `forget`).
     #[command(subcommand)]
     Recovery(RecoveryCommand),
+    /// Make a copy of the library: one `.zip` of its `.shelfgauge/` folder (the
+    /// databases whole while the library runs, the caches left out), beside the
+    /// library's folder unless `--to` says where. The copy holds the library's hub
+    /// token and keys: keep it as safe as the library. To restore, unpack it into the
+    /// folder with the books. `copy --check FILE` lists what a copy holds.
+    Copy {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+        /// The file to write (it must not exist).
+        #[arg(long, value_name = "FILE")]
+        to: Option<PathBuf>,
+        /// List what the copy FILE holds instead of making one.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["path", "to"])]
+        check: Option<PathBuf>,
+    },
     /// Run a hub: encrypted books and reading data for the phones and other devices of
     /// shelfgauge libraries (`hub status`, `libraries`, `library`, `account`, `log`
     /// show it; `invite`, `registration`, `deny`, `probation`, `quota`, `takedown`,
@@ -674,6 +689,13 @@ pub enum Mode {
     Recovery(RecoveryAction),
     /// List the books that could not be parsed and exit.
     Errors,
+    /// Make a copy of the library (into the file given, or beside the library) and exit.
+    Copy {
+        /// The file to write.
+        to: Option<PathBuf>,
+    },
+    /// List what a copy of a library holds and exit (no library is opened).
+    CheckCopy(PathBuf),
     /// Run or manage a hub (the path is its data directory).
     Hub(HubAction),
 }
@@ -866,6 +888,20 @@ impl Cli {
             Some(Command::Scan { path }) => Invocation {
                 mode: Mode::Scan,
                 explicit_path: path.is_some(),
+                path: path.unwrap_or_else(current_dir),
+                overrides: ConfigOverrides::default(),
+            },
+            Some(Command::Copy {
+                check: Some(file), ..
+            }) => Invocation {
+                mode: Mode::CheckCopy(file),
+                explicit_path: false,
+                path: current_dir(),
+                overrides: ConfigOverrides::default(),
+            },
+            Some(Command::Copy { path, to, .. }) => Invocation {
+                mode: Mode::Copy { to },
+                explicit_path: false,
                 path: path.unwrap_or_else(current_dir),
                 overrides: ConfigOverrides::default(),
             },

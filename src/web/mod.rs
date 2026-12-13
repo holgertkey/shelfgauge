@@ -854,6 +854,10 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             post(routes::server_settings::restart),
         ),
         (
+            urls.settings_action("copy"),
+            post(routes::server_settings::copy),
+        ),
+        (
             urls.settings_hub(),
             get(routes::hub_settings::page).post(routes::hub_settings::save),
         ),

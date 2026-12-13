@@ -60,6 +60,8 @@ shelfgauge profiles remove-password NAME [PATH] # remove a forgotten password
 shelfgauge profiles restore-backup NAME [PATH]  # put a member's notes back on the hub (see Running a hub)
 shelfgauge recovery code|status|cancel [PATH]   # the library's recovery code on its hub
 shelfgauge recovery restore HUB HANDLE [PATH]   # restore a lost library from its code into PATH
+shelfgauge copy [PATH] [--to FILE]              # a copy of the library: one .zip of its .shelfgauge folder
+shelfgauge copy --check FILE                    # list what a copy holds
 shelfgauge hub [--data DIR]                     # run a hub (see Running a hub)
 ```
 
@@ -83,6 +85,13 @@ Books that could not be read are counted as errors in the scan summary and marke
 per book (`archive.zip/entry.fb2` for a book inside an archive). Files that could not be
 opened at all (I/O errors) are not recorded: `scan` logs them as warnings and reads them
 again at the next scan.
+
+`shelfgauge copy` (or **Make a copy of the library** on Settings → Server) puts one
+`.zip` of `.shelfgauge/` beside the library's folder, without the caches that rebuild
+themselves; the databases go in whole while the library runs. To restore, unpack it into
+the folder with the books. The copy holds the library's hub token and keys: keep it as
+safe as the library. The hub is optional: without `[hub] url` the library makes no
+network call.
 
 ### Logs
 

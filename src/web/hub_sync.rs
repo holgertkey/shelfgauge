@@ -35,6 +35,12 @@ use crate::storage::books::live_books_by_key;
 /// How long the watcher waits before asking again a hub of another protocol.
 const PROTOCOL_RETRY: Duration = Duration::from_secs(600);
 
+/// Whether the library uses a hub: `[hub] url` is set (read each time: Settings → Hub
+/// changes it without a restart). Without it the worker makes no call (V3 S38).
+fn hub_on(state: &AppState) -> bool {
+    !state.config().hub.url.is_empty()
+}
+
 /// How often queued changes are pushed.
 pub const TICK: Duration = Duration::from_secs(30);
 
@@ -1502,7 +1508,7 @@ async fn watch_requests(
     loop {
         let userdata = state.userdata_handle();
         let library = match blocking(move || store::library(&userdata.lock())).await {
-            Ok(Ok(Some(library))) => library,
+            Ok(Ok(Some(library))) if hub_on(&state) => library,
             _ => {
                 hub = None;
                 holding.store(false, Ordering::Relaxed);
@@ -1819,6 +1825,12 @@ async fn round(
     let now_instant = Instant::now();
     // Asked for by the watcher too, when a member joined since the last list.
     let library_due = state.take_library_refresh() || now_instant >= library_schedule.next_full;
+    // Without `[hub] url` the library makes no call (S38), even when it was put on a
+    // hub before (the address taken out of config.toml by hand).
+    if !hub_on(state) {
+        schedules.clear();
+        return Ok(());
+    }
     let userdata = state.userdata_handle();
     let library = blocking(move || store::library(&userdata.lock())).await??;
     if library_due {

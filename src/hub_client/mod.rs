@@ -932,6 +932,16 @@ pub struct FinishedRecovery {
     pub vault: Vec<u8>,
 }
 
+/// The calls made by every [`HubClient`] of this process (V3 S38: a library without a
+/// hub makes none, kept by a test).
+static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many calls the hub clients of this process have made. For tests.
+#[doc(hidden)]
+pub fn calls_made() -> u64 {
+    CALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A blocking client of one hub; the device token is passed per call.
 #[derive(Debug, Clone)]
 pub struct HubClient {
@@ -967,6 +977,12 @@ impl HubClient {
         }
     }
 
+    /// The agent for one call, counted ([`calls_made`]).
+    fn agent(&self) -> &ureq::Agent {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &self.agent
+    }
+
     /// The hub's URL.
     pub fn url(&self) -> &HubUrl {
         &self.url
@@ -975,7 +991,7 @@ impl HubClient {
     /// `GET /api/info`.
     pub fn info(&self) -> Result<HubInfo, ClientError> {
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("info"))
             .call()
             .map_err(transport)?;
@@ -1022,7 +1038,7 @@ impl HubClient {
             body["nonces"] = json!(proof.nonces);
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("libraries"))
             .send_json(body)
             .map_err(transport)?;
@@ -1043,7 +1059,7 @@ impl HubClient {
             bits: u8,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("libraries/challenge"))
             .call()
             .map_err(transport)?;
@@ -1063,7 +1079,7 @@ impl HubClient {
     /// device, publication and record.
     pub fn delete_library(&self, token: &Secret) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api("library"))
             .header("Authorization", bearer(token))
             .call()
@@ -1075,7 +1091,7 @@ impl HubClient {
     /// restore of it from its recovery code that waits.
     pub fn vault_state(&self, token: &Secret) -> Result<VaultState, ClientError> {
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/vault"))
             .header("Authorization", bearer(token))
             .call()
@@ -1097,7 +1113,7 @@ impl HubClient {
             rev: i64,
         }
         let response = self
-            .agent
+            .agent()
             .put(self.url.api("library/vault"))
             .header("Authorization", bearer(token))
             .send_json(json!({
@@ -1114,7 +1130,7 @@ impl HubClient {
     /// started with its recovery code.
     pub fn cancel_library_recovery(&self, token: &Secret) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api("library/recovery"))
             .header("Authorization", bearer(token))
             .call()
@@ -1134,7 +1150,7 @@ impl HubClient {
             ready_at: i64,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library-recovery/start"))
             .send_json(json!({ "handle": handle, "login_key": URL_SAFE_NO_PAD.encode(login_key) }))
             .map_err(transport)?;
@@ -1156,7 +1172,7 @@ impl HubClient {
             vault: String,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library-recovery/finish"))
             .send_json(json!({ "handle": handle, "login_key": URL_SAFE_NO_PAD.encode(login_key) }))
             .map_err(transport)?;
@@ -1182,7 +1198,7 @@ impl HubClient {
             recovery: String,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("recover/open"))
             .send_json(
                 json!({ "address": address, "login_key": URL_SAFE_NO_PAD.encode(login_key) }),
@@ -1198,7 +1214,7 @@ impl HubClient {
     /// operator's notices.
     pub fn library_state(&self, token: &Secret) -> Result<LibraryState, ClientError> {
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/state"))
             .header("Authorization", bearer(token))
             .call()
@@ -1209,7 +1225,7 @@ impl HubClient {
     /// `POST /api/library/handle`.
     pub fn set_handle(&self, token: &Secret, handle: &str) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/handle"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "handle": handle }))
@@ -1221,7 +1237,7 @@ impl HubClient {
     /// generation a first set must exceed, and whether it has a card.
     pub fn library_keys(&self, token: &Secret) -> Result<HubKeys, ClientError> {
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/keys"))
             .header("Authorization", bearer(token))
             .call()
@@ -1242,7 +1258,7 @@ impl HubClient {
             body["change"] = json!(shelfgauge_core::card::SignedJson::from(change));
         }
         let response = self
-            .agent
+            .agent()
             .put(self.url.api("library/keys"))
             .header("Authorization", bearer(token))
             .send_json(body)
@@ -1257,7 +1273,7 @@ impl HubClient {
         card: &shelfgauge_core::card::Signed,
     ) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             // This library reads letters (V3 Phase 53): the hub takes letters for it.
             .put(self.url.api("library/card?letters=1"))
             .header("Authorization", bearer(token))
@@ -1289,7 +1305,7 @@ impl HubClient {
             accounts: Vec<Item>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/accounts"))
             .header("Authorization", bearer(token))
             .call()
@@ -1330,7 +1346,7 @@ impl HubClient {
             delete_at: Option<i64>,
         }
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("library/accounts/{id}")))
             .header("Authorization", bearer(token))
             .call()
@@ -1346,7 +1362,7 @@ impl HubClient {
     /// member's account.
     pub fn keep_member(&self, token: &Secret, id: &AccountId) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .post(self.url.api(&format!("library/accounts/{id}/keep")))
             .header("Authorization", bearer(token))
             .send_empty()
@@ -1371,7 +1387,7 @@ impl HubClient {
             .map(|(id, data)| json!({ "id": id, "data": URL_SAFE_NO_PAD.encode(data) }))
             .collect();
         let response = self
-            .agent
+            .agent()
             .post(self.url.api(&format!("library/accounts/{id}/restore")))
             .header("Authorization", bearer(token))
             .send_json(json!({ "records": records }))
@@ -1387,7 +1403,7 @@ impl HubClient {
             removed: u32,
         }
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("library/accounts/{id}/devices")))
             .header("Authorization", bearer(token))
             .call()
@@ -1410,7 +1426,7 @@ impl HubClient {
             expires_at: i64,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/invites"))
             .header("Authorization", bearer(token))
             .send_json(json!({
@@ -1430,7 +1446,7 @@ impl HubClient {
     /// expired) counts as withdrawn.
     pub fn withdraw_invite(&self, token: &Secret, id: &AccountId) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("library/invites/{id}")))
             .header("Authorization", bearer(token))
             .call()
@@ -1448,7 +1464,7 @@ impl HubClient {
         password: &PasswordUpload<'_>,
     ) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .put(self.url.api("library/owner/password"))
             .header("Authorization", bearer(token))
             .send_json(json!({
@@ -1465,7 +1481,7 @@ impl HubClient {
     /// `POST /api/library/owner/name`.
     pub fn set_owner_name(&self, token: &Secret, name: &str) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/owner/name"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "name": name }))
@@ -1489,7 +1505,7 @@ impl HubClient {
         let one_time = AccountKey::generate()?;
         let payload = keys::seal_slots(&one_time, keys::PAIRING_KIND, slots)?;
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("pairings"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "payload": URL_SAFE_NO_PAD.encode(payload) }))
@@ -1509,7 +1525,7 @@ impl HubClient {
             devices: Vec<DeviceBody>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/owner/devices"))
             .header("Authorization", bearer(token))
             .call()
@@ -1536,7 +1552,7 @@ impl HubClient {
     /// `DELETE /api/library/owner/devices/{id}`.
     pub fn remove_owner_device(&self, token: &Secret, id: i64) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("library/owner/devices/{id}")))
             .header("Authorization", bearer(token))
             .call()
@@ -1556,7 +1572,7 @@ impl HubClient {
         blob: &[u8],
     ) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .put(self.url.api(&format!("pub/{id}/{path}")))
             .config()
             .timeout_global(Some(BLOB_TIMEOUT))
@@ -1580,7 +1596,7 @@ impl HubClient {
         days: u32,
     ) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .put(self.url.api(&format!("pub/{id}/{path}?share={days}")))
             .config()
             .timeout_global(Some(BLOB_TIMEOUT))
@@ -1611,7 +1627,7 @@ impl HubClient {
             publications: Vec<Item>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("pub"))
             .header("Authorization", bearer(token))
             .call()
@@ -1634,7 +1650,7 @@ impl HubClient {
         id: &PublicationId,
     ) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("pub/{id}")))
             .header("Authorization", bearer(token))
             .call()
@@ -1655,7 +1671,7 @@ impl HubClient {
     ) -> Result<(), ClientError> {
         let path = path.into();
         let response = self
-            .agent
+            .agent()
             .put(self.url.api(&format!("catalog/{path}")))
             .config()
             .timeout_global(Some(BLOB_TIMEOUT))
@@ -1675,7 +1691,7 @@ impl HubClient {
     ) -> Result<(), ClientError> {
         let path = path.into();
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("catalog/{path}")))
             .header("Authorization", bearer(token))
             .call()
@@ -1719,7 +1735,7 @@ impl HubClient {
             blobs: Vec<Item>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("catalog"))
             .header("Authorization", bearer(token))
             .call()
@@ -1784,7 +1800,7 @@ impl HubClient {
             false => format!("library/pending?{}", query.join("&")),
         };
         let response = self
-            .agent
+            .agent()
             .get(self.url.api(&path))
             .config()
             .timeout_global(Some(CALL_TIMEOUT + Duration::from_secs(wait.into())))
@@ -1814,7 +1830,7 @@ impl HubClient {
             publications: Vec<Item>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("pub"))
             .header("Authorization", bearer(token))
             .call()
@@ -1850,7 +1866,7 @@ impl HubClient {
             })
             .collect();
         let mut request = self
-            .agent
+            .agent()
             .post(self.url.api("sync"))
             .header("Authorization", bearer(token));
         if let Some(account) = account {
@@ -1887,7 +1903,7 @@ impl HubClient {
             more: bool,
         }
         let mut request = self
-            .agent
+            .agent()
             .get(self.url.api(&format!("sync?since={since}&limit=500")))
             .header("Authorization", bearer(token));
         if let Some(account) = account {
@@ -1949,7 +1965,7 @@ impl HubClient {
             more: bool,
         }
         let response = self
-            .agent
+            .agent()
             .get(
                 self.url
                     .api(&format!("library/mailbox?since={since}&limit=500")),
@@ -2003,7 +2019,7 @@ impl HubClient {
             deleted: u64,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/mailbox/delete"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "ids": ids }))
@@ -2031,7 +2047,7 @@ impl HubClient {
             delivered_at: i64,
         }
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/mail"))
             .header("Authorization", bearer(token))
             .send_json(json!({
@@ -2056,7 +2072,7 @@ impl HubClient {
             public: String,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api(&format!("library/mail/key/{account}")))
             .header("Authorization", bearer(token))
             .call()
@@ -2073,7 +2089,7 @@ impl HubClient {
     /// under the grant key).
     pub fn reply_write(&self, reply: &str, id: &str, data: &[u8]) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("reply"))
             .header("Authorization", format!("Bearer {reply}"))
             .send_json(json!({ "id": id, "data": URL_SAFE_NO_PAD.encode(data) }))
@@ -2085,7 +2101,7 @@ impl HubClient {
     /// now, by hash with their expiry.
     pub fn reply_tokens(&self, token: &Secret) -> Result<Vec<GivenToken>, ClientError> {
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/reply-tokens"))
             .header("Authorization", bearer(token))
             .call()
@@ -2102,7 +2118,7 @@ impl HubClient {
     ) -> Result<Vec<GivenToken>, ClientError> {
         let hashes: Vec<String> = hashes.iter().map(|h| URL_SAFE_NO_PAD.encode(h)).collect();
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/reply-tokens/keep"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "hashes": hashes }))
@@ -2118,7 +2134,7 @@ impl HubClient {
     ) -> Result<(), ClientError> {
         let hashes: Vec<String> = hashes.iter().map(|h| URL_SAFE_NO_PAD.encode(h)).collect();
         let response = self
-            .agent
+            .agent()
             .post(self.url.api("library/reply-tokens/release"))
             .header("Authorization", bearer(token))
             .send_json(json!({ "hashes": hashes }))
@@ -2133,7 +2149,7 @@ impl HubClient {
             hashes: Vec<String>,
         }
         let response = self
-            .agent
+            .agent()
             .get(self.url.api("library/read-tokens"))
             .header("Authorization", bearer(token))
             .call()
@@ -2145,7 +2161,7 @@ impl HubClient {
     /// `PUT /api/library/read-tokens/{hash}`: registers a read token by its hash.
     pub fn add_read_token(&self, token: &Secret, hash: &[u8; 32]) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .put(self.url.api(&format!(
                 "library/read-tokens/{}",
                 URL_SAFE_NO_PAD.encode(hash)
@@ -2160,7 +2176,7 @@ impl HubClient {
     /// gone is no error).
     pub fn delete_read_token(&self, token: &Secret, hash: &[u8; 32]) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!(
                 "library/read-tokens/{}",
                 URL_SAFE_NO_PAD.encode(hash)
@@ -2174,7 +2190,7 @@ impl HubClient {
     /// `PUT /api/library/blocks/{account}`: blocks an account of another library.
     pub fn block(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .put(self.url.api(&format!("library/blocks/{account}")))
             .header("Authorization", bearer(token))
             .send_empty()
@@ -2186,7 +2202,7 @@ impl HubClient {
     /// blocked is no error).
     pub fn unblock(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
         let response = self
-            .agent
+            .agent()
             .delete(self.url.api(&format!("library/blocks/{account}")))
             .header("Authorization", bearer(token))
             .call()
@@ -2397,6 +2413,15 @@ fn empty(response: ureq::http::Response<ureq::Body>) -> Result<(), ClientError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_call_is_counted_even_one_that_fails() {
+        // Nothing listens on port 1 of this computer: the call fails at once.
+        let client = HubClient::new(HubUrl::parse("http://127.0.0.1:1").unwrap());
+        let before = calls_made();
+        assert!(client.info().is_err());
+        assert!(calls_made() > before);
+    }
 
     #[test]
     fn hub_error_codes_have_plain_texts() {

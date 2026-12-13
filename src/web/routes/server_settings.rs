@@ -1,8 +1,9 @@
 //! Settings → Server (Phase 30, decision 12; V3 Phase 44.1): `[server]` of
 //! `config.toml`, editable on this computer only (other devices still cannot change
 //! them: a remote change of `bind` or `auth` could lock the library out), applied by
-//! **Save and restart** (decision 4: said before the button), and **Restart**. The
-//! `[hub]` keys are on Settings → Hub ([`super::hub_settings`]).
+//! **Save and restart** (decision 4: said before the button), **Restart**, and **Make
+//! a copy of the library** (V3 Phase 53.4, [`crate::copy`]). The `[hub]` keys are on
+//! Settings → Hub ([`super::hub_settings`]).
 //!
 //! The file is edited like the rest of the settings page ([`edit_restart_keys`]),
 //! validated before it is written, and a form rendered before another edit of the
@@ -46,6 +47,9 @@ struct ServerPage {
     remote_admin: bool,
     action: String,
     restart_action: String,
+    copy_action: String,
+    /// Where a copy goes.
+    copy_to: String,
     settings_action: String,
     hub_settings_action: String,
 }
@@ -154,6 +158,11 @@ async fn page_response(
         remote_admin: config.server.remote_admin,
         action: urls.settings_action("server"),
         restart_action: urls.settings_action("restart"),
+        copy_action: urls.settings_action("copy"),
+        copy_to: crate::copy::default_destination(state.library(), crate::annotations::now())
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
         settings_action: urls.settings(),
         hub_settings_action: urls.settings_hub(),
     };
@@ -335,6 +344,52 @@ pub(crate) async fn restart(
     local_only(&current)?;
     tracing::info!("restart asked for on the settings page");
     Ok(restarting(&state))
+}
+
+/// `POST /settings/copy` (admin, this computer only): makes a copy of the library
+/// beside its folder ([`crate::copy`]) and shows where it went.
+pub(crate) async fn copy(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    local_only(&current)?;
+    let mode = SidebarMode::from_headers(&headers);
+    let library = state.library().clone();
+    let made = crate::web::blocking(move || {
+        let to = crate::copy::default_destination(&library, crate::annotations::now());
+        crate::copy::make(&library, &to)
+    })
+    .await?;
+    let (notice, error, status) = match made {
+        Ok(report) => {
+            let size = std::fs::metadata(&report.path).map_or(0, |m| m.len());
+            tracing::info!(files = report.entries.len(), bytes = size, "library copied");
+            (
+                Some(format!(
+                    "The copy is made: {} ({} files, {} bytes). It holds the library's hub \
+                     token and keys: keep it as safe as the library.",
+                    report.path.display(),
+                    report.entries.len(),
+                    size
+                )),
+                None,
+                StatusCode::OK,
+            )
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot copy the library");
+            (
+                None,
+                Some(format!(
+                    "The copy could not be made: {e}. `shelfgauge copy --to FILE` makes it \
+                     elsewhere."
+                )),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    };
+    page_response(&state, &current, mode, notice, error, status).await
 }
 
 /// Restarts shelfgauge once the answer is sent; the answer tells the browser to come

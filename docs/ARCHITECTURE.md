@@ -2324,6 +2324,31 @@ unchanged (its golden test must not change). TXT and `.fbz` followed in 0.9.0, H
 (opt-in) followed in 0.10.0; no other formats (decided 2026-10-15). Images of HTML books
 (sibling files) need a container-layer extension and come later.
 
+### The hub optional; a copy of the library (V3 Phase 53.4, 0.28.0)
+
+- **The hub stays optional** (V3 S38). The hub sync worker (`web::hub_sync`) reads
+  `[hub] url` at every round and at every turn of its request watcher. With the URL
+  empty it makes no call, even with a registration stored in `userdata.sqlite` (the
+  address taken out of `config.toml` by hand). Every `HubClient` call is counted
+  (`hub_client::calls_made`). `tests/hub_optional.rs` serves every page of a library
+  without a hub (the admin pages, the reader, search, notes and the export), runs a
+  round, makes a copy, and checks that the count stays 0. It is a test binary of its
+  own, because the count is per process.
+- **A copy of the library** (`crate::copy`; `shelfgauge copy [PATH] [--to FILE]`,
+  `--check FILE`; **Make a copy of the library** on Settings → Server, admins on this
+  computer only):
+  - It is one `.zip` of `.shelfgauge/` with entries under `.shelfgauge/`, so it is
+    restored by unpacking it into the folder with the books.
+  - It leaves out the `content`, `covers`, `cache` and `tmp` folders, SQLite's side
+    files and `.zip` files.
+  - Each `*.db` and `*.sqlite` goes in through `VACUUM INTO` a scratch file beside the
+    archive, so the copy is whole while the library writes.
+  - By default it is written beside the library's folder (never inside it, where the
+    scanner would read it) as `shelfgauge-<folder>-<date>.zip`, with `-2`, `-3`, ...
+    added if the name is taken. An existing file is never overwritten.
+  - It is not encrypted and holds the library's hub token and keys. The page and the
+    command say so.
+
 ### Book files (0.19.0)
 
 A publication in one file (decisions in `.debug/docs/sg-v2devplan.md`, Phase 27):

@@ -40,6 +40,9 @@ fn main() -> anyhow::Result<()> {
     if let Mode::Hub(action) = invocation.mode {
         return hub(&invocation.path, invocation.explicit_path, action);
     }
+    if let Mode::CheckCopy(file) = &invocation.mode {
+        return check_copy(file);
+    }
 
     let library = if invocation.explicit_path {
         Library::open(&invocation.path)?
@@ -79,7 +82,8 @@ fn main() -> anyhow::Result<()> {
         Mode::Profiles(action) => profiles(&library, &config, action),
         Mode::Recovery(action) => recovery(&library, action),
         Mode::Errors => errors(&library),
-        Mode::Hub(_) => unreachable!("handled before the library is opened"),
+        Mode::Copy { to } => copy(&library, to),
+        Mode::Hub(_) | Mode::CheckCopy(_) => unreachable!("handled before the library is opened"),
     }
 }
 
@@ -1590,6 +1594,51 @@ fn errors(library: &Library) -> anyhow::Result<()> {
         1 => println!("1 book could not be read."),
         n => println!("{n} books could not be read."),
     }
+    Ok(())
+}
+
+/// `shelfgauge copy`: a copy of the library in `to` or beside its folder.
+fn copy(library: &Library, to: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    let chosen = to.is_some();
+    let to = to.unwrap_or_else(|| {
+        shelfgauge::copy::default_destination(library, shelfgauge::annotations::now())
+    });
+    let report = shelfgauge::copy::make(library, &to).map_err(|e| {
+        let error = anyhow::Error::new(e);
+        if chosen {
+            error
+        } else {
+            error.context("cannot make the copy beside the library (`--to FILE` puts it elsewhere)")
+        }
+    })?;
+    let written = std::fs::metadata(&report.path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    println!(
+        "Copied {} files ({}) into {} ({}).",
+        report.entries.len(),
+        size_text(report.bytes()),
+        report.path.display(),
+        size_text(written)
+    );
+    println!(
+        "The copy holds the library's hub token and keys: whoever has it is the library. \
+         Keep it as safe as the library. To restore, unpack it into the folder with the books."
+    );
+    Ok(())
+}
+
+/// `shelfgauge copy --check FILE`: what a copy holds.
+fn check_copy(file: &std::path::Path) -> anyhow::Result<()> {
+    let report = shelfgauge::copy::check(file)?;
+    for (name, size) in &report.entries {
+        println!("{name}  {}", size_text(*size));
+    }
+    println!(
+        "{} files ({}); the archive reads through without errors.",
+        report.entries.len(),
+        size_text(report.bytes())
+    );
     Ok(())
 }
 

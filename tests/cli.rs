@@ -610,3 +610,44 @@ fn password_login_setup() {
     let output = run(dir.path(), &["profiles", "remove", "Bea", "--yes"]);
     assert!(output.status.success(), "{}", stderr(&output));
 }
+
+#[test]
+fn copy_makes_a_zip_beside_the_library_and_check_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let books = dir.path().join("books");
+    std::fs::create_dir(&books).unwrap();
+    assert!(run(dir.path(), &["scan", "books"]).status.success());
+    // Not a library: refused, nothing written.
+    let output = run(dir.path(), &["copy"]);
+    assert!(!output.status.success());
+
+    let output = run(&books, &["copy"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("whoever has it is the library"), "{out}");
+    let made: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("shelfgauge-books-") && n.ends_with(".zip"))
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+
+    let to = dir.path().join("mine.zip");
+    let output = run(&books, &["copy", "--to", to.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    // Never over an existing file.
+    let output = run(&books, &["copy", "--to", to.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("exists already"),
+        "{}",
+        stderr(&output)
+    );
+
+    let output = run(dir.path(), &["copy", "--check", "mine.zip"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains(".shelfgauge/library.db"), "{out}");
+    assert!(out.contains(".shelfgauge/config.toml"), "{out}");
+    assert!(out.contains("reads through without errors"), "{out}");
+}

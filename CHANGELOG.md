@@ -10,6 +10,15 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Added
 
+- **A copy of the library.** **Make a copy of the library** on Settings → Server and
+  `shelfgauge copy [PATH] [--to FILE]` make one `.zip` of the library's `.shelfgauge`
+  folder: profiles, notes, reading places, settings and the hub's data, without the
+  caches that rebuild themselves. The databases go in whole while the library runs. By
+  default the copy is put beside the library's folder as
+  `shelfgauge-<folder>-<date>.zip`. To restore, unpack it into the folder with the
+  books. `shelfgauge copy --check FILE` lists what a copy holds. The copy holds the
+  library's hub token and keys and is not encrypted, so keep it as safe as the
+  library.
 - **The library's recovery code.** A library on a hub can make a recovery code of its
   own on Settings → Hub (shown once, with a text file to download; **New library
   recovery code** replaces it). If the library's computer or folder is lost without a
@@ -76,6 +85,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- A library whose `[hub] url` is empty makes no call to a hub, even if it was put on a
+  hub before. The hub stays optional: everything a library does on its own works
+  without one, and a test keeps it so.
 - A hub serves many more libraries on the same server. Reads are answered beside
   writes (`[server] db_readers` read-only connections), a library's usage is kept as
   counters instead of summed at every write, the times someone was last seen are
