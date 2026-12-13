@@ -236,7 +236,7 @@ async fn page_response(
     code: Option<String>,
 ) -> Result<Response, AppError> {
     let library = hub_library(state).await?;
-    let account = hub_account(state, current.id()).await?;
+    let mut account = hub_account(state, current.id()).await?;
     let configured = configured_hub(state);
     let admin = current.is_admin();
     let mut error = error;
@@ -246,10 +246,10 @@ async fn page_response(
     let mut devices = Vec::new();
     let mut devices_error = None;
     let mut has_password = false;
-    if let (Some(library), Some(account)) = (&library, &account)
-        && let Some((own, token)) = account.device.clone()
+    if let (Some(library), Some(held)) = (&library, &account)
+        && let Some((own, token)) = held.device.clone()
     {
-        let key = account.key.clone();
+        let key = held.key.clone();
         let listed = call(state, library.hub_url.clone(), move |c| {
             let devices = c.devices(&token)?;
             let password = match c.bundle(&token) {
@@ -277,6 +277,14 @@ async fn page_response(
                         last_seen: date_time(d.last_seen_at),
                     })
                     .collect();
+            }
+            // The person removed this computer elsewhere: it is no longer their
+            // device, here at once rather than at the next keep-alive.
+            Err(e) if e.is_unauthorized() => {
+                let (st, profile) = (state.clone(), current.id());
+                blocking(move || crate::hub_client::sync::signed_out(st.userdata(), profile))
+                    .await??;
+                account = hub_account(state, current.id()).await?;
             }
             Err(e) => devices_error = Some(e.user_text()),
         }

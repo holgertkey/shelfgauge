@@ -5713,3 +5713,71 @@ async fn a_librarys_owner_account_of_0_27_becomes_a_device_here() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+/// The computer removed on the phone right after a round (its keep-alive done for
+/// hours): Phone and devices notices at once and offers to sign in again, and a
+/// pairing link from the phone signs the computer in (found by `admins_smoke.mjs`).
+#[tokio::test]
+async fn phone_and_devices_notices_the_computer_removed_at_once() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let phone = lib.phone(&hub).await;
+    let (computer, _) = lib.account().unwrap().device.unwrap();
+    let (status, _) = hub
+        .api(
+            Method::DELETE,
+            &format!("devices/{computer}"),
+            Some(&phone.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The round's keep-alive waits for hours: the round alone does not notice.
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let page = lib.get("/profile/devices").await;
+    assert!(
+        page.body.contains("Sign in to the hub on this computer"),
+        "{}",
+        page.body
+    );
+    let account = lib.account().unwrap();
+    assert!(!account.on_this_computer && account.device.is_none() && account.personal.is_none());
+    // Add a device on the phone: its link signs the computer in again.
+    let (status, made) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(&phone.token),
+            Some(serde_json::json!({
+                "payload": URL_SAFE_NO_PAD.encode(keys::seal_slots(
+                    &AccountKey::new([7; 32]),
+                    keys::PAIRING_KIND,
+                    &keys::slots(&phone.key, phone.personal.as_ref()),
+                ).unwrap()),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let link = format!(
+        "{}/pair#{}.{}",
+        hub.url,
+        made["secret"].as_str().unwrap(),
+        AccountKey::new([7; 32]).to_text()
+    );
+    let signed = lib
+        .post(
+            "/profile/devices",
+            &[("action", "here_link"), ("link", link.as_str())],
+        )
+        .await;
+    assert_eq!(
+        signed.location(),
+        "/profile/devices?done=here",
+        "{}",
+        signed.body
+    );
+    let again = lib.account().unwrap();
+    assert!(again.on_this_computer && again.device.is_some());
+    assert_eq!(again.personal, phone.personal);
+}
