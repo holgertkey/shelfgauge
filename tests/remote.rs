@@ -239,7 +239,7 @@ impl Lib {
     /// A password session of the owner, logged in from the phone.
     async fn phone_session(&self) -> String {
         let reply = self
-            .login(Via::Phone, ProfileId::OWNER, OWNER_PASSWORD, true)
+            .login(Via::Phone, ProfileId::FIRST, OWNER_PASSWORD, true)
             .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
         reply.token().unwrap()
@@ -249,7 +249,7 @@ impl Lib {
 #[tokio::test]
 async fn this_computer_is_unchanged() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     // One profile: no login, and a menu with My profile only, even with a password.
     let reply = lib.get(Via::Local, "/", None).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -264,7 +264,7 @@ async fn this_computer_is_unchanged() {
         assert_eq!(reply.location(), "/profiles?next=/", "{uri}");
     }
     let reply = lib
-        .login(Via::Local, ProfileId::OWNER, OWNER_PASSWORD, true)
+        .login(Via::Local, ProfileId::FIRST, OWNER_PASSWORD, true)
         .await;
     assert_eq!(reply.location(), "/profiles?next=/");
     assert_eq!(
@@ -277,7 +277,7 @@ async fn this_computer_is_unchanged() {
 #[tokio::test]
 async fn other_devices_need_a_login_on_every_route() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let book = lib.book;
     let pages = [
         "/".to_owned(),
@@ -344,7 +344,7 @@ async fn other_devices_need_a_login_on_every_route() {
 #[tokio::test]
 async fn password_login_from_another_device() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
 
     // One profile: the login goes straight to its form.
     let reply = lib.get(Via::Phone, "/login?next=/stats", None).await;
@@ -364,7 +364,7 @@ async fn password_login_from_another_device() {
     );
 
     let reply = lib
-        .login(Via::Phone, ProfileId::OWNER, "wrong password", false)
+        .login(Via::Phone, ProfileId::FIRST, "wrong password", false)
         .await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
@@ -377,7 +377,7 @@ async fn password_login_from_another_device() {
     // Without "Remember this device": a cookie for this browser session only; plain
     // HTTP over the private network: not `Secure`.
     let reply = lib
-        .login(Via::Phone, ProfileId::OWNER, OWNER_PASSWORD, false)
+        .login(Via::Phone, ProfileId::FIRST, OWNER_PASSWORD, false)
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     assert_eq!(reply.location(), "/");
@@ -423,7 +423,7 @@ async fn password_login_from_another_device() {
 
     // Through the HTTPS proxy, remembered: `Secure` and about 400 days.
     let reply = lib
-        .login(Via::Proxy, ProfileId::OWNER, OWNER_PASSWORD, true)
+        .login(Via::Proxy, ProfileId::FIRST, OWNER_PASSWORD, true)
         .await;
     let cookie = reply.set_cookie();
     assert!(
@@ -442,7 +442,7 @@ async fn password_login_from_another_device() {
 #[tokio::test]
 async fn local_sessions_and_pins_never_work_remotely() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let anna = lib.add_profile("Anna", Role::Reader);
     let pin_hash = pin::hash("2468").unwrap();
     profiles::set_pin_hash(&lib.userdata.lock(), anna, Some(&pin_hash)).unwrap();
@@ -450,7 +450,7 @@ async fn local_sessions_and_pins_never_work_remotely() {
     // A local session (from the picker or a PIN) is not a login on another device.
     let local = session::create(
         &lib.userdata.lock(),
-        ProfileId::OWNER,
+        ProfileId::FIRST,
         Level::Local,
         false,
         0,
@@ -527,7 +527,7 @@ async fn local_sessions_and_pins_never_work_remotely() {
 #[tokio::test]
 async fn forwarded_headers_are_ignored() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let spoof = [
         ("x-forwarded-for", "127.0.0.1"),
         ("forwarded", "for=127.0.0.1;proto=https"),
@@ -584,7 +584,7 @@ async fn forwarded_headers_are_ignored() {
 #[tokio::test]
 async fn admin_pages_from_other_devices_follow_remote_admin() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let token = lib.phone_session().await;
     let reply = lib.get(Via::Phone, "/settings", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
@@ -614,7 +614,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     );
 
     let lib = Lib::with(|config| config.server.remote_admin = true);
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let token = lib.phone_session().await;
     let reply = lib.get(Via::Phone, "/settings", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -676,7 +676,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
         .await;
     assert_eq!(reply.location(), "/settings/profiles?profile=own-password");
     assert!(
-        profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+        profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
             .unwrap()
             .unwrap()
             .has_password
@@ -706,10 +706,10 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
 #[tokio::test]
 async fn wrong_passwords_lock_the_profile_and_a_direct_address() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     for left in (1..5).rev() {
         let reply = lib
-            .login(Via::Proxy, ProfileId::OWNER, "not the password", false)
+            .login(Via::Proxy, ProfileId::FIRST, "not the password", false)
             .await;
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
         let tries = if left == 1 { "try" } else { "tries" };
@@ -720,12 +720,12 @@ async fn wrong_passwords_lock_the_profile_and_a_direct_address() {
         );
     }
     let reply = lib
-        .login(Via::Proxy, ProfileId::OWNER, "not the password", false)
+        .login(Via::Proxy, ProfileId::FIRST, "not the password", false)
         .await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     // Locked: even the right password waits.
     let reply = lib
-        .login(Via::Proxy, ProfileId::OWNER, OWNER_PASSWORD, false)
+        .login(Via::Proxy, ProfileId::FIRST, OWNER_PASSWORD, false)
         .await;
     assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(
@@ -788,12 +788,12 @@ async fn wrong_passwords_lock_the_profile_and_a_direct_address() {
 #[tokio::test]
 async fn password_changes_and_removal() {
     let lib = Lib::new();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     let phone = lib.phone_session().await;
     let laptop = lib.phone_session().await;
     let at_home = session::create(
         &lib.userdata.lock(),
-        ProfileId::OWNER,
+        ProfileId::FIRST,
         Level::Local,
         false,
         0,
@@ -850,7 +850,7 @@ async fn password_changes_and_removal() {
         StatusCode::OK
     );
     let reply = lib
-        .login(Via::Phone, ProfileId::OWNER, "a new passphrase", false)
+        .login(Via::Phone, ProfileId::FIRST, "a new passphrase", false)
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
 
@@ -880,7 +880,7 @@ async fn password_changes_and_removal() {
         .await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        !profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+        !profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
             .unwrap()
             .unwrap()
             .has_pin
@@ -952,7 +952,7 @@ async fn password_changes_and_removal() {
         reply.body
     );
     assert!(
-        profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+        profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
             .unwrap()
             .unwrap()
             .has_password
@@ -980,8 +980,8 @@ async fn password_changes_and_removal() {
 #[tokio::test]
 async fn error_pages_show_no_profile_without_a_login() {
     let lib = Lib::new();
-    profiles::rename(&lib.userdata.lock(), ProfileId::OWNER, "Ownername").unwrap();
-    lib.set_password(ProfileId::OWNER, OWNER_PASSWORD);
+    profiles::rename(&lib.userdata.lock(), ProfileId::FIRST, "Ownername").unwrap();
+    lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     for via in [Via::Phone, Via::Proxy] {
         let reply = lib.get(via, "/no/such/page", None).await;
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{via:?}");

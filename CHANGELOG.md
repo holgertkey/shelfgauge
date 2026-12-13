@@ -17,8 +17,25 @@ Build numbers (`+NNN`) do not get their own sections.
   default the copy is put beside the library's folder as
   `shelfgauge-<folder>-<date>.zip`. To restore, unpack it into the folder with the
   books. `shelfgauge copy --check FILE` lists what a copy holds. The copy holds the
-  library's hub token and keys and is not encrypted, so keep it as safe as the
+  library's hub token and keys, and the personal keys of the people who made the
+  library's computer their device. It is not encrypted, so keep it as safe as the
   library.
+- **This computer is my device.** On My profile → Phone and devices, anyone with an
+  account on the library's hub can **Sign in on this computer** with their hub
+  password, or with a link from **Add a device** in the hub reader. The library's
+  computer then becomes one of their devices, and their marks and reading positions
+  made there reach their phone. The page warns that whoever administers the computer
+  can read the notes made there. **This computer is no longer my device** takes their
+  personal key off the computer again. While the computer is their device, the same
+  page pairs their phone, lists and removes their devices, changes their name and hub
+  password, and makes their own recovery code. Putting the library on a hub asks the
+  admin who does it whether the computer is their device (ticked by default); left
+  unticked, nobody gets an account until they are invited.
+- **The admin log.** Settings → Profiles lists, for a year, what admins did that
+  touches everyone: role changes, deleted profiles, the library's recovery code and
+  restores, and who made the library's computer their device or stopped. `shelfgauge
+  profiles log` prints the same. `shelfgauge profiles set-role NAME admin|reader`
+  changes a role from the command line.
 - **The library's recovery code.** A library on a hub can make a recovery code of its
   own on Settings → Hub (shown once, with a text file to download; **New library
   recovery code** replaces it). If the library's computer or folder is lost without a
@@ -28,8 +45,8 @@ Build numbers (`+NNN`) do not get their own sections.
   were, with a new token. The hub hands it out only after a delay (`[libraries]
   recovery_delay_hours`, 72 by default) during which the library, if it still runs,
   shows the restore on every admin page and can cancel it. The code is apart from
-  anyone's personal recovery code and gives no one's notes: after a restore the owner
-  brings their own notes back with their own code, or starts them anew. The library's
+  anyone's personal recovery code and gives no one's notes: after a restore each
+  person who wants the new computer as their device signs in on it again. The library's
   sealed vault on the hub follows its changes by itself (`[libraries]
   max_vault_bytes`). The page also advises a copy of the library's folder. The same
   from the command line: `shelfgauge recovery code`, `status` and `cancel`, and
@@ -85,6 +102,16 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **A library has no owner any more.** Profiles are readers or admins, and the first
+  profile is an admin like any other: another admin may change its role or delete
+  it, as long as one admin stays. Nobody's personal key is kept on the library's
+  computer unless that person chose it as their device. Every profile's annotation
+  export goes into its own folder under `annotations/profiles/`, the first profile's
+  too (its files are moved there once). After the upgrade, the library's computer
+  becomes a device of the former owner's account by itself at its first sync, and
+  the hub keeps that account as an ordinary one. Nothing changes for that person.
+- A device of an account without a hub password (one only ever paired, such as the
+  first admin's phone) removes the account's other devices without a password.
 - A library whose `[hub] url` is empty makes no call to a hub, even if it was put on a
   hub before. The hub stays optional: everything a library does on its own works
   without one, and a test keeps it so.

@@ -10,13 +10,14 @@
 //!
 //! Since V3 Phase 42 the person's annotations, positions and own shelf entries (books
 //! opened from a book file) are personal records (kind `p`), opened here with the
-//! owner's personal key only: a member's are never opened by this library (their
-//! sealed copy goes to the backup, `hub_client::backup`). The books this library put
+//! personal key of a person who made this computer their device only (V3 Phase
+//! 53.4): anyone else's are never opened by this library (their sealed copy goes to
+//! the backup, `hub_client::backup`). The books this library put
 //! on a shelf are its own `delivery` records, never merged back.
 //!
 //! A deleted (`null`) annotation or position on the hub means the book left the
 //! shelf: local marks stay untouched. A `shelf_release` (a device took a delivered
-//! book off the Bookshelf), or a deleted personal shelf entry of the owner, starts
+//! book off the Bookshelf), or a deleted personal shelf entry of such a person, starts
 //! this library's removal of the book: the entry becomes `removing` and the book is
 //! queued, so the next `take_down` deletes this library's publication on the hub and
 //! pushes the delivery and the marks as deletions there; the marks stay in the
@@ -137,8 +138,8 @@ fn drop_outbox(
 }
 
 /// Applies one pulled record of `profile`'s account (`key` its account key,
-/// `personal` the personal key this library holds for it: the owner's, never a
-/// member's); `book_id` finds the library's book with a content key, `instance` is
+/// `personal` the personal key this library holds for it: only while this computer
+/// is the person's device); `book_id` finds the library's book with a content key, `instance` is
 /// this library's mark on the shelf (its id: a book file whose item carries it is this
 /// library's own).
 pub fn apply(
@@ -193,7 +194,7 @@ pub fn apply(
         // A member's recovery code trusted to the library (V3 Phase 43), or taken back.
         (keys::RECOVERY_CODE_KIND, data) if record.id == keys::RECOVERY_CODE_ID => {
             if personal.is_some() {
-                // The owner's own: this computer holds their keys anyway.
+                // This computer is their device: it holds their keys anyway.
                 return Ok(Applied::Kept);
             }
             let code = match data {
@@ -354,7 +355,8 @@ fn shelf_item(
     Ok(Applied::Shelf)
 }
 
-/// A deleted personal shelf entry of the owner (a book file's book taken off the
+/// A deleted personal shelf entry of a person whose device this computer is (a book
+/// file's book taken off the
 /// Bookshelf on a device).
 fn personal_deleted(
     conn: &Connection,
@@ -587,10 +589,12 @@ mod tests {
                 "home",
                 &Secret::from_text("t"),
                 &AccountKey::new([3; 32]),
-                ProfileId::OWNER,
-                AccountId::new([1; 16]),
-                &key,
-                "admin",
+                Some(&store::FirstAccount::test(
+                    ProfileId::FIRST,
+                    AccountId::new([1; 16]),
+                    key.clone(),
+                    "admin",
+                )),
                 0,
             )
             .unwrap();
@@ -643,7 +647,7 @@ mod tests {
         let apply = |r: &InRecord| {
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 r,
@@ -718,7 +722,7 @@ mod tests {
         let apply = |r: &InRecord| {
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 r,
@@ -741,7 +745,7 @@ mod tests {
             )
             .unwrap();
         assert!(stored);
-        let local = records::annotation(&conn, ProfileId::OWNER, "a1")
+        let local = records::annotation(&conn, ProfileId::FIRST, "a1")
             .unwrap()
             .unwrap();
         assert_eq!(local.plain, plain, "the record comes back byte for byte");
@@ -752,7 +756,7 @@ mod tests {
         let bookmark = annotation_json("a2", "named");
         let r = sealed("annotation", "a2", &bookmark);
         assert_eq!(apply(&r), Applied::Annotation(vec![0, 1, 2]));
-        let local = records::annotation(&conn, ProfileId::OWNER, "a2")
+        let local = records::annotation(&conn, ProfileId::FIRST, "a2")
             .unwrap()
             .unwrap();
         assert_eq!(local.plain, bookmark);
@@ -775,7 +779,7 @@ mod tests {
         assert_eq!(
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 &r,
@@ -814,7 +818,7 @@ mod tests {
             let r = sealed("position", &id, &plain);
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 &r,
@@ -848,7 +852,7 @@ mod tests {
         apply(40, 1000, None);
         assert_eq!(mark(&conn), None);
         // The library writes the field.
-        let plain = records::position(&conn, ProfileId::OWNER, &content)
+        let plain = records::position(&conn, ProfileId::FIRST, &content)
             .unwrap()
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
@@ -885,7 +889,7 @@ mod tests {
         assert_eq!(
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 &delivery,
@@ -919,10 +923,10 @@ mod tests {
             published_at: Some(1),
             updated_at: 1,
         };
-        store::begin_publish(&conn, ProfileId::OWNER, &entry).unwrap();
+        store::begin_publish(&conn, ProfileId::FIRST, &entry).unwrap();
         store::set_state(
             &conn,
-            ProfileId::OWNER,
+            ProfileId::FIRST,
             &content,
             store::ShelfState::Published,
             None,
@@ -943,7 +947,7 @@ mod tests {
         let apply = |r: &InRecord| {
             apply(
                 &conn,
-                ProfileId::OWNER,
+                ProfileId::FIRST,
                 &key,
                 Some(&personal()),
                 r,
@@ -955,7 +959,7 @@ mod tests {
         // For another book than its id says: ignored.
         assert_eq!(apply(&release("AAED", &id)), Applied::Kept);
         assert_eq!(apply(&release("AAEC", &id)), Applied::Shelf);
-        let state = store::shelf_entry(&conn, ProfileId::OWNER, &content)
+        let state = store::shelf_entry(&conn, ProfileId::FIRST, &content)
             .unwrap()
             .unwrap()
             .state;

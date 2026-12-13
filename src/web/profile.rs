@@ -128,8 +128,8 @@ pub(crate) fn resolve(
     let conn = state.userdata().lock();
     let count = store::count_local(&conn)?;
     if count <= 1 && !remote {
-        let owner = store::get(&conn, ProfileId::OWNER)?
-            .ok_or_else(|| AppError::Internal("the owner profile is missing".into()))?;
+        let owner = store::first_local(&conn)?
+            .ok_or_else(|| AppError::Internal("the library has no profile".into()))?;
         return Ok(Some(CurrentProfile {
             profile: Arc::new(owner),
             count: 1,

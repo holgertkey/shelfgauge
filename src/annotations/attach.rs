@@ -162,6 +162,34 @@ fn remove_exports(user: &Connection, exporter: &Exporter, key: &[u8]) -> Result<
     Ok(())
 }
 
+/// Moves the export of each profile still listed in `export_moves` (the first
+/// profile's files at the root of the export folder, from before V3 Phase 53.4) into
+/// the profile's own folder, once; answers how many files moved. A failure leaves the
+/// profile listed for the next start.
+pub fn move_old_exports(user: &Connection, exporter: &Exporter) -> Result<usize, AttachError> {
+    let listed: Vec<(i64, Option<String>)> = user
+        .prepare(
+            "SELECT m.profile_id, p.name FROM export_moves m
+               LEFT JOIN profiles p ON p.id = m.profile_id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut moved = 0;
+    for (id, name) in listed {
+        if let Some(name) = name {
+            moved += exporter.move_root_files(ProfileId(id), &name)?;
+        }
+        user.execute("DELETE FROM export_moves WHERE profile_id = ?1", [id])?;
+    }
+    if moved > 0 {
+        tracing::info!(
+            files = moved,
+            "moved the first profile's export into its folder"
+        );
+    }
+    Ok(moved)
+}
+
 /// What [`export_all`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExportSummary {

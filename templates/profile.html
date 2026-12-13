@@ -18,9 +18,6 @@
       {%- if let Some(error) = self.error("name") %}
       <p class="field-error" id="profile-name-error">{{ error }}</p>
       {%- endif %}
-      {%- if profile.owner %}
-      <p class="hint">The owner profile: always an admin.</p>
-      {%- endif %}
     </div>
     <fieldset class="field color-choice">
       <legend>Color</legend>
@@ -98,8 +95,8 @@
       {%- if let Some(error) = self.error("current_password") %}
       <p class="field-error" id="current-password-error">{{ error }}</p>
       {%- endif %}
-      {%- if profile.owner %}
-      <p class="hint">Forgot it? Run <code>shelfgauge profiles set-password &lt;name&gt;</code> on the computer with the library.</p>
+      {%- if profile.admin %}
+      <p class="hint">Forgot it? Another admin can remove it in Settings → Profiles, or run <code>shelfgauge profiles set-password &lt;name&gt;</code> on the computer with the library.</p>
       {%- else %}
       <p class="hint">Forgot it? An admin can remove it in Settings → Profiles.</p>
       {%- endif %}
@@ -150,8 +147,8 @@
       {%- if let Some(error) = self.error("current_pin") %}
       <p class="field-error" id="current-pin-error">{{ error }}</p>
       {%- endif %}
-      {%- if profile.owner %}
-      <p class="hint">Forgot it? Run <code>shelfgauge profiles reset-pin &lt;name&gt;</code> on the computer.</p>
+      {%- if profile.admin %}
+      <p class="hint">Forgot it? Another admin can remove it in Settings → Profiles, or run <code>shelfgauge profiles reset-pin &lt;name&gt;</code> on the computer.</p>
       {%- else %}
       <p class="hint">Forgot it? An admin can remove it in Settings → Profiles.</p>
       {%- endif %}

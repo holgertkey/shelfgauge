@@ -170,7 +170,8 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let library = lib.hub_library();
     assert_eq!(library.handle, "home");
     let owner = lib.account().unwrap();
-    assert_eq!(owner.role, shelfgauge::hub_client::store::Role::Owner);
+    assert!(owner.on_this_computer && owner.device.is_some() && !owner.hub_owner);
+    assert!(owner.personal.is_some());
     assert_eq!(owner.name.as_deref(), Some("admin"));
     let page = lib.get("/settings/hub?done=created").await;
     assert!(
@@ -312,6 +313,7 @@ async fn the_owners_phone_pairs_with_the_owner_key() {
             &[("action", "remove"), ("device", &phone.device.to_string())],
         )
         .await;
+    assert_eq!(removed.status, StatusCode::SEE_OTHER, "{}", removed.body);
     assert_eq!(removed.location(), "/profile/devices?done=removed");
     let (status, _) = hub.api(Method::GET, "sync", Some(&phone.token), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -466,7 +468,7 @@ async fn the_librarys_name_rides_with_its_keys_and_a_rename_sends_it_again() {
             .expect("the first key generation")
     };
     let first = key_record(phone.pull(&hub).await);
-    let name: String = lib.value("SELECT name_sent FROM hub_accounts WHERE role = 'owner'");
+    let name: String = lib.value("SELECT name_sent FROM hub_accounts WHERE profile_id = 1");
     assert_eq!(first["library_name"], name.as_str());
     assert!(!name.is_empty());
     assert!(first["updated_at"].is_i64());
@@ -484,7 +486,7 @@ async fn the_librarys_name_rides_with_its_keys_and_a_rename_sends_it_again() {
         again["updated_at"].as_i64() > first["updated_at"].as_i64(),
         "sent again, newer: {first} then {again}"
     );
-    let sent: String = lib.value("SELECT name_sent FROM hub_accounts WHERE role = 'owner'");
+    let sent: String = lib.value("SELECT name_sent FROM hub_accounts WHERE profile_id = 1");
     assert_eq!(sent, name);
 }
 
@@ -2570,11 +2572,11 @@ async fn a_request_for_a_book_being_uploaded_waits_instead_of_being_refused() {
     // Another task is uploading the book: its shelf entry says so meanwhile.
     let upload = lib
         .state
-        .hold_publishing(ProfileId::OWNER, &old.content_key)
+        .hold_publishing(ProfileId::FIRST, &old.content_key)
         .unwrap();
     shelfgauge::hub_client::store::set_state(
         &lib.userdata.lock(),
-        ProfileId::OWNER,
+        ProfileId::FIRST,
         &old.content_key,
         shelfgauge::hub_client::store::ShelfState::Uploading,
         None,
@@ -2644,7 +2646,7 @@ async fn a_request_for_a_copy_expired_since_the_last_round_sends_it_again() {
             "INSERT INTO hub_requests (profile_id, kind, record_id, plain, pulled_at)
              VALUES (?1, 'book_request', ?2, ?3, 1)",
             rusqlite::params![
-                shelfgauge::profiles::ProfileId::OWNER.0,
+                shelfgauge::profiles::ProfileId::FIRST.0,
                 book,
                 plain.into_bytes()
             ],
@@ -2672,7 +2674,7 @@ async fn a_request_for_a_copy_expired_since_the_last_round_sends_it_again() {
             "INSERT INTO hub_requests (profile_id, kind, record_id, plain, pulled_at)
              VALUES (?1, 'book_request', ?2, ?3, 2)",
             rusqlite::params![
-                shelfgauge::profiles::ProfileId::OWNER.0,
+                shelfgauge::profiles::ProfileId::FIRST.0,
                 book,
                 serde_json::json!({
                     "book": book, "reason": null, "state": "pending", "updated_at": 2,
@@ -2962,7 +2964,7 @@ async fn the_pending_check_names_accounts_with_new_requests() {
         .userdata
         .lock()
         .query_row(
-            "SELECT profile_id FROM hub_accounts WHERE role = 'reader'",
+            "SELECT profile_id FROM hub_accounts WHERE profile_id <> 1",
             [],
             |r| r.get::<_, i64>(0),
         )
@@ -3474,11 +3476,12 @@ async fn a_members_lost_records_come_back_from_the_librarys_backup() {
         Err(backup::RestoreError::Client(e)) => assert_eq!(e.code(), Some("not_empty")),
         other => panic!("{other:?}"),
     }
-    // Not for the owner, whose marks are in the library itself.
+    // Not for someone whose device this computer is: their marks are in the library
+    // itself.
     let userdata = std::sync::Arc::clone(&lib.userdata);
     let url = HubUrl::parse(&hub.url).unwrap();
     let owner = tokio::task::spawn_blocking(move || {
-        backup::restore(&userdata, &HubClient::new(url), ProfileId::OWNER)
+        backup::restore(&userdata, &HubClient::new(url), ProfileId::FIRST)
     })
     .await
     .unwrap();
@@ -3640,6 +3643,7 @@ async fn create_open(lib: &Lib, handle: &str) -> common::hub::Reply {
             ("action", "create"),
             ("handle", handle),
             ("owner_name", "admin"),
+            ("here", "on"),
         ],
     )
     .await
@@ -3669,6 +3673,11 @@ async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background
     let library = lib.hub_library();
     assert_eq!(library.handle, "home");
     assert!(library.unused_delete_at.unwrap() > shelfgauge::annotations::now());
+    // This computer as the first admin's device is no use of the library: its
+    // registration and its rounds leave the probation as it is (decision 7).
+    assert!(lib.account().unwrap().device.is_some());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(lib.hub_library().unused_delete_at.is_some());
     let page = lib.get("/settings/hub").await;
     assert!(
         page.body
@@ -5323,4 +5332,384 @@ async fn the_library_reads_letters_and_replies_to_them() {
         )
         .await;
     assert!(none.location().contains("error=none"));
+}
+
+/// The admin log's newest entries as `act: detail`.
+fn admin_acts(lib: &Lib) -> Vec<String> {
+    shelfgauge::profiles::admin_log::recent(&lib.userdata.lock(), 50)
+        .unwrap()
+        .into_iter()
+        .map(|e| format!("{}: {}", e.act, e.detail))
+        .collect()
+}
+
+/// This computer as a person's device (V3 Phase 53.4): the first admin sets a first
+/// password here, stops using the computer as their device (the key goes), is refused
+/// with a wrong password and signs in again with the right one, getting the same
+/// personal key; with a password every change here asks for it.
+#[tokio::test]
+async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let before = lib.account().unwrap();
+    let personal = before.personal.clone().expect("made at the registration");
+    let page = lib.get("/profile/devices").await;
+    assert!(page.body.contains("(this computer)"), "{}", page.body);
+    assert!(!page.body.contains("A password is set"), "{}", page.body);
+
+    const PASSWORD: &str = "correct horse battery";
+    let set = lib
+        .post(
+            "/profile/devices",
+            &[
+                ("action", "password"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(
+        set.location(),
+        "/profile/devices?done=password",
+        "{}",
+        set.body
+    );
+    let page = lib.get("/profile/devices").await;
+    assert!(page.body.contains("A password is set"), "{}", page.body);
+    // The first password is set once: then only with the current one.
+    let device_token = before.device.as_ref().unwrap().1.as_str().to_owned();
+    let (status, _) = hub
+        .api(
+            Method::PUT,
+            "password/first",
+            Some(&device_token),
+            Some(common::hub::password_body(4, &before.key)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // With a password, pairing asks for it.
+    let pair = lib.post("/profile/devices", &[("action", "pair")]).await;
+    assert!(pair.body.contains("enter it to do this"), "{}", pair.body);
+    let pair = lib
+        .post(
+            "/profile/devices",
+            &[("action", "pair"), ("current", "wrong horse")],
+        )
+        .await;
+    assert!(pair.body.contains("not your hub password"), "{}", pair.body);
+    let pair = lib
+        .post(
+            "/profile/devices",
+            &[("action", "pair"), ("current", PASSWORD)],
+        )
+        .await;
+    assert_eq!(pair.status, StatusCode::OK);
+    assert!(
+        pair.body.contains(&format!("{}/pair#", hub.url)),
+        "{}",
+        pair.body
+    );
+
+    let left = lib.post("/profile/devices", &[("action", "leave")]).await;
+    assert_eq!(left.location(), "/profile/devices?done=left");
+    let gone = lib.account().unwrap();
+    assert!(!gone.on_this_computer && gone.device.is_none() && gone.personal.is_none());
+    assert!(gone.on_hub(), "the account stays");
+    let page = lib.get("/profile/devices").await;
+    assert!(
+        page.body.contains("Sign in to the hub on this computer"),
+        "{}",
+        page.body
+    );
+    let wrong = lib
+        .post(
+            "/profile/devices",
+            &[("action", "here"), ("password", "wrong horse")],
+        )
+        .await;
+    assert!(
+        wrong.body.contains("not your hub password"),
+        "{}",
+        wrong.body
+    );
+    let signed = lib
+        .post(
+            "/profile/devices",
+            &[("action", "here"), ("password", PASSWORD)],
+        )
+        .await;
+    assert_eq!(
+        signed.location(),
+        "/profile/devices?done=here",
+        "{}",
+        signed.body
+    );
+    let again = lib.account().unwrap();
+    assert!(again.on_this_computer && again.device.is_some());
+    assert_eq!(again.personal, Some(personal));
+
+    // A recovery code and a new password, each with the current one.
+    let code = lib
+        .post(
+            "/profile/devices",
+            &[("action", "recovery"), ("current", PASSWORD)],
+        )
+        .await;
+    assert_eq!(code.status, StatusCode::OK, "{}", code.body);
+    assert!(
+        code.body.contains("Your new recovery code"),
+        "{}",
+        code.body
+    );
+    let changed = lib
+        .post(
+            "/profile/devices",
+            &[
+                ("action", "password"),
+                ("current", PASSWORD),
+                ("password", "another long phrase"),
+                ("repeat", "another long phrase"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        changed.location(),
+        "/profile/devices?done=password",
+        "{}",
+        changed.body
+    );
+    let acts = admin_acts(&lib);
+    assert!(
+        acts.iter()
+            .filter(|a| a.starts_with("device_here_on"))
+            .count()
+            >= 2,
+        "{acts:?}"
+    );
+    assert!(
+        acts.iter().any(|a| a.starts_with("device_here_off")),
+        "{acts:?}"
+    );
+}
+
+/// A device token the hub refuses signs this computer out of that account only: the
+/// person removed it from their phone; the library's token is untouched.
+#[tokio::test]
+async fn a_computer_removed_on_the_phone_is_signed_out_here() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let phone = lib.phone(&hub).await;
+    let (computer, _) = lib.account().unwrap().device.unwrap();
+    // An account without a password removes another device without one.
+    let (status, body) = hub
+        .api(
+            Method::DELETE,
+            &format!("devices/{computer}"),
+            Some(&phone.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let account = lib.account().unwrap();
+    assert!(!account.on_this_computer && account.device.is_none() && account.personal.is_none());
+    assert!(
+        lib.hub_library().token.as_str().len() > 10,
+        "the library stays on the hub"
+    );
+    assert!(
+        admin_acts(&lib).contains(&"device_here_off: signed out on the hub".to_owned()),
+        "{:?}",
+        admin_acts(&lib)
+    );
+}
+
+/// Without "This computer is my device" the library is put on the hub with no
+/// account at all: nobody's key is on this computer.
+#[tokio::test]
+async fn a_library_registered_without_the_box_has_no_account() {
+    let hub = TestHub::start().await;
+    let lib = Lib::new(&hub.url, "Home");
+    let reply = lib
+        .post(
+            "/settings/hub",
+            &[
+                ("action", "create"),
+                ("handle", "home"),
+                ("owner_name", "admin"),
+                ("invite", &hub.invite()),
+            ],
+        )
+        .await;
+    assert_eq!(reply.location(), "/settings/hub?done=registering");
+    lib.registration_done().await;
+    let library = lib.hub_library();
+    assert!(lib.account().is_none());
+    let (status, body) = hub
+        .api(Method::GET, "account", Some(library.token.as_str()), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.get("owner").is_some() && body["owner"].is_null(),
+        "{body}"
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let page = lib.get("/profile/devices").await;
+    assert_eq!(page.status, StatusCode::OK);
+}
+
+/// A library as 0.27 registered it, with the owner account and no device here, as
+/// migration V26 leaves it: the library and its token.
+async fn library_of_0_27(hub: &TestHub) -> (Lib, String) {
+    let (status, created) = hub
+        .api(
+            Method::POST,
+            "libraries",
+            None,
+            Some(serde_json::json!({
+                "invite": hub.invite(),
+                "handle": "home",
+                "owner_name": "admin",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert!(created["device"].is_null(), "{created}");
+    let lib = Lib::new(&hub.url, "Home");
+    let token = created["token"].as_str().unwrap().to_owned();
+    let owner: shelfgauge::hub::AccountId = created["owner"].as_str().unwrap().parse().unwrap();
+    {
+        let conn = lib.userdata.lock();
+        shelfgauge::hub_client::store::save_library(
+            &conn,
+            &shelfgauge::hub_client::HubUrl::parse(&hub.url).unwrap(),
+            created["library"].as_str().unwrap().parse().unwrap(),
+            "home",
+            &shelfgauge::hub::Secret::from_text(&token),
+            &AccountKey::new([4; 32]),
+            Some(&shelfgauge::hub_client::store::FirstAccount::test(
+                ProfileId::FIRST,
+                owner,
+                AccountKey::new([5; 32]),
+                "admin",
+            )),
+            0,
+        )
+        .unwrap();
+        conn.execute_batch(
+            "UPDATE hub_accounts SET device_id = NULL, device_token = NULL, hub_owner = 1",
+        )
+        .unwrap();
+    }
+    (lib, token)
+}
+
+/// A device of the owner account paired with the library's token, as a 0.27 phone.
+async fn owner_device(hub: &TestHub, token: &str) -> (i64, String) {
+    let (status, made) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(token),
+            Some(serde_json::json!({ "payload": URL_SAFE_NO_PAD.encode([1u8; 64]) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let (status, paired) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": made["secret"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{paired}");
+    (
+        paired["device"].as_i64().unwrap(),
+        paired["token"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// An owner account at its device limit stays the owner's until a device goes, and
+/// its sync goes on meanwhile; a release the hub did not take is sent again.
+#[tokio::test]
+async fn the_owner_of_0_27_moves_when_it_can_and_syncs_meanwhile() {
+    let hub = TestHub::start_with(|c| c.quotas.max_devices = 1).await;
+    let (lib, token) = library_of_0_27(&hub).await;
+    let (phone, _) = owner_device(&hub, &token).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let account = lib.account().unwrap();
+    assert!(account.hub_owner && account.device.is_none());
+    assert!(
+        account.synced_at.is_some() && account.sync_error.is_none(),
+        "{account:?}"
+    );
+    // The phone goes: the next round moves the owner.
+    let (status, _) = hub
+        .api(
+            Method::DELETE,
+            &format!("library/owner/devices/{phone}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let account = lib.account().unwrap();
+    assert!(!account.hub_owner && account.device.is_some());
+
+    // A device stored here while the hub still knows an owner (the release failed):
+    // the next round releases it.
+    let hub = TestHub::start().await;
+    let (lib, token) = library_of_0_27(&hub).await;
+    let (device, device_token) = owner_device(&hub, &token).await;
+    let owner = lib.account().unwrap().account.unwrap();
+    shelfgauge::hub_client::store::set_device_here(
+        &lib.userdata.lock(),
+        ProfileId::FIRST,
+        &shelfgauge::hub_client::SignedIn {
+            account: owner,
+            device,
+            token: shelfgauge::hub::Secret::from_text(&device_token),
+        },
+    )
+    .unwrap();
+    assert!(lib.account().unwrap().hub_owner);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(!lib.account().unwrap().hub_owner);
+    let (_, body) = hub.api(Method::GET, "account", Some(&token), None).await;
+    assert!(body["owner"].is_null(), "{body}");
+}
+
+/// A library of 0.27 keeps an owner account on the hub, read with the library's
+/// token: its next round pairs this computer as a device of it and the hub makes it
+/// an ordinary account.
+#[tokio::test]
+async fn a_librarys_owner_account_of_0_27_becomes_a_device_here() {
+    let hub = TestHub::start().await;
+    let (lib, token) = library_of_0_27(&hub).await;
+    let page = lib.get("/profile/devices").await;
+    assert!(
+        page.body
+            .contains("becomes one of your devices with the next sync"),
+        "{}",
+        page.body
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let account = lib.account().unwrap();
+    assert!(account.device.is_some() && !account.hub_owner && account.on_this_computer);
+    let (_, body) = hub.api(Method::GET, "account", Some(&token), None).await;
+    assert!(body.get("owner").is_some(), "{body}");
+    assert!(
+        body["owner"].is_null(),
+        "the hub has no owner account any more: {body}"
+    );
+    // The person's phone pairs through this computer's device now.
+    let phone = lib.phone(&hub).await;
+    assert_eq!(phone.key, AccountKey::new([5; 32]));
+    // A second release changes nothing (a round cut short repeats it).
+    let (status, _) = hub
+        .api(Method::POST, "library/owner/release", Some(&token), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }

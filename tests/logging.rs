@@ -458,7 +458,7 @@ async fn passwords_and_login_forms_are_never_logged() {
     let hash = shelfgauge::profiles::password::hash("Quokka-Passphrase-1").unwrap();
     shelfgauge::profiles::store::set_password_hash(
         &server.state.userdata().lock(),
-        shelfgauge::profiles::ProfileId::OWNER,
+        shelfgauge::profiles::ProfileId::FIRST,
         Some(&hash),
         0,
     )
@@ -1388,7 +1388,7 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
             "library created on the hub",
             "book published to the hub",
             "hub invite created",
-            "hub owner password set",
+            "hub password set",
             "library key changed",
             "synced with the hub",
             "showcase folder changed",
@@ -1407,6 +1407,13 @@ async fn hub_account_secrets_are_never_logged_by_the_library() {
         assert_eq!(backup.len(), 1, "the member's note is in the backup");
         let mut secrets = vec![
             library.token.as_str().to_owned(),
+            owner
+                .device
+                .as_ref()
+                .expect("this computer is a device")
+                .1
+                .as_str()
+                .to_owned(),
             library.library_id.to_string(),
             owner.account.unwrap().to_string(),
             b64(owner.key.as_bytes()),

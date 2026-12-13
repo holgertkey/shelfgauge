@@ -394,7 +394,7 @@ fn profiles_list_add_remove_reset_pin_and_export() {
     assert!(run(dir.path(), &["scan", "."]).status.success());
 
     let out = stdout(&run(dir.path(), &["profiles", "list"]));
-    assert_eq!(out.trim(), "1  Me  admin, owner  no PIN  no password");
+    assert_eq!(out.trim(), "1  Me  admin  no PIN  no password");
     let output = run(dir.path(), &["profiles", "add", "Anna", "--admin"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("Added the profile Anna (admin)"));
@@ -441,9 +441,35 @@ fn profiles_list_add_remove_reset_pin_and_export() {
         "{}",
         stdout(&output)
     );
+    // The last admin stays (V3 Phase 53.4): with Anna a reader, Me is the last one.
+    let output = run(dir.path(), &["profiles", "set-role", "anna", "reader"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Anna is now reader"),
+        "{}",
+        stdout(&output)
+    );
     let output = run(dir.path(), &["profiles", "remove", "Me", "--yes"]);
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("cannot be removed"));
+    assert!(
+        stderr(&output).contains("last admin"),
+        "{}",
+        stderr(&output)
+    );
+    let output = run(dir.path(), &["profiles", "set-role", "me", "reader"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("last admin"),
+        "{}",
+        stderr(&output)
+    );
+    let output = run(dir.path(), &["profiles", "set-role", "anna", "admin"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let log = stdout(&run(dir.path(), &["profiles", "log"]));
+    assert!(
+        log.contains("Anna: reader") && log.contains("Anna: admin"),
+        "{log}"
+    );
 
     // reset-pin removes a forgotten PIN.
     {
@@ -454,15 +480,15 @@ fn profiles_list_add_remove_reset_pin_and_export() {
         let hash = shelfgauge::profiles::pin::hash("2468").unwrap();
         shelfgauge::profiles::store::set_pin_hash(
             &data.lock(),
-            shelfgauge::profiles::ProfileId::OWNER,
+            shelfgauge::profiles::ProfileId::FIRST,
             Some(&hash),
         )
         .unwrap();
     }
-    assert!(stdout(&run(dir.path(), &["profiles", "list"])).contains("Me  admin, owner  PIN"));
+    assert!(stdout(&run(dir.path(), &["profiles", "list"])).contains("Me  admin  PIN"));
     let output = run(dir.path(), &["profiles", "reset-pin", "me"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&run(dir.path(), &["profiles", "list"])).contains("owner  no PIN"));
+    assert!(stdout(&run(dir.path(), &["profiles", "list"])).contains("Me  admin  no PIN"));
 
     // Export of one profile goes to its folder.
     let output = run(dir.path(), &["annotations", "export", "--profile", "anna"]);
@@ -525,7 +551,7 @@ fn password_login_setup() {
     );
     assert_eq!(
         stdout(&run(dir.path(), &["profiles", "list"])).trim(),
-        "1  Me  admin, owner  no PIN  password"
+        "1  Me  admin  no PIN  password"
     );
     {
         let data = shelfgauge::annotations::store::UserData::open(
@@ -534,7 +560,7 @@ fn password_login_setup() {
         .unwrap();
         let hash = shelfgauge::profiles::store::password_hash(
             &data.lock(),
-            shelfgauge::profiles::ProfileId::OWNER,
+            shelfgauge::profiles::ProfileId::FIRST,
         )
         .unwrap()
         .unwrap();
@@ -594,8 +620,7 @@ fn password_login_setup() {
     let output = run(dir.path(), &["profiles", "remove-password", "Me"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
-        stdout(&run(dir.path(), &["profiles", "list"]))
-            .contains("Me  admin, owner  no PIN  no password")
+        stdout(&run(dir.path(), &["profiles", "list"])).contains("Me  admin  no PIN  no password")
     );
     let output = run(dir.path(), &["profiles", "remove", "Bea", "--yes"]);
     assert!(!output.status.success());

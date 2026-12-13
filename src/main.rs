@@ -1158,6 +1158,7 @@ fn export_annotations(
     let user = open_userdata(library)?;
     let user = user.lock();
     let exporter = exporter(library, config);
+    attach::move_old_exports(&user, &exporter)?;
     let (only, dir) = match profile {
         Some(name) => {
             let profile = find_profile(&user, name)?;
@@ -1223,11 +1224,10 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
         ProfilesAction::List => {
             for profile in profile_store::list(&conn)? {
                 println!(
-                    "{:>3}  {}  {}{}  {}  {}",
+                    "{:>3}  {}  {}  {}  {}",
                     profile.id,
                     profile.name,
                     profile.role.as_str(),
-                    if profile.id.is_owner() { ", owner" } else { "" },
                     if profile.has_pin { "PIN" } else { "no PIN" },
                     if profile.has_password {
                         "password"
@@ -1249,8 +1249,12 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
         }
         ProfilesAction::Remove { name, yes } => {
             let profile = find_profile(&conn, &name)?;
-            if profile.id.is_owner() {
-                anyhow::bail!("the owner profile {} cannot be removed", profile.name);
+            if profile_store::is_last_admin(&conn, profile.id)? {
+                anyhow::bail!(
+                    "{} is the last admin: make another profile an admin first \
+                     (`shelfgauge profiles set-role NAME admin`)",
+                    profile.name
+                );
             }
             keep_last_admin_password(&conn, config, &profile)?;
             if !yes
@@ -1264,7 +1268,68 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
                 return Ok(());
             }
             profile_store::delete(&conn, profile.id)?;
+            shelfgauge::profiles::admin_log::record(
+                &conn,
+                None,
+                shelfgauge::profiles::admin_log::Act::ProfileDeleted,
+                &profile.name,
+                shelfgauge::annotations::now(),
+            )?;
             println!("Deleted the profile {}.", profile.name);
+        }
+        ProfilesAction::Log => {
+            use shelfgauge::profiles::admin_log;
+            let entries = admin_log::recent(&conn, usize::MAX >> 1)?;
+            for e in &entries {
+                let who = match (&e.name, e.profile) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(id)) => format!("profile {id} (deleted)"),
+                    (None, None) => "the command line".to_owned(),
+                };
+                let detail = if e.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", e.detail)
+                };
+                println!(
+                    "{}  {who} {}{detail}",
+                    shelfgauge::hub::operator::time_text(e.at),
+                    admin_log::Act::text(&e.act)
+                );
+            }
+            if entries.is_empty() {
+                println!(
+                    "No privileged acts in the last {} days.",
+                    admin_log::KEEP_DAYS
+                );
+            }
+        }
+        ProfilesAction::SetRole { name, admin } => {
+            let profile = find_profile(&conn, &name)?;
+            let role = if admin { Role::Admin } else { Role::Reader };
+            if role == profile.role {
+                println!("{} is already {}.", profile.name, role.as_str());
+                return Ok(());
+            }
+            if role == Role::Reader {
+                keep_last_admin_password(&conn, config, &profile)?;
+            }
+            match profile_store::set_role(&conn, profile.id, role) {
+                Ok(()) => {}
+                Err(profile_store::ProfileError::LastAdmin) => anyhow::bail!(
+                    "{} is the last admin: make another profile an admin first",
+                    profile.name
+                ),
+                Err(e) => return Err(e.into()),
+            }
+            shelfgauge::profiles::admin_log::record(
+                &conn,
+                None,
+                shelfgauge::profiles::admin_log::Act::Role,
+                &format!("{}: {}", profile.name, role.as_str()),
+                shelfgauge::annotations::now(),
+            )?;
+            println!("{} is now {}.", profile.name, role.as_str());
         }
         ProfilesAction::SetPassword { name } => {
             let profile = find_profile(&conn, &name)?;
@@ -1370,6 +1435,13 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
                     e => anyhow::anyhow!("{e}"),
                 })?;
             tracing::info!("a new recovery code of the library was made");
+            shelfgauge::profiles::admin_log::record(
+                &user.lock(),
+                None,
+                shelfgauge::profiles::admin_log::Act::RecoveryCode,
+                "",
+                now,
+            )?;
             println!(
                 "The recovery code of @{} on {}:\n\n    {}\n\n\
                  It is shown only now: keep it as you would keep the library's folder. If \
@@ -1418,12 +1490,6 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
                 Some(None) => println!("Its vault on the hub goes up with the next sync."),
                 None => {}
             }
-            if vault::owner_key_missing(&conn)? {
-                println!(
-                    "The library was restored; the owner's notes are not back yet (Settings → \
-                     Hub)."
-                );
-            }
             drop(conn);
             let client = HubClient::new(hub_library.hub_url.clone());
             let state = client
@@ -1445,6 +1511,13 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
             match client.cancel_library_recovery(&hub_library.token) {
                 Ok(()) => {
                     tracing::warn!("a restore of the library was cancelled here");
+                    shelfgauge::profiles::admin_log::record(
+                        &user.lock(),
+                        None,
+                        shelfgauge::profiles::admin_log::Act::RestoreCancelled,
+                        "",
+                        now,
+                    )?;
                     println!("Cancelled the restore: the code's holder must start again.");
                 }
                 Err(ClientError::Hub { status: 404, .. }) => {
@@ -1476,13 +1549,31 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
             if waiting.is_some() {
                 vault::finish_restore(&user, |url| HubClient::new(url.clone()), &code, now)
                     .map_err(restore_error)?;
+                shelfgauge::profiles::admin_log::record(
+                    &user.lock(),
+                    None,
+                    shelfgauge::profiles::admin_log::Act::Restored,
+                    &format!("@{handle}"),
+                    now,
+                )?;
                 println!("{}", RESTORED);
                 return Ok(());
             }
             let client = HubClient::new(url);
-            match vault::start_restore(&user, &client, &handle, &code, now)
-                .map_err(restore_error)?
-            {
+            let started =
+                vault::start_restore(&user, &client, &handle, &code, now).map_err(restore_error)?;
+            let act = match started {
+                Started::Waiting(_) => shelfgauge::profiles::admin_log::Act::RestoreStarted,
+                Started::Restored => shelfgauge::profiles::admin_log::Act::Restored,
+            };
+            shelfgauge::profiles::admin_log::record(
+                &user.lock(),
+                None,
+                act,
+                &format!("@{handle}"),
+                now,
+            )?;
+            match started {
                 Started::Waiting(at) => println!(
                     "Started the restore of @{handle}. The hub hands the library out at {} \
                      (the library, if it still runs, can cancel it until then): run the same \
@@ -1512,8 +1603,10 @@ fn recovery(library: &Library, action: RecoveryAction) -> anyhow::Result<()> {
 
 /// What `shelfgauge recovery restore` says when the library is back.
 const RESTORED: &str = "Restored the library: its members, keys and books on the hub are as \
-                        they were, with a new token. Start shelfgauge here; the owner's notes \
-                        come back on Settings → Hub with the owner's own recovery code.";
+                        they were, with a new token. Start shelfgauge here. Nobody's notes \
+                        are kept on this computer: whoever wants it as their device signs in \
+                        on My profile → Phone and devices with their hub password. Remove the \
+                        lost computer from your devices on your phone.";
 
 /// The library's recovery code: asked on the terminal without echo, or one line of
 /// standard input.
@@ -1622,8 +1715,10 @@ fn copy(library: &Library, to: Option<std::path::PathBuf>) -> anyhow::Result<()>
         size_text(written)
     );
     println!(
-        "The copy holds the library's hub token and keys: whoever has it is the library. \
-         Keep it as safe as the library. To restore, unpack it into the folder with the books."
+        "The copy holds the library's hub token and keys, and the personal keys of those \
+         who made this computer their device: whoever has it is the library and reads their \
+         notes. Keep it as safe as the library. To restore, unpack it into the folder with \
+         the books."
     );
     Ok(())
 }
@@ -1674,6 +1769,9 @@ fn serve(
 
     let userdata = Arc::new(open_userdata(&library)?);
     let exporter = exporter(&library, config);
+    if let Err(e) = attach::move_old_exports(&userdata.lock(), &exporter) {
+        tracing::warn!(error = %e, "cannot move the first profile's export into its folder");
+    }
     // One handle for the handlers and the scan: the settings page swaps it.
     let live = LiveConfig::new(config.clone());
     let background = {

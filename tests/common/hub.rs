@@ -405,7 +405,7 @@ impl Lib {
     }
 
     pub fn account(&self) -> Option<hub_store::HubAccount> {
-        self.account_of(ProfileId::OWNER)
+        self.account_of(ProfileId::FIRST)
     }
 
     /// The library on its hub.
@@ -417,7 +417,8 @@ impl Lib {
         hub_store::account(&self.userdata.lock(), profile).unwrap()
     }
 
-    /// A library put on `hub` (handle `home`, owner `admin`).
+    /// A library put on `hub` (handle `home`; its first admin `admin`, with this
+    /// computer as their device).
     pub async fn registered(hub: &TestHub) -> Self {
         let lib = Self::new(&hub.url, "Home library");
         lib.create_library(&hub.invite()).await;
@@ -433,6 +434,7 @@ impl Lib {
                     ("action", "create"),
                     ("handle", "home"),
                     ("owner_name", "admin"),
+                    ("here", "on"),
                     ("invite", invite),
                 ],
             )
@@ -460,7 +462,7 @@ impl Lib {
         panic!("the registration did not end");
     }
 
-    /// Pairs the owner's phone: its device token and the keys of the pairing's payload
+    /// Pairs the first admin's phone: its device token and the keys of the pairing's payload
     /// (opened with the one-time key of the link's fragment).
     pub async fn phone(&self, hub: &TestHub) -> Phone {
         let reply = self.post("/profile/devices", &[("action", "pair")]).await;
@@ -592,12 +594,12 @@ impl Lib {
 
     /// The owner's shelf.
     pub fn shelf(&self) -> Vec<hub_store::ShelfEntry> {
-        hub_store::shelf(&self.userdata.lock(), ProfileId::OWNER).unwrap()
+        hub_store::shelf(&self.userdata.lock(), ProfileId::FIRST).unwrap()
     }
 
     /// Changes of the owner waiting to be pushed.
     pub fn outbox(&self) -> i64 {
-        hub_store::outbox_len(&self.userdata.lock(), ProfileId::OWNER).unwrap()
+        hub_store::outbox_len(&self.userdata.lock(), ProfileId::FIRST).unwrap()
     }
 
     /// Publishes book `id` ("Open on phone"); the `hub` code of the outcome.

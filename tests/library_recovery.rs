@@ -256,35 +256,23 @@ async fn a_restored_library_is_the_same_library_with_a_new_token() {
         publication
     );
     assert_eq!(fresh.value::<String>(keypairs), old_keypair);
-    // The owner's notes wait for the owner's own key; no password meanwhile.
+    // Nobody's notes come back with the library (V3 Phase 53.4): the first admin is
+    // asked to sign in on this computer again, and nothing personal is made meanwhile.
     let page = fresh.get("/settings/hub?done=restored").await;
     assert!(
-        page.body.contains("Your notes after the restore"),
+        page.body
+            .contains("Nobody&#39;s notes are kept on this computer"),
         "{}",
         page.body
     );
-    // Starting anew waits for the first sync of the owner's account since the
-    // restore: before it the generations on the hub are not known.
-    let early = fresh
-        .post(
-            "/settings/hub",
-            &[("action", "owner_anew"), ("confirm", "anew")],
-        )
-        .await;
+    let devices = fresh.get("/profile/devices").await;
     assert!(
-        early.body.contains("has not read your account"),
-        "{} {}",
-        early.status,
-        early.body
-    );
-    assert!(vault::owner_key_missing(&fresh.userdata.lock()).unwrap());
-    // Pairing the owner's phone is refused meanwhile: it would never get the key.
-    let pair = fresh.post("/profile/devices", &[("action", "pair")]).await;
-    assert!(
-        pair.body.contains("before you set a password or pair"),
+        devices.body.contains("Sign in to the hub on this computer"),
         "{}",
-        pair.body
+        devices.body
     );
+    let pair = fresh.post("/profile/devices", &[("action", "pair")]).await;
+    assert_eq!(pair.status, StatusCode::FORBIDDEN);
     assert!(shelfgauge::web::hub_sync::round_once(&fresh.state).await);
     assert!(fresh.account().unwrap().personal.is_none());
     // The restored library publishes the same keys: nothing differs for readers who
@@ -302,19 +290,32 @@ async fn a_restored_library_is_the_same_library_with_a_new_token() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    let anew = fresh
-        .post("/settings/hub", &[("action", "owner_anew")])
-        .await;
-    assert_eq!(anew.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let anew = fresh
+    // A pairing link from another device of the account (here the old computer)
+    // makes the new computer a device of it, with the same personal key.
+    let link = lib.post("/profile/devices", &[("action", "pair")]).await;
+    let (secret, one_time) = common::hub::pairing_link(&link.body, &hub.url);
+    let link = format!("{}/pair#{secret}.{one_time}", hub.url);
+    let signed = fresh
         .post(
-            "/settings/hub",
-            &[("action", "owner_anew"), ("confirm", "anew")],
+            "/profile/devices",
+            &[("action", "here_link"), ("link", link.as_str())],
         )
         .await;
-    assert_eq!(anew.location(), "/settings/hub?done=owner_anew");
-    assert!(!vault::owner_key_missing(&fresh.userdata.lock()).unwrap());
-    assert!(fresh.account().unwrap().personal.is_some());
+    assert_eq!(
+        signed.location(),
+        "/profile/devices?done=here",
+        "{}",
+        signed.body
+    );
+    let first = fresh.account().unwrap();
+    assert!(first.on_this_computer && first.device.is_some());
+    assert_eq!(first.personal, lib.account().unwrap().personal);
+    let log = shelfgauge::profiles::admin_log::recent(&fresh.userdata.lock(), 10).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.act == shelfgauge::profiles::admin_log::Act::DeviceHereOn.as_str()),
+        "{log:?}"
+    );
     // The vault's code still opens it: the restored library keeps it current.
     assert!(shelfgauge::web::hub_sync::round_once(&fresh.state).await);
     assert!(vault::stored(&fresh.userdata.lock()).unwrap().is_some());

@@ -1039,7 +1039,27 @@ pub struct NewDevice {
     pub token: Secret,
 }
 
-/// A library just created with its owner account.
+/// The account a new library is created with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstAccount<'a> {
+    /// An owner account of this name (a library of 0.27 and before, which sends no
+    /// `first_device`).
+    Owner(&'a str),
+    /// An ordinary member account of this name, without a password, with a device for
+    /// the library's computer (V3 Phase 53.4: the admin who registers chose the
+    /// computer as their device).
+    Member(&'a str),
+    /// None: the admin who registers is invited like anyone else.
+    None,
+}
+
+impl<'a> From<&'a str> for FirstAccount<'a> {
+    fn from(name: &'a str) -> Self {
+        Self::Owner(name)
+    }
+}
+
+/// A library just created with its first account.
 #[derive(Debug)]
 pub struct NewLibrary {
     /// The internal library id.
@@ -1048,10 +1068,12 @@ pub struct NewLibrary {
     pub library_id: AccountId,
     /// The library's token (shown once, stored hashed).
     pub token: Secret,
-    /// The internal id of the owner account.
-    pub owner: i64,
-    /// The public id of the owner account.
-    pub owner_id: AccountId,
+    /// The internal id of the first account, if one was made.
+    pub owner: Option<i64>,
+    /// The public id of the first account, if one was made.
+    pub owner_id: Option<AccountId>,
+    /// The device of the library's computer in a [`FirstAccount::Member`].
+    pub device: Option<NewDevice>,
 }
 
 /// A device as the device list shows it.
@@ -1658,14 +1680,15 @@ pub fn allow_network(conn: &Connection, network: &str) -> Result<bool, HubError>
 /// code is used up; with open registration the deny list, the pause and the proof of
 /// work, whose challenge is spent), `max_libraries` and the handle (taken, looking
 /// like a taken or a retired one).
-pub fn create_library(
+pub fn create_library<'a>(
     conn: &mut Connection,
     config: &LibrariesConfig,
     registrant: Registrant<'_>,
     handle: &str,
-    owner_name: &str,
+    first: impl Into<FirstAccount<'a>>,
     now: i64,
 ) -> Result<NewLibrary, HubError> {
+    let first = first.into();
     let tx = conn.transaction()?;
     let invite = registrant.invite;
     if config.registration == Registration::Closed {
@@ -1742,18 +1765,31 @@ pub fn create_library(
     let library = tx.last_insert_rowid();
     tx.execute("DELETE FROM registrations WHERE at <= ?1", [now - DAY])?;
     tx.execute("INSERT INTO registrations (at) VALUES (?1)", [now])?;
-    let owner_id = AccountId::generate()?;
-    tx.execute(
-        concat!(
-            "INSERT INTO accounts (id, library_id, public_id, name, role, created_at,
-                                   last_seen_at)
-             VALUES (",
-            next_id!("accounts"),
-            ", ?1, ?2, ?3, 'owner', ?4, ?4)"
-        ),
-        params![library, owner_id.as_bytes(), owner_name, now],
-    )?;
-    let owner = tx.last_insert_rowid();
+    let (name, role) = match first {
+        FirstAccount::Owner(name) => (Some(name), "owner"),
+        FirstAccount::Member(name) => (Some(name), "reader"),
+        FirstAccount::None => (None, "reader"),
+    };
+    let (mut owner, mut owner_id, mut device) = (None, None, None);
+    if let Some(name) = name {
+        let id = AccountId::generate()?;
+        tx.execute(
+            concat!(
+                "INSERT INTO accounts (id, library_id, public_id, name, role, created_at,
+                                       last_seen_at)
+                 VALUES (",
+                next_id!("accounts"),
+                ", ?1, ?2, ?3, ?4, ?5, ?5)"
+            ),
+            params![library, id.as_bytes(), name, role, now],
+        )?;
+        let account = tx.last_insert_rowid();
+        if matches!(first, FirstAccount::Member(_)) {
+            // The library's computer is no first use of the library (V3 Phase 44).
+            device = Some(insert_device_unmarked(&tx, account, None, now)?);
+        }
+        (owner, owner_id) = (Some(account), Some(id));
+    }
     tx.commit()?;
     Ok(NewLibrary {
         library,
@@ -1761,7 +1797,27 @@ pub fn create_library(
         token,
         owner,
         owner_id,
+        device,
     })
+}
+
+/// Makes the owner account of `library` an ordinary member account (V3 Phase 53.4: a
+/// library of 0.27 that was upgraded asks once it signs in as a device of that
+/// account); answers whether there was one.
+pub fn release_owner(conn: &Connection, library: i64) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "UPDATE accounts SET role = 'reader' WHERE library_id = ?1 AND role = 'owner'",
+        [library],
+    )? > 0)
+}
+
+/// Whether `account` has a password.
+pub fn has_password(conn: &Connection, account: i64) -> Result<bool, HubError> {
+    Ok(conn
+        .prepare_cached("SELECT login_hash IS NOT NULL FROM accounts WHERE id = ?1")?
+        .query_row([account], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// Whether `handle` is taken: exactly, or by its skeleton, by a library other than
@@ -2147,11 +2203,19 @@ pub fn library_account(conn: &Connection, library: i64, id: &AccountId) -> Resul
     .ok_or(HubError::NotFound)
 }
 
-/// The internal id of the owner account of `library`.
+/// The internal id of the owner account of `library` ([`HubError::NotFound`] when it
+/// has none: a library of 0.28 or later, or one whose owner was released).
 pub fn owner_account(conn: &Connection, library: i64) -> Result<i64, HubError> {
+    owner_account_opt(conn, library)?.ok_or(HubError::NotFound)
+}
+
+/// The internal id of the owner account of `library`, if it has one (a library of 0.27
+/// and before, until it asks to release it, V3 Phase 53.4).
+pub fn owner_account_opt(conn: &Connection, library: i64) -> Result<Option<i64>, HubError> {
     Ok(conn
         .prepare_cached("SELECT id FROM accounts WHERE library_id = ?1 AND role = 'owner'")?
-        .query_row([library], |r| r.get(0))?)
+        .query_row([library], |r| r.get(0))
+        .optional()?)
 }
 
 /// The accounts of `library`, the owner first, then by age.
@@ -2854,6 +2918,19 @@ fn insert_device(
     name: Option<&[u8]>,
     now: i64,
 ) -> Result<NewDevice, HubError> {
+    let device = insert_device_unmarked(conn, account, name, now)?;
+    // A sign-in on a device is the library's first use (V3 Phase 44, decision 3).
+    mark_first_use(conn, device.library, now)?;
+    Ok(device)
+}
+
+/// [`insert_device`] without marking the library's first use.
+fn insert_device_unmarked(
+    conn: &Connection,
+    account: i64,
+    name: Option<&[u8]>,
+    now: i64,
+) -> Result<NewDevice, HubError> {
     let token = Secret::generate()?;
     conn.execute(
         concat!(
@@ -2875,8 +2952,6 @@ fn insert_device(
         [account],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    // A sign-in on a device is the library's first use (V3 Phase 44, decision 3).
-    mark_first_use(conn, library, now)?;
     Ok(NewDevice {
         library,
         account,
@@ -4215,8 +4290,8 @@ mod tests {
         let third = library(&mut conn, "third");
         let next = member(&mut conn, third.library, "anna", 1200);
         assert!(third.library > second.library);
-        assert!(third.owner > reader.account);
-        assert!(next.account > third.owner);
+        assert!(third.owner.unwrap() > reader.account);
+        assert!(next.account > third.owner.unwrap());
         assert!(next.device > extra.device);
 
         // An account deleted by itself does not give its number either.
@@ -4550,7 +4625,7 @@ mod tests {
         let err = create_member_invite(
             &conn,
             lib.library,
-            Some(lib.owner),
+            Some(lib.owner.unwrap()),
             b"p",
             7,
             &InviteRules::members(MAX_LIBRARY_ACCOUNTS),
@@ -4672,16 +4747,16 @@ mod tests {
     fn pairing_adds_devices_to_the_owner_within_the_limit() {
         let mut conn = open_in_memory();
         let lib = library(&mut conn, "smiths");
-        let secret = create_pairing(&conn, lib.owner, b"slots", 0).unwrap();
+        let secret = create_pairing(&conn, lib.owner.unwrap(), b"slots", 0).unwrap();
         let (phone, payload) = pair(&mut conn, &secret, 1, None, None, 0).unwrap().unwrap();
-        assert_eq!(phone.account, lib.owner);
+        assert_eq!(phone.account, lib.owner.unwrap());
         assert_eq!(payload, b"slots");
         assert!(matches!(
             pair(&mut conn, &secret, 1, None, None, 0),
             Err(HubError::InvalidSecret)
         ));
         // At the limit: the devices and the payload, the secret kept.
-        let second = create_pairing(&conn, lib.owner, b"more", 0).unwrap();
+        let second = create_pairing(&conn, lib.owner.unwrap(), b"more", 0).unwrap();
         let limit = pair(&mut conn, &second, 1, None, None, 0)
             .unwrap()
             .unwrap_err();
@@ -4690,8 +4765,11 @@ mod tests {
         let (tablet, _) = pair(&mut conn, &second, 1, None, Some(phone.device), 0)
             .unwrap()
             .unwrap();
-        assert_eq!(devices(&conn, lib.owner).unwrap()[0].id, tablet.device);
-        let late = create_pairing(&conn, lib.owner, b"x", 0).unwrap();
+        assert_eq!(
+            devices(&conn, lib.owner.unwrap()).unwrap()[0].id,
+            tablet.device
+        );
+        let late = create_pairing(&conn, lib.owner.unwrap(), b"x", 0).unwrap();
         assert!(matches!(
             pair(&mut conn, &late, 5, None, None, PAIRING_TTL),
             Err(HubError::InvalidSecret)
@@ -4860,12 +4938,21 @@ mod tests {
             bundle: vec![1; 40],
             generations: Vec::new(),
         };
-        set_password(&conn, lib.owner, &password, "library", None, None, 0).unwrap();
-        let (_, bundle) = bundle(&conn, lib.owner).unwrap();
+        set_password(
+            &conn,
+            lib.owner.unwrap(),
+            &password,
+            "library",
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+        let (_, bundle) = bundle(&conn, lib.owner.unwrap()).unwrap();
         assert!(matches!(
             set_password(
                 &conn,
-                lib.owner,
+                lib.owner.unwrap(),
                 &password,
                 "device",
                 None,
@@ -4876,7 +4963,7 @@ mod tests {
         ));
         set_password(
             &conn,
-            lib.owner,
+            lib.owner.unwrap(),
             &password,
             "device",
             None,
@@ -4885,7 +4972,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::bundle(&conn, lib.owner).unwrap().1.rev,
+            super::bundle(&conn, lib.owner.unwrap()).unwrap().1.rev,
             bundle.rev + 1
         );
     }
@@ -4907,7 +4994,7 @@ mod tests {
         login(&mut conn, "olga_s", "smiths", &[1; 32], None, None, 5, 0).unwrap();
         member(&mut conn, one.library, "olga", 0);
         assert!(matches!(
-            delete_account(&conn, one.owner),
+            delete_account(&conn, one.owner.unwrap()),
             Err(HubError::Forbidden(_))
         ));
         delete_account(&conn, olga.account).unwrap();
@@ -4969,20 +5056,20 @@ mod tests {
         push_records(
             &mut conn,
             lib.library,
-            lib.owner,
+            lib.owner.unwrap(),
             &changes,
             &QuotaRules::default(),
             0,
             5,
         )
         .unwrap();
-        let (page, more) = pull_records(&conn, lib.owner, 0, 2, true).unwrap();
+        let (page, more) = pull_records(&conn, lib.owner.unwrap(), 0, 2, true).unwrap();
         assert_eq!(page.iter().map(|r| r.seq).collect::<Vec<_>>(), [1, 2]);
         assert!(more);
-        let (page, more) = pull_records(&conn, lib.owner, 2, 3, true).unwrap();
+        let (page, more) = pull_records(&conn, lib.owner.unwrap(), 2, 3, true).unwrap();
         assert_eq!(page.iter().map(|r| r.seq).collect::<Vec<_>>(), [3, 4, 5]);
         assert!(!more);
-        let (page, more) = pull_records(&conn, lib.owner, 5, 3, false).unwrap();
+        let (page, more) = pull_records(&conn, lib.owner.unwrap(), 5, 3, false).unwrap();
         assert!(page.is_empty() && !more);
         let stmt = conn.prepare_cached(PULL_RECORDS).unwrap();
         assert_eq!(
@@ -5004,7 +5091,7 @@ mod tests {
         let seqs = push_records(
             &mut conn,
             lib.library,
-            lib.owner,
+            lib.owner.unwrap(),
             &[change("a1", b"x"), tombstone],
             &quotas,
             0,
@@ -5012,7 +5099,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seqs, [1, 2]);
-        let (records, more) = pull_records(&conn, lib.owner, 0, 10, true).unwrap();
+        let (records, more) = pull_records(&conn, lib.owner.unwrap(), 0, 10, true).unwrap();
         assert!(!more);
         assert_eq!(records.len(), 1);
         assert_eq!((records[0].seq, records[0].data.as_ref()), (2, None));
@@ -5039,7 +5126,7 @@ mod tests {
                 0,
             )
         };
-        push(&mut conn, lib.owner, "a", 6).unwrap();
+        push(&mut conn, lib.owner.unwrap(), "a", 6).unwrap();
         assert!(matches!(
             push(&mut conn, olga.account, "a", 6),
             Err(HubError::Quota("bytes"))
@@ -5085,7 +5172,15 @@ mod tests {
         )
         .unwrap();
         let push = |conn: &mut Connection, changes: &[RecordChange]| {
-            push_records(conn, two.library, two.owner, changes, &quotas, 100, 0)
+            push_records(
+                conn,
+                two.library,
+                two.owner.unwrap(),
+                changes,
+                &quotas,
+                100,
+                0,
+            )
         };
         push(&mut conn, &[change("a", &[0; 40])]).unwrap();
         assert_eq!(total_bytes(&conn).unwrap(), 100);
@@ -5323,7 +5418,7 @@ mod tests {
             if libraries.len() < 2 || next(200) == 0 {
                 made += 1;
                 let lib = library(&mut conn, &format!("lib{made}"));
-                libraries.push((lib.library, lib.owner));
+                libraries.push((lib.library, lib.owner.unwrap()));
             }
             let (library, owner) = libraries[next(libraries.len() as u64) as usize];
             let id = PublicationId::new([next(8) as u8 + 1; 16]);

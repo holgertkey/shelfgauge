@@ -43,8 +43,9 @@ pub(crate) struct ShelfView {
     pub(crate) state: &'static str,
     /// The book link and its QR code, when it is published.
     pub(crate) link: Option<(String, String)>,
-    /// Whether the profile is the owner (it may pair a phone with the book).
-    pub(crate) owner: bool,
+    /// Whether this computer is the person's device (they may pair a phone with the
+    /// book).
+    pub(crate) pair: bool,
     pub(crate) action: String,
 }
 
@@ -60,15 +61,16 @@ pub(crate) fn view(
     let Some(key) = content_key(book).filter(|_| admin) else {
         return Ok(None);
     };
-    let (library, entry) = {
+    let (library, entry, pair) = {
         let conn = state.userdata().lock();
         let Some(library) = store::library(&conn)? else {
             return Ok(None);
         };
-        if !store::account(&conn, profile)?.is_some_and(|a| a.on_hub()) {
+        let Some(account) = store::account(&conn, profile)?.filter(HubAccount::on_hub) else {
             return Ok(None);
-        }
-        (library, store::shelf_entry(&conn, profile, &key)?)
+        };
+        let pair = account.on_this_computer && account.device.is_some();
+        (library, store::shelf_entry(&conn, profile, &key)?, pair)
     };
     let action = state.urls().book_hub(book.id);
     let (state_name, link) = match &entry {
@@ -94,7 +96,7 @@ pub(crate) fn view(
         }
     };
     Ok(Some(ShelfView {
-        owner: profile.is_owner(),
+        pair,
         state: state_name,
         link,
         action,
@@ -124,6 +126,11 @@ pub(crate) fn notice(code: &str) -> Option<(&'static str, &'static str)> {
             "The book is being uploaded; reload this page in a moment.",
         ),
         "unreachable" => ("error", "The hub cannot be reached; try again later."),
+        "password" => (
+            "error",
+            "Enter your hub password beside Pair a new phone with this book (your account \
+             has one), or check it.",
+        ),
         "slow-down" => (
             "error",
             "The hub asked this library to slow down; try again in a minute.",
@@ -193,6 +200,9 @@ pub(crate) async fn progress(
 pub(crate) struct ShelfForm {
     #[serde(default)]
     action: String,
+    /// The hub password for `pair`, asked when the account has one. Never logged.
+    #[serde(default)]
+    password: String,
 }
 
 /// `POST /book/{id}/hub` (form): `publish` (also again, after expiry or an
@@ -223,8 +233,8 @@ pub(crate) async fn save(
             Err(code) => code,
         },
         "publish" => publish(&state, library, account, id).await?,
-        "pair" if profile.is_owner() => {
-            return pair_with_book(&state, &current, library, account, id).await;
+        "pair" if account.on_this_computer && account.device.is_some() => {
+            return pair_with_book(&state, &current, library, account, id, &form.password).await;
         }
         "remove" => remove(&state, library, account, id).await?,
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
@@ -234,7 +244,7 @@ pub(crate) async fn save(
     Ok(Redirect::to(&format!("{}?hub={code}#shelf", state.urls().book(id))).into_response())
 }
 
-/// The owner's phone paired with the book open: a pairing secret and the book link
+/// The person's phone paired with the book open (this computer is their device): a pairing secret and the book link
 /// that carries it ([`HubUrl::book_pair_link`](crate::hub_client::HubUrl::book_pair_link)).
 async fn pair_with_book(
     state: &AppState,
@@ -242,6 +252,7 @@ async fn pair_with_book(
     library: HubLibrary,
     account: HubAccount,
     id: i64,
+    password: &str,
 ) -> Result<Response, AppError> {
     let content = state
         .db(move |conn| {
@@ -256,27 +267,34 @@ async fn pair_with_book(
             .and_then(|e| e.publication)
             .ok_or(AppError::NotFound)?
     };
-    let slots = super::hub::owner_slots(state, &account.key).await?;
-    let token = library.token.clone();
-    let pairing = match call(state, library.hub_url.clone(), move |c| {
-        c.create_pairing(&token, &slots)
+    let Some((_, token)) = account.device.clone() else {
+        return Err(AppError::Forbidden);
+    };
+    let client = state.hub_client(&library.hub_url);
+    let password = password.to_owned();
+    let made = blocking(move || {
+        let opened =
+            super::hub_here::open_current(&client, &token, &account, &password).map_err(Err)?;
+        client
+            .create_pairing_as(&token, opened.login_key.as_ref(), &opened.slots)
+            .map(|p| (p, account.profile))
+            .map_err(Ok)
     })
-    .await?
-    {
-        Ok(pairing) => pairing,
+    .await?;
+    let (pairing, profile) = match made {
+        Ok(made) => made,
         Err(e) => {
-            let code = failure(&e);
+            let code = match e {
+                Ok(e) => failure(&e),
+                Err(_) => "password",
+            };
             return Ok(
                 Redirect::to(&format!("{}?hub={code}#shelf", state.urls().book(id)))
                     .into_response(),
             );
         }
     };
-    tracing::info!(
-        profile = account.profile.0,
-        book_id = id,
-        "hub pairing link shown"
-    );
+    tracing::info!(profile = profile.0, book_id = id, "hub pairing link shown");
     let link = library.hub_url.book_pair_link(&publication, &pairing);
     super::hub::pair_page(
         state,
@@ -669,14 +687,14 @@ async fn export(
                 )?;
                 store::enqueue_book(&conn, profile, &info.content_key)?;
             }
-            // The owner's marks go into the file under the personal key; a member's
-            // are theirs (the library never holds their key), so their file has none.
-            let personal = match account.role {
-                store::Role::Owner => {
-                    let fresh = crate::hub_client::keys::PersonalKey::generate().map_err(random)?;
-                    store::owner_personal_key(&conn, &fresh)?
-                }
-                store::Role::Reader => None,
+            // The marks of a person whose device this computer is go into the file
+            // under their personal key; anyone else's are theirs (the library holds
+            // no key of theirs), so their file has none.
+            let personal = if account.on_this_computer {
+                let fresh = crate::hub_client::keys::PersonalKey::generate().map_err(random)?;
+                store::personal_key_here(&conn, profile, &fresh)?
+            } else {
+                None
             };
             book_file::snapshot(
                 &conn,

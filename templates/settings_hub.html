@@ -120,37 +120,6 @@
   <p class="hint">Keep a copy of the library's folder as well (<code>.shelfgauge</code>, above all <code>userdata.sqlite</code> and <code>backup.sqlite</code>): the code restores the library's place on the hub, not what lives only here (PINs and passwords, settings, letters, notes of profiles that are not on the hub).</p>
 </section>
 
-{%- if recovery.owner_key_missing %}
-<section class="settings-section" id="hub-owner-notes">
-  <h2>Your notes after the restore</h2>
-  <p>This library was restored{% if let Some(at) = recovery.restored %} on {{ at }}{% endif %} from its recovery code, which never carries anyone's personal notes, yours included. Your notes, positions and shelf are still on the hub under your personal key: bring it back with your own recovery code (shown in My account on a phone). Until then nothing of yours is written here, and your hub password cannot change.</p>
-  {%- if remote %}
-  <p class="muted">Only on the computer with the library.</p>
-  {%- else %}
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="owner_key">
-    <div class="field">
-      <label for="owner-code">Your recovery code</label>
-      <input type="text" id="owner-code" name="code" autocomplete="off" spellcheck="false" maxlength="64" required>
-    </div>
-    <div class="form-actions">
-      <button type="submit" class="primary">Bring my notes back</button>
-    </div>
-  </form>
-  <p class="hint">Lost your code but still have a phone or another device with your notes? Make a new recovery code there (My account → New recovery code) and enter it above: nothing is lost.</p>
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="owner_anew">
-    <p class="hint">No code and no other device with your notes? Start them anew here (after the library's first sync since the restore): the earlier ones stay on the hub, out of this library's reach.</p>
-    <div class="field">
-      <label class="check"><input type="checkbox" name="confirm" value="anew"> I have no recovery code and no other device: start my notes anew</label>
-    </div>
-    <div class="form-actions">
-      <button type="submit">Start my notes anew</button>
-    </div>
-  </form>
-  {%- endif %}
-</section>
-{%- endif %}
 {%- endif %}
 
 <section class="settings-section" id="handle">
@@ -251,9 +220,13 @@
       <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
     </div>
     <div class="field">
+      <label class="check"><input type="checkbox" name="here" value="on" checked aria-describedby="hub-here-hint"> This computer is my device</label>
+      <p class="hint" id="hub-here-hint">Makes your own account on the hub with this computer as its device, so your marks and reading positions made here reach your phone. This computer then keeps your personal key: whoever administers it can read the notes you make here. Leave it unticked to make no account now; you can invite yourself later like anyone else.</p>
+    </div>
+    <div class="field">
       <label for="hub-owner">Your name</label>
-      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-owner-hint">
-      <p class="hint" id="hub-owner-hint">Your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
+      <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="hub-owner-hint">
+      <p class="hint" id="hub-owner-hint">With the box ticked, your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
     </div>
     {%- if create.invite %}
     <div class="field">

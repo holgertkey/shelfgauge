@@ -248,7 +248,7 @@ async fn one_profile_needs_no_cookie_and_shows_the_way_to_my_profile() {
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
     assert_eq!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key(&lib))
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key(&lib))
             .unwrap()
             .len(),
         1
@@ -285,7 +285,7 @@ async fn settings_are_stored_cleaned_and_rendered_on_html() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-    let owner = profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+    let owner = profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -375,7 +375,7 @@ async fn custom_theme_colors_are_stored_and_rendered_on_html() {
     // The reading-settings reset keeps the theme and the colors.
     let reply = lib.form("/profile", None, "action=reset-reading").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    let owner = profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+    let owner = profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -416,7 +416,7 @@ async fn auto_day_and_night_themes_are_rendered_on_html() {
     assert!(!tag.contains("data-tlight"), "the default: {tag}");
     let reply = lib.form("/profile", None, "action=reset-reading").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    let owner = profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+    let owner = profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -452,7 +452,7 @@ async fn my_profile_sets_auto_and_custom() {
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let settings = || {
-        profiles::get(&lib.userdata.lock(), ProfileId::OWNER)
+        profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
             .unwrap()
             .unwrap()
             .settings
@@ -726,7 +726,7 @@ async fn reading_is_separate_per_profile() {
         let user = lib.userdata.lock();
         assert!(store::position(&user, anna, &key(&lib)).unwrap().is_some());
         assert!(
-            store::position(&user, ProfileId::OWNER, &key(&lib))
+            store::position(&user, ProfileId::FIRST, &key(&lib))
                 .unwrap()
                 .is_none()
         );
@@ -736,13 +736,15 @@ async fn reading_is_separate_per_profile() {
     let stats = lib.get("/stats", Some(&anna_token)).await.body;
     assert!(stats.contains("Your reading"), "{stats}");
 
-    // The export: the owner's file in the root, Anna's in her folder.
-    let owner_files: Vec<_> = std::fs::read_dir(lib.library.annotations_dir())
+    // The export: every profile's file in its own folder, the first's too (V3 Phase
+    // 53.4); none in the root.
+    let root_files = std::fs::read_dir(lib.library.annotations_dir())
         .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.is_file())
-        .collect();
-    assert_eq!(owner_files.len(), 1);
+        .filter(|e| e.as_ref().unwrap().path().is_file())
+        .count();
+    assert_eq!(root_files, 0);
+    let first = lib.exporter.profile_dir(ProfileId::FIRST, "Me");
+    assert_eq!(std::fs::read_dir(&first).unwrap().count(), 1);
     lib.json(&annotations, Some(&anna_token), r#"{"block":"b3"}"#)
         .await;
     let folder = lib.exporter.profile_dir(anna, "Anna");
@@ -930,6 +932,49 @@ async fn pins_lock_out_and_changes_renew_sessions() {
     );
 }
 
+/// The first profile is an ordinary admin (V3 Phase 53.4): with another admin it may
+/// be deleted, every page still loads, and the act is in the admin log.
+#[tokio::test]
+async fn the_first_profile_goes_when_another_admin_stays() {
+    let lib = Lib::new();
+    let (anna, _) = lib.add(None, "name=Anna&role=admin").await;
+    let token = lib.select(anna).await;
+    let reply = lib
+        .form("/settings/profiles/1/delete", Some(&token), "name=Me")
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    assert!(
+        profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
+            .unwrap()
+            .is_none()
+    );
+    for uri in [
+        "/",
+        "/settings",
+        "/settings/profiles",
+        "/settings/server",
+        "/settings/hub",
+        "/profile",
+        "/profile/devices",
+        "/stats",
+    ] {
+        let page = lib.get(uri, Some(&token)).await;
+        assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
+    }
+    let page = lib.get("/settings/profiles", Some(&token)).await.body;
+    assert!(page.contains("id=\"admin-log\""), "{page}");
+    assert!(page.contains("Anna deleted a profile: Me"), "{page}");
+    // Anna is the last admin now.
+    let reply = lib
+        .form(
+            &format!("/settings/profiles/{}/role", anna.0),
+            Some(&token),
+            "role=reader",
+        )
+        .await;
+    assert_eq!(reply.location(), "/settings/profiles?profile=last-admin");
+}
+
 #[tokio::test]
 async fn readers_get_no_admin_pages_and_the_owner_stays() {
     let lib = Lib::new();
@@ -992,7 +1037,7 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.contains("already has this name"));
 
-    // The owner: never deleted or demoted; names unique ignoring case.
+    // The last admin: never deleted or demoted; names unique ignoring case.
     let reply = lib
         .form(
             "/settings/profiles/1/role",
@@ -1000,11 +1045,11 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
             "role=reader",
         )
         .await;
-    assert_eq!(reply.location(), "/settings/profiles?profile=owner");
+    assert_eq!(reply.location(), "/settings/profiles?profile=last-admin");
     let reply = lib
         .form("/settings/profiles/1/delete", Some(&owner_token), "name=Me")
         .await;
-    assert_eq!(reply.location(), "/settings/profiles?profile=owner");
+    assert_eq!(reply.location(), "/settings/profiles?profile=last-admin");
     let reply = lib
         .form("/settings/profiles", Some(&owner_token), "name=ANNY")
         .await;
@@ -1115,7 +1160,7 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
     );
 
     // Once the owner has a password too, Anna's may go.
-    profiles::set_password_hash(&lib.userdata.lock(), ProfileId::OWNER, Some(&hash), 0).unwrap();
+    profiles::set_password_hash(&lib.userdata.lock(), ProfileId::FIRST, Some(&hash), 0).unwrap();
     let reply = lib
         .form(&anna_url("remove-password"), Some(&owner_token), "")
         .await;

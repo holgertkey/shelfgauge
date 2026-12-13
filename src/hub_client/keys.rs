@@ -136,7 +136,8 @@ pub fn open_record(
 
 /// A generation of a person's personal key (V3 Phase 42): their annotations,
 /// positions and own shelf entries are sealed under it as kind
-/// [`PERSONAL_KIND`]. This library holds only its owner's. `Debug` hides the key.
+/// [`PERSONAL_KIND`]. This library holds only those of the people who made
+/// this computer their device. `Debug` hides the key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PersonalKey {
     /// The generation, from 1.
@@ -211,7 +212,7 @@ pub const DELIVERY_KIND: &str = "delivery";
 pub const SHELF_RELEASE_KIND: &str = "shelf_release";
 
 /// The key slots of an account as this library hands them over: the account key and,
-/// for the owner, the personal key.
+/// while this computer is the person's device, their personal key.
 pub fn slots(account: &AccountKey, personal: Option<&PersonalKey>) -> core::KeySlots {
     let mut slots = core::KeySlots::new(*account.as_bytes());
     if let Some(p) = personal {

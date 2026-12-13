@@ -227,6 +227,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             &state.path("/api/password/after-reset"),
             post(password_after_reset),
         )
+        .route(&state.path("/api/password/first"), put(first_password))
         .route(&state.path("/api/recovery"), put(set_recovery))
         .route(&state.path("/api/name"), post(change_name))
         .route(&state.path("/api/devices"), get(devices))
@@ -290,6 +291,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             put(set_owner_password),
         )
         .route(&state.path("/api/library/owner/name"), post(set_owner_name))
+        .route(
+            &state.path("/api/library/owner/release"),
+            post(release_owner),
+        )
         .route(
             &state.path("/api/library/owner/devices"),
             get(owner_devices),
@@ -398,6 +403,8 @@ fn refused_by(auth: &Auth) -> RefusedBy {
 const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     (Method::POST, "/api/password"),
     (Method::POST, "/api/password/after-reset"),
+    (Method::PUT, "/api/password/first"),
+    (Method::POST, "/api/library/owner/release"),
     (Method::PUT, "/api/recovery"),
     (Method::DELETE, "/api/devices/{id}"),
     (Method::PUT, "/api/devices/{id}/name"),
@@ -750,7 +757,12 @@ async fn library_state(
 struct NewLibraryBody {
     invite: Option<String>,
     handle: String,
-    owner_name: String,
+    /// The first account's name (required unless `first_device` is `false`).
+    owner_name: Option<String>,
+    /// Sent by a library of 0.28 and later (V3 Phase 53.4): `true` makes the first
+    /// account an ordinary member account with a device for the library's computer,
+    /// `false` makes none. Absent (0.27 and before): an owner account.
+    first_device: Option<bool>,
     challenge: Option<String>,
     nonces: Option<Vec<u64>>,
 }
@@ -789,7 +801,12 @@ async fn create_library(
 ) -> Result<Response, HubError> {
     let body = json_body(body)?;
     let handle = label(&body.handle, "invalid handle")?;
-    let owner_name = label(&body.owner_name, "invalid name")?;
+    let owner_name = match (&body.owner_name, body.first_device) {
+        (_, Some(false)) => None,
+        (Some(name), _) => Some(label(name, "invalid name")?),
+        (None, _) => return Err(HubError::BadRequest("invalid name")),
+    };
+    let first_device = body.first_device;
     // Invite codes are their own limit; only open registration counts addresses.
     let open = state.config().libraries.registration == Registration::Open;
     if open {
@@ -818,7 +835,12 @@ async fn create_library(
                 client,
                 proof: challenge.as_deref().map(|c| (c, nonces.as_slice())),
             };
-            store::create_library(conn, &config, registrant, &handle, &owner_name, now)
+            let first = match (first_device, owner_name.as_deref()) {
+                (Some(true), Some(name)) => store::FirstAccount::Member(name),
+                (None, Some(name)) => store::FirstAccount::Owner(name),
+                _ => store::FirstAccount::None,
+            };
+            store::create_library(conn, &config, registrant, &handle, first, now)
         })
         .await?;
     if open {
@@ -826,13 +848,16 @@ async fn create_library(
     }
     let span = tracing::Span::current();
     span.record("library", library.library);
-    span.record("account", library.owner);
+    if let Some(account) = library.owner {
+        span.record("account", account);
+    }
     tracing::info!(library = library.library, "library created");
     let unused_days = state.config().libraries.unused_library_days;
     let body = json!({
         "library": library.library_id.to_string(),
         "token": library.token.as_str(),
-        "owner": library.owner_id.to_string(),
+        "owner": library.owner_id.map(|id| id.to_string()),
+        "device": library.device.as_ref().map(issued_json),
         "unused_delete_at": (unused_days > 0).then(|| now + i64::from(unused_days) * store::DAY),
     });
     Ok((StatusCode::CREATED, Json(body)).into_response())
@@ -1154,7 +1179,7 @@ async fn account(
     };
     let (ids, usage, quotas, owner, suspended) = state
         .read(move |conn| {
-            let owner = store::owner_account(conn, library)?;
+            let owner = store::owner_account_opt(conn, library)?;
             // The counters for everyone; the sums (accounts, devices, records) only
             // for the library's own token, which asks rarely (Phase A).
             let usage = match account {
@@ -1168,7 +1193,10 @@ async fn account(
                 store::library_ids(conn, library)?,
                 usage,
                 store::effective_quotas(conn, library, &rules, now)?,
-                store::account_ids(conn, owner)?.0,
+                owner
+                    .map(|o| store::account_ids(conn, o))
+                    .transpose()?
+                    .map(|ids| ids.0),
                 store::suspension(conn, library, account)?,
             ))
         })
@@ -1177,7 +1205,7 @@ async fn account(
         "suspended": suspended,
         "library": ids.0.to_string(),
         "handle": ids.1,
-        "owner": owner.to_string(),
+        "owner": owner.map(|o| o.to_string()),
         "usage": usage,
         "quotas": {
             "max_bytes": quotas.max_bytes,
@@ -1328,6 +1356,55 @@ async fn change_password(
         })
         .await?;
     tracing::info!(account = device.account, "password changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/password/first`: the first password of the device's account, which has
+/// none (V3 Phase 53.4: the account of the admin who registered a library, whose
+/// computer is its one device; the device holds the keys, so no password is asked).
+/// `409 bundle_changed` once it has one: then `POST /api/password` asks the current one.
+async fn first_password(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<PasswordBody>, JsonRejection>,
+) -> Result<StatusCode, HubError> {
+    let device = device_only(auth)?;
+    let password = json_body(body)?.parse()?;
+    let now = state.now();
+    state
+        .db(move |conn| {
+            if store::has_password(conn, device.account)? {
+                return Err(HubError::BundleChanged);
+            }
+            store::set_password(
+                conn,
+                device.account,
+                &password,
+                "device",
+                Some(device.device),
+                None,
+                now,
+            )
+        })
+        .await?;
+    tracing::info!(account = device.account, "first password set");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/library/owner/release`: the library's owner account becomes an ordinary
+/// member account (V3 Phase 53.4; a library of 0.27 upgraded asks once it holds a
+/// device token for it). Nothing to do is no error.
+async fn release_owner(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+) -> Result<StatusCode, HubError> {
+    let library = library_only(auth)?;
+    let released = state
+        .db(move |conn| store::release_owner(conn, library))
+        .await?;
+    if released {
+        tracing::info!(library, "owner account released");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1759,12 +1836,13 @@ async fn library_recovery_finish(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChangeName {
-    login_key: String,
+    /// The current password's login key: asked when the account has a password.
+    login_key: Option<String>,
     name: String,
 }
 
 /// `POST /api/name`: changes the name part of the device's account address (asks
-/// the current password); the old name is free at once.
+/// the current password when the account has one); the old name is free at once.
 async fn change_name(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -1773,7 +1851,15 @@ async fn change_name(
     let device = device_only(auth)?;
     let body = json_body(body)?;
     let name = label(&body.name, "invalid name")?;
-    confirm(&state, device, &body.login_key).await?;
+    let has_password = state
+        .db(move |conn| store::has_password(conn, device.account))
+        .await?;
+    match (body.login_key.as_deref(), has_password) {
+        (Some(key), true) => confirm(&state, device, key).await?,
+        (None, false) => {}
+        (None, true) => return Err(HubError::BadRequest("the current password is asked")),
+        (Some(_), false) => return Err(HubError::InvalidLogin),
+    }
     state
         .db(move |conn| store::set_name(conn, device.account, &name))
         .await?;
@@ -1796,7 +1882,9 @@ async fn devices(
 }
 
 /// `DELETE /api/devices/{id}`: removes a device of the device's account: the calling
-/// one without more, another one with the current password (`{"login_key": …}`).
+/// one without more, another one with the current password (`{"login_key": …}`), or
+/// without one when the account has no password (V3 Phase 53.4: an account paired
+/// only, as the library's first admin's; any of its devices could pair another).
 async fn remove_device(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -1806,9 +1894,15 @@ async fn remove_device(
     let device = device_only(auth)?;
     let id: i64 = id.parse().map_err(|_| HubError::NotFound)?;
     if id != device.device {
-        let body: Confirm =
-            optional_json(body)?.ok_or(HubError::BadRequest("the current password is needed"))?;
-        confirm(&state, device, &body.login_key).await?;
+        let has_password = state
+            .db(move |conn| store::has_password(conn, device.account))
+            .await?;
+        match (optional_json::<Confirm>(body)?, has_password) {
+            (Some(body), true) => confirm(&state, device, &body.login_key).await?,
+            (None, false) => {}
+            (None, true) => return Err(HubError::BadRequest("the current password is needed")),
+            (Some(_), false) => return Err(HubError::InvalidLogin),
+        }
     }
     let removed = state
         .db(move |conn| store::remove_device(conn, device.account, id))
@@ -3266,7 +3360,7 @@ async fn push(
     }
     let by_library = matches!(auth, Auth::Library(_));
     let owner = state
-        .db(move |conn| Ok(store::owner_account(conn, library)? == account))
+        .db(move |conn| Ok(store::owner_account_opt(conn, library)? == Some(account)))
         .await?;
     let mut changes = Vec::with_capacity(body.records.len());
     for record in body.records {

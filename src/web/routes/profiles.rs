@@ -27,6 +27,7 @@ use super::{parse_id, render};
 use crate::annotations::attach;
 use crate::annotations::now;
 use crate::hub_client::store::InviteKind;
+use crate::profiles::admin_log;
 use crate::profiles::password;
 use crate::profiles::pin::{self, Failure};
 use crate::profiles::session::{self, Level, Token};
@@ -64,7 +65,6 @@ pub(crate) struct ProfileView {
     pub(crate) initials: String,
     pub(crate) color: u8,
     pub(crate) admin: bool,
-    pub(crate) owner: bool,
     pub(crate) has_pin: bool,
     pub(crate) has_password: bool,
     /// "2026-10-19" or "never".
@@ -90,7 +90,6 @@ impl ProfileView {
             initials: profile.initials(),
             color: profile.color,
             admin: profile.is_admin(),
-            owner: profile.id.is_owner(),
             has_pin: profile.has_pin,
             has_password: profile.has_password,
             last_seen: profile
@@ -1282,9 +1281,11 @@ impl ProfilesSection {
                     ),
                 ),
                 "pin" => ("error", "A PIN has 4 to 8 digits.".to_owned()),
-                "owner" => (
+                "last-admin" => (
                     "error",
-                    "The owner profile is always an admin and cannot be deleted.".to_owned(),
+                    "This is the last admin: make another profile an admin first (or \
+                     `shelfgauge profiles add NAME --admin` on the computer)."
+                        .to_owned(),
                 ),
                 "own-password" => (
                     "error",
@@ -1335,6 +1336,35 @@ struct ProfilesPage {
     layout: Layout,
     profiles: ProfilesSection,
     settings_action: String,
+    /// The newest entries of the admin log (V3 Phase 53.4).
+    log: Vec<LogView>,
+}
+
+/// An entry of the admin log as the page shows it.
+struct LogView {
+    at: String,
+    who: String,
+    text: String,
+}
+
+impl LogView {
+    fn of(e: admin_log::Entry) -> Self {
+        let who = match (e.name, e.profile) {
+            (Some(name), _) => name,
+            (None, Some(id)) => format!("Profile {} (deleted)", id.0),
+            (None, None) => "The command line".to_owned(),
+        };
+        let text = admin_log::Act::text(&e.act).to_owned();
+        Self {
+            at: super::date_time(e.at),
+            who,
+            text: if e.detail.is_empty() {
+                text
+            } else {
+                format!("{text}: {}", e.detail)
+            },
+        }
+    }
 }
 
 /// The query of `GET /settings/profiles`: what was just done.
@@ -1365,6 +1395,10 @@ pub(crate) async fn page(
                 ),
                 profiles: ProfilesSection::load(&s, done.profile.as_deref())?,
                 settings_action: s.urls().settings(),
+                log: admin_log::recent(&s.userdata().lock(), admin_log::SHOWN)?
+                    .into_iter()
+                    .map(LogView::of)
+                    .collect(),
             })
         })
         .await?;
@@ -1387,7 +1421,7 @@ fn refused(e: ProfileError) -> Result<&'static str, AppError> {
         ProfileError::InvalidName(_) => "name",
         ProfileError::DuplicateName => "duplicate",
         ProfileError::TooMany => "too-many",
-        ProfileError::Owner(_) => "owner",
+        ProfileError::LastAdmin => "last-admin",
         ProfileError::InvalidColor => return Err(AppError::BadRequest("unknown color".into())),
         ProfileError::NotFound => return Err(AppError::NotFound),
         ProfileError::Storage(e) => return Err(e.into()),
@@ -1642,12 +1676,22 @@ pub(crate) async fn manage(
                 .as_deref()
                 .and_then(Role::parse)
                 .ok_or_else(|| AppError::BadRequest("unknown role".into()))?;
+            let (by, name) = (current.id(), profile.name.clone());
             user(&state, move |_, conn| {
                 if role != Role::Admin && last(conn)? {
                     return Ok("last-admin-password");
                 }
                 match store::set_role(conn, id, role) {
-                    Ok(()) => Ok("role"),
+                    Ok(()) => {
+                        admin_log::record(
+                            conn,
+                            Some(by),
+                            admin_log::Act::Role,
+                            &format!("{name}: {}", role.as_str()),
+                            now(),
+                        )?;
+                        Ok("role")
+                    }
                     Err(e) => refused(e),
                 }
             })
@@ -1703,8 +1747,8 @@ pub(crate) async fn manage(
             return Ok(Redirect::to(&url).into_response());
         }
         "delete" => {
-            if id.is_owner() {
-                "owner"
+            if user(&state, move |_, conn| Ok(store::is_last_admin(conn, id)?)).await? {
+                "last-admin"
             } else if form.name.trim().to_lowercase() != profile.name.to_lowercase() {
                 let url = format!("{}?mismatch=1", urls.manage_profile(id.0, "delete"));
                 return Ok(Redirect::to(&url).into_response());
@@ -1712,17 +1756,30 @@ pub(crate) async fn manage(
                 "last-admin-password"
             } else if super::hub::hub_account(&state, id)
                 .await?
-                .is_some_and(|a| a.on_hub() && a.role == crate::hub_client::store::Role::Reader)
+                .is_some_and(|a| a.on_hub() && !a.hub_owner)
             {
                 // A member on the hub: the hub keeps the account for the delay so the
                 // person can export (V3 S5); the profile goes with it.
                 match super::members::schedule_deletion(&state, id).await? {
-                    Ok(Some(_)) => "deletion-scheduled",
-                    Ok(None) => delete_now(&state, id).await?,
+                    Ok(Some(_)) => {
+                        let (by, name) = (current.id(), profile.name.clone());
+                        user(&state, move |_, conn| {
+                            Ok(admin_log::record(
+                                conn,
+                                Some(by),
+                                admin_log::Act::ProfileDeleted,
+                                &format!("{name} (after the hub's delay)"),
+                                now(),
+                            )?)
+                        })
+                        .await?;
+                        "deletion-scheduled"
+                    }
+                    Ok(None) => delete_now(&state, &current, id).await?,
                     Err(refusal) => super::members::refusal_code(&refusal),
                 }
             } else {
-                delete_now(&state, id).await?
+                delete_now(&state, &current, id).await?
             }
         }
         _ => return Err(AppError::NotFound),
@@ -1732,14 +1789,21 @@ pub(crate) async fn manage(
 
 /// Deletes the profile `id` here now, queueing its hub account's and invite's removal;
 /// the done code.
-async fn delete_now(state: &AppState, id: ProfileId) -> Result<&'static str, AppError> {
+async fn delete_now(
+    state: &AppState,
+    current: &CurrentProfile,
+    id: ProfileId,
+) -> Result<&'static str, AppError> {
     let guard = password_login(state);
+    let by = current.id();
     let deleted = user(state, move |_, conn| {
         if guard && store::holds_last_admin_password(conn, id)? {
             return Ok(false);
         }
+        let name = store::get(conn, id)?.map(|p| p.name).unwrap_or_default();
         super::members::queue_removal(conn, id)?;
         store::delete(conn, id).map_err(profile_error)?;
+        admin_log::record(conn, Some(by), admin_log::Act::ProfileDeleted, &name, now())?;
         Ok(true)
     })
     .await?;
@@ -1784,7 +1848,7 @@ pub(crate) async fn confirm_delete(
     query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<Html<String>, AppError> {
     let id = ProfileId(parse_id(&id)?);
-    if action != "delete" || id.is_owner() {
+    if action != "delete" {
         return Err(AppError::NotFound);
     }
     let query = query.map(|Query(q)| q).unwrap_or_default();
@@ -1793,6 +1857,10 @@ pub(crate) async fn confirm_delete(
     let (profile, sidebar) = state
         .db(move |conn| {
             let profile = store::get(&s.userdata().lock(), id)?.ok_or(AppError::NotFound)?;
+            // The last admin is never deleted: no page asks.
+            if store::is_last_admin(&s.userdata().lock(), id)? {
+                return Err(AppError::NotFound);
+            }
             Ok((profile, sidebar::build(conn, &s, mode, &Focus::None)?))
         })
         .await?;

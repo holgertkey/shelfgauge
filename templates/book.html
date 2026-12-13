@@ -74,10 +74,13 @@
         <p class="hint">Opens on the devices of the library’s members, never anywhere else.</p>
       </details>
       {%- endif %}
-      <form method="post" action="{{ shelf.action }}" class="actions" data-upload-progress>
-        {%- if shelf.owner %}
+      {%- if shelf.pair %}
+      <form method="post" action="{{ shelf.action }}" class="actions">
+        <input type="password" name="password" autocomplete="current-password" placeholder="Hub password, if you set one" aria-label="Your hub password, if you set one">
         <button type="submit" name="action" value="pair">Pair a new phone with this book</button>
-        {%- endif %}
+      </form>
+      {%- endif %}
+      <form method="post" action="{{ shelf.action }}" class="actions" data-upload-progress>
         <button type="submit" name="action" value="export">Download book file</button>
         <button type="submit" name="action" value="remove">Delete for everyone</button>
       </form>

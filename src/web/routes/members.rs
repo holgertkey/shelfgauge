@@ -16,9 +16,7 @@ use super::hub::{call, device_name, hub_account, hub_library};
 use super::{date, date_time, render};
 use crate::annotations::now;
 use crate::hub_client::keys::{self, AccountKey, InviteLibraryKey, InvitePayload};
-use crate::hub_client::store::{
-    self, HubAccount, HubLibrary, InviteKind, PendingInvite, Removal, Role,
-};
+use crate::hub_client::store::{self, HubAccount, HubLibrary, InviteKind, PendingInvite, Removal};
 use crate::profiles::ProfileId;
 use crate::web::layout::Layout;
 use crate::web::profile::CurrentProfile;
@@ -62,7 +60,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
     if account.gone_at.is_some() {
         return HubStatus {
             text: format!("No longer on the hub: left or expired; last sync {last_sync}"),
-            can_invite: account.role == Role::Reader,
+            can_invite: true,
             on_hub: false,
             gone: true,
             deleting: false,
@@ -113,7 +111,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
     HubStatus {
         text,
         can_invite: false,
-        on_hub: account.role == Role::Reader,
+        on_hub: true,
         gone: false,
         deleting: account.delete_at.is_some(),
     }
@@ -166,8 +164,9 @@ pub(crate) async fn invite(
         InviteKind::New => None,
         InviteKind::Reset => account.as_ref().and_then(|a| a.account),
     };
-    // Only a reader account is reset by a link: the owner's password is set here.
-    if reset.is_some() && account.as_ref().is_some_and(|a| a.role == Role::Owner) {
+    // The hub resets no owner account of a library of 0.27 (until the next sync
+    // makes it an ordinary one).
+    if reset.is_some() && account.as_ref().is_some_and(|a| a.hub_owner) {
         return Ok(Err(Refusal::HasAccount));
     }
     let key = match (&account, kind) {

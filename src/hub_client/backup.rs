@@ -6,8 +6,8 @@
 //! library never holds. If the hub loses them, `shelfgauge profiles restore-backup`
 //! puts them back (`POST /api/library/accounts/{id}/restore`, accepted only into an
 //! account that has none). On by default, with no setting: the space is the library's.
-//! The owner's records are not kept here: the owner's marks are in `userdata.sqlite`
-//! itself.
+//! The records of a person who made this computer their device are not kept here:
+//! their marks are in `userdata.sqlite` itself (V3 Phase 53.4).
 //!
 //! Rows are kept in the transaction of the pull that brought them, with the account's
 //! cursor. The two files are separate databases in WAL mode, so a crash between their
@@ -109,8 +109,8 @@ pub fn forget_all(conn: &Connection) -> Result<(), StorageError> {
 /// Why a restore did not happen.
 #[derive(Debug, thiserror::Error)]
 pub enum RestoreError {
-    /// The profile has no account on the hub (or it is the owner's, whose marks are
-    /// in `userdata.sqlite`, not here).
+    /// The profile has no account on the hub (or this computer is their device, and
+    /// their marks are in `userdata.sqlite`, not here).
     #[error("this profile has no member account on the hub")]
     NoAccount,
     /// The backup holds nothing of the account.
@@ -138,7 +138,7 @@ pub fn restore(
         let conn = userdata.lock();
         let library = super::store::library(&conn)?.ok_or(RestoreError::NoAccount)?;
         let account = super::store::account(&conn, profile)?
-            .filter(|a| a.role == super::store::Role::Reader && a.on_hub())
+            .filter(|a| a.on_hub() && !a.on_this_computer)
             .and_then(|a| a.account)
             .ok_or(RestoreError::NoAccount)?;
         let records = records(&conn, &account)?;

@@ -1,7 +1,6 @@
 //! The library's recovery code on Settings → Hub (V3 Phase 48.1, concept section 3.7,
 //! S36): making it and showing it once, the restore someone started (with
-//! **Cancel**), the owner's notes after a restore, and restoring a lost library into
-//! a fresh one. The code, its keys and the vault are handled only on the computer
+//! **Cancel**), and restoring a lost library into a fresh one. The code, its keys and the vault are handled only on the computer
 //! with the library, never from another device.
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -12,7 +11,7 @@ use super::{date, date_time};
 use crate::annotations::now;
 use crate::hub::address::normalize_label;
 use crate::hub_client::store::HubLibrary;
-use crate::hub_client::vault::{self, OwnerKeyError, RestoreError, Started, VaultError};
+use crate::hub_client::vault::{self, RestoreError, Started, VaultError};
 use crate::hub_client::{ClientError, VaultState};
 use crate::web::{AppError, AppState, blocking};
 
@@ -33,10 +32,6 @@ pub(crate) struct RecoveryView {
     pub(crate) made: Option<String>,
     /// A restore someone started, in words.
     pub(crate) pending: Option<String>,
-    /// The library was restored and does not hold the owner's notes yet.
-    pub(crate) owner_key_missing: bool,
-    /// When it was restored.
-    pub(crate) restored: Option<String>,
     /// The vault on the hub is behind this library, with why if an upload was refused.
     pub(crate) behind: Option<String>,
 }
@@ -67,18 +62,9 @@ pub(crate) async fn recovery_view(
     state: &AppState,
     vault_state: Option<&VaultState>,
 ) -> Result<RecoveryView, AppError> {
-    let (made, missing, restored, behind) = super::profiles::user(state, |_, conn| {
-        let restored: Option<i64> = conn
-            .query_row("SELECT restored_at FROM hub_library", [], |r| r.get(0))
-            .ok()
-            .flatten();
+    let (made, behind) = super::profiles::user(state, |_, conn| {
         let behind = vault::behind(conn, now()).map_err(|e| AppError::Internal(e.to_string()))?;
-        Ok((
-            vault::made_at(conn)?,
-            vault::owner_key_missing(conn)?,
-            restored,
-            behind,
-        ))
+        Ok((vault::made_at(conn)?, behind))
     })
     .await?;
     let pending = vault_state
@@ -88,8 +74,6 @@ pub(crate) async fn recovery_view(
         // A code here that the hub no longer holds is forgotten at the next round.
         made: made.map(date),
         pending,
-        owner_key_missing: missing,
-        restored: restored.map(date),
         behind: behind.map(|error| match error {
             Some(error) => format!(
                 "The library's vault on the hub is behind this library: the hub refused \
@@ -198,59 +182,6 @@ pub(crate) async fn cancel(state: &AppState, library: &HubLibrary) -> Result<Out
             Ok(Outcome::Done("restore_cancelled"))
         }
         Err(e) => Ok(Outcome::Refused(e.user_text())),
-    }
-}
-
-/// Brings the owner's notes back into a restored library with the owner's own code.
-pub(crate) async fn owner_key(
-    state: &AppState,
-    library: &HubLibrary,
-    text: &str,
-) -> Result<Outcome, AppError> {
-    let code = match RecoveryCode::parse(text) {
-        Ok(code) => code,
-        Err(e) => return Ok(Outcome::Refused(e.to_string())),
-    };
-    let (st, lib) = (state.clone(), library.clone());
-    let result = blocking(move || {
-        let client = st.hub_client(&lib.hub_url);
-        vault::bring_back_owner_key(st.userdata(), &client, &lib, &code)
-    })
-    .await?;
-    match result {
-        Ok(generation) => {
-            tracing::info!(generation, "the owner's personal key is back");
-            state.ask_library_refresh();
-            Ok(Outcome::Done("owner_key"))
-        }
-        Err(OwnerKeyError::Client(e)) if e.code() == Some("invalid_login") => Ok(Outcome::Refused(
-            "This is not your recovery code (the owner's own, from My account on a phone)."
-                .to_owned(),
-        )),
-        Err(OwnerKeyError::Client(e)) => Ok(Outcome::Refused(e.user_text())),
-        Err(OwnerKeyError::NotTheOwner) => {
-            Ok(Outcome::Refused(OwnerKeyError::NotTheOwner.to_string()))
-        }
-        Err(e) => Err(AppError::Internal(e.to_string())),
-    }
-}
-
-/// Starts the owner's notes anew in a restored library, once confirmed.
-pub(crate) async fn owner_anew(state: &AppState, confirmed: bool) -> Result<Outcome, AppError> {
-    if !confirmed {
-        return Ok(Outcome::Refused(
-            "Tick the box to confirm that your earlier notes stay out of reach here.".to_owned(),
-        ));
-    }
-    let st = state.clone();
-    match blocking(move || vault::start_owner_anew(st.userdata())).await? {
-        Ok(generation) => {
-            tracing::info!(generation, "the owner's notes start anew");
-            state.ask_library_refresh();
-            Ok(Outcome::Done("owner_anew"))
-        }
-        Err(e @ OwnerKeyError::NotPulledYet) => Ok(Outcome::Refused(e.to_string())),
-        Err(e) => Err(AppError::Internal(e.to_string())),
     }
 }
 

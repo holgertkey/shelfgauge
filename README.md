@@ -58,6 +58,8 @@ shelfgauge profiles reset-pin NAME [PATH]       # remove a forgotten PIN
 shelfgauge profiles set-password NAME [PATH]    # set a profile's password (logins from other devices)
 shelfgauge profiles remove-password NAME [PATH] # remove a forgotten password
 shelfgauge profiles restore-backup NAME [PATH]  # put a member's notes back on the hub (see Running a hub)
+shelfgauge profiles set-role NAME admin|reader [PATH] # change a role (one admin always stays)
+shelfgauge profiles log [PATH]                  # what the admins did (the last year)
 shelfgauge recovery code|status|cancel [PATH]   # the library's recovery code on its hub
 shelfgauge recovery restore HUB HANDLE [PATH]   # restore a lost library from its code into PATH
 shelfgauge copy [PATH] [--to FILE]              # a copy of the library: one .zip of its .shelfgauge folder
@@ -296,20 +298,23 @@ places, "Currently reading" list, theme and reading settings; the books, the ind
 the configuration are shared.
 
 - With one profile nothing changes: there is no profile choice; the avatar at the
-  right of the top bar leads to **My profile**. Your data belongs to the *owner*
+  right of the top bar leads to **My profile**. Your data belongs to the first
   profile ("Me" until you rename it there).
 - An admin adds profiles under **Settings → Profiles** (name, color, role, optional
   PIN). From then on each browser first asks **Who is reading?**; the choice is
   remembered in the browser (a cookie) until **Switch profile** in the avatar menu at
   the right of the top bar. The admin who adds the second profile stays signed in.
 - **Roles**: an *admin* changes the settings, rescans and manages profiles; a *reader*
-  reads and annotates and does not see the gear or **Rescan**. The owner is always an
-  admin and cannot be deleted.
+  reads and annotates and does not see the gear or **Rescan**. The library has no
+  owner: the first profile is an admin like any other, and one admin always stays (the
+  last one is not deleted or made a reader). `shelfgauge profiles set-role NAME
+  admin|reader` changes a role; Settings → Profiles and `shelfgauge profiles log` show
+  what the admins did.
 - **PIN** (optional, 4 to 8 digits): asked for when the profile is chosen. After 5 wrong
   tries the profile is locked for 30 seconds, then longer. Each person can set, change
   or remove their PIN on **My profile** (which also signs out their other devices); an
   admin can remove a forgotten PIN of another profile, and
-  `shelfgauge profiles reset-pin NAME` removes the owner's. **A PIN is not a password
+  `shelfgauge profiles reset-pin NAME` removes anyone's. **A PIN is not a password
   protection**: it keeps family members apart, but anyone with access to the computer
   can read `.shelfgauge/userdata.sqlite`. It is asked only on this computer.
 - **Password** (optional): the login from a phone or another computer, see
@@ -324,9 +329,9 @@ the configuration are shared.
   the library page and on the book card. Bookmarks, quotes and notes are never shown
   to others.
 - The library statistics show the reading figures and quotes of the current profile.
-- **Export**: the owner's Markdown files are in `.shelfgauge/annotations/`, those of
-  the other profiles in `.shelfgauge/annotations/profiles/<name> (<id>)/` (renamed with
-  the profile; kept when a profile is deleted). `shelfgauge annotations export` rewrites
+- **Export**: each profile's Markdown files are in
+  `.shelfgauge/annotations/profiles/<name> (<id>)/` (renamed with the profile; kept when
+  a profile is deleted). `shelfgauge annotations export` rewrites
   all of them, `--profile NAME` one profile's.
 
 ## Configuration
@@ -558,8 +563,10 @@ invite their members again.
 
 **Putting the library on the hub**: on **Settings → Hub** (on the library's computer)
 enter the hub's address and save; **Put the library on the hub** on the same page then
-asks for the library's **handle** and your name, and **My profile → Phone and devices**
-pairs your phone. Together they make your address on the hub, e.g. `olga.smiths`: names and handles
+asks for the library's **handle** and your name, and whether this computer is your
+device (it then keeps your personal key, so your notes made here reach your phone;
+whoever administers the computer can read them). **My profile → Phone and devices**
+pairs your phone, and lets anyone with an account sign in on this computer, or stop. Together they make your address on the hub, e.g. `olga.smiths`: names and handles
 are 3 to 32 Latin letters, digits, dashes or underscores. The handle can be
 changed on Settings → Hub (every member's address changes; their devices stay signed
 in). **Delete the library on this hub** removes it with all its accounts

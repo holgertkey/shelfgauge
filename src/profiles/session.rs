@@ -104,9 +104,9 @@ fn new_token() -> Result<Token, StorageError> {
 ///
 /// let data = UserData::open_in_memory().unwrap();
 /// let conn = data.lock();
-/// let token = session::create(&conn, ProfileId::OWNER, Level::Local, false, 100).unwrap();
+/// let token = session::create(&conn, ProfileId::FIRST, Level::Local, false, 100).unwrap();
 /// let found = session::lookup(&conn, &token, 200).unwrap().unwrap();
-/// assert_eq!((found.profile, found.level), (ProfileId::OWNER, Level::Local));
+/// assert_eq!((found.profile, found.level), (ProfileId::FIRST, Level::Local));
 /// session::end(&conn, &token).unwrap();
 /// assert_eq!(session::lookup(&conn, &token, 300).unwrap(), None);
 /// ```
@@ -225,8 +225,8 @@ mod tests {
     fn tokens_are_random_and_stored_hashed() {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
-        let a = local(&conn, ProfileId::OWNER);
-        let b = local(&conn, ProfileId::OWNER);
+        let a = local(&conn, ProfileId::FIRST);
+        let b = local(&conn, ProfileId::FIRST);
         assert_ne!(a, b);
         assert_eq!(a.as_str().len(), 43, "32 bytes in unpadded base64url");
         assert_eq!(format!("{a:?}"), "Token(..)");
@@ -247,7 +247,7 @@ mod tests {
     fn last_seen_is_written_at_most_hourly() {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
-        let token = create(&conn, ProfileId::OWNER, Level::Local, false, 1000).unwrap();
+        let token = create(&conn, ProfileId::FIRST, Level::Local, false, 1000).unwrap();
         let seen = |conn: &Connection| -> i64 {
             conn.query_row("SELECT last_seen_at FROM profile_sessions", [], |r| {
                 r.get(0)
@@ -267,7 +267,7 @@ mod tests {
         let anna = store::create(&conn, "Anna", 1, Role::Reader, 0).unwrap();
         let mine = local(&conn, anna.id);
         let other = local(&conn, anna.id);
-        let owner = local(&conn, ProfileId::OWNER);
+        let owner = local(&conn, ProfileId::FIRST);
 
         let fresh = renew(&conn, &mine, 1).unwrap().unwrap();
         assert_eq!(lookup(&conn, &mine, 1).unwrap(), None);
@@ -278,16 +278,16 @@ mod tests {
 
         store::delete(&conn, anna.id).unwrap();
         assert_eq!(profile_of(&conn, &fresh), None, "cascade");
-        assert_eq!(profile_of(&conn, &owner), Some(ProfileId::OWNER));
+        assert_eq!(profile_of(&conn, &owner), Some(ProfileId::FIRST));
     }
 
     #[test]
     fn levels_survive_renewal_and_password_sessions_end_alone() {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
-        let at_home = local(&conn, ProfileId::OWNER);
-        let phone = create(&conn, ProfileId::OWNER, Level::Password, true, 0).unwrap();
-        let laptop = create(&conn, ProfileId::OWNER, Level::Password, false, 0).unwrap();
+        let at_home = local(&conn, ProfileId::FIRST);
+        let phone = create(&conn, ProfileId::FIRST, Level::Password, true, 0).unwrap();
+        let laptop = create(&conn, ProfileId::FIRST, Level::Password, false, 0).unwrap();
         let found = lookup(&conn, &phone, 1).unwrap().unwrap();
         assert_eq!((found.level, found.remote), (Level::Password, true));
 
@@ -296,14 +296,14 @@ mod tests {
         assert_eq!((found.level, found.remote), (Level::Password, true));
 
         assert_eq!(
-            end_password_sessions(&conn, ProfileId::OWNER, Some(&phone)).unwrap(),
+            end_password_sessions(&conn, ProfileId::FIRST, Some(&phone)).unwrap(),
             1
         );
         assert_eq!(profile_of(&conn, &laptop), None);
-        assert_eq!(profile_of(&conn, &phone), Some(ProfileId::OWNER));
-        assert_eq!(profile_of(&conn, &at_home), Some(ProfileId::OWNER));
+        assert_eq!(profile_of(&conn, &phone), Some(ProfileId::FIRST));
+        assert_eq!(profile_of(&conn, &at_home), Some(ProfileId::FIRST));
         assert_eq!(
-            end_password_sessions(&conn, ProfileId::OWNER, None).unwrap(),
+            end_password_sessions(&conn, ProfileId::FIRST, None).unwrap(),
             1
         );
         assert_eq!(profile_of(&conn, &phone), None);

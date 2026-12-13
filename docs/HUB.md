@@ -236,8 +236,15 @@ move its handle: the hub cannot tell an owner from someone who wants the handle.
 | Lost | Restored from |
 |---|---|
 | the library's folder, with a copy | the copy: everything, local profiles included |
-| the folder, no copy, with the library's code | the code: the library on the hub with its id, handle, keys, members and grants; profiles without PINs and passwords; the owner's notes come back with the owner's own code |
+| the folder, no copy, with the library's code | the code: the library on the hub with its id, handle, keys, members and grants; profiles without PINs and passwords; nobody's notes on the computer: each person who wants it as their device signs in on it again |
 | the folder, no copy, no code | the library on the hub is lost: the operator deletes it (`hub delete-library`), a new registration (an established handle stays retired), invites again; the members move their notes by Export and Import |
+
+**Owner accounts (0.28)**: libraries of 0.27 have an owner account that the
+library's own token reads and writes. A 0.28 library pairs its computer as a device
+of that account at its first sync and asks the hub to make it an ordinary account
+(`POST /api/library/owner/release`); new libraries get none (`first_device` at the
+registration). A 0.28 hub keeps the `owner/*` routes and the owner rule for one
+release, for the libraries not updated yet: update the hub first.
 
 **Updates**: replace the binary and `systemctl restart shelfgauge-hub`; the database
 migrates itself. The
@@ -584,8 +591,9 @@ most `probation_max_bytes` (256 MiB, below a smaller quota), `probation_max_memb
 (`invites_per_day`, 10, after it; password resets are not counted). The client's
 network (an IPv4 /24 or IPv6 /64, never the address) is kept during probation only:
 `hub libraries` and `hub library <n>` show it, the daily sweep erases it. A library
-nobody used (no sign-in on a device in the reader, the owner's included; no book
-published; its own syncs and catalog do not count) is deleted after
+nobody used (no sign-in on a device in the reader; no book published; its own
+syncs and catalog, and the device of the library's computer made at the
+registration, do not count) is deleted after
 `unused_library_days` (7), and its handle is free at once; the library says the date
 on **Settings → Hub** before, and why after, and never registers again by
 itself. A handle that looks like a taken one (`0`→`o`, `i` and `1`→`l`, `rn`→`m`, `-`

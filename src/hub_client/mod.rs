@@ -659,8 +659,69 @@ pub struct CreatedLibrary {
     pub library: AccountId,
     /// The library's token.
     pub token: Secret,
-    /// The owner account's public id.
-    pub owner: AccountId,
+    /// The first account's public id, if one was made.
+    pub owner: Option<AccountId>,
+    /// The library's computer as a device of the first account (V3 Phase 53.4), if
+    /// the admin who registers chose it.
+    pub device: Option<SignedIn>,
+}
+
+/// A device token the hub issued (a sign-in, a pairing, a registration).
+#[derive(Debug, Clone)]
+pub struct SignedIn {
+    /// The account's public id.
+    pub account: AccountId,
+    /// The device's id.
+    pub device: i64,
+    /// The device token.
+    pub token: Secret,
+}
+
+#[derive(Deserialize)]
+struct IssuedBody {
+    account: String,
+    device: i64,
+    token: String,
+}
+
+impl IssuedBody {
+    fn signed_in(self) -> Result<SignedIn, ClientError> {
+        Ok(SignedIn {
+            account: self.account.parse().map_err(|_| ClientError::BadAnswer)?,
+            device: self.device,
+            token: Secret::from_text(&self.token),
+        })
+    }
+}
+
+/// The salt and Argon2id parameters of an account's password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prelogin {
+    /// The salt.
+    pub salt: Vec<u8>,
+    /// Argon2id memory in KiB.
+    pub memory_kib: u32,
+    /// Argon2id iterations.
+    pub iterations: u32,
+}
+
+/// An account's key bundle as `GET /api/bundle` gives it.
+#[derive(Debug, Clone)]
+pub struct Bundle {
+    /// The password's salt and parameters.
+    pub prelogin: Prelogin,
+    /// The key slots sealed under the password's wrapping key.
+    pub sealed: Vec<u8>,
+    /// The bundle's revision.
+    pub rev: i64,
+    /// The revision of the recovery copy.
+    pub recovery_rev: i64,
+}
+
+#[derive(Deserialize)]
+struct KdfAnswer {
+    memory_kib: u32,
+    iterations: u32,
 }
 
 /// A proof-of-work challenge of a hub for a new library.
@@ -1021,18 +1082,26 @@ impl HubClient {
         &self,
         invite: Option<&str>,
         handle: &str,
-        owner_name: &str,
+        first: Option<&str>,
         proof: Option<&Proof>,
     ) -> Result<CreatedLibrary, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             library: String,
             token: String,
-            owner: String,
+            owner: Option<String>,
+            device: Option<IssuedBody>,
             #[serde(default)]
             unused_delete_at: Option<i64>,
         }
-        let mut body = json!({ "invite": invite, "handle": handle, "owner_name": owner_name });
+        // V3 Phase 53.4: `first_device` asks for an ordinary member account of the
+        // admin who registers, with the computer as its device, or for none.
+        let mut body = json!({
+            "invite": invite,
+            "handle": handle,
+            "owner_name": first,
+            "first_device": first.is_some(),
+        });
         if let Some(proof) = proof {
             body["challenge"] = json!(proof.challenge);
             body["nonces"] = json!(proof.nonces);
@@ -1047,7 +1116,10 @@ impl HubClient {
             unused_delete_at: body.unused_delete_at,
             library: body.library.parse().map_err(|_| ClientError::BadAnswer)?,
             token: Secret::from_text(&body.token),
-            owner: body.owner.parse().map_err(|_| ClientError::BadAnswer)?,
+            owner: (body.owner.map(|o| o.parse()))
+                .transpose()
+                .map_err(|_| ClientError::BadAnswer)?,
+            device: body.device.map(IssuedBody::signed_in).transpose()?,
         })
     }
 
@@ -1467,13 +1539,7 @@ impl HubClient {
             .agent()
             .put(self.url.api("library/owner/password"))
             .header("Authorization", bearer(token))
-            .send_json(json!({
-                "login_key": URL_SAFE_NO_PAD.encode(password.login_key),
-                "salt": URL_SAFE_NO_PAD.encode(password.salt),
-                "kdf": { "memory_kib": password.memory_kib, "iterations": password.iterations },
-                "bundle": URL_SAFE_NO_PAD.encode(password.bundle),
-                "generations": password.generations,
-            }))
+            .send_json(password_json(password))
             .map_err(transport)?;
         empty(response)
     }
@@ -1497,6 +1563,17 @@ impl HubClient {
         token: &Secret,
         slots: &shelfgauge_core::keys::KeySlots,
     ) -> Result<Pairing, ClientError> {
+        self.create_pairing_as(token, None, slots)
+    }
+
+    /// `POST /api/pairings` with a device token (**Add a device**): `login_key` is the
+    /// current password's, asked when the account has one.
+    pub fn create_pairing_as(
+        &self,
+        token: &Secret,
+        login_key: Option<&[u8; 32]>,
+        slots: &shelfgauge_core::keys::KeySlots,
+    ) -> Result<Pairing, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             secret: String,
@@ -1508,7 +1585,10 @@ impl HubClient {
             .agent()
             .post(self.url.api("pairings"))
             .header("Authorization", bearer(token))
-            .send_json(json!({ "payload": URL_SAFE_NO_PAD.encode(payload) }))
+            .send_json(json!({
+                "payload": URL_SAFE_NO_PAD.encode(payload),
+                "login_key": login_key.map(|k| URL_SAFE_NO_PAD.encode(k)),
+            }))
             .map_err(transport)?;
         let body: Body = answer(response)?;
         Ok(Pairing {
@@ -1520,13 +1600,18 @@ impl HubClient {
 
     /// `GET /api/library/owner/devices`: the owner account's devices.
     pub fn owner_devices(&self, token: &Secret) -> Result<Vec<Device>, ClientError> {
+        self.device_list(token, "library/owner/devices")
+    }
+
+    /// A device list at `path`.
+    fn device_list(&self, token: &Secret, path: &str) -> Result<Vec<Device>, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             devices: Vec<DeviceBody>,
         }
         let response = self
             .agent()
-            .get(self.url.api("library/owner/devices"))
+            .get(self.url.api(path))
             .header("Authorization", bearer(token))
             .call()
             .map_err(transport)?;
@@ -1559,6 +1644,247 @@ impl HubClient {
             .map_err(transport)?;
         empty(response)
     }
+    /// `POST /api/prelogin`: the salt and parameters of `address`'s password (a fake
+    /// but stable answer for an unknown address).
+    pub fn prelogin(&self, address: &str) -> Result<Prelogin, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            salt: String,
+            kdf: KdfAnswer,
+        }
+        let response = self
+            .agent()
+            .post(self.url.api("prelogin"))
+            .send_json(json!({ "address": address }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        Ok(Prelogin {
+            salt: URL_SAFE_NO_PAD
+                .decode(&body.salt)
+                .map_err(|_| ClientError::BadAnswer)?,
+            memory_kib: body.kdf.memory_kib,
+            iterations: body.kdf.iterations,
+        })
+    }
+
+    /// `POST /api/login`: signs in to `address` with the password's login key as a new
+    /// device (`409 device_limit` at the limit).
+    pub fn login(&self, address: &str, login_key: &[u8; 32]) -> Result<SignedIn, ClientError> {
+        let response = self
+            .agent()
+            .post(self.url.api("login"))
+            .send_json(json!({
+                "address": address,
+                "login_key": URL_SAFE_NO_PAD.encode(login_key),
+            }))
+            .map_err(transport)?;
+        answer::<IssuedBody>(response)?.signed_in()
+    }
+
+    /// `POST /api/pair`: redeems a pairing secret as a new device; answers it with the
+    /// payload (the key slots sealed under the link's one-time key).
+    pub fn pair(&self, secret: &Secret) -> Result<(SignedIn, Vec<u8>), ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(flatten)]
+            issued: IssuedBody,
+            payload: String,
+        }
+        let response = self
+            .agent()
+            .post(self.url.api("pair"))
+            .send_json(json!({ "secret": secret.as_str() }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        let payload = URL_SAFE_NO_PAD
+            .decode(&body.payload)
+            .map_err(|_| ClientError::BadAnswer)?;
+        Ok((body.issued.signed_in()?, payload))
+    }
+
+    /// `GET /api/bundle` with a device token: the account's sealed key slots.
+    pub fn bundle(&self, token: &Secret) -> Result<Bundle, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            salt: String,
+            kdf: KdfAnswer,
+            bundle: String,
+            rev: i64,
+            #[serde(default)]
+            recovery_rev: i64,
+        }
+        let response = self
+            .agent()
+            .get(self.url.api("bundle"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        let decode = |t: &str| {
+            URL_SAFE_NO_PAD
+                .decode(t)
+                .map_err(|_| ClientError::BadAnswer)
+        };
+        Ok(Bundle {
+            prelogin: Prelogin {
+                salt: decode(&body.salt)?,
+                memory_kib: body.kdf.memory_kib,
+                iterations: body.kdf.iterations,
+            },
+            sealed: decode(&body.bundle)?,
+            rev: body.rev,
+            recovery_rev: body.recovery_rev,
+        })
+    }
+
+    /// `PUT /api/password/first` with a device token: the first password of an
+    /// account without one.
+    pub fn first_password(
+        &self,
+        token: &Secret,
+        password: &PasswordUpload<'_>,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .put(self.url.api("password/first"))
+            .header("Authorization", bearer(token))
+            .send_json(password_json(password))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `POST /api/password` with a device token: a new password (the current one's
+    /// login key asked) if the bundle is still at `rev`.
+    pub fn change_password(
+        &self,
+        token: &Secret,
+        login_key: &[u8; 32],
+        password: &PasswordUpload<'_>,
+        rev: i64,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .post(self.url.api("password"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "login_key": URL_SAFE_NO_PAD.encode(login_key),
+                "new": password_json(password),
+                "rev": rev,
+            }))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `PUT /api/recovery` with a device token: the hub's copy of the account's key
+    /// slots `sealed` under a new recovery code with its login key (the current
+    /// password's login key when the account has one).
+    pub fn set_recovery(
+        &self,
+        token: &Secret,
+        password: Option<&[u8; 32]>,
+        login_key: &[u8; 32],
+        sealed: &[u8],
+        generations: &[u32],
+        rev: i64,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .put(self.url.api("recovery"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "password": password.map(|k| URL_SAFE_NO_PAD.encode(k)),
+                "recovery": {
+                    "login_key": URL_SAFE_NO_PAD.encode(login_key),
+                    "sealed": URL_SAFE_NO_PAD.encode(sealed),
+                    "generations": generations,
+                },
+                "rev": rev,
+            }))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `POST /api/name` with a device token (the current password's login key when
+    /// the account has one).
+    pub fn set_name(
+        &self,
+        token: &Secret,
+        login_key: Option<&[u8; 32]>,
+        name: &str,
+    ) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .post(self.url.api("name"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "login_key": login_key.map(|k| URL_SAFE_NO_PAD.encode(k)),
+                "name": name,
+            }))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `GET /api/devices` with a device token: the account's devices.
+    pub fn devices(&self, token: &Secret) -> Result<Vec<Device>, ClientError> {
+        self.device_list(token, "devices")
+    }
+
+    /// `DELETE /api/devices/{id}` with a device token: its own id signs it out;
+    /// another device asks the current password's `login_key` when the account has one.
+    pub fn remove_device(
+        &self,
+        token: &Secret,
+        id: i64,
+        login_key: Option<&[u8; 32]>,
+    ) -> Result<(), ClientError> {
+        let request = self
+            .agent()
+            .delete(self.url.api(&format!("devices/{id}")))
+            .header("Authorization", bearer(token));
+        let response = match login_key {
+            Some(key) => request
+                .force_send_body()
+                .send_json(json!({ "login_key": URL_SAFE_NO_PAD.encode(key) })),
+            None => request.call(),
+        }
+        .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `PUT /api/devices/{id}/name` with the device's own token: its name, sealed
+    /// under the account key.
+    pub fn rename_device(&self, token: &Secret, id: i64, sealed: &[u8]) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .put(self.url.api(&format!("devices/{id}/name")))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "name": URL_SAFE_NO_PAD.encode(sealed) }))
+            .map_err(transport)?;
+        empty(response)
+    }
+
+    /// `POST /api/library/owner/release`: the library's owner account becomes an
+    /// ordinary member account (V3 Phase 53.4).
+    pub fn release_owner(&self, token: &Secret) -> Result<(), ClientError> {
+        let response = self
+            .agent()
+            .post(self.url.api("library/owner/release"))
+            .header("Authorization", bearer(token))
+            .send_empty()
+            .map_err(transport)?;
+        empty(response)
+    }
+}
+
+/// A password upload as the hub reads it.
+fn password_json(password: &PasswordUpload<'_>) -> serde_json::Value {
+    json!({
+        "login_key": URL_SAFE_NO_PAD.encode(password.login_key),
+        "salt": URL_SAFE_NO_PAD.encode(password.salt),
+        "kdf": { "memory_kib": password.memory_kib, "iterations": password.iterations },
+        "bundle": URL_SAFE_NO_PAD.encode(password.bundle),
+        "generations": password.generations,
+    })
 }
 
 impl HubClient {

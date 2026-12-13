@@ -194,7 +194,7 @@ impl LayoutProfile {
                     _ => "light",
                 }
             }),
-            adopt: profile.id.is_owner() && profile.settings.is_none(),
+            adopt: profile.id == crate::profiles::ProfileId::FIRST && profile.settings.is_none(),
         }
     }
 

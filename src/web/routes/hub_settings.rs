@@ -36,6 +36,7 @@ use crate::hub_client::library_keys;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
 use crate::hub_client::{ClientError, HubUrl};
 use crate::profiles::ProfileId;
+use crate::profiles::admin_log;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -175,14 +176,11 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "restore_forgotten" => "The restore is forgotten here.",
             "restored" => {
                 "The library is restored: its members, keys and books on the hub are as \
-                 before, and it publishes its catalog again. Bring your own notes back \
-                 below, set PINs and passwords on Settings → Profiles, and make a new \
-                 recovery code."
-            }
-            "owner_key" => "Your notes are back: they come from the hub with the next sync.",
-            "owner_anew" => {
-                "Your notes start anew here; the earlier ones stay on the hub, out of reach \
-                 of this library."
+                 before, and it publishes its catalog again. Nobody's notes are kept on \
+                 this computer: whoever wants it as their device signs in on My profile → \
+                 Phone and devices. Set PINs and passwords on Settings → Profiles, make a \
+                 new recovery code, and have the lost computer removed from everyone's \
+                 devices."
             }
             "rotated" => {
                 "The library has a new key: books sent from now on use it, and it reaches \
@@ -217,6 +215,7 @@ async fn layout(
 /// version or its error in `error`.
 async fn create_view(
     state: &AppState,
+    profile: ProfileId,
     url: &HubUrl,
     error: &mut Option<String>,
 ) -> Result<Option<CreateView>, AppError> {
@@ -241,8 +240,8 @@ async fn create_view(
         .as_ref()
         .filter(|o| o.terms)
         .map(|_| url.page("/terms"));
-    let owner_name = super::profiles::user(state, |_, conn| {
-        Ok(crate::profiles::store::get(conn, ProfileId::OWNER)?.map(|p| p.name))
+    let owner_name = super::profiles::user(state, move |_, conn| {
+        Ok(crate::profiles::store::get(conn, profile)?.map(|p| p.name))
     })
     .await?
     .unwrap_or_default();
@@ -301,7 +300,9 @@ async fn page_response(
         error = error.or(removed_text(state).await?);
     }
     let create = match (&library, configured_hub(state)) {
-        (None, Some(url)) if registering.is_none() => create_view(state, &url, &mut error).await?,
+        (None, Some(url)) if registering.is_none() => {
+            create_view(state, current.id(), &url, &mut error).await?
+        }
         _ => None,
     };
     // The library's recovery code (V3 Phase 48.1): the vault's state and a restore
@@ -436,6 +437,9 @@ pub(crate) struct HubSettingsForm {
     handle: String,
     #[serde(default)]
     owner_name: String,
+    /// The registering admin's "this computer is my device" box (V3 Phase 53.4).
+    #[serde(default)]
+    here: String,
     #[serde(default)]
     invite: String,
     #[serde(default)]
@@ -473,8 +477,6 @@ pub(crate) async fn save(
             | "save"
             | "handle"
             | "make_code"
-            | "owner_key"
-            | "owner_anew"
             | "restore_start"
             | "restore_finish"
             | "restore_forget"
@@ -486,6 +488,13 @@ pub(crate) async fn save(
     if let ("make_code", Some(library)) = (form.action.as_str(), &library) {
         return match super::hub_recovery::make_code(&state, library).await? {
             Ok(code) => {
+                log_act(
+                    &state,
+                    &current,
+                    admin_log::Act::RecoveryCode,
+                    String::new(),
+                )
+                .await?;
                 page_response(
                     &state,
                     &current,
@@ -536,7 +545,8 @@ pub(crate) async fn save(
         }
         ("handle", Some(library)) => change_handle(&state, &library, &form.handle).await?,
         ("create", None) => {
-            create_library(&state, &form.handle, &form.owner_name, form.invite.trim()).await?
+            let first = (form.here == "on").then(|| (current.id(), form.owner_name.as_str()));
+            create_library(&state, &form.handle, first, form.invite.trim()).await?
         }
         ("create", Some(_)) => Outcome::Refused("The library is on the hub already.".to_owned()),
         ("rotate", Some(_)) => {
@@ -594,12 +604,6 @@ pub(crate) async fn save(
             Outcome::Done("keys")
         }
         ("cancel_restore", Some(library)) => super::hub_recovery::cancel(&state, &library).await?,
-        ("owner_key", Some(library)) => {
-            super::hub_recovery::owner_key(&state, &library, &form.code).await?
-        }
-        ("owner_anew", Some(_)) => {
-            super::hub_recovery::owner_anew(&state, form.confirm == "anew").await?
-        }
         ("restore_start", None) => {
             // The hub's address first: `config.toml` went with the lost folder.
             let address = match configured_hub(&state) {
@@ -620,11 +624,24 @@ pub(crate) async fn save(
         }
         (
             "handle" | "rotate" | "delete" | "card" | "mode" | "change_keys" | "make_code"
-            | "cancel_restore" | "owner_key" | "owner_anew",
+            | "cancel_restore",
             None,
         ) => Outcome::Refused("The library is not on the hub yet.".to_owned()),
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
     };
+    let act = match &outcome {
+        Outcome::Done("restore_cancelled") => Some(admin_log::Act::RestoreCancelled),
+        Outcome::Done("restore_started") => Some(admin_log::Act::RestoreStarted),
+        Outcome::Done("restored") => Some(admin_log::Act::Restored),
+        _ => None,
+    };
+    if let Some(act) = act {
+        let detail = match act {
+            admin_log::Act::RestoreCancelled => String::new(),
+            _ => format!("@{}", form.handle.trim()),
+        };
+        log_act(&state, &current, act, detail).await?;
+    }
     match outcome {
         Outcome::Done(done) => Ok(Redirect::to(&format!(
             "{}?done={done}",
@@ -1023,7 +1040,7 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
 async fn create_library(
     state: &AppState,
     handle: &str,
-    owner_name: &str,
+    first: Option<(ProfileId, &str)>,
     invite: &str,
 ) -> Result<Outcome, AppError> {
     let Some(url) = configured_hub(state) else {
@@ -1031,9 +1048,15 @@ async fn create_library(
             "No hub is set: enter its address above first.".to_owned(),
         ));
     };
-    let (Some(handle), Some(owner_name)) = (normalize_label(handle), normalize_label(owner_name))
-    else {
+    let Some(handle) = normalize_label(handle) else {
         return Ok(Outcome::Refused(NAME_RULES.to_owned()));
+    };
+    let first = match first {
+        None => None,
+        Some((profile, name)) => match normalize_label(name) {
+            Some(name) => Some((profile, name)),
+            None => return Ok(Outcome::Refused(NAME_RULES.to_owned())),
+        },
     };
     let info = match call(state, url.clone(), |c| c.info()).await? {
         Ok(info) => info,
@@ -1084,7 +1107,7 @@ async fn create_library(
     // hub up to an hour.
     let state = state.clone();
     tokio::spawn(async move {
-        let outcome = match register(&state, url, invite, handle, owner_name).await {
+        let outcome = match register(&state, url, invite, handle, first).await {
             Ok(Ok(())) => Registering::Idle,
             Ok(Err(text)) => {
                 tracing::info!("the hub refused to create the library");
@@ -1125,8 +1148,9 @@ const REGISTER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(36
 /// too long on a very slow computer).
 const PROOF_RETRIES: u32 = 2;
 
-/// Creates the library on `url` with its handle, the owner profile's account and the
-/// first library key: gets a challenge, solves it on every core, sends it; waits out
+/// Creates the library on `url` with its handle and the first library key and, with
+/// `first`, the account of the admin who registers with this computer as its device
+/// and their personal key (V3 Phase 53.4; without it nobody has an account yet): gets a challenge, solves it on every core, sends it; waits out
 /// the hub's pauses (`registration_paused`, its `Retry-After`) up to
 /// [`REGISTER_PATIENCE`]; never registers again after a refusal. `Ok(Err(text))` is
 /// a refusal for the person.
@@ -1135,7 +1159,7 @@ async fn register(
     url: HubUrl,
     invite: Option<String>,
     handle: String,
-    owner_name: String,
+    first: Option<(ProfileId, String)>,
 ) -> Result<Result<(), String>, AppError> {
     let deadline = std::time::Instant::now() + REGISTER_PATIENCE;
     let mut proof_retries = 0;
@@ -1180,13 +1204,16 @@ async fn register(
                 Some(proof)
             }
         };
-        let (sent_invite, sent_handle, sent_name) =
-            (invite.clone(), handle.clone(), owner_name.clone());
+        let (sent_invite, sent_handle, sent_name) = (
+            invite.clone(),
+            handle.clone(),
+            first.as_ref().map(|(_, name)| name.clone()),
+        );
         let created = match call(state, url.clone(), move |c| {
             c.create_library(
                 sent_invite.as_deref(),
                 &sent_handle,
-                &sent_name,
+                sent_name.as_deref(),
                 proof.as_ref(),
             )
         })
@@ -1208,25 +1235,59 @@ async fn register(
             }
         };
         let library_key = AccountKey::generate().map_err(random_error)?;
-        let owner_key = AccountKey::generate().map_err(random_error)?;
-        let (handle, owner_name) = (handle.clone(), owner_name.clone());
+        let account = match (&first, &created.device) {
+            (Some((profile, name)), Some(device)) => Some(store::FirstAccount {
+                profile: *profile,
+                name: name.clone(),
+                key: AccountKey::generate().map_err(random_error)?,
+                personal: crate::hub_client::keys::PersonalKey::generate().map_err(random_error)?,
+                device: device.clone(),
+            }),
+            _ => None,
+        };
+        let handle = handle.clone();
+        let label = crate::hub_client::sync::device_label(&device_name(state));
+        let named = account.clone();
+        let library_id = created.library;
         super::profiles::user(state, move |_, conn| {
             store::save_library(
                 conn,
                 &url,
-                created.library,
+                library_id,
                 &handle,
                 &created.token,
                 &library_key,
-                ProfileId::OWNER,
-                created.owner,
-                &owner_key,
-                &owner_name,
+                account.as_ref(),
                 now(),
             )?;
+            if let Some(first) = &account {
+                admin_log::record(
+                    conn,
+                    Some(first.profile),
+                    admin_log::Act::DeviceHereOn,
+                    &first.name,
+                    now(),
+                )?;
+            }
             Ok(store::set_unused_delete_at(conn, created.unused_delete_at)?)
         })
         .await?;
+        // The computer's name on the person's list of devices, sealed under the
+        // account key; a failure leaves it unnamed.
+        if let Some(first) = named {
+            let url = configured_hub(state);
+            if let (Some(url), Ok(sealed)) = (
+                url,
+                crate::hub_client::keys::seal_device_name(&first.key, &label),
+            ) {
+                let (token, id) = (first.device.token.clone(), first.device.device);
+                if let Ok(Err(e)) =
+                    call(state, url, move |c| c.rename_device(&token, id, &sealed)).await
+                {
+                    tracing::info!(error = %e, "cannot name this computer's device");
+                }
+            }
+        }
         tracing::info!("library created on the hub");
         return Ok(Ok(()));
     }
@@ -1300,6 +1361,20 @@ async fn delete_library(state: &AppState, library: HubLibrary) -> Result<Outcome
     super::profiles::user(state, |_, conn| Ok(store::forget_library(conn)?)).await?;
     tracing::info!("library deleted on the hub");
     Ok(Outcome::Done("deleted"))
+}
+
+/// Writes a privileged act of `current` to the admin log (V3 Phase 53.4).
+pub(crate) async fn log_act(
+    state: &AppState,
+    current: &CurrentProfile,
+    act: admin_log::Act,
+    detail: String,
+) -> Result<(), AppError> {
+    let by = current.id();
+    super::profiles::user(state, move |_, conn| {
+        Ok(admin_log::record(conn, Some(by), act, &detail, now())?)
+    })
+    .await
 }
 
 #[cfg(test)]

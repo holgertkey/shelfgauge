@@ -1472,7 +1472,7 @@ fn record_plaintexts_are_stable() {
 
     let userdata = UserData::open_in_memory().unwrap();
     let conn = userdata.lock();
-    let owner = ProfileId::OWNER;
+    let owner = ProfileId::FIRST;
     let url = HubUrl::parse("https://hub.example.org").unwrap();
     let key = AccountKey::new([1; 32]);
     store::save_library(
@@ -1482,10 +1482,12 @@ fn record_plaintexts_are_stable() {
         "home",
         &Secret::from_text("token"),
         &AccountKey::new([4; 32]),
-        owner,
-        AccountId::new([2; 16]),
-        &key,
-        "admin",
+        Some(&store::FirstAccount::test(
+            owner,
+            AccountId::new([2; 16]),
+            key.clone(),
+            "admin",
+        )),
         0,
     )
     .unwrap();

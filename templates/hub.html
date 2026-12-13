@@ -22,7 +22,7 @@
 <section class="settings-section" id="hub-account">
   <h2>Your account</h2>
   {%- if let Some(address) = account.address %}
-  <p>Your address: <code>{{ address }}</code>{% if account.owner %} (the library’s own account){% endif %}.</p>
+  <p>Your address: <code>{{ address }}</code>.</p>
   {%- endif %}
   {%- if let Some(pending) = account.pending %}
   <p class="hint">{{ pending }}.</p>
@@ -36,8 +36,8 @@
   {%- if let Some(sync_error) = account.sync_error %}
   <p class="hint">The last sync failed: {{ sync_error }}</p>
   {%- endif %}
-  {%- if !account.owner %}
-  <p class="hint">Your devices, password and name are managed in the hub reader: My account.</p>
+  {%- if account.moving %}
+  <p class="hint">This computer becomes one of your devices with the next sync (within a few minutes): the library no longer has an owner account.</p>
   {%- endif %}
   <form action="{{ action }}" method="post">
     <input type="hidden" name="action" value="sync">
@@ -45,13 +45,29 @@
   </form>
 </section>
 
-{%- if account.owner %}
+{%- if let Some(code) = code %}
+<section class="settings-section" id="hub-new-code">
+  <h2>Your recovery code</h2>
+  <p class="secret-text"><code>{{ code }}</code></p>
+  <p class="hint">Write it down or keep it with your passwords. With it you get your account back on any device if you lose them all and forget your password. This library does not keep it.</p>
+</section>
+{%- endif %}
+
+{%- if account.here %}
 <section class="settings-section" id="hub-pair">
   <h2>Your phone</h2>
   <p class="muted">Shows a QR code to open on the phone. It works once, for 10 minutes. Pair a new phone with this book, on a book’s page, does the same and opens the book at once.</p>
-  <form action="{{ action }}" method="post">
+  <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="pair">
-    <button type="submit" class="primary">Pair a phone</button>
+    {%- if account.has_password %}
+    <div class="field">
+      <label for="hub-pair-current">Your hub password</label>
+      <input type="password" id="hub-pair-current" name="current" autocomplete="current-password" required>
+    </div>
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit" class="primary">Pair a phone</button>
+    </div>
   </form>
 </section>
 
@@ -65,13 +81,18 @@
   <ul class="device-list">
     {%- for device in devices %}
     <li>
-      <div><strong>{{ device.name }}</strong></div>
+      <div><strong>{{ device.name }}</strong>{% if device.this %} (this computer){% endif %}</div>
       <p class="hint">Added {{ device.paired }}; last seen {{ device.last_seen }}.</p>
+      {%- if !device.this %}
       <form action="{{ action }}" method="post">
         <input type="hidden" name="action" value="remove">
         <input type="hidden" name="device" value="{{ device.id }}">
+        {%- if account.has_password %}
+        <input type="password" name="current" autocomplete="current-password" required placeholder="Your hub password" aria-label="Your hub password">
+        {%- endif %}
         <button type="submit">Remove</button>
       </form>
+      {%- endif %}
     </li>
     {%- endfor %}
   </ul>
@@ -88,6 +109,12 @@
       <input type="text" id="hub-name-input" name="name" autocomplete="off" spellcheck="false" maxlength="32" required aria-describedby="hub-name-hint">
       <p class="hint" id="hub-name-hint">The part before <code>.{{ library.handle }}@{{ library.host }}</code>: 3 to 32 Latin letters, digits, dashes or underscores.</p>
     </div>
+    {%- if account.has_password %}
+    <div class="field">
+      <label for="hub-name-current">Your hub password</label>
+      <input type="password" id="hub-name-current" name="current" autocomplete="current-password" required>
+    </div>
+    {%- endif %}
     <div class="form-actions">
       <button type="submit">Change name</button>
     </div>
@@ -96,9 +123,15 @@
 
 <section class="settings-section" id="hub-password">
   <h2>Hub password</h2>
-  <p class="muted">Optional: your phone is paired by its QR code. With a password you also sign in to the hub reader on any other device. This library never keeps it.{% if account.has_password %} A password is set; a new one replaces it.{% endif %}</p>
+  <p class="muted">With a password you sign in to the hub reader on any device. This library never keeps it.{% if account.has_password %} A password is set; a new one replaces it.{% endif %}</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="password">
+    {%- if account.has_password %}
+    <div class="field">
+      <label for="hub-password-current">Current password</label>
+      <input type="password" id="hub-password-current" name="current" autocomplete="current-password" required>
+    </div>
+    {%- endif %}
     <div class="field">
       <label for="hub-password-input">New password</label>
       <input type="password" id="hub-password-input" name="password" autocomplete="new-password" minlength="{{ min_password }}" required aria-describedby="hub-password-hint">
@@ -112,6 +145,60 @@
       <button type="submit">Set password</button>
     </div>
   </form>
+</section>
+
+<section class="settings-section" id="hub-recovery">
+  <h2>Your recovery code</h2>
+  <p class="muted">Gets your account and your notes back if you lose every device and forget your password. A new code replaces the old one.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="recovery">
+    {%- if account.has_password %}
+    <div class="field">
+      <label for="hub-recovery-current">Your hub password</label>
+      <input type="password" id="hub-recovery-current" name="current" autocomplete="current-password" required>
+    </div>
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit">Make my recovery code</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-section" id="hub-here">
+  <h2>This computer</h2>
+  <p>This computer is one of your devices: it keeps your personal key, so your marks and reading positions made here reach your other devices. Whoever administers this computer can read the notes you make here.</p>
+  <form action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="leave">
+    <button type="submit">This computer is no longer my device</button>
+  </form>
+  <p class="hint">Your personal key leaves this computer; your notes made here stay here and no longer reach the hub.</p>
+</section>
+{%- else if !account.gone && account.pending.is_none() && !account.moving %}
+<section class="settings-section" id="hub-here">
+  <h2>Sign in to the hub on this computer</h2>
+  <p>Makes this computer one of your devices, so your marks and reading positions made here reach your phone. It keeps your personal key then: <strong>whoever administers this computer can read the notes you make here.</strong> Without it, your notes made here stay here, and nobody here holds your key.</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="here">
+    <div class="field">
+      <label for="hub-here-password">Your hub password</label>
+      <input type="password" id="hub-here-password" name="password" autocomplete="current-password" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Sign in on this computer</button>
+    </div>
+  </form>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="here_link">
+    <div class="field">
+      <label for="hub-here-link">Or a pairing link</label>
+      <input type="text" id="hub-here-link" name="link" autocomplete="off" spellcheck="false" required aria-describedby="hub-here-link-hint">
+      <p class="hint" id="hub-here-link-hint">No password? In the hub reader on your phone open My account → Add a device and paste its link here.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit">Sign in with the link</button>
+    </div>
+  </form>
+  <p class="hint">Your other devices, password and name are managed in the hub reader: My account.</p>
 </section>
 {%- endif %}
 {%- endif %}

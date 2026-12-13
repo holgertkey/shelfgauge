@@ -115,7 +115,8 @@ pub enum Command {
     #[command(subcommand)]
     Annotations(AnnotationsCommand),
     /// Manage the profiles of the people who read here (`profiles list`, `add`,
-    /// `remove`, `reset-pin`, `set-password`, `remove-password`, `restore-backup`).
+    /// `remove`, `set-role`, `log`, `reset-pin`, `set-password`, `remove-password`,
+    /// `restore-backup`).
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// The library's recovery code on its hub (`recovery code`, `status`, `cancel`),
@@ -567,7 +568,7 @@ pub enum ProfilesCommand {
         admin: bool,
     },
     /// Delete a profile with its bookmarks, quotes and reading places (its Markdown
-    /// export is kept). The owner profile cannot be deleted.
+    /// export is kept). The last admin cannot be deleted.
     Remove {
         /// The profile's name.
         name: String,
@@ -577,8 +578,24 @@ pub enum ProfilesCommand {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Remove a profile's PIN (a forgotten PIN of the owner profile) and sign out its
-    /// devices.
+    /// Show the log of privileged acts on this computer (the newest first): the
+    /// library's recovery code, restores, roles, deleted profiles, and people who made
+    /// this computer their device.
+    Log {
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
+    /// Make a profile an admin or a reader (the last admin stays one).
+    SetRole {
+        /// The profile's name.
+        name: String,
+        /// The new role.
+        #[arg(value_parser = ["admin", "reader"])]
+        role: String,
+        /// Library directory (default: the current directory).
+        path: Option<PathBuf>,
+    },
+    /// Remove a profile's PIN (a forgotten PIN of an admin) and sign out its devices.
     ResetPin {
         /// The profile's name.
         name: String,
@@ -845,6 +862,15 @@ pub enum ProfilesAction {
         /// Whether not to ask for confirmation.
         yes: bool,
     },
+    /// Show the log of privileged acts.
+    Log,
+    /// Change a profile's role.
+    SetRole {
+        /// The name.
+        name: String,
+        /// Whether it becomes an admin.
+        admin: bool,
+    },
     /// Remove a profile's PIN.
     ResetPin {
         /// The name.
@@ -937,6 +963,14 @@ impl Cli {
                     ProfilesCommand::RemovePassword { name, path } => {
                         (ProfilesAction::RemovePassword { name }, path)
                     }
+                    ProfilesCommand::Log { path } => (ProfilesAction::Log, path),
+                    ProfilesCommand::SetRole { name, role, path } => (
+                        ProfilesAction::SetRole {
+                            name,
+                            admin: role == "admin",
+                        },
+                        path,
+                    ),
                     ProfilesCommand::RestoreBackup { name, path } => {
                         (ProfilesAction::RestoreBackup { name }, path)
                     }

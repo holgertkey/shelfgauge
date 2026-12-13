@@ -200,10 +200,12 @@ impl Lib {
             "home",
             &Secret::from_text("token"),
             &AccountKey::new([4; 32]),
-            ProfileId::OWNER,
-            AccountId::new([2; 16]),
-            &AccountKey::new([5; 32]),
-            "admin",
+            Some(&store::FirstAccount::test(
+                ProfileId::FIRST,
+                AccountId::new([2; 16]),
+                AccountKey::new([5; 32]),
+                "admin",
+            )),
             0,
         )
         .unwrap();

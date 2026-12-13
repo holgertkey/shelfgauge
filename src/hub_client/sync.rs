@@ -1,9 +1,10 @@
 //! Pushing a profile's changes to the hub: the outbox (`hub_outbox`) as sealed
 //! records. A book on a profile's hub shelf goes as this library's `delivery` record
-//! under the account key; the owner's annotations, positions and books opened from
-//! book files go as personal records (kind `p`) under the owner's personal key (V3
-//! Phase 42). A member's marks made on this computer stay here (the outbox takes only
-//! the owner's, `userdata.sqlite` v14).
+//! under the account key, by the library's token; the annotations, positions and books
+//! opened from book files of a person who chose this computer as their device go as
+//! personal records (kind `p`) under their personal key (V3 Phase 42), by the
+//! computer's device token of their account (V3 Phase 53.4). Anyone else's marks made
+//! on this computer stay here (the outbox takes only theirs, `userdata.sqlite` v26).
 //!
 //! The user-data lock is never held during a hub call. A pushed entry leaves the
 //! outbox only if its record still reads the same afterwards: a change made while the
@@ -330,8 +331,9 @@ pub fn push(
             }
             out.extend(sealed);
         }
+        let sent = out.len();
         if !out.is_empty() {
-            client.push(target.token, Some(target.id), &out)?;
+            push_records(userdata, client, target, account, out)?;
         }
         let conn = userdata.lock();
         let mut done = 0;
@@ -349,7 +351,7 @@ pub fn push(
                 "records too large for the hub stay on this library"
             );
         }
-        pushed += out.len();
+        pushed += sent;
         if done == 0 {
             break;
         }
@@ -360,20 +362,194 @@ pub fn push(
     Ok(pushed)
 }
 
-/// The personal key this library holds for `account`: the owner's (made now if there
-/// is none yet), never a member's.
+/// Pushes `records` of `account`: its personal records by this computer's device
+/// token (V3 Phase 53.4: the person's own device, never the library), the rest
+/// (deliveries) by the library's token. Without a device token yet (the former owner
+/// of a library of 0.27, until the round gets one) everything goes by the library's
+/// token, which the hub accepts for its owner account only.
+/// A device token the hub refuses (the person removed this computer from their
+/// devices elsewhere) ends "this computer is my device" here ([`signed_out`]); the
+/// library's token is untouched.
+fn push_records(
+    userdata: &UserData,
+    client: &HubClient,
+    target: Target<'_>,
+    account: &HubAccount,
+    records: Vec<OutRecord>,
+) -> Result<(), SyncError> {
+    let Some((_, token)) = &account.device else {
+        client.push(target.token, Some(target.id), &records)?;
+        return Ok(());
+    };
+    let (personal, library): (Vec<_>, Vec<_>) = records
+        .into_iter()
+        .partition(|r| r.kind == keys::PERSONAL_KIND);
+    if !library.is_empty() {
+        client.push(target.token, Some(target.id), &library)?;
+    }
+    if !personal.is_empty() {
+        match client.push(token, None, &personal) {
+            Err(e) if e.is_unauthorized() => signed_out(userdata, account.profile)?,
+            other => {
+                other?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ends "this computer is my device" for `profile` after the hub refused its device
+/// token: the personal key and the token here are deleted (the person removed this
+/// computer from their devices, or their account was reset), and the admin log says
+/// so. Never touches the library's token.
+pub fn signed_out(userdata: &UserData, profile: ProfileId) -> Result<(), StorageError> {
+    let conn = userdata.lock();
+    store::clear_here(&conn, profile)?;
+    crate::profiles::admin_log::record(
+        &conn,
+        Some(profile),
+        crate::profiles::admin_log::Act::DeviceHereOff,
+        "signed out on the hub",
+        crate::annotations::now(),
+    )?;
+    tracing::info!(
+        profile = profile.0,
+        "this computer was signed out on the hub"
+    );
+    Ok(())
+}
+
+/// How often an account read only on this computer shows the hub it is in use: the
+/// hub deletes a member account none of whose devices made a request for its
+/// inactivity days (at least weeks), and the library's token keeps none alive.
+pub const KEEP_ALIVE: i64 = 6 * 3600;
+
+/// When each device of this computer last showed itself (by the SHA-256 of its token:
+/// device ids repeat across hubs; Unix seconds).
+static SHOWN: std::sync::Mutex<Option<std::collections::HashMap<[u8; 32], i64>>> =
+    std::sync::Mutex::new(None);
+
+/// Readies "this computer is my device" for `account` before a sync (V3 Phase 53.4)
+/// and answers the account as it is then:
+///
+/// - the former owner of a library of 0.27 (`hub_owner`) gets a device token: a
+///   pairing made with the library's token is redeemed here, then the hub turns the
+///   owner account into an ordinary one; a step that fails (the account at its device
+///   limit, the hub away) is tried again at the next round and holds up nothing;
+/// - a device of this computer makes one request every [`KEEP_ALIVE`], so an account
+///   read only here does not expire; a refusal signs it out ([`signed_out`]).
+///
+/// Runs blocking HTTP.
+pub fn ready_here(
+    userdata: &UserData,
+    target: Target<'_>,
+    account: &HubAccount,
+    client: &HubClient,
+    library_name: &str,
+    now: i64,
+) -> Result<HubAccount, SyncError> {
+    let reread = |userdata: &UserData| -> Result<HubAccount, SyncError> {
+        Ok(store::account(&userdata.lock(), account.profile)?.unwrap_or_else(|| account.clone()))
+    };
+    if account.hub_owner {
+        // Each step is tried again at the next round until it is done; meanwhile the
+        // library's token still writes for the owner account (the hub's 0.27 rule),
+        // so nothing waits for it.
+        if account.device.is_none() {
+            match pair_owner(userdata, target, account, client, library_name) {
+                Ok(device) => store::set_device_here(&userdata.lock(), account.profile, &device)?,
+                Err(e) => {
+                    tracing::info!(error = %e, "this computer is not the owner's device yet");
+                    return Ok(account.clone());
+                }
+            }
+        }
+        match client.release_owner(target.token) {
+            Ok(()) => {
+                store::owner_released(&userdata.lock(), account.profile)?;
+                tracing::info!(
+                    profile = account.profile.0,
+                    "the owner account is an ordinary account with this computer as its device"
+                );
+            }
+            Err(e) => tracing::info!(error = %e, "the hub keeps the owner account for now"),
+        }
+        return reread(userdata);
+    }
+    if let Some((_, token)) = &account.device {
+        let due = {
+            use sha2::Digest as _;
+            let id: [u8; 32] = sha2::Sha256::digest(token.as_str().as_bytes()).into();
+            let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+            let shown = shown.get_or_insert_with(Default::default);
+            let due = shown.get(&id).is_none_or(|at| now - at >= KEEP_ALIVE);
+            if due {
+                shown.insert(id, now);
+            }
+            due
+        };
+        if due {
+            match client.devices(token) {
+                Ok(_) => {}
+                Err(e) if e.is_unauthorized() => {
+                    signed_out(userdata, account.profile)?;
+                    return reread(userdata);
+                }
+                // Only a refusal changes anything; the next round tries again.
+                Err(e) => tracing::info!(error = %e, "this computer's device was not seen"),
+            }
+        }
+    }
+    Ok(account.clone())
+}
+
+/// The owner account's pairing redeemed here (a 0.27 library): the computer's device.
+fn pair_owner(
+    userdata: &UserData,
+    target: Target<'_>,
+    account: &HubAccount,
+    client: &HubClient,
+    library_name: &str,
+) -> Result<super::SignedIn, SyncError> {
+    let personal = personal_key(userdata, account)?;
+    let slots = keys::slots(&account.key, personal.as_ref());
+    let pairing = client.create_pairing(target.token, &slots)?;
+    let (device, _) = client.pair(&pairing.secret)?;
+    let name = keys::seal_device_name(&account.key, &device_label(library_name))
+        .map_err(ClientError::from)?;
+    if let Err(e) = client.rename_device(&device.token, device.device, &name) {
+        tracing::info!(error = %e, "cannot name this computer's device");
+    }
+    Ok(device)
+}
+
+/// The name this computer's device gets on a person's list of devices.
+pub fn device_label(library_name: &str) -> String {
+    if library_name.is_empty() {
+        "The library's computer".to_owned()
+    } else {
+        format!("{library_name} (the library's computer)")
+    }
+}
+
+/// The personal key this library holds for `account`: only while the person chose
+/// this computer as their device (made now if there is none yet), V3 Phase 53.4.
 pub fn personal_key(
     userdata: &UserData,
     account: &HubAccount,
 ) -> Result<Option<PersonalKey>, SyncError> {
-    if account.role != store::Role::Owner {
+    if !account.on_this_computer {
         return Ok(None);
     }
     if let Some(p) = &account.personal {
         return Ok(Some(p.clone()));
     }
     let fresh = PersonalKey::generate().map_err(ClientError::from)?;
-    Ok(store::owner_personal_key(&userdata.lock(), &fresh)?)
+    Ok(store::personal_key_here(
+        &userdata.lock(),
+        account.profile,
+        &fresh,
+    )?)
 }
 
 /// Deletes the publication of a book being removed from the shelf, pushes the
@@ -609,6 +785,7 @@ pub fn sync_once(
     // A suspension refuses sending but not reading: the outbox waits, the pull goes
     // on, and the sync ends with the refusal (shown on the profile page).
     let mut suspended = None;
+    let account = &ready_here(userdata, target, account, client, library_name, now)?;
     let result = (|| {
         // An account the admin deleted gets no new library key while it waits for the
         // hub to delete it (V3 S5): a removal is often followed by a key change.

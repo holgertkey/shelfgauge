@@ -3,8 +3,8 @@
 //! Functions take a [`Connection`] to `userdata.sqlite` (see
 //! [`UserData`](crate::annotations::store::UserData)). Names are trimmed, 1–32
 //! characters without control characters, and unique ignoring case (Unicode
-//! lowercasing here; the column's `COLLATE NOCASE` is a backstop for ASCII). The owner
-//! profile cannot be deleted or lose the admin role, and there are at most
+//! lowercasing here; the column's `COLLATE NOCASE` is a backstop for ASCII). The last
+//! admin cannot be deleted or lose the admin role (V3 S37), and there are at most
 //! [`MAX_PROFILES`].
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -24,9 +24,9 @@ pub enum ProfileError {
     /// There are already [`MAX_PROFILES`] profiles.
     #[error("there can be at most {MAX_PROFILES} profiles")]
     TooMany,
-    /// The change would break a rule of the owner profile.
-    #[error("the owner profile {0}")]
-    Owner(&'static str),
+    /// The change would leave no admin on this computer (V3 S37).
+    #[error("this is the last admin: make another profile an admin first")]
+    LastAdmin,
     /// The color is not a palette index.
     #[error("unknown color")]
     InvalidColor,
@@ -106,7 +106,7 @@ fn profile_row(row: &Row<'_>) -> rusqlite::Result<Profile> {
     })
 }
 
-/// All profiles, the owner first, then in the order they were created.
+/// All profiles, the first one first, then in the order they were created.
 pub fn list(conn: &Connection) -> Result<Vec<Profile>, StorageError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM profiles p ORDER BY p.id != 1, p.sort, p.id"
@@ -131,6 +131,18 @@ pub fn count_local(conn: &Connection) -> Result<usize, StorageError> {
         [],
         |row| row.get::<_, i64>(0),
     )? as usize)
+}
+
+/// The local profile with the lowest id (the only one when [`count_local`] is 1); the
+/// first profile may be gone since V3 Phase 53.4.
+pub fn first_local(conn: &Connection) -> Result<Option<Profile>, StorageError> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM profiles p WHERE p.hub_only = 0 ORDER BY p.id LIMIT 1"),
+            [],
+            profile_row,
+        )
+        .optional()?)
 }
 
 /// Marks profile `id` as made by a hub invite (or not).
@@ -255,10 +267,22 @@ pub fn set_color(conn: &Connection, id: ProfileId, color: u8) -> Result<(), Prof
     )?)
 }
 
-/// Sets a profile's role; the owner stays an admin.
+/// Whether `id` is the only admin this computer has (a profile made by a hub invite
+/// signs in only on the person's devices and does not count).
+pub fn is_last_admin(conn: &Connection, id: ProfileId) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM profiles WHERE id = ?1 AND role = 'admin')
+            AND NOT EXISTS (SELECT 1 FROM profiles
+                            WHERE id <> ?1 AND role = 'admin' AND hub_only = 0)",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Sets a profile's role; the last admin stays one ([`ProfileError::LastAdmin`]).
 pub fn set_role(conn: &Connection, id: ProfileId, role: Role) -> Result<(), ProfileError> {
-    if id.is_owner() && role != Role::Admin {
-        return Err(ProfileError::Owner("is always an admin"));
+    if role != Role::Admin && is_last_admin(conn, id)? {
+        return Err(ProfileError::LastAdmin);
     }
     changed(conn.execute(
         "UPDATE profiles SET role = ?2 WHERE id = ?1",
@@ -362,11 +386,11 @@ pub fn save_settings(
     )?)
 }
 
-/// Deletes a profile with its annotations, reading positions and sessions (the owner
-/// cannot be deleted). Its export folder is kept.
+/// Deletes a profile with its annotations, reading positions and sessions (not the
+/// last admin, [`ProfileError::LastAdmin`]). Its export folder is kept.
 pub fn delete(conn: &Connection, id: ProfileId) -> Result<(), ProfileError> {
-    if id.is_owner() {
-        return Err(ProfileError::Owner("cannot be deleted"));
+    if is_last_admin(conn, id)? {
+        return Err(ProfileError::LastAdmin);
     }
     changed(conn.execute("DELETE FROM profiles WHERE id = ?1", [id])?)
 }
@@ -383,7 +407,7 @@ mod tests {
         let all = list(&conn).unwrap();
         assert_eq!(all.len(), 1);
         let owner = &all[0];
-        assert_eq!(owner.id, ProfileId::OWNER);
+        assert_eq!(owner.id, ProfileId::FIRST);
         assert_eq!(owner.name, "Me");
         assert_eq!((owner.role, owner.color), (Role::Admin, 0));
         assert!(!owner.has_pin && !owner.has_password && !owner.share_activity);
@@ -419,7 +443,34 @@ mod tests {
     }
 
     #[test]
-    fn limits_and_owner_rules() {
+    fn the_first_profile_is_an_ordinary_admin() {
+        let data = UserData::open_in_memory().unwrap();
+        let conn = data.lock();
+        let ann = create(&conn, "Ann", 0, Role::Admin, 0).unwrap();
+        // Another admin: the first profile may become a reader and go.
+        set_role(&conn, ProfileId::FIRST, Role::Reader).unwrap();
+        assert!(matches!(
+            set_role(&conn, ann.id, Role::Reader),
+            Err(ProfileError::LastAdmin)
+        ));
+        set_role(&conn, ProfileId::FIRST, Role::Admin).unwrap();
+        delete(&conn, ProfileId::FIRST).unwrap();
+        assert!(matches!(
+            delete(&conn, ann.id),
+            Err(ProfileError::LastAdmin)
+        ));
+        // A profile made by a hub invite does not count as an admin here.
+        let hub = create(&conn, "Bob", 0, Role::Admin, 0).unwrap();
+        conn.execute("UPDATE profiles SET hub_only = 1 WHERE id = ?1", [hub.id])
+            .unwrap();
+        assert!(is_last_admin(&conn, ann.id).unwrap());
+        // A reader is never the last admin.
+        let reader = create(&conn, "Cy", 0, Role::Reader, 0).unwrap();
+        delete(&conn, reader.id).unwrap();
+    }
+
+    #[test]
+    fn limits_and_the_last_admin() {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
         for i in 1..MAX_PROFILES {
@@ -430,15 +481,15 @@ mod tests {
             Err(ProfileError::TooMany)
         ));
         assert!(matches!(
-            delete(&conn, ProfileId::OWNER),
-            Err(ProfileError::Owner(_))
+            delete(&conn, ProfileId::FIRST),
+            Err(ProfileError::LastAdmin)
         ));
         assert!(matches!(
-            set_role(&conn, ProfileId::OWNER, Role::Reader),
-            Err(ProfileError::Owner(_))
+            set_role(&conn, ProfileId::FIRST, Role::Reader),
+            Err(ProfileError::LastAdmin)
         ));
         assert!(matches!(
-            set_color(&conn, ProfileId::OWNER, 8),
+            set_color(&conn, ProfileId::FIRST, 8),
             Err(ProfileError::InvalidColor)
         ));
         let p = by_name(&conn, "p3").unwrap().unwrap();
@@ -474,7 +525,7 @@ mod tests {
             Some("$argon2id$a")
         );
         assert_eq!(pin_hash(&conn, anna.id).unwrap(), None);
-        set_password_hash(&conn, ProfileId::OWNER, Some("$argon2id$o"), 6).unwrap();
+        set_password_hash(&conn, ProfileId::FIRST, Some("$argon2id$o"), 6).unwrap();
         assert!(admin_has_password(&conn).unwrap());
         let changed_at: Option<i64> = conn
             .query_row(
@@ -484,9 +535,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(changed_at, Some(6));
-        set_password_hash(&conn, ProfileId::OWNER, None, 7).unwrap();
+        set_password_hash(&conn, ProfileId::FIRST, None, 7).unwrap();
         assert!(!admin_has_password(&conn).unwrap());
-        assert!(!holds_last_admin_password(&conn, ProfileId::OWNER).unwrap());
+        assert!(!holds_last_admin_password(&conn, ProfileId::FIRST).unwrap());
         assert!(matches!(
             set_password_hash(&conn, ProfileId(99), None, 7),
             Err(ProfileError::NotFound)
@@ -497,7 +548,7 @@ mod tests {
     fn the_last_admin_password_is_the_only_one_of_an_admin() {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
-        let owner = ProfileId::OWNER;
+        let owner = ProfileId::FIRST;
         let anna = create(&conn, "Anna", 1, Role::Reader, 0).unwrap().id;
         assert!(
             !holds_last_admin_password(&conn, owner).unwrap(),
@@ -524,13 +575,13 @@ mod tests {
         let data = UserData::open_in_memory().unwrap();
         let conn = data.lock();
         let settings = ProfileSettings::parse(r#"{"theme":"sepia","width":"wide"}"#);
-        save_settings(&conn, ProfileId::OWNER, &settings).unwrap();
-        let owner = get(&conn, ProfileId::OWNER).unwrap().unwrap();
+        save_settings(&conn, ProfileId::FIRST, &settings).unwrap();
+        let owner = get(&conn, ProfileId::FIRST).unwrap().unwrap();
         assert_eq!(owner.settings, Some(settings));
         // Broken stored text counts as empty settings, not as "never saved".
         conn.execute("UPDATE profiles SET settings = 'x' WHERE id = 1", [])
             .unwrap();
-        let owner = get(&conn, ProfileId::OWNER).unwrap().unwrap();
+        let owner = get(&conn, ProfileId::FIRST).unwrap().unwrap();
         assert_eq!(owner.settings, Some(ProfileSettings::default()));
     }
 }

@@ -2,11 +2,13 @@
 //! (Phase 30; the library-wide part moved to Settings → Hub in V3 Phase 44.1,
 //! [`super::hub_settings`]), and the helpers both pages share.
 //!
-//! The owner profile pairs its phone, sees and removes its devices, changes the name
-//! part of its address and sets an optional hub password (derived on this computer,
-//! [`shelfgauge_core::password`]). Any profile with an account sees its address and
-//! the last sync, and syncs now. Before the library is on a hub an admin gets the way
-//! to Settings → Hub.
+//! Any profile with an account sees its address and the last sync, and syncs now. A
+//! person may make this computer one of their devices (**Sign in to the hub on this
+//! computer**, V3 Phase 53.4, [`super::hub_here`]); then they pair their phone, see
+//! and remove their devices, change the name part of their address, their hub
+//! password (derived on this computer, [`shelfgauge_core::password`]) and their
+//! recovery code here. Before the library is on a hub an admin gets the way to
+//! Settings → Hub.
 //!
 //! Hub calls are blocking HTTP and run on a blocking thread. The pairing link (which
 //! carries the account key in its fragment) appears only in page bodies sent with
@@ -21,10 +23,11 @@ use serde::Deserialize;
 
 use super::{date, date_time, render};
 use crate::hub::address::normalize_label;
-use crate::hub_client::keys::{self, AccountKey};
-use crate::hub_client::store::{self, HubAccount, HubLibrary, Role};
-use crate::hub_client::{ClientError, HubClient, HubUrl, PasswordUpload};
+use crate::hub_client::keys;
+use crate::hub_client::store::{self, HubAccount, HubLibrary};
+use crate::hub_client::{ClientError, HubClient, HubUrl};
 use crate::profiles::ProfileId;
+use crate::profiles::admin_log;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -46,7 +49,12 @@ struct LibraryView {
 struct AccountView {
     /// `name.handle@hub`, once the name is known.
     address: Option<String>,
-    owner: bool,
+    /// This computer is one of the person's devices.
+    here: bool,
+    /// The former owner of a library of 0.27, before the next sync makes this
+    /// computer their device.
+    moving: bool,
+    /// Whether the account has a hub password (known only with `here`).
     has_password: bool,
     /// A pending invite: "invited until <date>" or "password reset until <date>".
     pending: Option<String>,
@@ -55,9 +63,11 @@ struct AccountView {
     sync_error: Option<String>,
 }
 
-/// A device of the owner account as the page shows it.
+/// A device of the person's account as the page shows it.
 struct DeviceView {
     id: i64,
+    /// This computer.
+    this: bool,
     name: String,
     paired: String,
     last_seen: String,
@@ -81,6 +91,8 @@ struct HubPage {
     action: String,
     profile_action: String,
     settings_hub_action: String,
+    /// A recovery code just made, shown once.
+    code: Option<String>,
 }
 
 #[derive(Template)]
@@ -109,6 +121,14 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "removed" => "The device was removed from your hub account.",
             "renamed" => "Your address on the hub changed.",
             "password" => "Your hub password is set: sign in with it in the hub reader.",
+            "here" => {
+                "This computer is one of your devices now: your marks and reading \
+                       positions made here reach your other devices."
+            }
+            "left" => {
+                "This computer is no longer one of your devices: your personal key \
+                       is gone from it. Your notes made here stay here."
+            }
             _ => return None,
         }
         .to_owned(),
@@ -204,7 +224,8 @@ fn pending_text(account: &HubAccount) -> Option<String> {
     })
 }
 
-/// The page with `notice` or `error`, answered with `status`.
+/// The page with `notice` or `error` (and a recovery `code` just made), answered with
+/// `status`.
 async fn page_response(
     state: &AppState,
     current: &CurrentProfile,
@@ -212,6 +233,7 @@ async fn page_response(
     notice: Option<String>,
     error: Option<String>,
     status: StatusCode,
+    code: Option<String>,
 ) -> Result<Response, AppError> {
     let library = hub_library(state).await?;
     let account = hub_account(state, current.id()).await?;
@@ -224,37 +246,40 @@ async fn page_response(
     let mut devices = Vec::new();
     let mut devices_error = None;
     let mut has_password = false;
-    match &library {
-        Some(library) if account.as_ref().is_some_and(|a| a.role == Role::Owner) => {
-            let (url, token) = (library.hub_url.clone(), library.token.clone());
-            let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
-            let listed = call(state, url, move |c| {
-                let devices = c.owner_devices(&token)?;
-                let members = c.members(&token)?;
-                Ok((devices, members))
-            })
-            .await?;
-            match listed {
-                Ok((list, members)) => {
-                    has_password = members.iter().any(|m| m.owner && m.has_password);
-                    devices = list
-                        .into_iter()
-                        .map(|d| DeviceView {
-                            id: d.id,
-                            name: d
-                                .name
-                                .as_deref()
-                                .and_then(|n| keys::open_device_name(&key, n))
-                                .unwrap_or_else(|| "Unnamed device".to_owned()),
-                            paired: date(d.created_at),
-                            last_seen: date_time(d.last_seen_at),
-                        })
-                        .collect();
-                }
-                Err(e) => devices_error = Some(e.user_text()),
+    if let (Some(library), Some(account)) = (&library, &account)
+        && let Some((own, token)) = account.device.clone()
+    {
+        let key = account.key.clone();
+        let listed = call(state, library.hub_url.clone(), move |c| {
+            let devices = c.devices(&token)?;
+            let password = match c.bundle(&token) {
+                Ok(_) => true,
+                Err(ClientError::Hub { status: 404, .. }) => false,
+                Err(e) => return Err(e),
+            };
+            Ok((devices, password))
+        })
+        .await?;
+        match listed {
+            Ok((list, password)) => {
+                has_password = password;
+                devices = list
+                    .into_iter()
+                    .map(|d| DeviceView {
+                        id: d.id,
+                        this: d.id == own,
+                        name: d
+                            .name
+                            .as_deref()
+                            .and_then(|n| keys::open_device_name(&key, n))
+                            .unwrap_or_else(|| "Unnamed device".to_owned()),
+                        paired: date(d.created_at),
+                        last_seen: date_time(d.last_seen_at),
+                    })
+                    .collect();
             }
+            Err(e) => devices_error = Some(e.user_text()),
         }
-        _ => {}
     }
     let urls = state.urls();
     let page = HubPage {
@@ -267,7 +292,8 @@ async fn page_response(
             address: (a.name.as_ref())
                 .zip(library.as_ref())
                 .map(|(name, l)| l.hub_url.address_of(name, &l.handle)),
-            owner: a.role == Role::Owner,
+            here: a.on_this_computer && a.device.is_some(),
+            moving: a.hub_owner && a.device.is_none(),
             has_password,
             pending: pending_text(&a),
             gone: a.gone_at.is_some(),
@@ -286,6 +312,7 @@ async fn page_response(
         action: urls.profile_devices(),
         profile_action: urls.my_profile(),
         settings_hub_action: urls.settings_hub(),
+        code,
     };
     Ok((
         status,
@@ -321,11 +348,12 @@ pub(crate) async fn page(
         done_text(done.done.as_deref()),
         None,
         StatusCode::OK,
+        None,
     )
     .await
 }
 
-/// The pairing link of the owner's phone with its QR code.
+/// The pairing link of a person's phone with its QR code.
 pub(crate) async fn pair_page(
     state: &AppState,
     current: &CurrentProfile,
@@ -359,12 +387,21 @@ pub(crate) struct HubForm {
     password: String,
     #[serde(default)]
     repeat: String,
+    /// The current hub password, asked when the account has one.
+    #[serde(default)]
+    current: String,
+    /// A pairing link from **Add a device**.
+    #[serde(default)]
+    link: String,
 }
 
 /// `POST /profile/devices` (form): `sync` (an admin's syncs every account of the
-/// library), and for the owner profile `pair` (shows a pairing link and its QR code),
-/// `remove` (a device), `name` (the address's name part), `password` (the hub
-/// password). Refusals show the page again with the reason.
+/// library); `here` (sign in to the hub on this computer with the hub password) or
+/// `here_link` (with a pairing link); and while this computer is the person's device
+/// `pair` (shows a pairing link and its QR code), `remove` (a device), `name` (the
+/// address's name part), `password` (the hub password), `recovery` (a new recovery
+/// code, shown once) and `leave` (this computer is no longer their device). Refusals
+/// show the page again with the reason.
 pub(crate) async fn save(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -376,8 +413,12 @@ pub(crate) async fn save(
     let id = current.id();
     let library = hub_library(&state).await?;
     let account = hub_account(&state, id).await?;
-    let owner = account.as_ref().is_some_and(|a| a.role == Role::Owner);
     let admin = current.is_admin();
+    let on_hub = account.as_ref().is_some_and(HubAccount::on_hub);
+    let here = account
+        .as_ref()
+        .filter(|a| a.on_this_computer)
+        .and_then(|a| a.device.clone().map(|d| (a.clone(), d)));
     let outcome = match (form.action.as_str(), library) {
         ("sync", Some(library)) => match account {
             Some(account) => {
@@ -428,24 +469,30 @@ pub(crate) async fn save(
             }
             None => Outcome::Refused("This profile has no account on the hub.".to_owned()),
         },
-        ("pair", Some(_))
-            if owner
-                && super::profiles::user(&state, |_, conn| {
-                    Ok(crate::hub_client::vault::owner_key_missing(conn)?)
-                })
-                .await? =>
-        {
-            Outcome::Refused(OWNER_KEY_MISSING.to_owned())
+        (action @ ("here" | "here_link"), Some(library)) if on_hub && here.is_none() => {
+            let account = account.clone().expect("checked");
+            if account.hub_owner {
+                Outcome::Refused(
+                    "This computer becomes your device with the next sync: press Sync now."
+                        .to_owned(),
+                )
+            } else {
+                sign_in_here(&state, &library, account, action, &form).await?
+            }
         }
-        ("pair", Some(library)) if owner => {
-            let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
-            let slots = owner_slots(&state, &key).await?;
-            let token = library.token.clone();
-            match call(&state, library.hub_url.clone(), move |c| {
-                c.create_pairing(&token, &slots)
+        ("pair", Some(library)) if here.is_some() => {
+            let (account, (_, token)) = here.expect("checked");
+            let client = state.hub_client(&library.hub_url);
+            let current_password = form.current.clone();
+            let made = blocking(move || {
+                let opened =
+                    super::hub_here::open_current(&client, &token, &account, &current_password)?;
+                client
+                    .create_pairing_as(&token, opened.login_key.as_ref(), &opened.slots)
+                    .map_err(|e| e.user_text())
             })
-            .await?
-            {
+            .await?;
+            match made {
                 Ok(pairing) => {
                     tracing::info!(profile = id.0, "hub pairing link shown");
                     let link = library.hub_url.pair_link(&pairing);
@@ -459,72 +506,142 @@ pub(crate) async fn save(
                     )
                     .await;
                 }
-                Err(e) => Outcome::Refused(e.user_text()),
+                Err(text) => Outcome::Refused(text),
             }
         }
-        ("remove", Some(library)) if owner => {
+        ("remove", Some(library)) if here.is_some() => {
+            let (account, (own, token)) = here.expect("checked");
             let device: i64 = form
                 .device
                 .trim()
                 .parse()
                 .map_err(|_| AppError::BadRequest("invalid device".to_owned()))?;
-            let token = library.token.clone();
-            match call(&state, library.hub_url.clone(), move |c| {
-                c.remove_owner_device(&token, device)
+            let client = state.hub_client(&library.hub_url);
+            let current_password = form.current.clone();
+            let removed = blocking(move || {
+                let login_key = if device == own {
+                    None
+                } else {
+                    super::hub_here::open_current(&client, &token, &account, &current_password)?
+                        .login_key
+                };
+                client
+                    .remove_device(&token, device, login_key.as_ref())
+                    .map_err(|e| e.user_text())
             })
-            .await?
-            {
+            .await?;
+            match removed {
+                Ok(()) if device == own => {
+                    leave_here(&state, id, "removed from the list of devices").await?;
+                    Outcome::Done("left")
+                }
                 Ok(()) => {
                     tracing::info!(profile = id.0, device, "hub device removed");
                     Outcome::Done("removed")
                 }
-                Err(e) => Outcome::Refused(e.user_text()),
+                Err(text) => Outcome::Refused(text),
             }
         }
-        ("name", Some(library)) if owner => {
+        ("name", Some(library)) if here.is_some() => {
+            let (account, (_, token)) = here.expect("checked");
             let Some(name) = normalize_label(&form.name) else {
                 return refused(&state, &current, mode, NAME_RULES.to_owned()).await;
             };
-            let token = library.token.clone();
-            let sent = name.clone();
-            match call(&state, library.hub_url.clone(), move |c| {
-                c.set_owner_name(&token, &sent)
+            let client = state.hub_client(&library.hub_url);
+            let (sent, current_password) = (name.clone(), form.current.clone());
+            let changed = blocking(move || {
+                let opened =
+                    super::hub_here::open_current(&client, &token, &account, &current_password)?;
+                client
+                    .set_name(&token, opened.login_key.as_ref(), &sent)
+                    .map_err(|e| e.user_text())
             })
-            .await?
-            {
+            .await?;
+            match changed {
                 Ok(()) => {
                     super::profiles::user(&state, move |_, conn| {
                         Ok(store::set_name(conn, id, &name)?)
                     })
                     .await?;
-                    tracing::info!(profile = id.0, "hub owner name changed");
+                    tracing::info!(profile = id.0, "hub account name changed");
                     Outcome::Done("renamed")
                 }
-                Err(e) => Outcome::Refused(e.user_text()),
+                Err(text) => Outcome::Refused(text),
             }
         }
-        ("password", Some(library)) if owner => {
-            let key = account.as_ref().map(|a| a.key.clone()).expect("checked");
-            let fresh = keys::PersonalKey::generate().map_err(random_error)?;
-            let (personal, missing) = super::profiles::user(&state, move |_, conn| {
-                Ok((
-                    store::owner_personal_key(conn, &fresh)?,
-                    crate::hub_client::vault::owner_key_missing(conn)?,
-                ))
+        ("password", Some(library)) if here.is_some() => {
+            let (account, (_, token)) = here.expect("checked");
+            if let Err(text) = super::hub_here::check_new(&form.password, &form.repeat) {
+                return refused(&state, &current, mode, text).await;
+            }
+            let client = state.hub_client(&library.hub_url);
+            let (current_password, new) = (form.current.clone(), form.password.clone());
+            match blocking(move || {
+                super::hub_here::set_password(&client, &token, &account, &current_password, &new)
             })
-            .await?;
-            if missing {
-                // The bundle on the hub holds the owner's personal key: a password set
-                // now would seal one without it (V3 Phase 48.1).
-                Outcome::Refused(OWNER_KEY_MISSING.to_owned())
-            } else {
-                set_owner_password(&library, &key, personal, &form.password, &form.repeat).await?
+            .await?
+            {
+                Ok(()) => {
+                    tracing::info!(profile = id.0, "hub password set");
+                    Outcome::Done("password")
+                }
+                Err(text) => Outcome::Refused(text),
             }
         }
-        ("sync" | "pair" | "remove" | "name" | "password", None) => {
-            Outcome::Refused("The library is not on the hub yet.".to_owned())
+        ("recovery", Some(library)) if here.is_some() => {
+            let (account, (_, token)) = here.expect("checked");
+            let client = state.hub_client(&library.hub_url);
+            let current_password = form.current.clone();
+            match blocking(move || {
+                super::hub_here::new_recovery_code(&client, &token, &account, &current_password)
+            })
+            .await?
+            {
+                Ok(code) => {
+                    tracing::info!(profile = id.0, "a new personal recovery code was made");
+                    return page_response(
+                        &state,
+                        &current,
+                        mode,
+                        Some(
+                            "Your new recovery code: keep it now, it is shown only this once. \
+                             The old one, if any, no longer opens anything."
+                                .to_owned(),
+                        ),
+                        None,
+                        StatusCode::OK,
+                        Some(code.grouped()),
+                    )
+                    .await;
+                }
+                Err(text) => Outcome::Refused(text),
+            }
         }
-        ("pair" | "remove" | "name" | "password", Some(_)) => {
+        ("leave", Some(library)) if account.as_ref().is_some_and(|a| a.on_this_computer) => {
+            if let Some((_, (own, token))) = here {
+                // The hub forgets this device; one already refused needs nothing more.
+                let removed = call(&state, library.hub_url.clone(), move |c| {
+                    c.remove_device(&token, own, None)
+                })
+                .await?;
+                match removed {
+                    Ok(()) => {}
+                    Err(e) if e.is_unauthorized() => {}
+                    Err(e) => return refused(&state, &current, mode, e.user_text()).await,
+                }
+            }
+            leave_here(&state, id, "").await?;
+            Outcome::Done("left")
+        }
+        (
+            "sync" | "here" | "here_link" | "pair" | "remove" | "name" | "password" | "recovery"
+            | "leave",
+            None,
+        ) => Outcome::Refused("The library is not on the hub yet.".to_owned()),
+        (
+            "here" | "here_link" | "pair" | "remove" | "name" | "password" | "recovery" | "leave",
+            Some(_),
+        ) => {
             return Err(AppError::Forbidden);
         }
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
@@ -537,6 +654,79 @@ pub(crate) async fn save(
         .into_response()),
         Outcome::Refused(error) => refused(&state, &current, mode, error).await,
     }
+}
+
+/// Signs the person in on this computer (`here`: with their hub password; `here_link`:
+/// with a pairing link) and keeps the device and their personal key.
+async fn sign_in_here(
+    state: &AppState,
+    library: &HubLibrary,
+    account: HubAccount,
+    action: &str,
+    form: &HubForm,
+) -> Result<Outcome, AppError> {
+    let client = state.hub_client(&library.hub_url);
+    let label = crate::hub_client::sync::device_label(&device_name(state));
+    let (lib, profile) = (library.clone(), account.profile);
+    let (by_link, password, link) = (
+        action == "here_link",
+        form.password.clone(),
+        form.link.clone(),
+    );
+    let signed = blocking(move || {
+        if by_link {
+            super::hub_here::pair(&client, &account, &link, &label)
+        } else {
+            super::hub_here::sign_in(&client, &lib, &account, &password, &label)
+                .map(|(device, personal)| (device, Some(personal)))
+        }
+    })
+    .await?;
+    match signed {
+        Ok((device, personal)) => {
+            super::profiles::user(state, move |_, conn| {
+                store::set_here(conn, profile, &device, personal.as_ref())?;
+                Ok(admin_log::record(
+                    conn,
+                    Some(profile),
+                    admin_log::Act::DeviceHereOn,
+                    "",
+                    crate::annotations::now(),
+                )?)
+            })
+            .await?;
+            tracing::info!(
+                profile = profile.0,
+                "this computer is a device of the account"
+            );
+            Ok(Outcome::Done("here"))
+        }
+        Err(text) => Ok(Outcome::Refused(text)),
+    }
+}
+
+/// Ends "this computer is my device" for `profile` here and logs it.
+async fn leave_here(
+    state: &AppState,
+    profile: ProfileId,
+    detail: &'static str,
+) -> Result<(), AppError> {
+    super::profiles::user(state, move |_, conn| {
+        store::clear_here(conn, profile)?;
+        Ok(admin_log::record(
+            conn,
+            Some(profile),
+            admin_log::Act::DeviceHereOff,
+            detail,
+            crate::annotations::now(),
+        )?)
+    })
+    .await?;
+    tracing::info!(
+        profile = profile.0,
+        "this computer is no longer a device of the account"
+    );
+    Ok(())
 }
 
 async fn refused(
@@ -552,6 +742,7 @@ async fn refused(
         None,
         Some(error),
         StatusCode::UNPROCESSABLE_ENTITY,
+        None,
     )
     .await
 }
@@ -564,110 +755,12 @@ pub(crate) enum Outcome {
     Refused(String),
 }
 
-/// Why the owner's password cannot change in a restored library before the owner's
-/// notes are back.
-pub(crate) const OWNER_KEY_MISSING: &str = "This library was restored from its recovery code \
-     and does not hold your notes yet: bring them back on Settings → Hub (with your own \
-     recovery code) before you set a password or pair a device here.";
-
 /// The rules of a name or handle, for refusals.
 pub(crate) const NAME_RULES: &str = "Use 3 to 32 characters: Latin letters, digits, dashes \
      and underscores, starting and ending with a letter or digit.";
 
 pub(crate) fn random_error(e: getrandom::Error) -> AppError {
     AppError::Internal(format!("no random numbers: {e}"))
-}
-
-/// The owner's key slots for a pairing: the account key `key` and the owner's
-/// personal key (made now if the library has none yet).
-/// Refused while a restored library waits for the owner's key (V3 Phase 48.1): a
-/// device paired then would never get it.
-pub(crate) async fn owner_slots(
-    state: &AppState,
-    key: &AccountKey,
-) -> Result<shelfgauge_core::keys::KeySlots, AppError> {
-    let fresh = keys::PersonalKey::generate().map_err(random_error)?;
-    let (personal, missing) = super::profiles::user(state, move |_, conn| {
-        Ok((
-            store::owner_personal_key(conn, &fresh)?,
-            crate::hub_client::vault::owner_key_missing(conn)?,
-        ))
-    })
-    .await?;
-    if missing {
-        return Err(AppError::BadRequest(OWNER_KEY_MISSING.to_owned()));
-    }
-    Ok(keys::slots(key, personal.as_ref()))
-}
-
-/// Sets the owner account's hub password: derived here with the hub's parameters
-/// (never weaker than the built-in minimum), the key slots (the account key and the
-/// owner's personal key) sealed under the wrapping key; the library never keeps the
-/// password.
-async fn set_owner_password(
-    library: &HubLibrary,
-    key: &AccountKey,
-    personal: Option<keys::PersonalKey>,
-    password: &str,
-    repeat: &str,
-) -> Result<Outcome, AppError> {
-    use shelfgauge_core::password;
-    if password.chars().count() < password::MIN_PASSWORD_CHARS {
-        return Ok(Outcome::Refused(format!(
-            "Use at least {} characters; a few words are easy to remember.",
-            password::MIN_PASSWORD_CHARS
-        )));
-    }
-    if password != repeat {
-        return Ok(Outcome::Refused("The two passwords differ.".to_owned()));
-    }
-    let url = library.hub_url.clone();
-    let info = match blocking(move || HubClient::new(url).info()).await? {
-        Ok(info) => info,
-        Err(e) => return Ok(Outcome::Refused(e.user_text())),
-    };
-    let (memory_kib, iterations) =
-        info.passwords
-            .map_or((password::MIN_MEMORY_KIB, password::MIN_ITERATIONS), |p| {
-                (
-                    p.memory_kib.max(password::MIN_MEMORY_KIB),
-                    p.iterations.max(password::MIN_ITERATIONS),
-                )
-            });
-    let mut salt = [0u8; password::SALT_LEN];
-    getrandom::fill(&mut salt).map_err(random_error)?;
-    let password = password.to_owned();
-    let key = key.clone();
-    let (url, token) = (library.hub_url.clone(), library.token.clone());
-    let result = blocking(move || {
-        let keys = password::derive(&password, &salt, memory_kib, iterations)
-            .map_err(|e| AppError::Internal(e.to_string()))?;
-        let slots = keys::slots(&key, personal.as_ref());
-        let generations: Vec<u32> = personal.iter().map(|p| p.key_id).collect();
-        let bundle = keys::seal_slots(
-            &AccountKey::new(keys.wrapping_key),
-            keys::BUNDLE_KIND,
-            &slots,
-        )
-        .map_err(random_error)?;
-        let upload = PasswordUpload {
-            login_key: &keys.login_key,
-            salt: &salt,
-            memory_kib,
-            iterations,
-            bundle: &bundle,
-            generations: &generations,
-        };
-        Ok::<_, AppError>(HubClient::new(url).set_owner_password(&token, &upload))
-    })
-    .await??;
-    match result {
-        Ok(()) => {
-            tracing::info!("hub owner password set");
-            Ok(Outcome::Done("password"))
-        }
-        Err(e) => Ok(Outcome::Refused(e.user_text())),
-    }
 }
 
 #[cfg(test)]

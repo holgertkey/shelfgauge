@@ -1,8 +1,9 @@
 //! The Markdown export: one file per book in `.shelfgauge/annotations/`.
 //!
-//! Each profile has its own folder: the owner's files are in the export folder itself,
-//! those of every other profile in `profiles/<name> (<id>)/` below it (renamed with
-//! the profile, kept when it is deleted); see [`Exporter::for_profile`].
+//! Each profile has its own folder, `profiles/<name> (<id>)/` below the export folder
+//! (renamed with the profile, kept when it is deleted); see [`Exporter::for_profile`].
+//! The first profile's files were once at the root of the export folder (as the
+//! owner's, before V3 Phase 53.4); [`Exporter::move_root_files`] moves them once.
 //!
 //! The files are generated from the database, one way only: edits to them are never
 //! read back. A book's file is rewritten atomically (temporary file + rename) after
@@ -44,14 +45,14 @@ pub struct ExportBook {
 /// Writes and removes export files.
 #[derive(Debug, Clone)]
 pub struct Exporter {
-    /// The export folder (the owner's files).
+    /// The export folder.
     root: PathBuf,
     /// The folder this exporter writes to: `root` or a profile's folder below it.
     dir: PathBuf,
     base_url: String,
 }
 
-/// The folder of the other profiles' exports, below the export folder.
+/// The folder of the profiles' exports, below the export folder.
 pub const PROFILES_DIR: &str = "profiles";
 
 impl Exporter {
@@ -71,8 +72,8 @@ impl Exporter {
         &self.dir
     }
 
-    /// The folder of a profile's export: the export folder for the owner,
-    /// `profiles/<name> (<id>)/` below it for the others.
+    /// The folder of a profile's export: `profiles/<name> (<id>)/` below the export
+    /// folder.
     ///
     /// # Examples
     ///
@@ -82,16 +83,16 @@ impl Exporter {
     /// use shelfgauge::profiles::ProfileId;
     ///
     /// let exporter = Exporter::new("/lib/.shelfgauge/annotations", "http://h");
-    /// assert_eq!(exporter.profile_dir(ProfileId::OWNER, "Me"), Path::new("/lib/.shelfgauge/annotations"));
+    /// assert_eq!(
+    ///     exporter.profile_dir(ProfileId::FIRST, "Me"),
+    ///     Path::new("/lib/.shelfgauge/annotations/profiles/Me (1)")
+    /// );
     /// assert_eq!(
     ///     exporter.profile_dir(ProfileId(3), "Ann/a"),
     ///     Path::new("/lib/.shelfgauge/annotations/profiles/Ann_a (3)")
     /// );
     /// ```
     pub fn profile_dir(&self, id: ProfileId, name: &str) -> PathBuf {
-        if id.is_owner() {
-            return self.root.clone();
-        }
         let mut name = form::sanitize(name);
         if name.is_empty() {
             name = "Profile".to_owned();
@@ -122,6 +123,36 @@ impl Exporter {
         if let Err(e) = std::fs::rename(&old, &new) {
             tracing::warn!(profile = %id, error = %e, "cannot rename a profile's export folder");
         }
+    }
+
+    /// Moves the generated files at the root of the export folder (the first
+    /// profile's, written there before V3 Phase 53.4) into the folder of profile `id`
+    /// named `name`; files the user put there stay. Answers how many moved.
+    pub fn move_root_files(&self, id: ProfileId, name: &str) -> std::io::Result<usize> {
+        let root = Self::new(&self.root, &self.base_url);
+        let files: Vec<_> = (root.markdown_files()?.into_iter())
+            .filter(|p| is_generated(p))
+            .collect();
+        if files.is_empty() {
+            return Ok(0);
+        }
+        let dir = self.profile_dir(id, name);
+        std::fs::create_dir_all(&dir)?;
+        let mut moved = 0;
+        for path in files {
+            let Some(file) = path.file_name() else {
+                continue;
+            };
+            let to = dir.join(file);
+            if to.exists() {
+                // Written there since: the root's copy is the older one.
+                remove_generated(&path)?;
+            } else {
+                std::fs::rename(&path, &to)?;
+                moved += 1;
+            }
+        }
+        Ok(moved)
     }
 
     /// Rewrites the file of `book` with its live `annotations` (in book order), or
@@ -486,20 +517,36 @@ mod tests {
     }
 
     #[test]
+    fn the_first_profiles_files_move_from_the_root_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let exporter = Exporter::new(dir.path().join("annotations"), "http://h");
+        let a = [sample("quote", None)];
+        // As the owner's export was written before.
+        let old = exporter.write(&book("T"), &a).unwrap().unwrap();
+        let theirs = exporter.dir().join("notes.md");
+        std::fs::write(&theirs, "mine").unwrap();
+        assert_eq!(exporter.move_root_files(ProfileId::FIRST, "Me").unwrap(), 1);
+        let first = exporter.for_profile(ProfileId::FIRST, "Me");
+        assert!(!old.exists() && theirs.exists());
+        assert!(first.dir().join(old.file_name().unwrap()).is_file());
+        assert_eq!(exporter.move_root_files(ProfileId::FIRST, "Me").unwrap(), 0);
+    }
+
+    #[test]
     fn profile_folders() {
         let dir = tempfile::tempdir().unwrap();
         let exporter = Exporter::new(dir.path().join("annotations"), "http://h");
         let a = [sample("quote", None)];
-        let owner = exporter.for_profile(ProfileId::OWNER, "Me");
-        assert_eq!(owner.dir(), exporter.dir());
+        let first = exporter.for_profile(ProfileId::FIRST, "Me");
+        assert_eq!(first.dir(), exporter.dir().join("profiles/Me (1)"));
         let anna = exporter.for_profile(ProfileId(2), "Anna");
         let file = anna.write(&book("T"), &a).unwrap().unwrap();
         assert!(file.starts_with(dir.path().join("annotations/profiles/Anna (2)")));
-        let mine = owner.write(&book("T"), &a).unwrap().unwrap();
-        // The owner's stale-file sweep never descends into `profiles/`.
-        assert_eq!(owner.remove_stale(&HashSet::new()).unwrap(), 1);
+        let mine = first.write(&book("T"), &a).unwrap().unwrap();
+        // One profile's stale-file sweep never touches another's folder.
+        assert_eq!(first.remove_stale(&HashSet::new()).unwrap(), 1);
         assert!(!mine.exists() && file.exists());
-        owner.remove(b"key").unwrap();
+        first.remove(b"key").unwrap();
         assert!(file.exists());
 
         exporter.rename_profile(ProfileId(2), "Anna", "Ann:a");

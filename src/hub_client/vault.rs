@@ -3,7 +3,7 @@
 //!
 //! - **The code** has the form of a person's recovery code
 //!   ([`shelfgauge_core::recovery::RecoveryCode`]: 130 random bits, grouped, typos in
-//!   grouping forgiven) but is the library's, separate from the owner's personal code.
+//!   grouping forgiven) but is the library's, separate from every person's code.
 //!   HKDF-SHA256 of its canonical text (no salt, as a person's: the code is random and
 //!   long, and a library being restored knows only its handle) gives the **recovery
 //!   login** (info [`LOGIN_INFO`]; the hub keeps its SHA-256) and the **vault key**
@@ -11,17 +11,17 @@
 //!   its login.
 //! - **The vault** holds what the library's place on its hub cannot be rebuilt from:
 //!   the rows of the tables in [`PARTS`], with only the columns named there (never a
-//!   token, a PIN or password, the owner's personal key or a recovery code a member
-//!   trusted to the library: the code restores the library, not anybody's personal
-//!   data). JSON (format [`FORMAT`] version [`VERSION`], with the schema version of
+//!   token, a PIN or password, a personal key, a device token of this computer or a
+//!   recovery code a member trusted to the library: the code restores the library,
+//!   not anybody's personal data). JSON (format [`FORMAT`] version [`VERSION`], with the schema version of
 //!   `userdata.sqlite` it was made from), compressed (raw deflate) and sealed with
 //!   AES-256-GCM under the vault key as a record of kind [`VAULT_KIND`]. A round uploads it only when its contents
 //!   changed ([`sync`]); [`make_code`] makes a new code and uploads at once.
-//! - **A restore** ([`restore`]) writes the rows into a fresh library (only the owner
+//! - **A restore** ([`restore`]) writes the rows into a fresh library (only its first
 //!   profile, no hub library): columns this build does not have are left out, so a
-//!   vault of an older build still restores. The owner gets no personal key: it is
-//!   marked missing until the owner brings it back with their own recovery code
-//!   ([`bring_back_owner_key`]) or starts their notes anew ([`start_owner_anew`]).
+//!   vault of an older build still restores. Nobody's personal key comes back (V3
+//!   Phase 53.4): each person who wants this computer as their device signs in on it
+//!   again with their hub password.
 //!
 //! Never logged: the code, its keys, the vault's contents.
 
@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shelfgauge_core::recovery::{CODE_RANDOM_LEN, RecoveryCode};
 
-use super::keys::{self, AccountKey, PersonalKey};
+use super::keys::{self, AccountKey};
 use super::store::HubLibrary;
 use super::sync::SyncError;
 use super::{ClientError, HubClient, HubUrl, VaultState};
@@ -118,13 +118,12 @@ pub const PARTS: &[Part] = &[
         columns: &["id", "name", "description", "languages", "mode"],
         filter: "",
     },
-    // Each account's id and key; never the owner's personal key, a trusted code or a
-    // sync cursor (a restore pulls everything again).
+    // Each account's id and key; never a personal key, this computer's device token,
+    // a trusted code or a sync cursor (a restore pulls everything again).
     Part {
         table: "hub_accounts",
         columns: &[
             "profile_id",
-            "role",
             "account_id",
             "account_key",
             "name",
@@ -804,12 +803,12 @@ pub fn forget_restore(conn: &Connection) -> Result<(), StorageError> {
 }
 
 /// Whether `conn` is a fresh library a vault may be restored into: not on a hub, and
-/// no profile but the owner's.
+/// no profile but the first.
 pub fn is_fresh(conn: &Connection) -> Result<bool, StorageError> {
     let on_hub: i64 = conn.query_row("SELECT count(*) FROM hub_library", [], |r| r.get(0))?;
     let others: i64 = conn.query_row(
         "SELECT count(*) FROM profiles WHERE id <> ?1",
-        [ProfileId::OWNER.0],
+        [ProfileId::FIRST.0],
         |r| r.get(0),
     )?;
     Ok(on_hub == 0 && others == 0)
@@ -817,8 +816,9 @@ pub fn is_fresh(conn: &Connection) -> Result<bool, StorageError> {
 
 /// Writes `vault` into the fresh library `conn` with the new `token` from `hub_url`
 /// (checked: the vault names the library `library` the hub restored), keeps the
-/// code's vault key, marks the owner's personal key missing and forgets the restore
-/// that waited. One transaction.
+/// code's vault key and forgets the restore that waited; nobody's personal key comes
+/// back, and if the restored profiles hold no admin, the first profile stays one. One
+/// transaction.
 pub fn restore(
     conn: &Connection,
     vault: &Vault,
@@ -861,15 +861,13 @@ pub fn restore(
                         *v = Value::Text(hub_url.to_string());
                     }
                 }
-                names.extend(["token".to_owned(), "owner_key_missing".to_owned()]);
-                values.extend([Value::Text(token.as_str().to_owned()), Value::Integer(1)]);
-                names.push("restored_at".to_owned());
-                values.push(Value::Integer(now));
+                names.push("token".to_owned());
+                values.push(Value::Text(token.as_str().to_owned()));
             }
-            let is_owner_profile = part.table == "profiles"
-                && row.get("id").and_then(serde_json::Value::as_i64) == Some(ProfileId::OWNER.0);
-            if is_owner_profile {
-                // The owner profile is there already: it takes the vault's name and look.
+            let is_first_profile = part.table == "profiles"
+                && row.get("id").and_then(serde_json::Value::as_i64) == Some(ProfileId::FIRST.0);
+            if is_first_profile {
+                // The first profile is there already: it takes the vault's name and look.
                 let sets: Vec<String> = (names.iter().enumerate())
                     .filter(|(_, n)| *n != "id")
                     .map(|(i, n)| format!("{n} = ?{}", i + 1))
@@ -877,7 +875,7 @@ pub fn restore(
                 let sql = format!(
                     "UPDATE profiles SET {} WHERE id = {}",
                     sets.join(", "),
-                    ProfileId::OWNER.0
+                    ProfileId::FIRST.0
                 );
                 tx.execute(&sql, rusqlite::params_from_iter(values.iter()))?;
                 continue;
@@ -908,146 +906,21 @@ pub fn restore(
         ],
     )?;
     tx.execute("DELETE FROM hub_restore", [])?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Whether the owner's personal key is missing in this restored library.
-pub fn owner_key_missing(conn: &Connection) -> Result<bool, StorageError> {
-    Ok(conn
-        .query_row("SELECT owner_key_missing FROM hub_library", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .optional()?
-        .is_some_and(|m| m == 1))
-}
-
-/// Stores `personal` as the owner's personal key of a restored library: the mark of
-/// a missing key goes, the owner's account is pulled again from the start, and the
-/// owner's records kept sealed meanwhile are dropped (they are opened at the pull).
-fn set_owner_key(conn: &Connection, personal: &PersonalKey) -> Result<(), StorageError> {
-    let tx = conn.unchecked_transaction()?;
-    let owner: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT account_id FROM hub_accounts WHERE role = 'owner'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+    // Someone must manage the restored library at its computer (V3 S37).
     tx.execute(
-        "UPDATE hub_accounts SET personal_key = ?1, personal_key_id = ?2, last_seq = 0
-          WHERE role = 'owner'",
-        params![personal.key.as_bytes().as_slice(), personal.key_id],
+        "UPDATE profiles SET role = 'admin'
+          WHERE id = ?1 AND NOT EXISTS (
+              SELECT 1 FROM profiles WHERE role = 'admin' AND hub_only = 0)",
+        [ProfileId::FIRST.0],
     )?;
-    tx.execute("UPDATE hub_library SET owner_key_missing = 0", [])?;
-    if let Some(id) = owner.and_then(|b| <[u8; 16]>::try_from(b).ok()) {
-        super::backup::forget(&tx, &AccountId::new(id))?;
-    }
     tx.commit()?;
     Ok(())
-}
-
-/// Why the owner's personal key did not come back.
-#[derive(Debug, thiserror::Error)]
-pub enum OwnerKeyError {
-    /// The hub call failed (a wrong code is its `invalid_login`).
-    #[error(transparent)]
-    Client(#[from] ClientError),
-    /// The user-data database failed.
-    #[error(transparent)]
-    Storage(#[from] StorageError),
-    /// The copy opened, but holds another account or no personal key.
-    #[error("this code is not the owner's, or holds no notes")]
-    NotTheOwner,
-    /// The owner's account was not pulled since the restore: the generations of the
-    /// owner's notes on the hub are not known yet.
-    #[error(
-        "the library has not read your account on the hub since the restore yet: wait for \
-         its next sync (a few minutes), then try again"
-    )]
-    NotPulledYet,
-    /// No random numbers.
-    #[error("no random numbers: {0}")]
-    Random(String),
-}
-
-impl From<rusqlite::Error> for OwnerKeyError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Storage(e.into())
-    }
-}
-
-/// Brings the owner's personal key back into a restored library with the owner's own
-/// recovery code (a person's code, V3 Phase 43): the hub's copy of the owner account's
-/// key slots opens with it; its account key must be this library's for the owner.
-/// Runs blocking HTTP.
-pub fn bring_back_owner_key(
-    userdata: &UserData,
-    client: &HubClient,
-    library: &HubLibrary,
-    code: &RecoveryCode,
-) -> Result<u32, OwnerKeyError> {
-    let owner = super::store::accounts(&userdata.lock())?
-        .into_iter()
-        .find(|a| a.role == super::store::Role::Owner)
-        .ok_or(OwnerKeyError::NotTheOwner)?;
-    let name = owner.name.clone().ok_or(OwnerKeyError::NotTheOwner)?;
-    let keys = code.keys();
-    let sealed = client.recover_open(&format!("{name}.{}", library.handle), &keys.login_key)?;
-    let slots = keys.open(&sealed).map_err(|_| OwnerKeyError::NotTheOwner)?;
-    if slots.account() != owner.key.as_bytes() {
-        return Err(OwnerKeyError::NotTheOwner);
-    }
-    let (key_id, key) = slots.newest_personal().ok_or(OwnerKeyError::NotTheOwner)?;
-    let personal = PersonalKey {
-        key_id,
-        key: AccountKey::new(*key),
-    };
-    set_owner_key(&userdata.lock(), &personal)?;
-    Ok(key_id)
-}
-
-/// Starts the owner's notes anew in a restored library (the owner has no other
-/// device and no code): a new personal key one generation above every generation of
-/// the owner's records this library pulled since the restore, so it never repeats
-/// one. Refused until a sync of the owner's account succeeded since the restore (a
-/// fresh library had none before it): before that the backup holds none of them.
-pub fn start_owner_anew(userdata: &UserData) -> Result<u32, OwnerKeyError> {
-    let conn = userdata.lock();
-    let owner: Option<(Option<Vec<u8>>, Option<i64>)> = conn
-        .query_row(
-            "SELECT account_id, synced_at FROM hub_accounts WHERE role = 'owner'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((owner, synced_at)) = owner else {
-        return Err(OwnerKeyError::NotTheOwner);
-    };
-    if synced_at.is_none() {
-        return Err(OwnerKeyError::NotPulledYet);
-    }
-    let id = owner
-        .and_then(|b| <[u8; 16]>::try_from(b).ok())
-        .map(AccountId::new)
-        .ok_or(OwnerKeyError::NotTheOwner)?;
-    let newest = super::backup::records(&conn, &id)?
-        .iter()
-        .filter_map(|(_, data)| shelfgauge_core::keys::personal_key_id(data).ok())
-        .max()
-        .unwrap_or(0);
-    let personal = PersonalKey {
-        key_id: newest + 1,
-        key: AccountKey::generate().map_err(|e| OwnerKeyError::Random(e.to_string()))?,
-    };
-    set_owner_key(&conn, &personal)?;
-    Ok(personal.key_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub_client::keys::PersonalKey;
     use crate::hub_client::store;
 
     fn hex(bytes: &[u8]) -> String {
@@ -1058,8 +931,9 @@ mod tests {
         HubUrl::parse("https://hub.example.org").unwrap()
     }
 
-    /// A library on its hub with the owner, one member, a key pair, an owner personal
-    /// key, a PIN and a Showcase folder.
+    /// A library on its hub with the first admin (this computer as their device, with
+    /// its device token and their personal key), one member, a key pair, a PIN and a
+    /// Showcase folder.
     fn source() -> UserData {
         let userdata = UserData::open_in_memory().unwrap();
         {
@@ -1071,10 +945,20 @@ mod tests {
                 "smiths",
                 &Secret::from_text("old-token"),
                 &AccountKey::new([5; 32]),
-                ProfileId::OWNER,
-                AccountId::new([9; 16]),
-                &AccountKey::new([4; 32]),
-                "olga",
+                Some(&store::FirstAccount {
+                    profile: ProfileId::FIRST,
+                    name: "olga".into(),
+                    key: AccountKey::new([4; 32]),
+                    personal: PersonalKey {
+                        key_id: 1,
+                        key: AccountKey::new([0x77; 32]),
+                    },
+                    device: crate::hub_client::SignedIn {
+                        account: AccountId::new([9; 16]),
+                        device: 3,
+                        token: Secret::from_text("device-token"),
+                    },
+                }),
                 100,
             )
             .unwrap();
@@ -1088,17 +972,12 @@ mod tests {
             )
             .unwrap();
             conn.execute(
-                "INSERT INTO hub_accounts (profile_id, role, account_id, account_key, name,
+                "INSERT INTO hub_accounts (profile_id, account_id, account_key, name,
                                            created_at, recovery_code)
-                 VALUES (2, 'reader', ?1, ?2, 'anna', 110, 'TRUSTED-CODE')",
+                 VALUES (2, ?1, ?2, 'anna', 110, 'TRUSTED-CODE')",
                 params![[8u8; 16].as_slice(), [6u8; 32].as_slice()],
             )
             .unwrap();
-            let fresh = PersonalKey {
-                key_id: 1,
-                key: AccountKey::new([0x77; 32]),
-            };
-            store::owner_personal_key(&conn, &fresh).unwrap().unwrap();
         }
         userdata
     }
@@ -1128,13 +1007,21 @@ mod tests {
         let userdata = source();
         let vault = build(&userdata.lock(), 200).unwrap();
         let text = serde_json::to_string(&vault).unwrap();
-        for secret in ["old-token", "secret-pin-hash", "TRUSTED-CODE"] {
+        for secret in [
+            "old-token",
+            "secret-pin-hash",
+            "TRUSTED-CODE",
+            "device-token",
+        ] {
             assert!(!text.contains(secret), "{secret} in the vault");
         }
         assert!(
             !text.contains(&STANDARD.encode([0x77u8; 32])),
-            "the owner's personal key"
+            "a personal key"
         );
+        for column in ["on_this_computer", "device_id", "personal_key", "hub_owner"] {
+            assert!(!text.contains(column), "{column} in the vault");
+        }
         assert_eq!(
             vault.library(),
             Some((AccountId::new([7; 16]), "smiths".to_owned()))
@@ -1143,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_restores_into_a_fresh_library_without_the_owners_key() {
+    fn a_vault_restores_into_a_fresh_library_without_anyones_key() {
         let userdata = source();
         let vault = build(&userdata.lock(), 200).unwrap();
         let key = AccountKey::new([3; 32]);
@@ -1182,34 +1069,34 @@ mod tests {
         assert_eq!(library.token.as_str(), "new-token");
         let accounts = store::accounts(&conn).unwrap();
         assert_eq!(accounts.len(), 2);
-        let owner = accounts
+        let first = accounts
             .iter()
-            .find(|a| a.role == store::Role::Owner)
+            .find(|a| a.profile == ProfileId::FIRST)
             .unwrap();
-        assert_eq!(owner.key, AccountKey::new([4; 32]));
-        assert!(owner.personal.is_none());
+        assert_eq!(first.key, AccountKey::new([4; 32]));
+        // Nobody's personal key or sign-in comes back: each person signs in again.
+        assert!(!first.on_this_computer && first.device.is_none() && first.personal.is_none());
         let anna = accounts.iter().find(|a| a.profile == ProfileId(2)).unwrap();
         assert_eq!(anna.key, AccountKey::new([6; 32]));
         let name: String = conn
             .query_row("SELECT name FROM profiles WHERE id = 2", [], |r| r.get(0))
             .unwrap();
         assert_eq!(name, "Anna");
-        assert!(owner_key_missing(&conn).unwrap());
-        // No personal key is made by itself: it would sit beside the owner's real one.
         let fresh_key = PersonalKey {
             key_id: 1,
             key: AccountKey::new([0x55; 32]),
         };
         assert!(
-            store::owner_personal_key(&conn, &fresh_key)
+            store::personal_key_here(&conn, ProfileId::FIRST, &fresh_key)
                 .unwrap()
                 .is_none()
         );
+        // The first profile is still an admin.
         assert!(
-            store::accounts(&conn)
+            crate::profiles::store::get(&conn, ProfileId::FIRST)
                 .unwrap()
-                .iter()
-                .all(|a| a.personal.is_none())
+                .unwrap()
+                .is_admin()
         );
         // What was restored is what the next round would build: nothing to upload.
         assert_eq!(build(&conn, 400).unwrap().hash(), vault.hash());
@@ -1233,46 +1120,25 @@ mod tests {
     }
 
     #[test]
-    fn the_owners_notes_start_above_every_generation_seen() {
+    fn a_vault_of_an_older_build_with_roles_restores() {
+        // A vault of 0.27 carries `hub_accounts.role`, which this build has not.
         let userdata = source();
-        let vault = build(&userdata.lock(), 200).unwrap();
-        let fresh = UserData::open_in_memory().unwrap();
-        {
-            let conn = fresh.lock();
-            let key = AccountKey::new([3; 32]);
-            restore(
-                &conn,
-                &vault,
-                &key,
-                &AccountId::new([7; 16]),
-                &url(),
-                &Secret::from_text("t"),
-                300,
-            )
-            .unwrap();
-            let third = PersonalKey {
-                key_id: 3,
-                key: AccountKey::new([0x31; 32]),
-            };
-            let (id, data) = third.seal("annotation", "a1", b"{}").unwrap();
-            conn.execute(
-                "INSERT INTO backup.personal_records (account, id, data, updated_at)
-                 VALUES (?1, ?2, ?3, 0)",
-                params![[9u8; 16].as_slice(), id, data],
-            )
-            .unwrap();
+        let mut vault = build(&userdata.lock(), 200).unwrap();
+        for row in vault.tables.get_mut("hub_accounts").unwrap() {
+            row.insert("role".into(), serde_json::json!("owner"));
         }
-        // Not before the owner's account was pulled since the restore.
-        assert!(matches!(
-            start_owner_anew(&fresh),
-            Err(OwnerKeyError::NotPulledYet)
-        ));
-        store::record_sync(&fresh.lock(), ProfileId::OWNER, Ok(310)).unwrap();
-        assert_eq!(start_owner_anew(&fresh).unwrap(), 4);
+        let fresh = UserData::open_in_memory().unwrap();
         let conn = fresh.lock();
-        assert!(!owner_key_missing(&conn).unwrap());
-        let owner = store::account(&conn, ProfileId::OWNER).unwrap().unwrap();
-        assert_eq!(owner.personal.map(|p| p.key_id), Some(4));
-        assert_eq!(store::last_seq(&conn, ProfileId::OWNER).unwrap(), 0);
+        restore(
+            &conn,
+            &vault,
+            &AccountKey::new([3; 32]),
+            &AccountId::new([7; 16]),
+            &url(),
+            &Secret::from_text("t"),
+            300,
+        )
+        .unwrap();
+        assert_eq!(store::accounts(&conn).unwrap().len(), 2);
     }
 }

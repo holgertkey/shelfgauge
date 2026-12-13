@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25,
+    V22, V23, V24, V25, V26,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -923,6 +923,94 @@ ALTER TABLE hub_library ADD COLUMN owner_key_missing INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE hub_library ADD COLUMN restored_at INTEGER;
 "#;
 
+/// Version 26 (V3 Phase 53.4, concept section 3.8): no owner.
+///
+/// - `hub_accounts.on_this_computer`: the person chose this computer as one of their
+///   devices (**Sign in to the hub on this computer**): the library keeps their
+///   personal key, and their reading here goes to the hub (the outbox triggers fire
+///   for them, as they did for the owner only). `device_id` and `device_token`: the
+///   computer as a device of their account on the hub, through which their personal
+///   records, pairings, name, password and devices go. The former owner keeps it on.
+/// - `hub_accounts.hub_owner`: the hub still knows the account as its library's
+///   owner (a library of 0.27 and before) until the library asks it to make it an
+///   ordinary member account, once it holds a device token for it.
+/// - `hub_accounts.role` goes (the triggers that read it are made again first).
+/// - `hub_library.owner_key_missing` and `restored_at` go (V3 Phase 48.1's owner
+///   branch): a restored library holds nobody's personal key.
+/// - `admin_log`: the privileged acts on this computer (who, when, what; never a code,
+///   a key or a password), kept 365 days.
+/// - `export_moves`: the profiles whose Markdown export is still at the root of
+///   `annotations/` (the first profile's, as the owner's was): the next start moves
+///   its files into the profile's own folder.
+const V26: &str = r#"
+DROP TRIGGER hub_outbox_annotation_insert;
+DROP TRIGGER hub_outbox_annotation_update;
+DROP TRIGGER hub_outbox_position_insert;
+DROP TRIGGER hub_outbox_position_update;
+
+ALTER TABLE hub_accounts ADD COLUMN on_this_computer INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE hub_accounts ADD COLUMN device_id INTEGER;
+ALTER TABLE hub_accounts ADD COLUMN device_token TEXT;
+ALTER TABLE hub_accounts ADD COLUMN hub_owner INTEGER NOT NULL DEFAULT 0;
+UPDATE hub_accounts SET on_this_computer = 1, hub_owner = 1 WHERE role = 'owner';
+ALTER TABLE hub_accounts DROP COLUMN role;
+
+CREATE TRIGGER hub_outbox_annotation_insert AFTER INSERT ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'annotation', NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_annotation_update AFTER UPDATE ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'annotation', NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_position_insert AFTER INSERT ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'position', NEW.book_key);
+END;
+
+CREATE TRIGGER hub_outbox_position_update AFTER UPDATE ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key) VALUES (NEW.profile_id, 'position', NEW.book_key);
+END;
+
+ALTER TABLE hub_library DROP COLUMN owner_key_missing;
+ALTER TABLE hub_library DROP COLUMN restored_at;
+
+CREATE TABLE admin_log (
+    id         INTEGER PRIMARY KEY,
+    at         INTEGER NOT NULL,
+    profile_id INTEGER,
+    act        TEXT    NOT NULL,
+    detail     TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX admin_log_at ON admin_log (at);
+
+CREATE TABLE export_moves (profile_id INTEGER PRIMARY KEY);
+INSERT INTO export_moves (profile_id) SELECT id FROM profiles WHERE id = 1;
+"#;
+
 /// The schema version this build creates and understands.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -944,7 +1032,7 @@ impl UserData {
     ///
     /// let dir = tempfile::tempdir().unwrap();
     /// let data = UserData::open(&dir.path().join("userdata.sqlite")).unwrap();
-    /// assert!(for_book(&data.lock(), ProfileId::OWNER, b"key").unwrap().is_empty());
+    /// assert!(for_book(&data.lock(), ProfileId::FIRST, b"key").unwrap().is_empty());
     /// ```
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         let mut conn = open_wal(path)?;
@@ -1581,7 +1669,7 @@ pub fn dismiss_all(conn: &Connection, profile: ProfileId, now: i64) -> Result<u6
 ///
 /// let data = UserData::open_in_memory().unwrap();
 /// // A book never opened has no position and cannot be marked.
-/// assert!(!set_finished(&data.lock(), ProfileId::OWNER, b"key", true, 10).unwrap());
+/// assert!(!set_finished(&data.lock(), ProfileId::FIRST, b"key", true, 10).unwrap());
 /// ```
 pub fn set_finished(
     conn: &Connection,
@@ -1602,7 +1690,7 @@ pub fn set_finished(
 mod tests {
     use super::*;
 
-    const P: ProfileId = ProfileId::OWNER;
+    const P: ProfileId = ProfileId::FIRST;
 
     fn b(n: u32) -> BlockId {
         BlockId::new(n).unwrap()
@@ -1977,6 +2065,63 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!quote.place_note && !quote.is_bookmark());
+    }
+
+    #[test]
+    fn version_26_makes_the_owner_a_person_with_this_computer_as_their_device() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..25]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO profiles (id, name, role, created_at) VALUES (2, 'Anna', 'reader', 0);
+             INSERT INTO hub_accounts (profile_id, role, account_key, created_at,
+                                       personal_key, personal_key_id)
+               VALUES (1, 'owner', x'01', 0, x'02', 1), (2, 'reader', x'03', 0, NULL, NULL);",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let rows: Vec<(i64, bool, bool, Option<Vec<u8>>)> = conn
+            .prepare(
+                "SELECT profile_id, on_this_computer, hub_owner, personal_key
+                   FROM hub_accounts ORDER BY profile_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [(1, true, true, Some(vec![2])), (2, false, false, None)]
+        );
+        // The outbox triggers follow the choice, not a role.
+        let triggers: Vec<String> = conn
+            .prepare(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'hub_outbox_%'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(triggers.len(), 4);
+        assert!(
+            triggers.iter().all(|t| t.contains("on_this_computer")),
+            "{triggers:?}"
+        );
+        // The first profile's export files move into its folder once.
+        let moves: i64 = conn
+            .query_row("SELECT count(*) FROM export_moves", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(moves, 1);
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('hub_accounts')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!columns.contains(&"role".to_owned()));
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub(crate) mod book;
 pub(crate) mod figures;
 pub(crate) mod find;
 pub(crate) mod hub;
+pub(crate) mod hub_here;
 pub(crate) mod hub_recovery;
 pub(crate) mod hub_settings;
 pub(crate) mod letters;

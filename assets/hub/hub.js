@@ -1068,7 +1068,7 @@ function deviceDay(seconds) {
  * first, the others by their last visit; equal names numbered. `refresh` lists them
  * again.
  */
-function deviceList(p, devices, refresh) {
+function deviceList(p, devices, refresh, hasPassword = true) {
   const owner = p.role === "owner";
   const sorted = devices.slice().sort((a, b) => (b.current - a.current) || (b.last_seen_at - a.last_seen_at));
   const seen = new Map();
@@ -1161,8 +1161,9 @@ function deviceList(p, devices, refresh) {
     const picked = checked();
     const pw = passwordField("Your password");
     const what = picked.length === 1 ? `“${picked[0].label}”` : `${picked.length} devices`;
-    const form = smallForm(`Remove ${what}?`, [pw], "Remove", async () => {
-      const n = await account.removeDevices(p, pw.input.value, picked.map((r) => r.d.id));
+    // An account without a password (paired only) removes without one (V3 Phase 53.4).
+    const form = smallForm(`Remove ${what}?`, hasPassword ? [pw] : [], "Remove", async () => {
+      const n = await account.removeDevices(p, hasPassword ? pw.input.value : null, picked.map((r) => r.d.id));
       await refresh();
       return n === 1 ? "Removed." : `${n} devices removed.`;
     }, { danger: true, username: `${fullAddress(p.name, p.handle)}` });
@@ -1170,7 +1171,9 @@ function deviceList(p, devices, refresh) {
     cancel.addEventListener("click", () => below.replaceChildren());
     form.append(cancel);
     below.replaceChildren(form);
-    pw.input.focus();
+    if (hasPassword) {
+      pw.input.focus();
+    }
   });
   sync();
   return el("div", {}, actions, list, below,
@@ -1403,7 +1406,8 @@ async function accountSection(p) {
   const fill = async () => {
     try {
       const devices = await account.devices(p);
-      devicesBox.replaceChildren(deviceList(p, devices, fill));
+      const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      devicesBox.replaceChildren(deviceList(p, devices, fill, !info || info.has_password !== false));
       // "This device" above says what the list says, offline too next time.
       const own = devices.find((d) => d.current);
       if (own && (own.name || "") !== p.device_label) {

@@ -175,8 +175,22 @@ impl TestLibrary {
         }
     }
 
+    /// The export folder of the first profile (V3 Phase 53.4: every profile has its
+    /// own folder, the first too).
+    fn first_dir(&self) -> std::path::PathBuf {
+        let name: String = self
+            .userdata
+            .lock()
+            .query_row("SELECT name FROM profiles WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        self.library
+            .annotations_dir()
+            .join("profiles")
+            .join(format!("{name} (1)"))
+    }
+
     fn export_files(&self) -> Vec<String> {
-        let mut names: Vec<String> = match std::fs::read_dir(self.library.annotations_dir()) {
+        let mut names: Vec<String> = match std::fs::read_dir(self.first_dir()) {
             Ok(entries) => entries
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .collect(),
@@ -189,7 +203,7 @@ impl TestLibrary {
     fn export_text(&self) -> String {
         let files = self.export_files();
         assert_eq!(files.len(), 1, "{files:?}");
-        std::fs::read_to_string(self.library.annotations_dir().join(&files[0])).unwrap()
+        std::fs::read_to_string(self.first_dir().join(&files[0])).unwrap()
     }
 }
 
@@ -628,7 +642,7 @@ async fn quotes_tab_export_and_copy() {
     // The library's own export file keeps its links and bookmarks.
     let files = lib.export_files();
     assert_eq!(files.len(), 1);
-    let file = std::fs::read_to_string(lib.library.annotations_dir().join(&files[0])).unwrap();
+    let file = std::fs::read_to_string(lib.first_dir().join(&files[0])).unwrap();
     assert!(
         file.contains("## Bookmarks") && file.contains("from=mark"),
         "{file}"
@@ -895,7 +909,7 @@ async fn invalid_requests_are_rejected() {
         reply.body
     );
     // A note over the limit through the card's form: an error page.
-    let mark = store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id)).unwrap()[0]
+    let mark = store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id)).unwrap()[0]
         .id
         .clone();
     let reply = server
@@ -932,7 +946,7 @@ async fn write_routes_need_an_allowed_origin() {
         }
     }
     assert!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id))
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id))
             .unwrap()
             .is_empty()
     );
@@ -1028,7 +1042,7 @@ async fn reading_position() {
     let read = off.ok(&format!("/book/{id}/read")).await;
     assert!(read.contains("data-position=\"\""), "{read}");
     off.json(&url, serde_json::json!({"block": p21})).await;
-    let saved = store::position(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id))
+    let saved = store::position(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id))
         .unwrap()
         .unwrap();
     assert_eq!(saved.block.to_string(), last, "not saved while disabled");
@@ -1059,7 +1073,7 @@ async fn reading_position_wins_over_a_clock_ahead() {
     let p31 = server.block_of(id, &para(3, 1)).await;
     let reply = server.json(&url, serde_json::json!({"block": p31})).await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-    let saved = store::position(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id))
+    let saved = store::position(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1086,7 +1100,7 @@ async fn reading_position_keeps_the_line() {
         .await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
     let saved = || {
-        store::position(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id))
+        store::position(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id))
             .unwrap()
             .unwrap()
     };
@@ -1286,7 +1300,7 @@ async fn annotations_follow_moves_and_reattach_across_containers() {
     );
     assert!(!card.contains("place not found"));
     let marks =
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(zip_id)).unwrap();
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(zip_id)).unwrap();
     assert_eq!(marks[0].quote.text, "the sly");
     assert_eq!(marks[0].book_id, zip_id);
     let md = lib.export_text();
@@ -1334,7 +1348,7 @@ async fn replaced_books_reattach_above_the_threshold_only() {
     assert_eq!(read.matches("class=\"mark-item\"").count(), 5, "{read}");
     assert_eq!(read.matches("data-lost").count(), 1);
     assert!(read.contains("place not found"));
-    let marks = store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &lib.key_of(id)).unwrap();
+    let marks = store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &lib.key_of(id)).unwrap();
     let found: Vec<_> = marks.iter().filter(|m| !m.anchor_lost).collect();
     assert_eq!(found.len(), 4);
     // The found marks moved one block down.
@@ -1377,7 +1391,7 @@ async fn replaced_books_reattach_above_the_threshold_only() {
     let card = server.ok(&format!("/book/{other}")).await;
     assert!(card.contains("Quotes (0)"), "{card}");
     assert_eq!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &old_key)
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &old_key)
             .unwrap()
             .len(),
         3,
@@ -1410,7 +1424,7 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     std::fs::remove_file(lib.path("gone.fb2")).unwrap();
     lib.scan_only();
     assert_eq!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key)
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key)
             .unwrap()
             .len(),
         1
@@ -1419,7 +1433,7 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     // The cleanup after a complete scan: soft-deleted, the export file goes.
     lib.scan();
     assert!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key)
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key)
             .unwrap()
             .is_empty()
     );
@@ -1429,7 +1443,7 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     std::fs::create_dir_all(lib.path("back")).unwrap();
     lib.write("back/gone.fb2", &data);
     lib.scan();
-    let restored = store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key).unwrap();
+    let restored = store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key).unwrap();
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].id, kept);
     assert_eq!(lib.export_files().len(), 1);
@@ -1443,7 +1457,7 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     );
     lib.scan();
     assert_eq!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key)
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key)
             .unwrap()
             .len(),
         1
@@ -1453,7 +1467,7 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     std::fs::remove_file(lib.path("edition.fb2")).unwrap();
     lib.scan();
     assert!(
-        store::for_book(&lib.userdata.lock(), ProfileId::OWNER, &key)
+        store::for_book(&lib.userdata.lock(), ProfileId::FIRST, &key)
             .unwrap()
             .is_empty()
     );
@@ -1479,12 +1493,12 @@ async fn removed_books_are_cleaned_up_restored_and_purged() {
     assert_eq!(summary.purged, 1);
     let user = lib.userdata.lock();
     assert!(
-        store::get(&user, ProfileId::OWNER, &kept)
+        store::get(&user, ProfileId::FIRST, &kept)
             .unwrap()
             .is_none()
     );
     assert!(
-        store::get(&user, ProfileId::OWNER, &tomb)
+        store::get(&user, ProfileId::FIRST, &tomb)
             .unwrap()
             .is_some(),
         "user tombstones are never purged"
@@ -1513,7 +1527,7 @@ async fn zero_retention_purges_at_once() {
     .unwrap();
     assert_eq!((summary.removed, summary.purged), (1, 1));
     assert!(
-        store::get(&lib.userdata.lock(), ProfileId::OWNER, &mark)
+        store::get(&lib.userdata.lock(), ProfileId::FIRST, &mark)
             .unwrap()
             .is_none()
     );
@@ -1532,7 +1546,7 @@ async fn export_all_rewrites_files_and_removes_only_marked_ones() {
         server.mark(id, &p, 0, 9, "").await;
         server.bookmark(id, &p).await;
     }
-    let dir = lib.library.annotations_dir();
+    let dir = lib.first_dir();
     let files = lib.export_files();
     assert_eq!(files.len(), 2);
     std::fs::remove_file(dir.join(&files[0])).unwrap();
@@ -1842,7 +1856,7 @@ async fn reattach_and_cleanup_cover_every_profile() {
         let anna = profiles::create(&user, "Anna", 1, Role::Reader, 0)
             .unwrap()
             .id;
-        let mark = store::for_book(&user, ProfileId::OWNER, &old_key).unwrap()[0].clone();
+        let mark = store::for_book(&user, ProfileId::FIRST, &old_key).unwrap()[0].clone();
         let snapshot = shelfgauge::annotations::BookSnapshot {
             key: old_key.clone(),
             id,
@@ -1863,7 +1877,7 @@ async fn reattach_and_cleanup_cover_every_profile() {
             1,
         )
         .unwrap();
-        for profile in [ProfileId::OWNER, anna] {
+        for profile in [ProfileId::FIRST, anna] {
             store::save_position(
                 &user,
                 profile,
@@ -1881,7 +1895,7 @@ async fn reattach_and_cleanup_cover_every_profile() {
         }
         (
             anna,
-            session::create(&user, ProfileId::OWNER, Level::Local, false, 0).unwrap(),
+            session::create(&user, ProfileId::FIRST, Level::Local, false, 0).unwrap(),
         )
     };
     let anna_dir = lib.exporter.profile_dir(anna, "Anna");

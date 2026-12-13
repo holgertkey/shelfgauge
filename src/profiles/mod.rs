@@ -3,8 +3,10 @@
 //! A profile has its own annotations, reading positions, "Currently reading", theme
 //! and reader settings; the index, scans, caches and `config.toml` belong to the
 //! instance. Profiles live in the user-data database (`userdata.sqlite`, schema v4).
-//! The *owner* profile (id 1) is created by the migration, is always an admin and
-//! cannot be deleted. While it is the only profile, there is no profile UI at all.
+//! The first profile (id 1) is created by the migration as an ordinary admin: all
+//! profiles are equal, `reader` or `admin`, and there is always at least one admin on
+//! this computer (V3 concept section 3.8, S37). While there is one profile, there is
+//! no profile UI at all.
 //!
 //! A PIN is not authentication: it only keeps family members apart on a shared
 //! computer, is asked only on this computer and never makes a non-loopback bind
@@ -19,6 +21,7 @@
 //! - [`pin`]: PIN hashing and the lockout after wrong tries;
 //! - [`password`]: password hashing and the per-address budget of logins.
 
+pub mod admin_log;
 pub mod password;
 pub mod pin;
 pub mod session;
@@ -35,13 +38,10 @@ use rusqlite::types::{FromSql, FromSqlResult, ToSqlOutput, ValueRef};
 pub struct ProfileId(pub i64);
 
 impl ProfileId {
-    /// The owner profile, created by the migration: always an admin, never deleted.
-    pub const OWNER: Self = Self(1);
-
-    /// Whether this is the owner profile.
-    pub fn is_owner(self) -> bool {
-        self == Self::OWNER
-    }
+    /// The first profile, made by the migration: an ordinary admin (V3 concept section
+    /// 3.8), which may be made a reader or deleted while another admin remains. Only
+    /// the default of a fresh library.
+    pub const FIRST: Self = Self(1);
 }
 
 impl fmt::Display for ProfileId {

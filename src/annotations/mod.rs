@@ -168,7 +168,7 @@ mod tests {
             updated_at: 0,
             deleted_at: None,
             deleted_reason: None,
-            profile: crate::profiles::ProfileId::OWNER,
+            profile: crate::profiles::ProfileId::FIRST,
         }
     }
 

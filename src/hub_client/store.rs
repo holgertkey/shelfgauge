@@ -80,9 +80,55 @@ pub fn library(conn: &Connection) -> Result<Option<HubLibrary>, StorageError> {
         .optional()?)
 }
 
-/// Stores the library created on `hub_url` with its first key generation and the
-/// owner profile's account, in one transaction. The owner account gets the key as a
-/// record at its first sync, as any account (its phone pairs without an invite).
+/// The first account of a library just put on its hub, when the admin who registers
+/// chose this computer as their device (V3 Phase 53.4). `Debug` hides the keys.
+#[derive(Clone)]
+pub struct FirstAccount {
+    /// The admin's profile.
+    pub profile: ProfileId,
+    /// The name part of their address.
+    pub name: String,
+    /// The account key.
+    pub key: AccountKey,
+    /// Their personal key, made with the account.
+    pub personal: PersonalKey,
+    /// The computer as a device of the account.
+    pub device: super::SignedIn,
+}
+
+impl FirstAccount {
+    /// A first account with fixed keys and a fixed device, for tests.
+    #[doc(hidden)]
+    pub fn test(profile: ProfileId, account: AccountId, key: AccountKey, name: &str) -> Self {
+        Self {
+            profile,
+            name: name.to_owned(),
+            key,
+            personal: PersonalKey {
+                key_id: 1,
+                key: AccountKey::new([0x42; 32]),
+            },
+            device: super::SignedIn {
+                account,
+                device: 1,
+                token: Secret::from_text("device-token"),
+            },
+        }
+    }
+}
+
+impl fmt::Debug for FirstAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FirstAccount")
+            .field("profile", &self.profile)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stores the library created on `hub_url` with its first key generation and, if the
+/// admin who registered chose this computer as their device, their account with the
+/// computer's device token and their personal key, in one transaction. The account
+/// gets the library key as a record at its first sync, as any account.
 #[allow(clippy::too_many_arguments)]
 pub fn save_library(
     conn: &Connection,
@@ -91,10 +137,7 @@ pub fn save_library(
     handle: &str,
     token: &Secret,
     library_key: &AccountKey,
-    owner: ProfileId,
-    owner_account: AccountId,
-    owner_key: &AccountKey,
-    owner_name: &str,
+    first: Option<&FirstAccount>,
     now: i64,
 ) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;
@@ -114,45 +157,135 @@ pub fn save_library(
         "INSERT INTO hub_library_keys (key_id, key, created_at) VALUES (1, ?1, ?2)",
         params![library_key.as_bytes().as_slice(), now],
     )?;
-    tx.execute(
-        "INSERT INTO hub_accounts (profile_id, role, account_id, account_key, name, created_at)
-         VALUES (?1, 'owner', ?2, ?3, ?4, ?5)",
-        params![
-            owner.0,
-            owner_account.as_bytes().as_slice(),
-            owner_key.as_bytes().as_slice(),
-            owner_name,
-            now
-        ],
-    )?;
+    if let Some(first) = first {
+        tx.execute(
+            "INSERT INTO hub_accounts (profile_id, account_id, account_key, name, created_at,
+                 on_this_computer, device_id, device_token, personal_key, personal_key_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9)",
+            params![
+                first.profile.0,
+                first.device.account.as_bytes().as_slice(),
+                first.key.as_bytes().as_slice(),
+                first.name,
+                now,
+                first.device.device,
+                first.device.token.as_str(),
+                first.personal.key.as_bytes().as_slice(),
+                first.personal.key_id,
+            ],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
 
-/// The owner's personal key: `fresh` is stored as its first generation if it has none
-/// yet (the caller makes one each time; it is dropped when a key exists). `None`
-/// without an owner account, and while a restored library waits for the owner's key
-/// ([`super::vault::owner_key_missing`]).
-pub fn owner_personal_key(
+/// The personal key of `profile` this computer holds: only while the person chose it
+/// as their device ([`HubAccount::on_this_computer`]); `fresh` is stored as its first
+/// generation if it has none yet (the caller makes one each time; it is dropped when a
+/// key exists).
+pub fn personal_key_here(
     conn: &Connection,
+    profile: ProfileId,
     fresh: &PersonalKey,
 ) -> Result<Option<PersonalKey>, StorageError> {
-    // A restored library makes none (V3 Phase 48.1): the owner's generations are on
-    // the hub, and a fresh generation 1 would seal new notes beside the real one.
     conn.execute(
-        "UPDATE hub_accounts SET personal_key = ?1, personal_key_id = ?2
-          WHERE role = 'owner' AND personal_key IS NULL
-            AND NOT EXISTS (SELECT 1 FROM hub_library WHERE owner_key_missing = 1)",
-        params![fresh.key.as_bytes().as_slice(), fresh.key_id],
+        "UPDATE hub_accounts SET personal_key = ?2, personal_key_id = ?3
+          WHERE profile_id = ?1 AND on_this_computer = 1 AND personal_key IS NULL",
+        params![profile.0, fresh.key.as_bytes().as_slice(), fresh.key_id],
     )?;
-    Ok(conn
-        .query_row(
-            "SELECT * FROM hub_accounts WHERE role = 'owner'",
-            [],
-            account_row,
-        )
-        .optional()?
+    Ok(account(conn, profile)?
+        .filter(|a| a.on_this_computer)
         .and_then(|a| a.personal))
+}
+
+/// Makes this computer a device of `profile`'s account (**Sign in to the hub on this
+/// computer**, V3 Phase 53.4): its device token and the person's newest personal key;
+/// queues their marks of the books on their shelf, as the outbox triggers would have.
+pub fn set_here(
+    conn: &Connection,
+    profile: ProfileId,
+    device: &super::SignedIn,
+    personal: Option<&PersonalKey>,
+) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE hub_accounts SET on_this_computer = 1, device_id = ?2, device_token = ?3,
+             personal_key = ?4, personal_key_id = ?5
+         WHERE profile_id = ?1",
+        params![
+            profile.0,
+            device.device,
+            device.token.as_str(),
+            personal.map(|p| p.key.as_bytes().to_vec()),
+            personal.map(|p| p.key_id),
+        ],
+    )?;
+    queue_marks(&tx, profile)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Queues the annotations and positions of `profile` on its hub shelf for the outbox.
+fn queue_marks(conn: &Connection, profile: ProfileId) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+         SELECT n.profile_id, 'annotation', n.id FROM annotations n
+          WHERE n.profile_id = ?1 AND n.deleted_reason IS NOT 'book_removed'
+            AND EXISTS (SELECT 1 FROM hub_shelf s WHERE s.profile_id = n.profile_id
+                          AND s.book_key = n.book_key AND s.state <> 'removing')",
+        [profile.0],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+         SELECT r.profile_id, 'position', r.book_key FROM reading_positions r
+          WHERE r.profile_id = ?1 AND r.deleted_at IS NULL
+            AND EXISTS (SELECT 1 FROM hub_shelf s WHERE s.profile_id = r.profile_id
+                          AND s.book_key = r.book_key AND s.state <> 'removing')",
+        [profile.0],
+    )?;
+    Ok(())
+}
+
+/// Stores the device token this computer got for an account it already holds the
+/// personal key of (a library of 0.27 upgraded: the former owner's), V3 Phase 53.4.
+pub fn set_device_here(
+    conn: &Connection,
+    profile: ProfileId,
+    device: &super::SignedIn,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_accounts SET device_id = ?2, device_token = ?3 WHERE profile_id = ?1",
+        params![profile.0, device.device, device.token.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Notes that the hub no longer knows `profile`'s account as the library's owner.
+pub fn owner_released(conn: &Connection, profile: ProfileId) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_accounts SET hub_owner = 0 WHERE profile_id = ?1",
+        [profile.0],
+    )?;
+    Ok(())
+}
+
+/// Ends "this computer is my device" for `profile`: deletes the personal key and the
+/// device token here, and the queued personal records (their notes made here stay
+/// here). The account itself, its key and its shelf stay.
+pub fn clear_here(conn: &Connection, profile: ProfileId) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE hub_accounts SET on_this_computer = 0, device_id = NULL, device_token = NULL,
+             personal_key = NULL, personal_key_id = NULL
+         WHERE profile_id = ?1",
+        [profile.0],
+    )?;
+    tx.execute(
+        "DELETE FROM hub_outbox WHERE profile_id = ?1 AND kind IN ('annotation', 'position')",
+        [profile.0],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Stores a changed handle.
@@ -249,25 +382,6 @@ pub fn add_library_key(conn: &Connection, key: &AccountKey, now: i64) -> Result<
     )?)
 }
 
-/// The role of an account in the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// The owner profile's account: the library's own.
-    Owner,
-    /// Any other profile's (another admin's too).
-    Reader,
-}
-
-impl Role {
-    /// The stored name.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Reader => "reader",
-        }
-    }
-}
-
 /// What a pending invite is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InviteKind {
@@ -304,14 +418,19 @@ pub struct PendingInvite {
 pub struct HubAccount {
     /// The profile.
     pub profile: ProfileId,
-    /// Its role.
-    pub role: Role,
+    /// Whether the person chose this computer as one of their devices (V3 Phase 53.4):
+    /// then it holds their personal key, and their reading here goes to the hub.
+    pub on_this_computer: bool,
+    /// The computer as a device of the account: its id and token on the hub.
+    pub device: Option<(i64, Secret)>,
+    /// Whether the hub still knows the account as its library's owner (0.27).
+    pub hub_owner: bool,
     /// The account's public id; `None` until a new person's invite is redeemed.
     pub account: Option<AccountId>,
     /// The account key.
     pub key: AccountKey,
-    /// The personal key: the owner's only (see [`owner_personal_key`]), `None` until a
-    /// sync, pairing or password first needs it.
+    /// The personal key: only with [`on_this_computer`](Self::on_this_computer) (see
+    /// [`personal_key_here`]).
     pub personal: Option<PersonalKey>,
     /// The name part of the address, once known.
     pub name: Option<String>,
@@ -351,7 +470,7 @@ impl fmt::Debug for HubAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HubAccount")
             .field("profile", &self.profile)
-            .field("role", &self.role)
+            .field("on_this_computer", &self.on_this_computer)
             .finish_non_exhaustive()
     }
 }
@@ -383,11 +502,15 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<HubAccount> {
     };
     Ok(HubAccount {
         profile: ProfileId(row.get("profile_id")?),
-        role: if row.get::<_, String>("role")? == "owner" {
-            Role::Owner
-        } else {
-            Role::Reader
+        on_this_computer: row.get("on_this_computer")?,
+        device: match (
+            row.get::<_, Option<i64>>("device_id")?,
+            row.get::<_, Option<String>>("device_token")?,
+        ) {
+            (Some(id), Some(token)) => Some((id, Secret::from_text(&token))),
+            _ => None,
         },
+        hub_owner: row.get("hub_owner")?,
         account: row
             .get::<_, Option<Vec<u8>>>("account_id")?
             .map(|id| public_id(id, "account_id"))
@@ -433,10 +556,9 @@ pub fn account(conn: &Connection, profile: ProfileId) -> Result<Option<HubAccoun
         .optional()?)
 }
 
-/// Every profile's account (with pending ones), the owner first.
+/// Every profile's account (with pending ones), by profile.
 pub fn accounts(conn: &Connection) -> Result<Vec<HubAccount>, StorageError> {
-    let mut stmt =
-        conn.prepare("SELECT * FROM hub_accounts ORDER BY role = 'reader', profile_id")?;
+    let mut stmt = conn.prepare("SELECT * FROM hub_accounts ORDER BY profile_id")?;
     let rows = stmt.query_map([], account_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -459,9 +581,9 @@ pub fn save_invite(
                 [profile.0],
             )?;
             conn.execute(
-                "INSERT INTO hub_accounts (profile_id, role, account_key, invite_id, invite_kind,
+                "INSERT INTO hub_accounts (profile_id, account_key, invite_id, invite_kind,
                      invite_expires_at, created_at)
-                 VALUES (?1, 'reader', ?2, ?3, 'new', ?4, ?5)",
+                 VALUES (?1, ?2, ?3, 'new', ?4, ?5)",
                 params![
                     profile.0,
                     key.as_bytes().as_slice(),
@@ -510,7 +632,7 @@ pub struct ListedAccount {
     pub last_seen_at: Option<i64>,
     /// The member invite that created it.
     pub invite: Option<AccountId>,
-    /// When it expires unless a device of theirs is used (`None`: never, or the owner).
+    /// When it expires unless a device of theirs is used (`None`: never).
     pub expires_at: Option<i64>,
     /// From when the admin is shown the expiry.
     pub expiry_warning_at: Option<i64>,
@@ -603,7 +725,7 @@ pub fn set_keys_sent(
     Ok(())
 }
 
-/// Stores the owner account's name (the name part of its address).
+/// Stores an account's name (the name part of its address).
 pub fn set_name(conn: &Connection, profile: ProfileId, name: &str) -> Result<(), StorageError> {
     conn.execute(
         "UPDATE hub_accounts SET name = ?2 WHERE profile_id = ?1",
@@ -699,7 +821,7 @@ pub fn set_deletion(
 pub fn deleted_with_hub(conn: &Connection) -> Result<Vec<ProfileId>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT profile_id FROM hub_accounts
-         WHERE delete_profile AND gone_at IS NOT NULL AND role = 'reader'",
+         WHERE delete_profile AND gone_at IS NOT NULL",
     )?;
     let rows = stmt.query_map([], |row| Ok(ProfileId(row.get(0)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1047,10 +1169,20 @@ mod tests {
             "home",
             &Secret::from_text("token"),
             &AccountKey::new([5; 32]),
-            ProfileId::OWNER,
-            AccountId::new([9; 16]),
-            &key,
-            "admin",
+            Some(&FirstAccount {
+                profile: ProfileId::FIRST,
+                name: "admin".into(),
+                key: key.clone(),
+                personal: PersonalKey {
+                    key_id: 1,
+                    key: AccountKey::new([3; 32]),
+                },
+                device: crate::hub_client::SignedIn {
+                    account: AccountId::new([9; 16]),
+                    device: 11,
+                    token: Secret::from_text("device"),
+                },
+            }),
             100,
         )
         .unwrap();
@@ -1067,7 +1199,56 @@ mod tests {
     }
 
     #[test]
-    fn the_library_keeps_its_owner_account_and_key_generations() {
+    fn this_computer_is_a_device_only_by_choice() {
+        let userdata = UserData::open_in_memory().unwrap();
+        let conn = userdata.lock();
+        library(&conn);
+        let fresh = PersonalKey {
+            key_id: 1,
+            key: AccountKey::new([8; 32]),
+        };
+        // A member invited later holds no personal key here.
+        let p = reader(&conn, 2);
+        let invite = PendingInvite {
+            id: AccountId::new([2; 16]),
+            kind: InviteKind::New,
+            expires_at: 1000,
+        };
+        save_invite(&conn, p, &AccountKey::new([1; 32]), &invite, 0).unwrap();
+        assert!(personal_key_here(&conn, p, &fresh).unwrap().is_none());
+        let device = crate::hub_client::SignedIn {
+            account: AccountId::new([2; 16]),
+            device: 5,
+            token: Secret::from_text("t"),
+        };
+        set_here(&conn, p, &device, Some(&fresh)).unwrap();
+        let here = account(&conn, p).unwrap().unwrap();
+        assert!(here.on_this_computer);
+        assert_eq!(
+            personal_key_here(&conn, p, &fresh).unwrap().unwrap().key_id,
+            1
+        );
+        conn.execute(
+            "INSERT INTO hub_outbox (profile_id, kind, key) VALUES (2, 'annotation', 'a1')",
+            [],
+        )
+        .unwrap();
+        clear_here(&conn, p).unwrap();
+        let gone = account(&conn, p).unwrap().unwrap();
+        assert!(!gone.on_this_computer && gone.device.is_none() && gone.personal.is_none());
+        let queued: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM hub_outbox WHERE profile_id = 2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0);
+        // The vault never carries the device or the key (checked in `vault`).
+    }
+
+    #[test]
+    fn the_library_keeps_its_first_account_and_key_generations() {
         let userdata = UserData::open_in_memory().unwrap();
         let conn = userdata.lock();
         library(&conn);
@@ -1075,8 +1256,10 @@ mod tests {
         assert_eq!(saved.handle, "home");
         assert_eq!(saved.library_id, AccountId::new([7; 16]));
         assert!(!format!("{saved:?}").contains("token"));
-        let owner = account(&conn, ProfileId::OWNER).unwrap().unwrap();
-        assert_eq!(owner.role, Role::Owner);
+        let owner = account(&conn, ProfileId::FIRST).unwrap().unwrap();
+        assert!(owner.on_this_computer && !owner.hub_owner);
+        assert_eq!(owner.device.as_ref().map(|d| d.0), Some(11));
+        assert_eq!(owner.personal.as_ref().map(|p| p.key_id), Some(1));
         assert_eq!(owner.account, Some(AccountId::new([9; 16])));
         assert_eq!(owner.name.as_deref(), Some("admin"));
         assert_eq!(
@@ -1304,7 +1487,7 @@ mod tests {
         assert_eq!(members, 0);
 
         // Leaving the account clears its shelf and outbox.
-        forget_account(&conn, ProfileId::OWNER).unwrap();
+        forget_account(&conn, ProfileId::FIRST).unwrap();
         let left: i64 = conn
             .query_row(
                 "SELECT (SELECT count(*) FROM hub_outbox)

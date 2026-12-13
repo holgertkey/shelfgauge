@@ -662,10 +662,12 @@ export function removeDevice(p, password, id) {
  * once); answers how many went. Stops at the first refusal (a wrong password).
  */
 export async function removeDevices(p, password, ids) {
-  const loginKey = await currentLogin(p, password);
+  // `null`: the account has no password (paired only), and the hub asks none.
+  const loginKey = password === null ? null : await currentLogin(p, password);
   let removed = 0;
   for (const id of ids) {
-    const response = await store.api(`devices/${id}`, store.json("DELETE", { login_key: loginKey }), p.token);
+    const request = loginKey === null ? { method: "DELETE" } : store.json("DELETE", { login_key: loginKey });
+    const response = await store.api(`devices/${id}`, request, p.token);
     if (!response.ok && response.status !== 404) {
       throw await refusal(response);
     }

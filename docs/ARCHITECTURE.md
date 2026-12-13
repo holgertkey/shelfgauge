@@ -2324,6 +2324,70 @@ unchanged (its golden test must not change). TXT and `.fbz` followed in 0.9.0, H
 (opt-in) followed in 0.10.0; no other formats (decided 2026-10-15). Images of HTML books
 (sibling files) need a container-layer extension and come later.
 
+### People and the library: no owner (V3 Phase 53.4, 0.28.0)
+
+This replaces the owner described in the sections above (profiles, Phase 30, Phase
+42 and the library's recovery code); those sections tell what each phase built.
+
+- **Profiles** are `reader` or `admin`. Profile 1 (`ProfileId::FIRST`) is an ordinary
+  admin. `profiles::store::is_last_admin` keeps one local admin
+  (`ProfileError::LastAdmin`): the last one is never deleted or made a reader, on the
+  page, by `shelfgauge profiles remove` or `set-role`. The page and the session no
+  longer assume profile 1 exists: with one local profile it is
+  `store::first_local`.
+- **This computer is a person's device** (`hub_accounts.on_this_computer`,
+  `device_id`, `device_token`; `userdata.sqlite` v26). The computer then holds the
+  person's personal key (`store::personal_key_here`, never made for anyone else). The
+  outbox triggers queue only their marks. Their personal records are pushed by the
+  device's token (`sync::push_records`), and the deliveries, keys and requests by the
+  library's token. Everyone else's marks stay on the computer, and their sealed
+  records go to `backup.sqlite`.
+  - **Sign in on this computer** (`web::routes::hub_here`) is a sign-in like the
+    reader's: prelogin, Argon2id here, `/api/login`, the bundle opened with the
+    wrapping key, and the newest personal key kept. If the bundle has no personal key
+    yet, a fresh one is added to it. A pairing link from **Add a device**
+    (`/api/pair` and the payload under the one-time key) serves an account without a
+    password.
+  - While it holds the device, the page pairs a phone (`/api/pairings` with the
+    device token), lists and removes devices, and sets the name (`/api/name`), the
+    password (`/api/password/first`, `/api/password`) and the person's recovery code
+    (`/api/recovery`). The current password is asked whenever the account has one.
+  - **This computer is no longer my device** removes the device on the hub and
+    clears the token, the key and the queued personal records (`store::clear_here`).
+    A device token the hub refuses does the same at the next round
+    (`sync::signed_out`). The library's token is never touched by it.
+  - Each round (`sync::ready_here`) makes one request with the device's token every
+    6 hours (`KEEP_ALIVE`): the hub expires a member account none of whose devices
+    was seen, and the library's token keeps none alive.
+- **Registration**: `POST /api/libraries` takes `first_device`. `true` makes the
+  registering admin's account (a member account without a password) and a device for
+  the computer (its token in the answer, the library's first use not marked);
+  `false` makes no account; absent is a 0.27 library, which gets its owner account
+  as before. Settings → Hub sends `true` while **This computer is my device** is
+  ticked.
+- **The former owner** (V26 marks it `on_this_computer` and `hub_owner`): at each round
+  until it is done, the library pairs the computer as a device of the owner account
+  (a pairing by the library's token, redeemed here), then
+  `POST /api/library/owner/release` turns it into an ordinary account (idempotent).
+  A step that fails (the device limit, the hub away) holds up nothing: meanwhile the
+  library's token still writes for it.
+- **The hub** keeps the `owner/*` routes and the owner rule of `may_write` for one
+  release, for libraries not updated yet. A device of an account without a password
+  may remove the account's other devices without one (`DELETE /api/devices/{id}`).
+- **The library's recovery code** restores nobody's personal key or device. The
+  vault's `hub_accounts` columns are the account id, key, name and creation time
+  (checked by a test: no device token, personal key or choice). If the restored
+  profiles hold no admin, the first profile stays one. `hub_library.owner_key_missing`
+  and `restored_at` are gone with **Bring my notes back** and **Start my notes anew**.
+- **The admin log** (`profiles::admin_log`, table `admin_log`): role changes, deleted
+  profiles, the library's recovery code and restores, and **This computer is my
+  device** on and off, with who did it and a detail that is never a code, a key or a
+  password. It is kept 365 days and shown on Settings → Profiles (the last 50) and by
+  `shelfgauge profiles log`.
+- **Export**: every profile's files are in `annotations/profiles/<name> (<id>)/`.
+  `export_moves` moves the first profile's generated root files there once
+  (`attach::move_old_exports`, at start and at an export).
+
 ### The hub optional; a copy of the library (V3 Phase 53.4, 0.28.0)
 
 - **The hub stays optional** (V3 S38). The hub sync worker (`web::hub_sync`) reads
@@ -2346,8 +2410,9 @@ unchanged (its golden test must not change). TXT and `.fbz` followed in 0.9.0, H
   - By default it is written beside the library's folder (never inside it, where the
     scanner would read it) as `shelfgauge-<folder>-<date>.zip`, with `-2`, `-3`, ...
     added if the name is taken. An existing file is never overwritten.
-  - It is not encrypted and holds the library's hub token and keys. The page and the
-    command say so.
+  - It is not encrypted and holds the library's hub token and keys, and the personal
+    keys of the people who made the computer their device. The page and the command
+    say so.
 
 ### Book files (0.19.0)
 
