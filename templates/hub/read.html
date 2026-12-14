@@ -5,6 +5,8 @@
     tests/reader_markup.rs keeps the two pages together. #}
 {% block head %}
 <link rel="stylesheet" href="{{ base }}/assets/reader.css">
+{#- The way between parts (shared with the library's reader), before hub.js. #}
+<script src="{{ base }}/assets/parts.js"></script>
 {%- if client_log %}
 <meta name="sg-log" content="{{ base }}/debug/log">
 <script src="{{ base }}/assets/debuglog.js"></script>

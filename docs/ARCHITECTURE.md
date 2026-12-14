@@ -2052,13 +2052,18 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   is loaded and started (`shelfgaugeReaderStart`, which the instance's pages run once
   by themselves). **Other parts in the same page** (Phase 41.1): every navigation of
   `reader.js` goes through its `go`, and `app.js`'s arrows and the links of the book
-  through `window.shelfgaugeGo` (`goPart` in `hub.js`); another part, or this one at
-  another address, is shown in the page: the start's `AbortSignal` is aborted (every
-  listener of `reader.js` is registered with it, its timers, frames and observers do
-  nothing after it, and its `onAbort` cleanups save the position and remove what it
-  added outside the text), the address changes, the page puts back what a part changed
-  outside the text (`resetPart`: the way back, the search of another address, the
-  phone's sidebar), the part is rendered (`renderPart`) and `reader.js` starts again.
+  through `window.shelfgaugeGo` (`go` in `assets/parts.js`, the way between parts
+  shared with the library's reader since Phase 53.5; `hub.js` gives it a provider:
+  `samePart`, `render` = `renderPart`, `reset` = the opening notice closed); another
+  part, or this one at another address, is shown in the page: the start's
+  `AbortSignal` is aborted (every listener of `reader.js` is registered with it, its
+  timers, frames and observers do nothing after it, and its `onAbort` cleanups save
+  the position and remove what it added outside the text), the address changes, the
+  page puts back what a part changed outside the text (`resetPart` in `parts.js`: the
+  way back, the search of another address, the phone's sidebar), the part is rendered
+  (the provider's `render`), `parts.js` starts `reader.js` again and scrolls (the
+  entry's scroll, the address's block, or the top) and says the part to a screen
+  reader.
   The book, its parts and text in WASM, the sync and the sidebar's lists stay. Reading
   on into the next or the previous part replaces the history entry, a jump (the
   contents, a note, a search hit, the track, a list's place) adds one; `popstate`

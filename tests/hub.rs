@@ -3371,10 +3371,11 @@ async fn the_reader_shell_tells_nothing_about_publications() {
         ":root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),"
     ));
     // A part opened without reloading drops the way back with its x, so the status line
-    // shows the track again.
-    let hub_js = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
+    // shows the track again (the way between parts, shared with the library).
+    let parts_js = String::from_utf8(hub.get("/assets/parts.js", None).await.body).unwrap();
     assert!(
-        hub_js.contains(r#"document.querySelector(".status-line").classList.remove("returning");"#)
+        parts_js
+            .contains(r#"document.querySelector(".status-line").classList.remove("returning");"#)
     );
     // The reader module: WebAssembly needs its own type to compile while streaming.
     let wasm = hub.get("/assets/pkg/shelfgauge_bg.wasm", None).await;
@@ -3396,6 +3397,11 @@ async fn the_reader_shell_tells_nothing_about_publications() {
         !page.contains("reader.js"),
         "reader.js starts once the book is in"
     );
+    // The way between parts, shared with the library's reader, before hub.js uses it.
+    let parts = page
+        .find(r#"<script src="/assets/parts.js"></script>"#)
+        .expect("parts.js");
+    assert!(parts < page.find("/assets/hub.js").unwrap(), "{page}");
     let home = String::from_utf8(hub.get("/", None).await.body).unwrap();
     assert!(home.contains(r#"id="hub-app""#), "{home}");
     assert!(!home.contains("<article"), "{home}");
@@ -3406,6 +3412,7 @@ async fn the_reader_shell_tells_nothing_about_publications() {
         ("theme.js", "text/javascript; charset=utf-8"),
         ("app.js", "text/javascript; charset=utf-8"),
         ("reader.js", "text/javascript; charset=utf-8"),
+        ("parts.js", "text/javascript; charset=utf-8"),
         ("icon.svg", "image/svg+xml"),
         ("hub.js", "text/javascript; charset=utf-8"),
         ("store.js", "text/javascript; charset=utf-8"),
@@ -3511,6 +3518,7 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
             "store.js",
             "crypto.js",
             "reader.js",
+            "parts.js",
             "style.css",
             "pkg/shelfgauge_bg.wasm",
         ] {

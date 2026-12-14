@@ -2971,10 +2971,18 @@ function prepareReader(book, item, p) {
   // Books ahead while reading, in the reader's idle moments.
   sync.onSynced = () => startAhead({ idle: true });
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
-  // reader.js waits for `renderPart` (once per part shown in this page).
-  window.shelfgaugeReaderManual = true;
-  guardListeners();
-  window.shelfgaugeGo = goPart;
+  // The way between parts (assets/parts.js): reader.js waits for its start there,
+  // once per part shown in this page.
+  parts = window.shelfgaugeParts.init({
+    samePart: () => partOfAddress(view.book) === view.index && !new URLSearchParams(location.search).has("progress"),
+    render: (options) => renderPart(view, options),
+    reset: () => {
+      if (view && view.closeNotice) {
+        view.closeNotice();
+        view.closeNotice = null;
+      }
+    },
+  });
   // Images in note panels and anything else added later.
   new MutationObserver((changes) => {
     for (const change of changes) {
@@ -2997,15 +3005,11 @@ function prepareReader(book, item, p) {
     script.addEventListener("error", reject);
     view.loadScript = () => document.head.append(script);
   });
-  addEventListener("click", partLink);
-  addEventListener("popstate", partBack);
   // The hub's answer for the manifest, asked in the background (sw.js): a takedown
   // closes the book (its copies here are gone).
   navigator.serviceWorker?.addEventListener("message", (event) => {
     if (event.data && event.data.type === "taken-down" && view && event.data.publication === view.book.id) {
-      if (view.controller) {
-        view.controller.abort();
-      }
+      parts.close();
       view = null;
       readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
     }
@@ -3014,16 +3018,15 @@ function prepareReader(book, item, p) {
 
 // ---- Parts in the page ----
 //
-// The book open in this page shows its other parts here, without a new page load:
-// reader.js stops (the `AbortSignal` of its start; the position of the part left is
-// saved then) and starts again on the new part; the book, its parts and text in WASM,
-// the sync and the sidebar's lists stay. A jump (the contents, a note, a search hit,
-// the track, a list's place) is a new history entry; reading on into the next or the
-// previous part replaces the entry, so Back returns from a jump and leaves the book
-// after reading through it in one step. A swap that fails loads the page anew.
+// The book open in this page shows its other parts here, without a new page load
+// (assets/parts.js, shared with the library's reader): the book, its parts and text
+// in WASM, the sync and the sidebar's lists stay; `renderPart` is this side's
+// provider.
 
-/** The book open in this page: `{ book, item, p, index, controller }`, or null. */
+/** The book open in this page: `{ book, item, p, index }`, or null. */
 let view = null;
+/** The way between its parts (`window.shelfgaugeParts.init`), once a book is open. */
+let parts = null;
 /**
  * A book opened from the shelf at this device's position, until the pull for a newer
  * one from another device is in: `{ base, touched, skip, pulled }` (`base` the position
@@ -3072,10 +3075,7 @@ function watchOpening(v) {
     if (!o.touched) {
       // The place left is not saved over the newer one.
       o.skip = true;
-      v.controller.abort();
-      history.replaceState(null, "", address);
-      swap();
-      await swapping;
+      await parts.navigate(address, { replace: true });
       opening = null;
       return;
     }
@@ -3110,9 +3110,7 @@ function continueNotice(v, position, address) {
   const go = el("button", { type: "button" }, "Continue");
   go.addEventListener("click", () => {
     close();
-    v.controller.abort();
-    history.pushState(null, "", address);
-    swap();
+    parts.navigate(address);
   });
   const dismiss = el("button", { type: "button", class: "hub-continue-close", title: "Dismiss", "aria-label": "Dismiss" }, "✕");
   dismiss.addEventListener("click", close);
@@ -3121,9 +3119,6 @@ function continueNotice(v, position, address) {
   addEventListener("scroll", onScroll, { passive: true });
   v.closeNotice = close;
 }
-/** The swaps in turn. */
-let swapping = Promise.resolve();
-
 /** The 0-based part the address shows. */
 function partOfAddress(book) {
   const params = new URLSearchParams(location.search);
@@ -3136,11 +3131,11 @@ function partOfAddress(book) {
 }
 
 /**
- * Shows the part of the address (`?part=`, `?progress=`, `?find=`, `#block`) and
- * starts reader.js on it; `y`: the window's scroll to put back (an entry of the
- * history), else the address's block, else the top.
+ * The provider's `render` (assets/parts.js): fills the reading view with the part of
+ * the address (`?part=`, `?progress=`, `?find=`, `#block`); `stop` stops the reader
+ * right before (parts.js starts it again and scrolls).
  */
-async function renderPart(v, { y = null } = {}) {
+async function renderPart(v, { stop }) {
   const book = v.book;
   const params = new URLSearchParams(location.search);
   const count = book.summary.parts.length;
@@ -3168,9 +3163,7 @@ async function renderPart(v, { y = null } = {}) {
   }
   await v.started;
   // A swap that came after this one stopped the reader again: it is shown, not this.
-  if (v.controller) {
-    v.controller.abort();
-  }
+  stop();
   fillPage(book, index, html);
   v.index = index;
   document.querySelector(".find-form").dataset.part = index + 1;
@@ -3182,174 +3175,6 @@ async function renderPart(v, { y = null } = {}) {
   if (saved && Number.isInteger(saved.block)) {
     document.querySelector("article.reader").dataset.savedPosition = `b${saved.block}:${Number.isInteger(saved.offset) ? saved.offset : 0}`;
   }
-  const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-  if (y === null && !target) {
-    window.scrollTo({ top: 0, behavior: "instant" });
-  }
-  v.controller = new AbortController();
-  window.shelfgaugeReader.start(v.controller.signal);
-  if (y !== null) {
-    window.scrollTo({ top: y, behavior: "instant" });
-  } else if (target) {
-    target.scrollIntoView();
-  }
-}
-
-/**
- * Puts back what a part's view changed outside the text, as a new page has it: the
- * way back, the search of another address, the data of the part, the phone's sidebar.
- */
-function resetPart() {
-  if (view && view.closeNotice) {
-    view.closeNotice();
-    view.closeNotice = null;
-  }
-  for (const link of document.querySelectorAll(".back-to-text")) {
-    link.hidden = true;
-    link.removeAttribute("href");
-  }
-  // Its x, and the status line shows the track again (reader.js `markReturn`).
-  for (const close of document.querySelectorAll(".return-close")) {
-    close.hidden = true;
-  }
-  document.querySelector(".status-line").classList.remove("returning");
-  const article = document.querySelector("article.reader");
-  delete article.dataset.savedPosition;
-  delete article.dataset.progressStart;
-  delete article.dataset.progressEnd;
-  document.querySelector(".status-line .track").hidden = true;
-  if (!new URLSearchParams(location.search).get("find")) {
-    document.querySelector(".find-input").value = "";
-    const tab = document.querySelector('.reader-tabs a[data-tab="find"]');
-    const panel = document.getElementById("tab-find");
-    tab.hidden = true;
-    panel.hidden = true;
-    tab.classList.remove("active");
-    panel.classList.remove("active");
-    tab.querySelector(".tab-count").textContent = "";
-    const results = panel.querySelector(".find-results");
-    if (results) {
-      results.replaceWith(el("div", { class: "find-results", "data-tab-count": "", "data-tab-title": "Search results" }));
-    }
-  }
-  // A phone's sidebar lies over the text: closed, so the part is seen.
-  if (window.matchMedia("(max-width: 48rem)").matches && document.body.classList.contains("sidebar-shown")) {
-    document.body.classList.remove("sidebar-shown");
-    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
-  }
-}
-
-/**
- * After a swap, as on a new page: the focus back at the page's start (a link clicked
- * may have it), and the part said to a screen reader.
- */
-function announcePart() {
-  if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-    document.activeElement.blur();
-  }
-  let status = document.querySelector(".part-status");
-  if (!status) {
-    status = el("p", { class: "visually-hidden part-status", role: "status", lang: "en" });
-    document.querySelector("article.reader").prepend(status);
-  }
-  const parts = view.book.summary.parts;
-  const part = parts[view.index];
-  status.textContent = `Part ${view.index + 1} of ${parts.length}${part && part.title ? `: ${part.title}` : ""}`;
-}
-
-/**
- * Debug builds (`window.sgLog`): reader.js's listeners on `window` and `document`
- * counted while they are registered, and one without a `signal` logged (it would
- * outlive its part). `window.sgListeners()` gives the count (hub_parts_smoke.mjs).
- */
-function guardListeners() {
-  if (!window.sgLog) {
-    return;
-  }
-  let count = 0;
-  const add = EventTarget.prototype.addEventListener;
-  EventTarget.prototype.addEventListener = function guarded(type, listener, options) {
-    if ((this === window || this === document) && /\/reader\.js/.test(new Error().stack || "")) {
-      const signal = options && typeof options === "object" ? options.signal : undefined;
-      if (signal) {
-        count++;
-        add.call(signal, "abort", () => count--, { once: true });
-      } else {
-        window.sgLog("reader.js listener without a signal", type);
-      }
-    }
-    return add.call(this, type, listener, options);
-  };
-  window.sgListeners = () => count;
-}
-
-/** Shows the address's part in turn after the swaps before; a failure loads it anew. */
-function swap(options = {}) {
-  swapping = swapping.then(async () => {
-    try {
-      resetPart();
-      await renderPart(view, options);
-      announcePart();
-    } catch (e) {
-      console.error(e);
-      location.reload();
-    }
-  });
-}
-
-/**
- * reader.js's and app.js's navigations (`window.shelfgaugeGo`) and the links of
- * this book: another part, or this one at another address (a list's place, a search
- * hit), is shown in the page. False for anything else (another page, or only another
- * block of this address, which the browser scrolls to).
- */
-function goPart(href, { sequential = false } = {}) {
-  if (!view || !view.controller) {
-    return false;
-  }
-  const url = new URL(href, location.href);
-  if (url.origin !== location.origin || url.pathname !== location.pathname || url.search === location.search) {
-    return false;
-  }
-  // The scroll of the entry left, for Back.
-  history.replaceState(Object.assign({}, history.state, { sgY: window.scrollY }), "");
-  // Stopped at the part left, its address and text still there: the position saved.
-  view.controller.abort();
-  if (sequential) {
-    history.replaceState(null, "", url.href);
-  } else {
-    history.pushState(null, "", url.href);
-  }
-  swap();
-  return true;
-}
-
-/** A link of this book clicked (after reader.js's own handlers, which may take it). */
-function partLink(event) {
-  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
-    return;
-  }
-  const a = event.target instanceof Element && event.target.closest("a[href]");
-  if (!a || (a.target && a.target !== "_self") || a.hasAttribute("download")) {
-    return;
-  }
-  if (goPart(a.href, { sequential: a.matches(".reader-nav a[rel='next'], .reader-nav a[rel='prev']") })) {
-    event.preventDefault();
-  }
-}
-
-/** Back or Forward to an entry of another part (one of this part the browser scrolls). */
-function partBack() {
-  if (!view || !view.controller) {
-    return;
-  }
-  if (partOfAddress(view.book) === view.index && !new URLSearchParams(location.search).has("progress")) {
-    return;
-  }
-  // The address is the new one already; the text is still the part left.
-  view.controller.abort();
-  const y = history.state && Number.isFinite(history.state.sgY) ? history.state.sgY : null;
-  swap({ y });
 }
 
 /** The account here whose book file copy, shelf item or library has publication `id`. */
@@ -3619,10 +3444,10 @@ async function readerPage(id) {
         history.replaceState(null, "", address);
       }
     }
-    view = { book, item, p, index: -1, controller: null };
+    view = { book, item, p, index: -1 };
     prepareReader(book, item, p);
     linkBookCard(p, item);
-    await renderPart(view);
+    await parts.open();
     if (opening) {
       watchOpening(view);
     }
