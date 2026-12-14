@@ -137,6 +137,29 @@ fn drop_outbox(
     Ok(())
 }
 
+/// Queues a mark kept here that wins over the hub's different record (`kind`
+/// `annotation` or `position`, `key` its outbox key) to be pushed again: the hub keeps
+/// the last push of a record, and an older one pushed late by another device (one back
+/// online) may have replaced a newer one there; without this the clients holding the
+/// newer one would keep it to themselves. Only while the book is on this library's hub
+/// shelf (off it, a queued mark is pushed as a deletion).
+fn push_again(
+    conn: &Connection,
+    profile: ProfileId,
+    kind: &str,
+    key: &dyn rusqlite::ToSql,
+    content: &[u8],
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+         SELECT ?1, ?2, ?3 WHERE EXISTS (
+             SELECT 1 FROM hub_shelf WHERE profile_id = ?1 AND book_key = ?4
+                AND state <> 'removing')",
+        params![profile.0, kind, key, content],
+    )?;
+    Ok(())
+}
+
 /// Applies one pulled record of `profile`'s account (`key` its account key,
 /// `personal` the personal key this library holds for it: only while this computer
 /// is the person's device); `book_id` finds the library's book with a content key, `instance` is
@@ -437,6 +460,12 @@ fn annotation(
     let local_state =
         local.map(|(_, updated, ..)| (updated, local_plain.as_deref().unwrap_or(&[] as &[u8])));
     if !newer((a.updated_at, plain), local_state) {
+        // Ours is newer (or the same): it goes again unless it is the echo, or a mark
+        // of a book removed from this library (never pushed).
+        let removed = local.is_some_and(|(.., removed)| removed);
+        if local_plain.is_some() && local_state != Some((a.updated_at, plain)) && !removed {
+            push_again(conn, profile, "annotation", &a.id, &content)?;
+        }
         return Ok(Applied::Kept);
     }
     let (deleted_at, reason) = match (a.deleted_at, local) {
@@ -522,6 +551,10 @@ fn position(
     let local_state =
         local.map(|(updated, _)| (updated, local_plain.as_deref().unwrap_or(&[] as &[u8])));
     if !newer((p.updated_at, plain), local_state) {
+        // Ours is newer: it goes again (not the echo).
+        if local_plain.is_some() && local_state != Some((p.updated_at, plain)) {
+            push_again(conn, profile, "position", &content, &content)?;
+        }
         return Ok(Applied::Kept);
     }
     let book = local
@@ -760,6 +793,116 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.plain, bookmark);
+    }
+
+    #[test]
+    fn a_mark_kept_here_that_wins_goes_to_the_hub_again() {
+        let (userdata, key) = setup();
+        let conn = userdata.lock();
+        let content = [0u8, 1, 2];
+        let id = keys::content_id(&content);
+        let apply = |r: &InRecord| {
+            apply(
+                &conn,
+                ProfileId::FIRST,
+                &key,
+                Some(&personal()),
+                r,
+                &|_| None,
+                "Home",
+            )
+            .unwrap()
+        };
+        let queued = || -> Vec<String> {
+            let mut stmt = conn
+                .prepare("SELECT kind FROM hub_outbox WHERE profile_id = 1 ORDER BY kind")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let clear = || conn.execute("DELETE FROM hub_outbox", []).unwrap();
+        let position = |block: i64, updated: i64| {
+            serde_json::to_vec(&serde_json::json!({
+                "content_key": "AAEC", "block": block, "offset": 0, "suffix": "s",
+                "progress": 5, "book_title": "T", "book_authors": "A",
+                "updated_at": updated, "finished_at": null,
+            }))
+            .unwrap()
+        };
+        let annotation = |note: &str, updated: i64| {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&annotation_json("a1", note)).unwrap();
+            value["updated_at"] = serde_json::json!(updated);
+            serde_json::to_vec(&value).unwrap()
+        };
+        // Off the library's hub shelf a queued mark would go as a deletion: not queued.
+        assert_eq!(
+            apply(&sealed("position", &id, &position(9, 20))),
+            Applied::Position(content.to_vec())
+        );
+        assert_eq!(
+            apply(&sealed("position", &id, &position(3, 10))),
+            Applied::Kept
+        );
+        assert!(queued().is_empty());
+        conn.execute(
+            "INSERT INTO hub_shelf (profile_id, book_key, own, kind, state, instance, title,
+                 authors, updated_at)
+             VALUES (1, X'000102', 0, 'upload', 'published', 'Home', 'T', 'A', 1)",
+            [],
+        )
+        .unwrap();
+
+        // An older place pushed late by another device: ours (newer) goes again.
+        assert_eq!(
+            apply(&sealed("position", &id, &position(3, 10))),
+            Applied::Kept
+        );
+        assert_eq!(queued(), ["position"]);
+        clear();
+        // The echo of ours changes nothing and queues nothing.
+        let ours = records::position(&conn, ProfileId::FIRST, &content)
+            .unwrap()
+            .unwrap();
+        assert_eq!(apply(&sealed("position", &id, &ours)), Applied::Kept);
+        assert!(queued().is_empty());
+        // A newer one is taken (and nothing goes back).
+        assert_eq!(
+            apply(&sealed("position", &id, &position(12, 30))),
+            Applied::Position(content.to_vec())
+        );
+        assert!(queued().is_empty());
+
+        // The same for an annotation.
+        assert_eq!(
+            apply(&sealed("annotation", "a1", &annotation("new", 20))),
+            Applied::Annotation(content.to_vec())
+        );
+        assert_eq!(
+            apply(&sealed("annotation", "a1", &annotation("old", 10))),
+            Applied::Kept
+        );
+        assert_eq!(queued(), ["annotation"]);
+        clear();
+        let ours = records::annotation(&conn, ProfileId::FIRST, "a1")
+            .unwrap()
+            .unwrap()
+            .plain;
+        assert_eq!(apply(&sealed("annotation", "a1", &ours)), Applied::Kept);
+        assert!(queued().is_empty());
+
+        // Never for a deletion from the hub (the book left the shelf) or a record that
+        // does not open here.
+        assert_eq!(apply(&record("p", "x", None)), Applied::Kept);
+        let stranger = PersonalKey {
+            key_id: 1,
+            key: AccountKey::new([8; 32]),
+        };
+        let (other, data) = stranger.seal("position", &id, &position(1, 1)).unwrap();
+        assert_eq!(apply(&record("p", &other, Some(data))), Applied::Kept);
+        assert!(queued().is_empty());
     }
 
     #[test]

@@ -151,6 +151,19 @@ Build numbers (`+NNN`) do not get their own sections.
   numbers, and with them its limits of the day (its owner could be refused looking up
   libraries) and its counters in `hub libraries` and `hub status`; the operator log
   could name the wrong library.
+- The hub reader opened a book at its saved place and then saved the place one block
+  earlier (the block was scrolled to again after the place was put back, which moved
+  its line under the top bar). Each opening moved the reading position back a little,
+  and the moved place, pushed later, could replace a newer place read on another
+  device.
+- Reading places, notes and bookmarks now reach every device in the end when an older
+  version reaches the hub after a newer one (a device that was offline pushes its
+  changes late): the device or library that holds the newer version pushes it again at
+  its next sync. Before, that device kept the newer version to itself, and the others
+  kept the older one.
+- In the hub reader, **Continue** in the offer to go on where the book was read on
+  another device did nothing (since the way between parts moved to its own file in this
+  release).
 
 ## [0.27.0] - 2026-12-05
 

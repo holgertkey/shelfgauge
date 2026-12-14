@@ -2061,8 +2061,9 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   the position and remove what it added outside the text), the address changes, the
   page puts back what a part changed outside the text (`resetPart` in `parts.js`: the
   way back, the search of another address, the phone's sidebar), the part is rendered
-  (the provider's `render`), `parts.js` starts `reader.js` again and scrolls (the
-  entry's scroll, the address's block, or the top) and says the part to a screen
+  (the provider's `render`), `parts.js` goes to the address's block (or the top) as a
+  page load would, starts `reader.js` again (which puts a saved place's line exactly),
+  puts back an entry's scroll after Back or Forward, and says the part to a screen
   reader.
   The book, its parts and text in WASM, the sync and the sidebar's lists stay. Reading
   on into the next or the previous part replaces the history entry, a jump (the
@@ -2156,7 +2157,10 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   the page opens, when the device comes online and every five minutes while visible,
   pushes when the page is hidden. Pulled records merge by the instance's rule (newer
   `updated_at`, ties by plaintext bytes); a pending local change that loses leaves the
-  outbox; a `null` record (the book left the shelf) always wins. Lists redraw when a
+  outbox; a `null` record (the book left the shelf) always wins; a record of this
+  device's own (a personal record or the profile) that wins over a different pulled
+  one goes back to the outbox and is pushed at the end of the pull (`store.localWins`:
+  the hub keeps the last push, and an older version pushed late may have replaced it). Lists redraw when a
   pull changed records (`shelfgauge:lists` event). Opened from the shelf, a book opens
   at once at this device's position and pulls in the background (Phase 41.1,
   `opening` in `hub.js`): a newer position from another device moves the page there
@@ -2296,9 +2300,15 @@ card's shelf section and the sync worker
 - **Pull and merge** (`hub_client::merge`): records after the profile's `last_seq`,
   500 per page, each page merged in one transaction with the cursor. Per record the
   newer `updated_at` wins (a tombstone, `deleted_at`, like any change); on equal times
-  the bytewise larger plaintext wins, so all clients converge (the reader app must use
-  the same rule). A winning record is written and its outbox entry dropped (no echo);
-  the echo of the library's own push changes nothing. Records are checked before use:
+  the bytewise larger plaintext wins (the reader app must use the same rule). A winning
+  record is written and its outbox entry dropped (no echo); the echo of the library's
+  own push changes nothing. The hub keeps the last push of a record (it cannot compare
+  sealed records), so an older version pushed late (a device back online) can replace
+  a newer one there: a local annotation or position that wins over a different pulled
+  one goes back to the outbox (`merge::push_again`, only while its book is on the hub
+  shelf, never for an echo, a `null` record or one that does not open), so all
+  clients converge at the next sync of the one holding the newer version (V3 Phase
+  53.5). Records are checked before use:
   sealed under the account key at their place, ids matching (`shelf_id`,
   `position_id`, the annotation's own id), another profile's annotation id is never
   written. A `null` annotation or position on the hub (the book left the shelf) never

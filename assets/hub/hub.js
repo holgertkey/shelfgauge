@@ -2528,9 +2528,9 @@ class Book {
 }
 
 /** The part a progress share falls in (`?progress=`), as the track asks for it. */
-function partAtShare(parts, share) {
+function partAtShare(list, share) {
   let found = 0;
-  parts.forEach((part, i) => {
+  list.forEach((part, i) => {
     if (part.progress && part.progress.start <= share) {
       found = i;
     }
@@ -3092,7 +3092,7 @@ function watchOpening(v) {
  * dismiss; gone at the next part shown, or once the reader has read a screen on.
  */
 function continueNotice(v, position, address) {
-  const parts = v.book.summary.parts;
+  const count = v.book.summary.parts.length;
   const part = v.book.reader.partOf(`b${position.block}`);
   // Permille, as the shelf shows it.
   const share = Number.isFinite(position.progress) ? `, ${Math.min(Math.floor(position.progress / 10), 100)} %` : "";
@@ -3114,7 +3114,7 @@ function continueNotice(v, position, address) {
   });
   const dismiss = el("button", { type: "button", class: "hub-continue-close", title: "Dismiss", "aria-label": "Dismiss" }, "✕");
   dismiss.addEventListener("click", close);
-  box.append(el("span", {}, `Continue where you read on another device (part ${part + 1} of ${parts.length}${share})`), go, dismiss);
+  box.append(el("span", {}, `Continue where you read on another device (part ${part + 1} of ${count}${share})`), go, dismiss);
   document.body.append(box);
   addEventListener("scroll", onScroll, { passive: true });
   v.closeNotice = close;

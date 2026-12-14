@@ -769,6 +769,36 @@ export async function remoteWins(p, remote, local) {
   return !l || newer(r, l);
 }
 
+/**
+ * Whether this device's `local` copy wins over the hub's different record `remote`
+ * (both as kept here) by the same rule, so that it goes to the hub again: the hub
+ * keeps the last push of a record, and an older one pushed late (a device back
+ * online) may have replaced a newer one there; without this the devices that hold
+ * the newer one would keep it to themselves. Only records this device writes (the
+ * person's own records and the profile), both opening here: never one of another
+ * generation or the library's own, a deletion from the hub (the book left the
+ * shelf), or an echo of the same bytes.
+ */
+export async function localWins(p, remote, local) {
+  if (!remote.data || !local) {
+    return false;
+  }
+  const own = (remote.hub_kind === c.PERSONAL_KIND && remote.kind !== c.PERSONAL_KIND) || remote.kind === "profile";
+  if (!own) {
+    return false;
+  }
+  const r = await stamp(p, remote);
+  if (!r) {
+    return false;
+  }
+  if (!local.data) {
+    // A deletion made here after the hub's version.
+    return Number.isFinite(local.deleted_at) && r.time <= local.deleted_at;
+  }
+  const l = await stamp(p, local);
+  return Boolean(l) && newer(l, r);
+}
+
 /** The cursor of account `p`'s last pull (0 before the first). */
 async function cursor(p) {
   return (await tx(p, ["state"], "readonly", (t) => done(t.objectStore("state").get("seq")))) || 0;
@@ -778,11 +808,13 @@ async function cursor(p) {
  * Pulls the records changed on the hub since the last pull and merges them into the
  * records store. Returns the number of records that changed here. With `wait` (seconds)
  * the hub holds the first answer until the account changes or `wait` passes (Phase
- * 31.7); `signal` aborts the call.
+ * 31.7); `signal` aborts the call. A record kept here that wins over the hub's
+ * different one goes to the outbox again (`localWins`) and is pushed at the end.
  */
 export async function pull(p, { wait = 0, signal } = {}) {
   let seq = await cursor(p);
   let changed = 0;
+  let again = 0;
   let held = wait > 0 ? `&wait=${wait}` : "";
   for (;;) {
     const response = await api(`sync?since=${seq}${held}`, signal ? { signal } : {}, p.token);
@@ -811,10 +843,14 @@ export async function pull(p, { wait = 0, signal } = {}) {
       Promise.all(keys.map((k) => done(t.objectStore("outbox").get(k)))),
     ]));
     const take = [];
+    const keep = [];
     for (let i = 0; i < incoming.length; i++) {
       const remote = incoming[i];
       const local = locals[i];
       if (!(await remoteWins(p, remote, local))) {
+        if (!pending[i] && (await localWins(p, remote, local))) {
+          keep.push(local);
+        }
         continue;
       }
       take.push({ remote, local: local ? local.data : undefined, pending: Boolean(pending[i]) });
@@ -822,6 +858,14 @@ export async function pull(p, { wait = 0, signal } = {}) {
     await tx(p, ["state", "records", "outbox"], "readwrite", async (t) => {
       const records = t.objectStore("records");
       const outbox = t.objectStore("outbox");
+      const kept = await Promise.all(keep.map((local) => done(records.get([local.kind, local.id]))));
+      keep.forEach((local, i) => {
+        // Unless changed here meanwhile (then it is in the outbox anyway).
+        if (kept[i] && sameBytes(kept[i].data, local.data)) {
+          outbox.put({ kind: local.kind, id: local.id });
+          again += 1;
+        }
+      });
       const now = await Promise.all(take.map(({ remote }) => done(records.get([remote.kind, remote.id]))));
       take.forEach(({ remote, local, pending: wasPending }, i) => {
         const current = now[i] ? now[i].data : undefined;
@@ -846,9 +890,14 @@ export async function pull(p, { wait = 0, signal } = {}) {
     });
     seq = answer.seq;
     if (!answer.more) {
-      return changed;
+      break;
     }
   }
+  if (again > 0) {
+    // Best effort: what is not sent now waits in the outbox for the next push.
+    await push(p).catch(() => 0);
+  }
+  return changed;
 }
 
 // The longest the hub holds a call (its `wait_max`).

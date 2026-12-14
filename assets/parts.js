@@ -142,16 +142,23 @@ window.shelfgaugeParts = (() => {
      */
     async function show({ y = null } = {}) {
       await provider.render({ y, stop });
+      // As a page load: the browser goes to the address's block (or the top) before
+      // reader.js starts, which then puts the line of a saved place or of `?o=` exactly
+      // (a block scrolled to after the start would move that line under the top bar,
+      // and the place saved next would be the block before).
       const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-      if (y === null && !target) {
-        window.scrollTo({ top: 0, behavior: "instant" });
+      if (y === null) {
+        if (target) {
+          target.scrollIntoView();
+        } else {
+          window.scrollTo({ top: 0, behavior: "instant" });
+        }
       }
       controller = new AbortController();
       window.shelfgaugeReader.start(controller.signal);
+      // An entry of the history: its scroll, as the browser puts it back.
       if (y !== null) {
         window.scrollTo({ top: y, behavior: "instant" });
-      } else if (target) {
-        target.scrollIntoView();
       }
     }
 

@@ -3377,6 +3377,33 @@ async fn the_reader_shell_tells_nothing_about_publications() {
         parts_js
             .contains(r#"document.querySelector(".status-line").classList.remove("returning");"#)
     );
+    // As a page load: the address's block is scrolled to before reader.js starts, which
+    // then puts a saved place's line exactly; scrolled to after the start, the line went
+    // under the top bar and the block before it was saved as the place.
+    let block = parts_js.find("target.scrollIntoView();").unwrap();
+    let start = parts_js
+        .find("window.shelfgaugeReader.start(controller.signal);")
+        .unwrap();
+    assert!(block < start, "the block is scrolled to before the start");
+    assert_eq!(parts_js.matches("scrollIntoView").count(), 1);
+    // hub.js has one binding named `parts` (the way between parts): a local one hid it
+    // from the opening's Continue button.
+    let hub_js = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
+    let bindings = [
+        "const parts ",
+        "let parts ",
+        "(parts)",
+        "(parts,",
+        ", parts)",
+        " parts =>",
+    ];
+    let found: Vec<_> = bindings.iter().filter(|b| hub_js.contains(*b)).collect();
+    assert_eq!(found, [&"let parts "], "{found:?}");
+    // A record kept here that wins over a different pulled one is pushed again (the
+    // hub keeps the last push; an older one pushed late replaced a newer one there).
+    let store_js = String::from_utf8(hub.get("/assets/store.js", None).await.body).unwrap();
+    assert!(store_js.contains("export async function localWins(p, remote, local) {"));
+    assert!(store_js.contains("outbox.put({ kind: local.kind, id: local.id });"));
     // The reader module: WebAssembly needs its own type to compile while streaming.
     let wasm = hub.get("/assets/pkg/shelfgauge_bg.wasm", None).await;
     assert_eq!(wasm.status, StatusCode::OK);
