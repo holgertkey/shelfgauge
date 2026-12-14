@@ -1,0 +1,12 @@
+<article class="reader" data-annotations="{{ view.annotations_href }}" data-position="{{ view.position_href }}"
+  {%- if let Some(saved) = view.saved_position %} data-saved-position="{{ saved }}"{% endif %} data-max-text="{{ view.max_text }}" data-max-note="{{ view.max_note }}"
+  {%- if let Some(progress) = view.progress %} data-progress-start="{{ progress.start }}" data-progress-end="{{ progress.end }}"{% endif %}>
+  <header class="reader-head">
+    <a class="book-link" href="{{ view.card_href }}">{{ view.book_title }}</a><span class="muted part-title">{% if !view.part_title.is_empty() %} · {{ view.part_title }}{% endif %}</span>
+    {#- reader.js: after a link from the text, the way back to where the reader was. #}
+    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a><button type="button" class="icon-button return-close" lang="en" title="Stay here" aria-label="Stay here" hidden>×</button>
+  </header>
+  {% include "partials/reader_nav.html" %}
+  <div class="text">{{ view.html|safe }}</div>
+  {% include "partials/reader_nav.html" %}
+</article>

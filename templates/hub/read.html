@@ -1,6 +1,8 @@
 {% extends "hub/base.html" %}
 {#- `/r/{id}`: the reading view of read.html, empty until the app has opened the
-    book. #}
+    book. Its markup lives in the partials `reader_*.html`, shared with the
+    library's read page: write a control of the reader there, once.
+    tests/reader_markup.rs keeps the two pages together. #}
 {% block head %}
 <link rel="stylesheet" href="{{ base }}/assets/reader.css">
 {%- if client_log %}
@@ -23,93 +25,20 @@
 {% block logo %}<svg class="icon brand-logo" aria-hidden="true"><use href="#i-logo"></use></svg>{% endblock %}
 {% block device %}{% endblock %}
 {% block search %}
-  <form class="search find-form" method="get" role="search" data-href="" data-part="1">
-    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-    <input type="search" name="find" class="find-input" value="" placeholder="Search in this book…" aria-label="Search in this book" title="Search in this book (/ or s)" maxlength="1000" autocomplete="off" spellcheck="false">
-    {#- A phone shows the field as a magnifier that opens over the top bar; ✕ closes it
-        (style.css, reader.js). #}
-    <button type="button" class="icon-button find-close" title="Close the search" aria-label="Close the search" hidden>✕</button>
-  </form>
+  {% include "partials/reader_search.html" %}
 {%- endblock %}
 {% block topbar %}
-  {#- After the search: Aa, Note, Bookmark (from the right: Bookmark, Note, Aa,
-      Search); Focus mode, shown on a wide screen only, after them. #}
-  <button type="button" class="icon-button settings-button" popovertarget="reader-settings" title="Reading settings" aria-label="Reading settings" hidden>
-    <span class="aa" aria-hidden="true">Aa</span>
-  </button>
-  <button type="button" class="icon-button note-button" title="Write a note on the place at the top of the page (w)" aria-label="Write a note on this place" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
-  </button>
-  <button type="button" class="icon-button bookmark-button" title="Bookmark the place at the top of the page (b)" aria-label="Bookmark this place" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-bookmark"></use></svg>
-  </button>
-  <button type="button" class="icon-button focus-button" title="Focus mode (f)" aria-label="Focus mode" aria-pressed="false" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-focus"></use></svg>
-  </button>
+  {% include "partials/reader_tools.html" %}
 {%- endblock %}
 {% block body %}
 <div class="layout">
   <nav id="sidebar" class="sidebar" aria-label="Book">
-<div class="sidebar-head">
-{#- The book's title and authors (hub.js; the whole title in the tooltip), as in the
-    library's reader, and the line of the list actions and the pager; the link leads
-    to the book's card in Explore when the catalog kept here has it (hub.js), to the
-    Bookshelf otherwise. #}
-<div class="toc-book"><a class="toc-book-link" href="{{ base }}/" title="Bookshelf"><span class="toc-back" aria-hidden="true">‹</span><span class="toc-book-names"><span class="book-title">Bookshelf</span><span class="book-authors" hidden></span></span></a>
-</div>
-<div class="sidebar-tools" hidden lang="en">
-  <div class="list-actions" hidden>
-    <label class="select-all-box"><input type="checkbox" class="select-all" title="Select all" aria-label="Select all"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg></label>
-    <button type="button" class="icon-button list-copy" title="Copy" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
-    <button type="button" class="icon-button list-note" title="Write a note" aria-label="Write a note"><svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
-    <button type="button" class="icon-button list-delete" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
-    <details class="list-more">
-      <summary class="icon-button" title="More" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></summary>
-      <div class="menu">
-        <button type="button" class="list-export"><svg class="icon" aria-hidden="true"><use href="#i-export"></use></svg><span class="menu-label">Export</span></button>
-        <button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg><span class="menu-label">Delete</span></button>
-      </div>
-    </details>
-  </div>
-  <div class="tab-pager">
-    <button type="button" class="icon-button" data-page="-1" title="Page up" aria-label="Page up">‹</button>
-    <button type="button" class="icon-button" data-page="1" title="Page down" aria-label="Page down">›</button>
-  </div>
-</div>
-<nav class="reader-tabs" aria-label="Sidebar" lang="en">
-  <a href="#tab-toc" data-tab="toc" hidden>Contents</a>
-  <a href="#tab-bookmarks" data-tab="bookmarks">Bookmarks</a>
-  <a href="#tab-marks" data-tab="marks">Quotes</a>
-  <a href="#tab-find" data-tab="find" class="find-tab" title="Search results" aria-label="Search results" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count"></span></a>
-</nav>
-</div>
-<section class="tab-panel" id="tab-toc" data-tab="toc" aria-label="Contents"></section>
-{% include "partials/annotation_lists.html" %}
-{% include "partials/find_panel.html" %}
+{% include "partials/reader_sidebar.html" %}
   </nav>
-  <div class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="Sidebar width" tabindex="0" title="Drag to resize the sidebar (double-click: default width)"></div>
+{% include "partials/sidebar_resizer.html" %}
   <main class="main">
-<article class="reader" data-annotations="device" data-position="device" data-max-text="{{ max_text }}" data-max-note="{{ max_note }}">
-  <header class="reader-head">
-    <a class="book-link" href="{{ base }}/"></a><span class="muted part-title"></span>
-    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a><button type="button" class="icon-button return-close" lang="en" title="Stay here" aria-label="Stay here" hidden>×</button>
-  </header>
-  <nav class="reader-nav" aria-label="Parts"></nav>
-  <div class="text"><p class="hub-status" role="status">Opening the book…</p></div>
-  <nav class="reader-nav" aria-label="Parts"></nav>
-</article>
-<div class="running-head" aria-hidden="true"><div class="bar">
-  <span class="running-title"></span>
-</div></div>
-<div class="status-line" aria-hidden="true"><div class="bar">
-  {#- Shown while marks and places wait here for the internet (hub.js `Sync`): only
-      with the page numbers, at the line's left edge; the track stays clean (hub.css). #}
-  <span class="status-unsent" title="Saved on this device; sent when online" hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"></use></svg></span>
-  <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
-  <button type="button" class="icon-button return-close" lang="en" tabindex="-1" title="Stay here" hidden>×</button>
-  <div class="track" hidden></div>
-  <span class="status-progress"></span>
-</div></div>
+{% include "partials/reader_article.html" %}
+{% include "partials/reader_bars.html" %}
 {% include "partials/reader_settings.html" %}
   </main>
 </div>

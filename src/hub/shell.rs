@@ -19,10 +19,10 @@ use sha2::{Digest, Sha256};
 
 use super::{HubError, HubState};
 use crate::annotations::lists::Lists;
-use crate::annotations::results::FindResults;
 use crate::publication::format::PublicationId;
 use crate::publication::format::container::MIME;
 use crate::web::assets::{content_type, hex_prefix};
+use crate::web::reader_view::{FindPanel, ReaderView};
 
 #[derive(Embed)]
 #[folder = "assets/hub/"]
@@ -105,9 +105,8 @@ struct TermsPage {
 #[template(path = "hub/read.html")]
 struct ReadPage {
     base: String,
-    /// The limits of a mark's text and note: the library's defaults.
-    max_text: u32,
-    max_note: u32,
+    /// The reading view, empty (the app fills it in).
+    view: ReaderView,
     /// Empty lists (the app fills them in).
     lists: Lists,
     /// No search yet (the app shows results).
@@ -132,11 +131,6 @@ fn mail_page(base: String) -> MailPage {
         base,
         client_log: super::client_log::ENABLED,
     }
-}
-
-/// The Search panel of the reading view, empty.
-struct FindPanel {
-    results: Option<FindResults>,
 }
 
 /// The shell routes.
@@ -446,13 +440,11 @@ async fn reader(
 
 /// The reading view under `base`.
 fn read_page(base: String) -> ReadPage {
-    let limits = crate::config::AnnotationsConfig::default();
     ReadPage {
+        view: ReaderView::shell(&base),
         base,
-        max_text: limits.max_text_length,
-        max_note: limits.max_note_length,
         lists: Lists::default(),
-        find: FindPanel { results: None },
+        find: FindPanel::shell(),
         client_log: super::client_log::ENABLED,
     }
 }

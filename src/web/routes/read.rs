@@ -7,20 +7,19 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use super::annotations::{Lists, annotation_lists, book_annotations};
-use super::find::{FindResults, results};
+use super::find::results;
 use super::{Params, parse_id, render};
 use crate::annotations::attach;
 use crate::cache::covers;
 use crate::format::model::BlockId;
 use crate::format::run_with_parser_stack;
 use crate::render::html::{ReaderLinks, render_part, render_toc};
-use crate::render::outline::{
-    ChapterTick, PartProgress, SHARE_SCALE, chapter_ticks, html_lang, part_progress, title_before,
-};
+use crate::render::outline::{SHARE_SCALE, chapter_ticks, html_lang, part_progress, title_before};
 use crate::render::split::{part_of, split};
 use crate::storage::books::{BookDetails, BookStatus, book_by_id};
 use crate::web::layout::{Layout, SidebarView, page_number};
 use crate::web::profile::CurrentProfile;
+use crate::web::reader_view::{FindPanel, PartLink, PartsNav, ReaderView};
 use crate::web::{AppError, AppState, Urls};
 
 /// Links of a rendered part.
@@ -40,78 +39,16 @@ impl ReaderLinks for Links<'_> {
     }
 }
 
-/// The reading progress over the part, as the template shows it.
-struct Progress(PartProgress);
-
-impl std::ops::Deref for Progress {
-    type Target = PartProgress;
-
-    fn deref(&self) -> &PartProgress {
-        &self.0
-    }
-}
-
-impl Progress {
-    /// The progress at the start of the part, as shown before the reader updates it.
-    fn label(&self) -> String {
-        format!("{} %", self.start * 100 / SHARE_SCALE)
-    }
-}
-
-/// A neighbouring part.
-struct PartLink {
-    href: String,
-    title: String,
-}
-
 #[derive(Template)]
 #[template(path = "read.html")]
 struct ReadPage {
     layout: Layout,
-    book_title: String,
-    /// The authors, comma-separated (the focus mode's running head).
-    book_authors: String,
-    /// The reading progress over this part (the focus mode's status line).
-    progress: Option<Progress>,
-    /// The chapters on the status line's track.
-    chapters: Vec<ChapterTick>,
-    /// The book's read URL; the track adds `?progress=` to it.
-    read_href: String,
-    card_href: String,
-    part_title: String,
-    /// The running head before the reader updates it: the title in effect where the
-    /// part starts, else (`None`) the authors and the book title.
-    head_title: Option<String>,
-    label: String,
-    html: String,
-    toc: String,
-    prev: Option<PartLink>,
-    next: Option<PartLink>,
+    /// The reading view (shared with the hub's reader app).
+    view: ReaderView,
     /// The bookmark and mark lists.
     lists: Lists,
-    /// URL to create annotations (POST) and to fetch the lists (GET).
-    annotations_href: String,
-    /// URL to save the reading position; empty when positions are not remembered.
-    position_href: String,
-    /// The saved reading position as `b<n>:<offset>` (empty without one): what
-    /// `reader.js` does not save again.
-    saved_position: String,
-    max_text: u32,
-    max_note: u32,
-    /// The Search tab.
+    /// The search in the book and the Search tab.
     find: FindPanel,
-}
-
-/// The Search tab: its form and, with a `find` parameter, the results.
-struct FindPanel {
-    /// The form's target: the read page (the part goes in a hidden field).
-    action: String,
-    /// The live search's URL, without the query.
-    href: String,
-    /// The current 1-based part.
-    part: usize,
-    query: String,
-    results: Option<FindResults>,
 }
 
 /// What a read request results in.
@@ -243,35 +180,44 @@ fn page(
     } else {
         book.title.clone()
     };
-    let progress = part_progress(&text, &parts, index).map(Progress);
+    let progress = part_progress(&text, &parts, index);
     Ok(Outcome::Page(Box::new(ReadPage {
         layout: Layout::new(state, profile, title, SidebarView::default())
             .with_lang(html_lang(book.language.as_deref())),
-        book_title: book.title.clone(),
-        book_authors: attach::authors(book),
-        progress,
-        chapters: chapter_ticks(&content, &text),
-        read_href: urls.read(book.id, 1),
-        card_href: urls.book(book.id),
-        label: format!("Part {} of {count}", index + 1),
-        part_title,
-        head_title: parts
-            .get(index)
-            .and_then(|part| title_before(&content, part.start)),
-        html,
-        toc: render_toc(&content, &parts, index, &links),
-        prev: index.checked_sub(1).and_then(neighbour),
-        next: neighbour(index + 1),
-        lists: annotation_lists(urls, book, &annotations, current, Some(&text)),
-        annotations_href: urls.annotations(book.id),
-        position_href: if config.reader.remember_position {
-            urls.position(book.id)
-        } else {
-            String::new()
+        view: ReaderView {
+            book_title: book.title.clone(),
+            book_authors: attach::authors(book),
+            card_href: urls.book(book.id),
+            head_title: parts
+                .get(index)
+                .and_then(|part| title_before(&content, part.start)),
+            part_title,
+            html,
+            toc: render_toc(&content, &parts, index, &links),
+            toc_always: false,
+            parts: Some(PartsNav {
+                prev: index.checked_sub(1).and_then(neighbour),
+                next: neighbour(index + 1),
+                label: format!("Part {} of {count}", index + 1),
+            }),
+            chapters: chapter_ticks(&content, &text),
+            read_href: urls.read(book.id, 1),
+            progress_label: ReaderView::progress_label(progress.as_ref()),
+            progress,
+            annotations_href: urls.annotations(book.id),
+            position_href: if config.reader.remember_position {
+                urls.position(book.id)
+            } else {
+                String::new()
+            },
+            saved_position: Some(
+                saved.map_or_else(String::new, |p| format!("{}:{}", p.block, p.offset)),
+            ),
+            max_text: config.annotations.max_text_length,
+            max_note: config.annotations.max_note_length,
+            unsent_mark: false,
         },
-        saved_position: saved.map_or_else(String::new, |p| format!("{}:{}", p.block, p.offset)),
-        max_text: config.annotations.max_text_length,
-        max_note: config.annotations.max_note_length,
+        lists: annotation_lists(urls, book, &annotations, current, Some(&text)),
         find: FindPanel {
             action: urls.read(book.id, 1),
             href: urls.find(book.id, ""),

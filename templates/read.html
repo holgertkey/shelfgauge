@@ -1,140 +1,28 @@
 {% extends "base.html" %}
+{#- The library's reading view. Its markup lives in the partials `reader_*.html`,
+    shared with the hub's reader app (hub/read.html): write a control of the reader
+    there, once. tests/reader_markup.rs keeps the two pages together. #}
 {% block head %}
 <link rel="stylesheet" href="{{ layout.urls.asset("reader.css") }}">
 <script src="{{ layout.urls.asset("reader.js") }}" defer></script>
 {#- For reader views (Firefox Reader View and the like): without them they take an
     epigraph's author for the byline and the tab title for the title. #}
-<meta property="og:title" content="{{ book_title }}">
-{%- if !book_authors.is_empty() %}
-<meta name="author" content="{{ book_authors }}">
+<meta property="og:title" content="{{ view.book_title }}">
+{%- if !view.book_authors.is_empty() %}
+<meta name="author" content="{{ view.book_authors }}">
 {%- endif %}
 {%- endblock %}
-{#- In reading mode the top bar's field searches the book. Without scripts the form
-    opens this part with the results. #}
 {% block search %}
-  <form class="search find-form" action="{{ find.action }}" method="get" role="search" data-href="{{ find.href }}" data-part="{{ find.part }}">
-    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-    {%- if find.part > 1 %}
-    <input type="hidden" name="part" value="{{ find.part }}">
-    {%- endif %}
-    <input type="search" name="find" class="find-input" value="{{ find.query }}" placeholder="Search in this book…" aria-label="Search in this book" title="Search in this book (/ or s)" maxlength="1000" autocomplete="off" spellcheck="false">
-    {#- A phone shows the field as a magnifier that opens over the top bar; ✕ closes it
-        (style.css, reader.js). #}
-    <button type="button" class="icon-button find-close" title="Close the search" aria-label="Close the search" hidden>✕</button>
-  </form>
+  {% include "partials/reader_search.html" %}
 {%- endblock %}
 {% block topbar %}
-  {#- After the search: Aa, Note, Bookmark (from the right: Bookmark, Note, Aa,
-      Search); Focus mode, shown on a wide screen only, after them. #}
-  <button type="button" class="icon-button settings-button" popovertarget="reader-settings" title="Reading settings" aria-label="Reading settings" hidden>
-    <span class="aa" aria-hidden="true">Aa</span>
-  </button>
-  <button type="button" class="icon-button note-button" title="Write a note on the place at the top of the page (w)" aria-label="Write a note on this place" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
-  </button>
-  <button type="button" class="icon-button bookmark-button" title="Bookmark the place at the top of the page (b)" aria-label="Bookmark this place" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-bookmark"></use></svg>
-  </button>
-  <button type="button" class="icon-button focus-button" title="Focus mode (f)" aria-label="Focus mode" aria-pressed="false" hidden>
-    <svg class="icon" aria-hidden="true"><use href="#i-focus"></use></svg>
-  </button>
+  {% include "partials/reader_tools.html" %}
 {%- endblock %}
 {% block sidebar %}
-{#- The book link with the pager and the tabs; reader.js keeps it at the top. #}
-<div class="sidebar-head">
-{#- The book's card: its title and authors, a line each across the sidebar, cut short
-    with an ellipsis (reader.css); the whole title in the tooltip. #}
-<div class="toc-book"><a class="toc-book-link" href="{{ card_href }}" title="{{ book_title }}{% if !book_authors.is_empty() %} — {{ book_authors }}{% endif %}"><span class="toc-back" aria-hidden="true">‹</span><span class="toc-book-names"><span class="book-title">{{ book_title }}</span>
-{%- if !book_authors.is_empty() %}<span class="book-authors">{{ book_authors }}</span>{% endif %}</span></a>
-</div>
-{#- A line of its own under the book link (reader.js, shown with JS only): while the
-    Bookmarks or Quotes tab is open and has something in it, Select all and what can be
-    done with the items checked in the list (on the Quotes tab Copy, which takes
-    everything while nothing is checked, Note for one item, and Export and Delete in
-    the menu behind ⋯; on the Bookmarks tab Note and Delete), and the buttons that page
-    through the open tab like Page Up / Page Down. #}
-<div class="sidebar-tools" hidden lang="en">
-  <div class="list-actions" hidden>
-    <label class="select-all-box"><input type="checkbox" class="select-all" title="Select all" aria-label="Select all"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg></label>
-    <button type="button" class="icon-button list-copy" title="Copy" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
-    <button type="button" class="icon-button list-note" title="Write a note" aria-label="Write a note"><svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
-    <button type="button" class="icon-button list-delete" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
-    <details class="list-more">
-      <summary class="icon-button" title="More" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></summary>
-      <div class="menu">
-        <button type="button" class="list-export"><svg class="icon" aria-hidden="true"><use href="#i-export"></use></svg><span class="menu-label">Export</span></button>
-        <button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg><span class="menu-label">Delete</span></button>
-      </div>
-    </details>
-  </div>
-  <div class="tab-pager">
-    <button type="button" class="icon-button" data-page="-1" title="Page up" aria-label="Page up">‹</button>
-    <button type="button" class="icon-button" data-page="1" title="Page down" aria-label="Page down">›</button>
-  </div>
-</div>
-<nav class="reader-tabs" aria-label="Sidebar" lang="en">
-  {%- if !toc.is_empty() %}
-  <a href="#tab-toc" data-tab="toc">Contents</a>
-  {%- endif %}
-  <a href="#tab-bookmarks" data-tab="bookmarks">Bookmarks</a>
-  <a href="#tab-marks" data-tab="marks">Quotes</a>
-  {#- Only while there is a query (reader.js shows it for the live search). #}
-  {%- if let Some(results) = find.results %}
-  <a href="#tab-find" data-tab="find" class="find-tab" title="{{ results.tab_title() }}" aria-label="{{ results.tab_title() }}"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count">{{ results.tab_count() }}</span></a>
-  {%- else %}
-  <a href="#tab-find" data-tab="find" class="find-tab" title="Search results" aria-label="Search results" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count"></span></a>
-  {%- endif %}
-</nav>
-</div>
-{#- With results (no scripts: the form's answer) the Search panel comes first. #}
-{%- if find.results.is_some() %}
-{% include "partials/find_panel.html" %}
-{%- endif %}
-{#- A book without contents has no Contents tab. #}
-{%- if !toc.is_empty() %}
-<section class="tab-panel" id="tab-toc" data-tab="toc" aria-label="Contents">
-{{ toc|safe }}
-</section>
-{%- endif %}
-{% include "partials/annotation_lists.html" %}
-{%- if find.results.is_none() %}
-{% include "partials/find_panel.html" %}
-{%- endif %}
+{% include "partials/reader_sidebar.html" %}
 {% endblock %}
 {% block main %}
-<article class="reader" data-annotations="{{ annotations_href }}" data-position="{{ position_href }}" data-saved-position="{{ saved_position }}" data-max-text="{{ max_text }}" data-max-note="{{ max_note }}"
-  {%- if let Some(progress) = progress %} data-progress-start="{{ progress.start }}" data-progress-end="{{ progress.end }}"{% endif %}>
-  <header class="reader-head">
-    <a class="book-link" href="{{ card_href }}">{{ book_title }}</a>
-    {%- if !part_title.is_empty() %} <span class="muted">· {{ part_title }}</span>{% endif %}
-    {#- reader.js: after a link from the text, the way back to where the reader was. #}
-    <a class="back-to-text" lang="en" hidden>&nbsp;Back to text</a><button type="button" class="icon-button return-close" lang="en" title="Stay here" aria-label="Stay here" hidden>×</button>
-  </header>
-  {% include "partials/reader_nav.html" %}
-  <div class="text">{{ html|safe }}</div>
-  {% include "partials/reader_nav.html" %}
-</article>
-{#- Focus mode: running head and status line (they repeat what the page shows). The
-    running head shows the current chapter (reader.js), before the first one the
-    authors and the title. #}
-<div class="running-head" aria-hidden="true"><div class="bar">
-  <span class="running-title">
-    {%- if let Some(head_title) = head_title %}{{ head_title }}{% else %}{% if !book_authors.is_empty() %}{{ book_authors }} · {% endif %}{{ book_title }}{% endif -%}
-  </span>
-</div></div>
-<div class="status-line" aria-hidden="true"><div class="bar">
-  {#- The way back again (reader.js), with its x that stays here: while shown, they
-      take the place of the track and the figure (reader.css); the pair above the
-      text is the one for screen readers. #}
-  <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
-  <button type="button" class="icon-button return-close" lang="en" tabindex="-1" title="Stay here" hidden>×</button>
-  {#- The track: chapter ticks from the server; reader.js places them and adds the
-      bookmarks, the read part and the current position, and handles clicks. #}
-  <div class="track" data-href="{{ read_href }}" hidden>
-    {%- for chapter in chapters %}<i class="tick chapter" data-at="{{ chapter.at }}" data-title="{{ chapter.title }}"></i>{% endfor -%}
-  </div>
-  {#- A part of notes only comes after the main text. #}
-  <span class="status-progress">{% if let Some(progress) = progress %}{{ progress.label() }}{% else %}100 %{% endif %}</span>
-</div></div>
+{% include "partials/reader_article.html" %}
+{% include "partials/reader_bars.html" %}
 {% include "partials/reader_settings.html" %}
 {% endblock %}

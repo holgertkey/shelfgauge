@@ -1,0 +1,65 @@
+{#- The book's card with the pager and the tabs; reader.js keeps it at the top. -#}
+<div class="sidebar-head">
+{#- The book's card: its title and authors, a line each across the sidebar, cut short
+    with an ellipsis (reader.css); the whole title in the tooltip. On the hub the app
+    fills them in, and the link leads to the book's card in Explore when the catalog
+    kept on the device has it, to the Bookshelf otherwise (hub.js). #}
+<div class="toc-book"><a class="toc-book-link" href="{{ view.card_href }}" title="{{ view.book_title }}{% if !view.book_authors.is_empty() %} — {{ view.book_authors }}{% endif %}"><span class="toc-back" aria-hidden="true">‹</span><span class="toc-book-names"><span class="book-title">{{ view.book_title }}</span><span class="book-authors"{% if view.book_authors.is_empty() %} hidden{% endif %}>{{ view.book_authors }}</span></span></a>
+</div>
+{#- A line of its own under the book link (reader.js, shown with JS only): while the
+    Bookmarks or Quotes tab is open and has something in it, Select all and what can be
+    done with the items checked in the list (on the Quotes tab Copy, which takes
+    everything while nothing is checked, Note for one item, and Export and Delete in
+    the menu behind ⋯; on the Bookmarks tab Note and Delete), and the buttons that page
+    through the open tab like Page Up / Page Down. #}
+<div class="sidebar-tools" hidden lang="en">
+  <div class="list-actions" hidden>
+    <label class="select-all-box"><input type="checkbox" class="select-all" title="Select all" aria-label="Select all"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg></label>
+    <button type="button" class="icon-button list-copy" title="Copy" aria-label="Copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button>
+    <button type="button" class="icon-button list-note" title="Write a note" aria-label="Write a note"><svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
+    <button type="button" class="icon-button list-delete" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
+    <details class="list-more">
+      <summary class="icon-button" title="More" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></summary>
+      <div class="menu">
+        <button type="button" class="list-export"><svg class="icon" aria-hidden="true"><use href="#i-export"></use></svg><span class="menu-label">Export</span></button>
+        <button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg><span class="menu-label">Delete</span></button>
+      </div>
+    </details>
+  </div>
+  <div class="tab-pager">
+    <button type="button" class="icon-button" data-page="-1" title="Page up" aria-label="Page up">‹</button>
+    <button type="button" class="icon-button" data-page="1" title="Page down" aria-label="Page down">›</button>
+  </div>
+</div>
+<nav class="reader-tabs" aria-label="Sidebar" lang="en">
+  {#- A book without contents has no Contents tab (the hub's app removes it). #}
+  {%- if !view.toc.is_empty() %}
+  <a href="#tab-toc" data-tab="toc">Contents</a>
+  {%- else if view.toc_always %}
+  <a href="#tab-toc" data-tab="toc" hidden>Contents</a>
+  {%- endif %}
+  <a href="#tab-bookmarks" data-tab="bookmarks">Bookmarks</a>
+  <a href="#tab-marks" data-tab="marks">Quotes</a>
+  {#- Only while there is a query (reader.js shows it for the live search). #}
+  {%- if let Some(results) = find.results %}
+  <a href="#tab-find" data-tab="find" class="find-tab" title="{{ results.tab_title() }}" aria-label="{{ results.tab_title() }}"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count">{{ results.tab_count() }}</span></a>
+  {%- else %}
+  <a href="#tab-find" data-tab="find" class="find-tab" title="Search results" aria-label="Search results" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span class="tab-count"></span></a>
+  {%- endif %}
+</nav>
+</div>
+{#- With results (no scripts: the form's answer) the Search panel comes first. #}
+{%- if find.results.is_some() %}
+{% include "partials/find_panel.html" %}
+{%- endif %}
+{%- if !view.toc.is_empty() || view.toc_always %}
+<section class="tab-panel" id="tab-toc" data-tab="toc" aria-label="Contents">
+{%- if !view.toc.is_empty() %}
+{{ view.toc|safe }}
+{% endif -%}
+</section>
+{%- endif %}
+{% include "partials/annotation_lists.html" %}
+{%- if find.results.is_none() %}
+{% include "partials/find_panel.html" %}
+{%- endif %}

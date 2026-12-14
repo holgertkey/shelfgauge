@@ -54,6 +54,7 @@ pub mod hub_sync;
 mod layout;
 mod profile;
 mod qr;
+pub(crate) mod reader_view;
 mod routes;
 pub mod security;
 mod sidebar;

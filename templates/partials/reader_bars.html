@@ -1,0 +1,27 @@
+{#- Focus mode: running head and status line (they repeat what the page shows). The
+    running head shows the current chapter (reader.js), before the first one the
+    authors and the title. -#}
+<div class="running-head" aria-hidden="true"><div class="bar">
+  <span class="running-title">
+    {%- if let Some(head_title) = view.head_title %}{{ head_title }}{% else %}{% if !view.book_authors.is_empty() %}{{ view.book_authors }} · {% endif %}{{ view.book_title }}{% endif -%}
+  </span>
+</div></div>
+<div class="status-line" aria-hidden="true"><div class="bar">
+  {%- if view.unsent_mark %}
+  {#- Shown while marks and places wait here for the internet (hub.js `Sync`): only
+      with the page numbers, at the line's left edge; the track stays clean (hub.css). #}
+  <span class="status-unsent" title="Saved on this device; sent when online" hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"></use></svg></span>
+  {%- endif %}
+  {#- The way back again (reader.js), with its x that stays here: while shown, they
+      take the place of the track and the figure (reader.css); the pair above the
+      text is the one for screen readers. #}
+  <a class="back-to-text" lang="en" tabindex="-1" hidden>&nbsp;Back to text</a>
+  <button type="button" class="icon-button return-close" lang="en" tabindex="-1" title="Stay here" hidden>×</button>
+  {#- The track: chapter ticks from the server; reader.js places them and adds the
+      bookmarks, the read part and the current position, and handles clicks. #}
+  <div class="track"{% if !view.read_href.is_empty() %} data-href="{{ view.read_href }}"{% endif %} hidden>
+    {%- for chapter in view.chapters %}<i class="tick chapter" data-at="{{ chapter.at }}" data-title="{{ chapter.title }}"></i>{% endfor -%}
+  </div>
+  {#- A part of notes only comes after the main text. #}
+  <span class="status-progress">{{ view.progress_label }}</span>
+</div></div>

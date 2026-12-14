@@ -1,0 +1,12 @@
+{#- The top bar's field searches the book. Without scripts the library's form opens
+    the part with the results; the hub's app searches on the device (no target). -#}
+<form class="search find-form"{% if !find.action.is_empty() %} action="{{ find.action }}"{% endif %} method="get" role="search" data-href="{{ find.href }}" data-part="{{ find.part }}">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+    {%- if find.part > 1 && !find.action.is_empty() %}
+    <input type="hidden" name="part" value="{{ find.part }}">
+    {%- endif %}
+    <input type="search" name="find" class="find-input" value="{{ find.query }}" placeholder="Search in this book…" aria-label="Search in this book" title="Search in this book (/ or s)" maxlength="1000" autocomplete="off" spellcheck="false">
+    {#- A phone shows the field as a magnifier that opens over the top bar; ✕ closes it
+        (style.css, reader.js). #}
+    <button type="button" class="icon-button find-close" title="Close the search" aria-label="Close the search" hidden>✕</button>
+  </form>

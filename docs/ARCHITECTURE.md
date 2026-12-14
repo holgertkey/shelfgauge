@@ -1942,7 +1942,24 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
   the app's own from `assets/hub/` (excluded from the library's assets) and the
   library's reading files `style.css`, `reader.css`, `theme.js`, `app.js`,
   `reader.js`, `icon.svg` (shared, so the reading view is the instance's). See
-  "Reader app".
+  "Reader app". **One reading view** (V3 Phase 53.5): the markup of the reading view
+  is written once, in the partials `templates/partials/reader_search.html` (the
+  search in the book), `reader_tools.html` (Aa, Note, Bookmark, Focus mode),
+  `reader_sidebar.html` (the book's card, the list actions and the pager, the tabs and
+  their panels), `reader_article.html` (with `reader_nav.html`), `reader_bars.html`
+  (the running head and the status line) and `reader_settings.html`, which both
+  `read.html` and `hub/read.html` are made of; they read one value,
+  `web::reader_view::ReaderView` (with `FindPanel` and the lists), which the library
+  fills for one part and the hub leaves empty (`ReaderView::shell`) for its app to
+  fill in. `tests/reader_markup.rs` compares the two pages' regions (the top bar's
+  reader controls, `.sidebar-head`, `.reader`, `.running-head`, `.status-line`,
+  `#reader-settings`: every element's tag, `id`, classes, `data-*` names, `title`
+  and `aria-label`, in order) and allows only a listed set of differences, each with
+  its reason (the hub's `.status-unsent`; the text, the parts' bars and the track's
+  ticks, which the hub's app fills in; the card's title and the article's saved
+  position and progress, set by `hub.js`). The library leaves out the Contents tab
+  of a book without contents, the hub's app removes it. `partials/sidebar_resizer.html`
+  is the frame's resizer of `base.html`, `hub/read.html` and `hub/mail.html`.
 - **Tests**: `tests/hub.rs` (router with a settable clock: invites, pairing expiry and
   single use, recovery, revocation, blob round trip, account isolation, quotas,
   expiry, takedown, sync paging and tombstones, body limits, rate limits, trusted

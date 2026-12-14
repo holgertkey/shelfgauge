@@ -1,7 +1,8 @@
 {#- The hub's pages: static for every URL (they say nothing about publications); the
     reader app (assets/hub/hub.js) fills them in on the device. The markup follows
-    base.html and read.html, so style.css, reader.css, app.js and reader.js work
-    unchanged. #}
+    base.html, so style.css, reader.css, app.js and reader.js work unchanged; the
+    reading view itself is written once, in the partials `reader_*.html` shared with
+    the library's read.html, and tests/reader_markup.rs keeps the two pages together. #}
 <!DOCTYPE html>
 <html lang="en" class="no-js" data-local-settings{% block html_attrs %}{% endblock %}>
 <head>

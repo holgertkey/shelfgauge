@@ -1690,16 +1690,18 @@ async fn the_sidebar_leads_to_the_card_with_title_and_authors_over_the_pager() {
         "{page}"
     );
 
-    // No authors: no empty line for them.
+    // No authors: no line for them (hidden and empty, as on the hub until its app
+    // fills it in: one markup, tests/reader_markup.rs).
     let anonymous = server
         .ok(&format!("/book/{}/read", lib.id_of("anonymous.fb2")))
         .await
         .body;
     assert!(
-        anonymous.contains("<span class=\"book-title\">Anonymous</span></span></a>"),
+        anonymous.contains(
+            "<span class=\"book-title\">Anonymous</span><span class=\"book-authors\" hidden></span></span></a>"
+        ),
         "{anonymous}"
     );
-    assert!(!anonymous.contains("book-authors"), "{anonymous}");
     assert!(
         anonymous.contains("class=\"toc-book-link\" href=\"/book/"),
         "{anonymous}"
