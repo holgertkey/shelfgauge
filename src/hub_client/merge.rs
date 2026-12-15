@@ -795,6 +795,94 @@ mod tests {
         assert_eq!(local.plain, bookmark);
     }
 
+    /// The conflict policy of an upsert replaces `OR IGNORE` inside the triggers it fires:
+    /// with a change still to push (the hub out of reach, or just not pushed yet), the
+    /// next save of the position and a newer pulled record failed as a duplicate in the
+    /// outbox, and with the record the whole sync.
+    #[test]
+    fn a_change_waiting_for_its_push_is_written_over() {
+        let (userdata, key) = setup();
+        let conn = userdata.lock();
+        let content = [0u8, 1, 2];
+        conn.execute_batch(
+            "UPDATE hub_accounts SET on_this_computer = 1 WHERE profile_id = 1;
+             INSERT INTO hub_shelf (profile_id, book_key, own, kind, state, instance, title,
+                 authors, updated_at)
+             VALUES (1, X'000102', 0, 'upload', 'published', 'Home', 'T', 'A', 1);",
+        )
+        .unwrap();
+        let queued = || -> i64 {
+            conn.query_row("SELECT count(*) FROM hub_outbox", [], |r| r.get(0))
+                .unwrap()
+        };
+        let save = |block: u32, updated_at: i64| {
+            crate::annotations::store::save_position(
+                &conn,
+                ProfileId::FIRST,
+                &crate::annotations::store::ReadingPosition {
+                    book: crate::annotations::BookSnapshot {
+                        key: content.to_vec(),
+                        id: 1,
+                        title: "T".to_owned(),
+                        authors: "A".to_owned(),
+                    },
+                    block: crate::format::model::BlockId::new(block).unwrap(),
+                    offset: 0,
+                    suffix: String::new(),
+                    progress: 5,
+                    updated_at,
+                    finished_at: None,
+                },
+            )
+        };
+        // Reading on before the first place is pushed.
+        save(3, 10).unwrap();
+        assert_eq!(queued(), 1);
+        save(4, 20).unwrap();
+        save(5, 30).unwrap();
+        assert_eq!(queued(), 1);
+
+        // Newer records come from the hub meanwhile: they win, nothing is left to push.
+        let apply = |r: &InRecord| {
+            apply(
+                &conn,
+                ProfileId::FIRST,
+                &key,
+                Some(&personal()),
+                r,
+                &|_| None,
+                "Home",
+            )
+            .unwrap()
+        };
+        let place = serde_json::to_vec(&serde_json::json!({
+            "content_key": "AAEC", "block": 12, "offset": 0, "suffix": "s",
+            "progress": 5, "book_title": "T", "book_authors": "A",
+            "updated_at": 40, "finished_at": null,
+        }))
+        .unwrap();
+        assert_eq!(
+            apply(&sealed("position", &keys::content_id(&content), &place)),
+            Applied::Position(content.to_vec())
+        );
+        assert_eq!(queued(), 0);
+        let note = |text: &str, updated: i64| {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&annotation_json("a1", text)).unwrap();
+            value["updated_at"] = serde_json::json!(updated);
+            sealed("annotation", "a1", &serde_json::to_vec(&value).unwrap())
+        };
+        apply(&note("first", 50));
+        conn.execute("UPDATE annotations SET note = 'here', updated_at = 60", [])
+            .unwrap();
+        assert_eq!(queued(), 1);
+        assert_eq!(
+            apply(&note("newer", 70)),
+            Applied::Annotation(content.to_vec())
+        );
+        assert_eq!(queued(), 0);
+    }
+
     #[test]
     fn a_mark_kept_here_that_wins_goes_to_the_hub_again() {
         let (userdata, key) = setup();

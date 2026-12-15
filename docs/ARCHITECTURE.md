@@ -2249,7 +2249,9 @@ card's shelf section and the sync worker
   saved it", sync state), `hub_shelf` (books on the profile's shelf: content key,
   publication id, book key, own/other instance, state
   `uploading | published | expired | removing`), `hub_outbox` (changes to push, `STRICT`, keys of mixed type)
-  filled by triggers on `annotations` and `reading_positions` for shelf books
+  filled by triggers on `annotations` and `reading_positions` for shelf books (they
+  look for a waiting change themselves since v27: `OR IGNORE` in a trigger does not hold
+  when an upsert fires it)
   (`book_removed` deletions are not pushed). Deleting a profile deletes its hub rows.
 - **Keys and records** (`hub_client::keys`): the account key (32 random bytes) never
   leaves the instance except inside the pairing link's fragment

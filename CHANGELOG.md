@@ -165,6 +165,11 @@ Build numbers (`+NNN`) do not get their own sections.
   kept the older one.
 - The hub reader puts the page back at the place left on Forward too, not only on
   Back, and at the right line in a part with images.
+- On a computer that is one of your devices, reading on in a book of your hub shelf did
+  not save the place while the place before it was still waiting to be sent to the hub
+  (with the hub out of reach, until it was back). A newer note or place from another
+  device could also stop the sync while a change of the same one waited here.
+- A reading position that could not be saved is tried again at the next stop.
 
 ## [0.27.0] - 2026-12-05
 

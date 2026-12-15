@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26,
+    V22, V23, V24, V25, V26, V27,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1009,6 +1009,73 @@ CREATE INDEX admin_log_at ON admin_log (at);
 
 CREATE TABLE export_moves (profile_id INTEGER PRIMARY KEY);
 INSERT INTO export_moves (profile_id) SELECT id FROM profiles WHERE id = 1;
+"#;
+
+/// Version 27: the outbox triggers look for a change already waiting themselves. An
+/// `OR IGNORE` inside a trigger does not hold when an upsert fires it (SQLite uses the
+/// outer statement's conflict policy there): the second save of a position before the
+/// first was pushed failed, and so did a pull of a record with a change waiting here.
+const V27: &str = r#"
+DROP TRIGGER hub_outbox_annotation_insert;
+DROP TRIGGER hub_outbox_annotation_update;
+DROP TRIGGER hub_outbox_position_insert;
+DROP TRIGGER hub_outbox_position_update;
+
+CREATE TRIGGER hub_outbox_annotation_insert AFTER INSERT ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT INTO hub_outbox (profile_id, kind, key)
+    SELECT NEW.profile_id, 'annotation', NEW.id
+     WHERE NOT EXISTS (
+        SELECT 1 FROM hub_outbox
+         WHERE profile_id = NEW.profile_id AND kind = 'annotation' AND key = NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_annotation_update AFTER UPDATE ON annotations
+WHEN NEW.deleted_reason IS NOT 'book_removed' AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT INTO hub_outbox (profile_id, kind, key)
+    SELECT NEW.profile_id, 'annotation', NEW.id
+     WHERE NOT EXISTS (
+        SELECT 1 FROM hub_outbox
+         WHERE profile_id = NEW.profile_id AND kind = 'annotation' AND key = NEW.id);
+END;
+
+CREATE TRIGGER hub_outbox_position_insert AFTER INSERT ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT INTO hub_outbox (profile_id, kind, key)
+    SELECT NEW.profile_id, 'position', NEW.book_key
+     WHERE NOT EXISTS (
+        SELECT 1 FROM hub_outbox
+         WHERE profile_id = NEW.profile_id AND kind = 'position' AND key = NEW.book_key);
+END;
+
+CREATE TRIGGER hub_outbox_position_update AFTER UPDATE ON reading_positions
+WHEN NEW.deleted_at IS NULL AND EXISTS (
+    SELECT 1 FROM hub_shelf s
+     WHERE s.profile_id = NEW.profile_id AND s.book_key = NEW.book_key AND s.state <> 'removing')
+AND EXISTS (
+    SELECT 1 FROM hub_accounts a WHERE a.profile_id = NEW.profile_id AND a.on_this_computer = 1)
+BEGIN
+    INSERT INTO hub_outbox (profile_id, kind, key)
+    SELECT NEW.profile_id, 'position', NEW.book_key
+     WHERE NOT EXISTS (
+        SELECT 1 FROM hub_outbox
+         WHERE profile_id = NEW.profile_id AND kind = 'position' AND key = NEW.book_key);
+END;
 "#;
 
 /// The schema version this build creates and understands.

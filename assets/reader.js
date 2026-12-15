@@ -1804,7 +1804,13 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     saved = key;
     return Promise.resolve(
       source.savePosition({ block: place.block.id, offset: place.offset }, leaving),
-    ).catch((e) => console.error(e));
+    ).catch((e) => {
+      console.error(e);
+      // Not saved: tried again at the next stop, or as the page is left.
+      if (saved === key) {
+        saved = null;
+      }
+    });
   }
 
   // The place in the URL (`?o=` of a "Continue reading" link, with the block as the
@@ -1953,6 +1959,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       if (saving) {
         event.preventDefault();
         Promise.race([saving, new Promise((resolve) => window.setTimeout(resolve, LEAVE_WAIT_MS))]).then(() => {
+          // Pressed again meanwhile: the part is shown already (or another one is).
           go(a.href, { sequential: a.matches(".reader-nav a[rel='next'], .reader-nav a[rel='prev']") });
         });
       }

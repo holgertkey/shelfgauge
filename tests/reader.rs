@@ -1975,6 +1975,13 @@ async fn reader_js_restarts_cleanly() {
         "a navigation outside go"
     );
     assert!(reader_js.contains("window.location.href = href;\n    }\n  }\n"));
+    // A link that waited for the position to be saved is not followed once another
+    // navigation has taken the reader on (the same link pressed twice loaded the page).
+    assert!(
+        reader_js.contains(
+            "if (signal.aborted) {\n            return;\n          }\n          go(a.href,"
+        )
+    );
     // It does not start itself: parts.js does, once per part, here and on the hub.
     assert!(!reader_js.contains("shelfgaugeReaderManual"));
     assert_eq!(reader_js.matches("shelfgaugeReaderStart(").count(), 1);
