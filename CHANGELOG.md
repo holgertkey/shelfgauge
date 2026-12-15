@@ -138,6 +138,8 @@ Build numbers (`+NNN`) do not get their own sections.
   a hub, changing its handle, restoring it from its recovery code (on Settings → Hub
   and `shelfgauge recovery restore`), changing one's name, and choosing one's address
   in an invitation. Full addresses already took it.
+- The library's reader opens another part of a book in the same page, without loading
+  the page again, as the hub reader does. Without scripts it works as before.
 
 ### Fixed
 
@@ -161,9 +163,8 @@ Build numbers (`+NNN`) do not get their own sections.
   changes late): the device or library that holds the newer version pushes it again at
   its next sync. Before, that device kept the newer version to itself, and the others
   kept the older one.
-- In the hub reader, **Continue** in the offer to go on where the book was read on
-  another device did nothing (since the way between parts moved to its own file in this
-  release).
+- The hub reader puts the page back at the place left on Forward too, not only on
+  Back, and at the right line in a part with images.
 
 ## [0.27.0] - 2026-12-05
 

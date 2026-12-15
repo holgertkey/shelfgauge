@@ -2538,30 +2538,6 @@ function partAtShare(list, share) {
   return found;
 }
 
-/** The main-text block at `share` within the rendered part (reader.js's rule). */
-function blockAtShare(text, progress, share) {
-  let total = 0;
-  const leaves = [];
-  const block = /^b[1-9][0-9]*$/;
-  for (const leaf of text.querySelectorAll("[id]")) {
-    const isLeaf = block.test(leaf.id) && !Array.from(leaf.querySelectorAll("[id]")).some((e) => block.test(e.id));
-    if (!isLeaf || leaf.closest(".notes")) {
-      continue;
-    }
-    leaves.push([leaf, total]);
-    total += leaf.textContent.length;
-  }
-  const target = progress.end > progress.start ? ((share - progress.start) / (progress.end - progress.start)) * total : 0;
-  let found = leaves.length ? leaves[0][0] : null;
-  for (const [leaf, chars] of leaves) {
-    if (chars > target) {
-      break;
-    }
-    found = leaf;
-  }
-  return found;
-}
-
 function partNav(summary, index) {
   const count = summary.parts.length;
   const link = (i, rel, label) => el("a", { href: `?part=${i + 1}`, rel, title: `${summary.parts[i].title} (${rel === "prev" ? "←" : "→"})` }, label);
@@ -3169,7 +3145,7 @@ async function renderPart(v, { stop }) {
   document.querySelector(".find-form").dataset.part = index + 1;
   if (Number.isFinite(share) && share >= 0 && share <= SHARE_SCALE && count) {
     // The track's jump into another part: the block at that share, as a fragment.
-    const block = blockAtShare(document.querySelector("article.reader .text"), book.summary.parts[index].progress || { start: 0, end: 0 }, share);
+    const block = window.shelfgaugeParts.blockAtShare(document.querySelector("article.reader .text"), book.summary.parts[index].progress || { start: 0, end: 0 }, share);
     history.replaceState(history.state, "", `?part=${index + 1}${block ? `#${block.id}` : ""}`);
   }
   if (saved && Number.isInteger(saved.block)) {

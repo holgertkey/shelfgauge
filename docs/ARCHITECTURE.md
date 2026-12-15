@@ -1960,6 +1960,19 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
   position and progress, set by `hub.js`). The library leaves out the Contents tab
   of a book without contents, the hub's app removes it. `partials/sidebar_resizer.html`
   is the frame's resizer of `base.html`, `hub/read.html` and `hub/mail.html`.
+  **One way between parts** (V3 Phase 53.5): `read.html` loads `assets/parts.js` (shared
+  with the hub, see "Other parts in the same page" under "Reading view"), `reader.js`
+  and `assets/read.js`, the library's provider and the start of both. Its `render`
+  fetches the address as the browser would load it, parses the page (`DOMParser`) and
+  puts in what a part changes: the title, the article's `data-*`, the part title, the
+  parts' bars, the text, the contents, the lists (so marks made on another device
+  appear, as on a page load), the search of the address, the running head, the progress
+  and the track. There is no route for it, and the same address without scripts or in a
+  new tab is the same page. The fragment of a redirect (`?at=`, `?progress=`) is not
+  known to `fetch`: the block of `at`, or the one at the share (`blockAtShare`, shared
+  with the hub), is put into the address. An error, a redirect out of the book (the
+  sign-in, the choice of a profile), other versions of the scripts or styles (the
+  library updated) or another profile load the page instead.
 - **Tests**: `tests/hub.rs` (router with a settable clock: invites, pairing expiry and
   single use, recovery, revocation, blob round trip, account isolation, quotas,
   expiry, takedown, sync paging and tombstones, body limits, rate limits, trusted
@@ -2049,12 +2062,12 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   manifest and the part are fetched, opened (`crypto.js`) and rendered by the WASM
   module, and the page — the instance's `read.html` markup — is filled in (title,
   part navigation, contents, running head, progress, chapter ticks); then `reader.js`
-  is loaded and started (`shelfgaugeReaderStart`, which the instance's pages run once
-  by themselves). **Other parts in the same page** (Phase 41.1): every navigation of
+  is loaded and started (`shelfgaugeReaderStart`, by `assets/parts.js`). **Other parts in the same page** (Phase 41.1): every navigation of
   `reader.js` goes through its `go`, and `app.js`'s arrows and the links of the book
   through `window.shelfgaugeGo` (`go` in `assets/parts.js`, the way between parts
   shared with the library's reader since Phase 53.5; `hub.js` gives it a provider:
-  `samePart`, `render` = `renderPart`, `reset` = the opening notice closed); another
+  `samePart`, `render` = `renderPart`, `reset` = the opening notice closed; in the
+  library the provider is `assets/read.js`, above); another
   part, or this one at another address, is shown in the page: the start's
   `AbortSignal` is aborted (every listener of `reader.js` is registered with it, its
   timers, frames and observers do nothing after it, and its `onAbort` cleanups save
@@ -2068,9 +2081,12 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   The book, its parts and text in WASM, the sync and the sidebar's lists stay. Reading
   on into the next or the previous part replaces the history entry, a jump (the
   contents, a note, a search hit, the track, a list's place) adds one; `popstate`
-  shows the entry's part with its scroll (`sgY` in `history.state`), so Back returns
-  from a jump and "Back to text"'s `history.back()` stays in the page. A swap that
-  fails loads the page anew. A debug build counts `reader.js`'s listeners on `window`
+  shows the entry's part at the place it was left (the block and how far into it, since
+  images arrive after the text: kept by address in the page for Back and Forward, and
+  as `sgPlace` in `history.state` for an entry left by a link, which a page loaded anew
+  still has), so Back returns from a jump and "Back to text"'s `history.back()` stays
+  in the page. A link pressed again while its part is on the way does nothing. A swap
+  that fails loads the page anew. A debug build counts `reader.js`'s listeners on `window`
   and `document` (`window.sgListeners()`) and logs one without a signal. Pages of other parts (notes in a panel) come from
   `window.shelfgaugeSource.page`, rendered on the device; images are fetched,
   opened and shown through `blob:` URLs when an `<img data-image>` appears (also in

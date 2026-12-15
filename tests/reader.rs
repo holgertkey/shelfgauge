@@ -1919,14 +1919,17 @@ async fn the_sidebar_ends_at_the_visible_screen_edge() {
     assert!(reader_css.contains("max-height: calc(100dvh - var(--topbar-height) - 1rem);"));
 }
 
-/// The hub's reader app shows another part in the same page by restarting reader.js
-/// (Phase 41.1): every listener goes with the start's `signal`, so that none of a part
+/// Another part is shown in the same page by restarting reader.js (Phase 41.1 on the
+/// hub, V3 Phase 53.5 in the library): every listener goes with the start's `signal`, so that none of a part
 /// left keeps running (a listener of an earlier part would save its place into the new
 /// part, or answer a key twice), and every navigation of its own goes through `go`,
-/// which the hub's reader takes within the book.
+/// which assets/parts.js takes within the book.
 #[tokio::test]
 async fn reader_js_restarts_cleanly() {
     let lib = TestLibrary::new();
+    lib.write("full.fb2", FULL);
+    lib.scan();
+    let id = lib.id_of("full.fb2");
     let server = lib.server("/", whole());
     let reader_js = server
         .ok("/assets/reader.js")
@@ -1972,8 +1975,37 @@ async fn reader_js_restarts_cleanly() {
         "a navigation outside go"
     );
     assert!(reader_js.contains("window.location.href = href;\n    }\n  }\n"));
-    // The instance starts it once; the hub's reader app itself.
-    assert!(reader_js.contains("if (!window.shelfgaugeReaderManual) {"));
+    // It does not start itself: parts.js does, once per part, here and on the hub.
+    assert!(!reader_js.contains("shelfgaugeReaderManual"));
+    assert_eq!(reader_js.matches("shelfgaugeReaderStart(").count(), 1);
+    // The read page has the way between parts, the reader, then what starts them.
+    let page = server.ok(&format!("/book/{id}/read")).await.body;
+    let at = |name: &str| {
+        page.find(&format!("/assets/{name}?v="))
+            .unwrap_or_else(|| panic!("{name} is not on the read page"))
+    };
+    assert!(at("parts.js") < at("reader.js"));
+    assert!(at("reader.js") < at("read.js"));
+    let read_js = server
+        .ok("/assets/read.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
+    assert!(read_js.contains("parts.start();"));
+    // What it takes from the next part's page is there under these names.
+    for name in [
+        "class=\"muted part-title\"",
+        "class=\"reader-nav\"",
+        "class=\"text\"",
+        "class=\"annotation-lists\"",
+        "class=\"running-title\"",
+        "class=\"status-progress\"",
+        "class=\"track\"",
+        "id=\"tab-find\"",
+        "data-tab=\"find\"",
+    ] {
+        assert!(page.contains(name), "{name} is not on the read page");
+    }
     // The abort's cleanup is not a listener of the signal (those go before it fires).
     assert!(
         reader_js

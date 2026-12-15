@@ -9,8 +9,9 @@
 // as a page.
 //
 // What a side knows of its book comes from its provider (`init`): the hub's reader app
-// renders a part on the device (assets/hub/hub.js); everything else here knows
-// nothing of where the part comes from.
+// renders a part on the device (assets/hub/hub.js), the library's page takes it from
+// the server's page of that part (assets/read.js); everything else here knows nothing
+// of where the part comes from.
 "use strict";
 
 window.shelfgaugeParts = (() => {
@@ -108,27 +109,91 @@ window.shelfgaugeParts = (() => {
     status.textContent = `${label}${title ? `: ${title}` : ""}`;
   }
 
+  /** The main-text block at `share` within the rendered part (reader.js's rule). */
+  function blockAtShare(text, progress, share) {
+    let total = 0;
+    const leaves = [];
+    const block = /^b[1-9][0-9]*$/;
+    for (const leaf of text.querySelectorAll("[id]")) {
+      const isLeaf = block.test(leaf.id) && !Array.from(leaf.querySelectorAll("[id]")).some((e) => block.test(e.id));
+      if (!isLeaf || leaf.closest(".notes")) {
+        continue;
+      }
+      leaves.push([leaf, total]);
+      total += leaf.textContent.length;
+    }
+    const target = progress.end > progress.start ? ((share - progress.start) / (progress.end - progress.start)) * total : 0;
+    let found = leaves.length ? leaves[0][0] : null;
+    for (const [leaf, chars] of leaves) {
+      if (chars > target) {
+        break;
+      }
+      found = leaf;
+    }
+    return found;
+  }
+
+  /**
+   * The place at the window's scroll `y` in the text shown: `{ y, block, by }`, the
+   * block there and how far into it. Images come without their sizes after the text, so
+   * a height alone would be another place in a part just shown.
+   */
+  function placeAt(y) {
+    let found = null;
+    let by = 0;
+    for (const el of document.querySelectorAll("article.reader .text [id]")) {
+      if (/^b[1-9][0-9]*$/.test(el.id)) {
+        const top = el.getBoundingClientRect().top + window.scrollY;
+        if (top > y) {
+          break;
+        }
+        found = el.id;
+        by = y - top;
+      }
+    }
+    return { y, block: found, by };
+  }
+
+  /** Puts the window back at a place of `placeAt`. */
+  function scrollToPlace(place) {
+    const el = place.block && document.getElementById(place.block);
+    const top = el ? el.getBoundingClientRect().top + window.scrollY + place.by : place.y;
+    window.scrollTo({ top, behavior: "instant" });
+  }
+
   /**
    * Starts the way between parts with `provider`:
    * - `samePart()`: whether the address (after Back or Forward) shows the part
    *   already shown (the browser only scrolls then);
-   * - `render({ y, stop })`: fills the reading view for the address and resolves once
+   * - `render({ stop })`: fills the reading view for the address and resolves once
    *   it is in; it calls `stop()` right before it replaces what is shown (a swap that
    *   came after a start stops the reader again);
    * - `reset()`: the side's own cleanups before a swap.
-   * Gives `open(options)` (the first part, awaited), `navigate(href, { replace })`
+   * Gives `start()` (reader.js started on the part the page came with), `open()` (the
+   * address's part rendered and shown, awaited), `navigate(href, { replace })`
    * (another address in the page, resolves when it is shown), `stop()` (the reader
    * stopped, its position saved) and `close()` (stopped for good: every navigation
    * loads a page again).
    */
   function init(provider) {
-    // reader.js waits for its start here (once per part shown in this page).
-    window.shelfgaugeReaderManual = true;
     guardListeners();
     let controller = null;
     let closed = false;
     // The swaps in turn.
     let swapping = Promise.resolve();
+    let waiting = 0;
+    // The scroll of the part shown and its address: read at a Back or Forward, when the
+    // address is the new one already.
+    let last = { href: location.href, y: 0 };
+    // Where the entries left were, by their addresses (Back, then Forward again). An
+    // entry left by a link has its place in `history.state` too, for a page loaded anew.
+    const places = new Map();
+
+    function noteScroll() {
+      if (waiting === 0) {
+        last = { href: location.href, y: window.scrollY };
+      }
+    }
 
     function stop() {
       if (controller) {
@@ -137,33 +202,42 @@ window.shelfgaugeParts = (() => {
     }
 
     /**
-     * Shows the address's part and starts reader.js on it; `y`: the window's scroll to
-     * put back (an entry of the history), else the address's block, else the top.
+     * Starts reader.js on the part shown; `placed`: at a place put back after it, not
+     * at the address's block.
      */
-    async function show({ y = null } = {}) {
-      await provider.render({ y, stop });
+    function start({ placed = false } = {}) {
+      controller = new AbortController();
+      window.shelfgaugeReader.start(controller.signal, { placed });
+    }
+
+    /**
+     * Shows the address's part and starts reader.js on it; `place`: where to put the
+     * window back (an entry of the history), else the address's block, else the top.
+     */
+    async function show({ place = null } = {}) {
+      await provider.render({ stop });
       // As a page load: the browser goes to the address's block (or the top) before
       // reader.js starts, which then puts the line of a saved place or of `?o=` exactly
       // (a block scrolled to after the start would move that line under the top bar,
       // and the place saved next would be the block before).
       const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-      if (y === null) {
+      if (!place) {
         if (target) {
           target.scrollIntoView();
         } else {
           window.scrollTo({ top: 0, behavior: "instant" });
         }
       }
-      controller = new AbortController();
-      window.shelfgaugeReader.start(controller.signal);
+      start({ placed: Boolean(place) });
       // An entry of the history: its scroll, as the browser puts it back.
-      if (y !== null) {
-        window.scrollTo({ top: y, behavior: "instant" });
+      if (place) {
+        scrollToPlace(place);
       }
     }
 
     /** Shows the address's part in turn after the swaps before; a failure loads it anew. */
     function swap(options = {}) {
+      waiting += 1;
       swapping = swapping.then(async () => {
         try {
           resetPart();
@@ -174,6 +248,8 @@ window.shelfgaugeParts = (() => {
           console.error(e);
           location.reload();
         }
+        waiting -= 1;
+        noteScroll();
       });
       return swapping;
     }
@@ -201,11 +277,23 @@ window.shelfgaugeParts = (() => {
         return false;
       }
       const url = new URL(href, location.href);
-      if (url.origin !== location.origin || url.pathname !== location.pathname || url.search === location.search) {
+      if (url.origin !== location.origin || url.pathname !== location.pathname) {
         return false;
       }
-      // The scroll of the entry left, for Back.
-      history.replaceState(Object.assign({}, history.state, { sgY: window.scrollY }), "");
+      if (url.search === location.search) {
+        if (waiting === 0) {
+          return false;
+        }
+        // Pressed again while that part is on its way.
+        history.replaceState(history.state, "", url.href);
+        return true;
+      }
+      if (waiting === 0) {
+        // The place of the entry left, for Back.
+        const place = placeAt(window.scrollY);
+        places.set(location.href, place);
+        history.replaceState(Object.assign({}, history.state, { sgPlace: place }), "");
+      }
       navigate(url.href, { replace: sequential });
       return true;
     }
@@ -230,15 +318,19 @@ window.shelfgaugeParts = (() => {
         return;
       }
       // The address is the new one already; the text is still the part left.
+      if (waiting === 0) {
+        places.set(last.href, placeAt(last.y));
+      }
       stop();
-      const y = history.state && Number.isFinite(history.state.sgY) ? history.state.sgY : null;
-      swap({ y });
+      swap({ place: places.get(location.href) || (history.state && history.state.sgPlace) || null });
     }
 
     window.shelfgaugeGo = go;
     addEventListener("click", partLink);
     addEventListener("popstate", partBack);
+    addEventListener("scroll", noteScroll, { passive: true });
     return {
+      start,
       open: show,
       navigate,
       stop,
@@ -249,5 +341,5 @@ window.shelfgaugeParts = (() => {
     };
   }
 
-  return { init };
+  return { init, blockAtShare };
 })();

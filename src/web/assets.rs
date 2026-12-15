@@ -102,6 +102,8 @@ mod tests {
             "icon.svg",
             "reader.css",
             "reader.js",
+            "parts.js",
+            "read.js",
         ] {
             assert!(Assets::get(name).is_some(), "{name}");
             assert_eq!(version(name).unwrap().len(), 16);

@@ -3381,9 +3381,7 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     // then puts a saved place's line exactly; scrolled to after the start, the line went
     // under the top bar and the block before it was saved as the place.
     let block = parts_js.find("target.scrollIntoView();").unwrap();
-    let start = parts_js
-        .find("window.shelfgaugeReader.start(controller.signal);")
-        .unwrap();
+    let start = parts_js.find("start({ placed: Boolean(place) });").unwrap();
     assert!(block < start, "the block is scrolled to before the start");
     assert_eq!(parts_js.matches("scrollIntoView").count(), 1);
     // hub.js has one binding named `parts` (the way between parts): a local one hid it

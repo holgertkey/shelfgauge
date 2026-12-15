@@ -6,16 +6,18 @@
 // element `id="b<n>"`); JavaScript strings count UTF-16 units, so offsets are
 // converted at the edges. The server derives the quote from the anchor itself.
 //
-// One start per view of a part (`shelfgaugeReaderStart`). The instance's pages start
-// it once. The hub's reader app (assets/hub/hub.js) shows another part of the book in
-// the same page: it aborts the start's `signal` and starts again on the new part. The
+// One start per view of a part (`shelfgaugeReaderStart`), made by the way between parts
+// (assets/parts.js) in the library and in the hub's reader app: another part of the book
+// is shown in the same page, the start's `signal` aborted and a new start made on it. The
 // abort takes every listener with it (all are registered with `signal`), stops the
 // timers, frames and observers and runs `onAbort`'s cleanups (the position saved,
 // what the reader added to the page outside the text removed). Every navigation the
-// reader makes itself goes through `go`, which the hub's reader takes within the book.
+// reader makes itself goes through `go`, which parts.js takes within the book.
 "use strict";
 
-function shelfgaugeReaderStart(signal) {
+// `placed`: the window is put back at an entry's place after the start (Back, Forward),
+// not at the address's block.
+function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   // Cleanups on abort, in order. Not listeners registered with `signal`: those are
   // removed before the abort event fires.
   const cleanups = [];
@@ -54,9 +56,9 @@ function shelfgaugeReaderStart(signal) {
   };
   const ResizeObserver = stopped(window.ResizeObserver);
   const MutationObserver = stopped(window.MutationObserver);
-  // A navigation of the reader's own: the hub's reader app shows a part of this book
-  // in the page (`shelfgaugeGo` returns true then); `sequential`: the next or the
-  // previous part (reading on, not a jump).
+  // A navigation of the reader's own: parts.js shows a part of this book in the page
+  // (`shelfgaugeGo` returns true then); `sequential`: the next or the previous part
+  // (reading on, not a jump).
   function go(href, { sequential = false } = {}) {
     if (!(window.shelfgaugeGo && window.shelfgaugeGo(href, { sequential }))) {
       window.location.href = href;
@@ -1956,7 +1958,7 @@ function shelfgaugeReaderStart(signal) {
       }
     }, { signal });
     const leave = () => settle(true);
-    // Another part shown in this page (the hub's reader): as when the page is left.
+    // Another part shown in this page: as when the page is left.
     onAbort(leave);
     window.addEventListener("pagehide", leave, { signal });
     document.addEventListener("visibilitychange", () => {
@@ -1972,7 +1974,7 @@ function shelfgaugeReaderStart(signal) {
   function setupRescroll(offset) {
     const id = decodeURIComponent(window.location.hash.slice(1));
     const target = BLOCK_ID.test(id) && document.getElementById(id);
-    if (!target) {
+    if (!target || placed) {
       return;
     }
     let moved = false;
@@ -3171,7 +3173,7 @@ function shelfgaugeReaderStart(signal) {
   function setupPaging() {
     // The previous part opened at its end.
     if (window.location.hash === "#end") {
-      history.replaceState(null, "", window.location.pathname + window.location.search);
+      history.replaceState(history.state, "", window.location.pathname + window.location.search);
       pageTurnUntil = Date.now() + 400;
       window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
     }
@@ -4127,14 +4129,23 @@ function shelfgaugeReaderStart(signal) {
     if (raw.trim()) {
       showResults(true);
       highlightFind(raw);
-      // After app.js has scrolled the sidebar to the current Contents entry.
-      document.addEventListener("DOMContentLoaded", () => {
+      const showItem = () => {
         const item = currentFindItem();
         if (item) {
           const offset = item.getBoundingClientRect().top - sidebar.getBoundingClientRect().top;
-          sidebar.scrollTop += offset - sidebar.clientHeight / 3;
+          // In a page kept open, a result in sight stays where it is.
+          const head = sidebar.querySelector(".sidebar-head").getBoundingClientRect().height;
+          if (document.readyState !== "complete" || offset < head || offset > sidebar.clientHeight - 40) {
+            sidebar.scrollTop += offset - sidebar.clientHeight / 3;
+          }
         }
-      }, { signal });
+      };
+      if (document.readyState === "complete") {
+        showItem();
+      } else {
+        // After app.js has scrolled the sidebar to the current Contents entry.
+        document.addEventListener("DOMContentLoaded", showItem, { signal });
+      }
     }
   }
 
@@ -5324,8 +5335,5 @@ function shelfgaugeReaderStart(signal) {
   }, { signal });
 }
 
+// Started by assets/parts.js, once per part shown.
 window.shelfgaugeReader = { start: shelfgaugeReaderStart };
-// The hub's reader app starts it itself, once per part (`shelfgaugeReaderManual`).
-if (!window.shelfgaugeReaderManual) {
-  shelfgaugeReaderStart(new AbortController().signal);
-}

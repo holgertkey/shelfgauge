@@ -4,7 +4,11 @@
     there, once. tests/reader_markup.rs keeps the two pages together. #}
 {% block head %}
 <link rel="stylesheet" href="{{ layout.urls.asset("reader.css") }}">
+{#- The way between parts (shared with the hub's reader app), the reader, then the
+    library's start of both. #}
+<script src="{{ layout.urls.asset("parts.js") }}" defer></script>
 <script src="{{ layout.urls.asset("reader.js") }}" defer></script>
+<script src="{{ layout.urls.asset("read.js") }}" defer></script>
 {#- For reader views (Firefox Reader View and the like): without them they take an
     epigraph's author for the byline and the tab title for the title. #}
 <meta property="og:title" content="{{ view.book_title }}">
