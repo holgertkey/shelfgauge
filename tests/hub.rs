@@ -2438,6 +2438,61 @@ async fn sync_orders_changes_and_pages_with_since() {
     );
 }
 
+/// A push based on an older version than the hub's is refused record by record, and
+/// says nothing about any other account (V3 Phase 53.6).
+#[tokio::test]
+async fn a_late_push_does_not_replace_a_newer_record() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let ivan = hub.member(&lib, "ivan", 2).await;
+    let push = async |token: &str, records: Value| {
+        let answer = hub
+            .post("/api/sync", Some(token), json!({ "records": records }))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        answer.json()
+    };
+    let first = json!([{ "kind": "p", "id": "n", "data": b64(b"one"), "base": 0 }]);
+    let start = push(&olga.token, first.clone()).await["seq"]
+        .as_i64()
+        .unwrap();
+    // The answer lost and the push repeated: the same number.
+    assert_eq!(
+        push(&olga.token, first).await,
+        json!({ "seqs": [start], "seq": start })
+    );
+    // Another device edited it; a late push of the older version with a new record.
+    let newer = json!([{ "kind": "p", "id": "n", "data": b64(b"two"), "base": start }]);
+    push(&olga.token, newer).await;
+    let late = json!([
+        { "kind": "p", "id": "n", "data": b64(b"late"), "base": start },
+        { "kind": "p", "id": "m", "data": b64(b"new"), "base": start },
+    ]);
+    assert_eq!(
+        push(&olga.token, late.clone()).await,
+        json!({ "seqs": [null, start + 2], "seq": start + 2 })
+    );
+    let alone = json!([late[0].clone()]);
+    assert_eq!(
+        push(&olga.token, alone).await,
+        json!({ "seqs": [null], "seq": null })
+    );
+    let pulled = hub
+        .get(&format!("/api/sync?since={start}"), Some(&olga.token))
+        .await
+        .json();
+    assert_eq!(pulled["records"][0]["data"], b64(b"two"));
+    assert_eq!(pulled["seq"], start + 2);
+    // The same id in another account is another record: nothing to refuse there.
+    let other = json!([{ "kind": "p", "id": "n", "data": b64(b"his"), "base": 0 }]);
+    assert!(push(&ivan.token, other).await["seqs"][0].is_i64());
+    // A 0.27 client sends no base: applied as before, with a number even for the same
+    // bytes (it reads `seq` as a number).
+    let old = json!([{ "kind": "p", "id": "n", "data": b64(b"two") }]);
+    assert_eq!(push(&olga.token, old).await["seq"], start + 3);
+}
+
 #[tokio::test]
 async fn sync_rejects_malformed_records() {
     let hub = TestHub::open();
@@ -2469,6 +2524,10 @@ async fn sync_rejects_malformed_records() {
         ),
         (
             json!([{ "kind": "p", "id": "a", "extra": 1 }]),
+            "bad_request",
+        ),
+        (
+            json!([{ "kind": "p", "id": "a", "data": null, "base": -1 }]),
             "bad_request",
         ),
     ] {
@@ -3402,6 +3461,22 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     let store_js = String::from_utf8(hub.get("/assets/store.js", None).await.body).unwrap();
     assert!(store_js.contains("export async function localWins(p, remote, local) {"));
     assert!(store_js.contains("outbox.put({ kind: local.kind, id: local.id });"));
+    // The base of a push (V3 Phase 53.6): the cursor, moved only after its page was
+    // merged, or the record's own `seq`, which a change made here keeps; a refused
+    // record stays in the outbox. `hub_parts_smoke.mjs` checks how it works.
+    for rule in [
+        "conditional(r) ? { base: Math.max(seen || 0, r.seq || 0) } : {}",
+        "const seq = before && before.hub_id === record.hub_id ? before.seq : null;",
+        "if (seq === null) {",
+        "if ((await push(p)).refused) {",
+    ] {
+        assert!(store_js.contains(rule), "{rule}");
+    }
+    assert_eq!(
+        store_js.matches("seq: null").count(),
+        2,
+        "a record under a new hub id and a book file's snapshot: elsewhere the base is kept"
+    );
     // The reader module: WebAssembly needs its own type to compile while streaming.
     let wasm = hub.get("/assets/pkg/shelfgauge_bg.wasm", None).await;
     assert_eq!(wasm.status, StatusCode::OK);

@@ -137,6 +137,23 @@ fn drop_outbox(
     Ok(())
 }
 
+/// Drops the outbox entry of a mark (`kind`, `key`) just replaced by the hub's: there
+/// is nothing of ours to push. Off the shelf the entry is the mark's deletion on the
+/// hub and stays: the newer version is kept here now, and the book's marks still go
+/// from the hub (V3 Phase 53.6: that deletion was refused as older).
+fn drop_merged(
+    conn: &Connection,
+    profile: ProfileId,
+    kind: &str,
+    key: &dyn rusqlite::ToSql,
+    content: &[u8],
+) -> Result<(), StorageError> {
+    if records::on_shelf(conn, profile, content)? {
+        drop_outbox(conn, profile, kind, key)?;
+    }
+    Ok(())
+}
+
 /// Queues a mark kept here that wins over the hub's different record (`kind`
 /// `annotation` or `position`, `key` its outbox key) to be pushed again: the hub keeps
 /// the last push of a record, and an older one pushed late by another device (one back
@@ -521,7 +538,7 @@ fn annotation(
             a.place_note,
         ],
     )?;
-    drop_outbox(conn, profile, "annotation", &a.id)?;
+    drop_merged(conn, profile, "annotation", &a.id, &content)?;
     Ok(Applied::Annotation(content))
 }
 
@@ -597,7 +614,7 @@ fn position(
             p.finished_at.is_some(),
         ],
     )?;
-    drop_outbox(conn, profile, "position", &content)?;
+    drop_merged(conn, profile, "position", &content, &content)?;
     Ok(Applied::Position(content))
 }
 

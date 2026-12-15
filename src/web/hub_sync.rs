@@ -418,6 +418,7 @@ async fn mark_seen(
                                 &request.id,
                                 plain,
                             )?),
+                            base: None,
                         })
                     })
                     .collect::<Result<Vec<_>, getrandom::Error>>()
@@ -699,6 +700,7 @@ fn answer_request(
             kind,
             id: request.id.clone(),
             data,
+            base: None,
         }],
     )?;
     Ok(())
@@ -1904,15 +1906,22 @@ async fn round(
                 .map(|_| ())
         } else {
             let userdata = state.userdata_handle();
-            let library = library.clone();
-            blocking(move || {
-                let Some(target) = Target::of(&library, &account) else {
-                    return Ok(());
+            let (its_library, its_account) = (library.clone(), account.clone());
+            let pushed = blocking(move || {
+                let Some(target) = Target::of(&its_library, &its_account) else {
+                    return Ok(sync::Pushed::default());
                 };
-                let client = HubClient::new(library.hub_url.clone());
-                sync::push(&userdata, target, &account, &client).map(|_| ())
+                let client = HubClient::new(its_library.hub_url.clone());
+                sync::push(&userdata, target, &its_account, &client)
             })
-            .await?
+            .await?;
+            match pushed {
+                // The hub holds newer versions: merged here, then pushed again.
+                Ok(pushed) if pushed.refused > 0 => sync_account(state, library.clone(), account)
+                    .await?
+                    .map(|_| ()),
+                other => other.map(|_| ()),
+            }
         };
         match result {
             Ok(()) => {

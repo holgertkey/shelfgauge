@@ -28,7 +28,8 @@
 //   record (kind "p" on the hub) is kept under its inner kind and id (annotation,
 //   position, shelf_item) with hub_kind "p" and hub_id (indexed: a deletion arrives
 //   with the hub id only); one of a generation this device lacks stays under ["p",
-//   hub id];
+//   hub id]; "seq" is the hub's version it is, or was made from when changed here
+//   (null: not known; what waits for a push is in "outbox", not told by "seq");
 // - "outbox": { kind, id } of the records changed here and not pushed yet;
 // - "copies": books opened from book files (bookfile.js): { publication,
 //   content_key, title, authors, key_id, imported_at }; "files": their sealed blobs
@@ -38,7 +39,9 @@
 //
 // Merging follows the instance (src/hub_client/merge.rs): per record the newer
 // `updated_at` wins, on equal times the bytewise larger plaintext; a record changed
-// here that loses is replaced and leaves the outbox. Record plaintexts are written
+// here that loses is replaced and leaves the outbox. The hub refuses a push of the
+// person's own records based on an older version than it holds: pulled, merged and
+// pushed again (`push`). Record plaintexts are written
 // exactly as the instance writes them (keys sorted, compact JSON; pinned by
 // tests/fixtures/publication/record_plaintexts.json), since ties compare bytes.
 import * as c from "./crypto.js";
@@ -811,7 +814,20 @@ async function cursor(p) {
  * 31.7); `signal` aborts the call. A record kept here that wins over the hub's
  * different one goes to the outbox again (`localWins`) and is pushed at the end.
  */
-export async function pull(p, { wait = 0, signal } = {}) {
+export async function pull(p, options = {}) {
+  const { changed, again } = await pullOnly(p, options);
+  if (again > 0) {
+    // Best effort: what is not sent now waits in the outbox for the next push.
+    await pushOnce(p).catch(() => 0);
+  }
+  return changed;
+}
+
+// How often a page of records is decided again for those changed here meanwhile.
+const MERGE_PASSES = 10;
+
+/** `pull` without the push at its end: `{ changed, again }` (`again`: to push again). */
+async function pullOnly(p, { wait = 0, signal } = {}) {
   let seq = await cursor(p);
   let changed = 0;
   let again = 0;
@@ -823,69 +839,28 @@ export async function pull(p, { wait = 0, signal } = {}) {
       throw new Error(`sync: ${response.status}`);
     }
     const answer = await response.json();
-    const fromHub = answer.records.map((r) => Object.assign({
+    let left = answer.records.map((r) => Object.assign({
       kind: r.kind, id: r.id, seq: r.seq, data: r.data === null ? null : c.unbase64url(r.data),
     }, r.kind === MAIL_KIND && r.stamp ? { stamp: r.stamp } : {}));
-    // A personal record's deletion names only its hub id.
-    const deleted = fromHub.filter((r) => r.kind === c.PERSONAL_KIND && !r.data).map((r) => r.id);
-    const byHub = await tx(p, ["records"], "readonly", (t) =>
-      Promise.all(deleted.map((id) => done(t.objectStore("records").index("hub").get(id)))));
-    const kept = new Map(deleted.map((id, i) => [id, byHub[i]]));
-    const incoming = [];
-    for (const r of fromHub) {
-      incoming.push(await localOf(p, r, kept.get(r.id)));
+    for (let pass = 0; left.length && pass < MERGE_PASSES; pass++) {
+      const merged = await mergePulled(p, left);
+      changed += merged.changed;
+      again += merged.again;
+      left = merged.left;
     }
-    // Decisions need decrypting, which cannot happen inside a transaction: decide
-    // first, then write only where the local record is still what was compared.
-    const keys = incoming.map((r) => [r.kind, r.id]);
-    const [locals, pending] = await tx(p, ["records", "outbox"], "readonly", (t) => Promise.all([
-      Promise.all(keys.map((k) => done(t.objectStore("records").get(k)))),
-      Promise.all(keys.map((k) => done(t.objectStore("outbox").get(k)))),
-    ]));
-    const take = [];
-    const keep = [];
-    for (let i = 0; i < incoming.length; i++) {
-      const remote = incoming[i];
-      const local = locals[i];
-      if (!(await remoteWins(p, remote, local))) {
-        if (!pending[i] && (await localWins(p, remote, local))) {
-          keep.push(local);
-        }
-        continue;
-      }
-      take.push({ remote, local: local ? local.data : undefined, pending: Boolean(pending[i]) });
+    if (left.length) {
+      break; // Still changing here: the cursor stays, the next pull brings them again.
     }
-    await tx(p, ["state", "records", "outbox"], "readwrite", async (t) => {
-      const records = t.objectStore("records");
-      const outbox = t.objectStore("outbox");
-      const kept = await Promise.all(keep.map((local) => done(records.get([local.kind, local.id]))));
-      keep.forEach((local, i) => {
-        // Unless changed here meanwhile (then it is in the outbox anyway).
-        if (kept[i] && sameBytes(kept[i].data, local.data)) {
-          outbox.put({ kind: local.kind, id: local.id });
-          again += 1;
-        }
-      });
-      const now = await Promise.all(take.map(({ remote }) => done(records.get([remote.kind, remote.id]))));
-      take.forEach(({ remote, local, pending: wasPending }, i) => {
-        const current = now[i] ? now[i].data : undefined;
-        if (!sameBytes(current, local)) {
-          return; // Changed here meanwhile: the next pull decides again.
-        }
-        if (!sameBytes(current, remote.data)) {
-          changed += 1;
-        }
-        records.put(remote);
-        if (wasPending) {
-          outbox.delete([remote.kind, remote.id]);
-        }
-      });
-      t.objectStore("state").put(answer.seq, "seq");
+    // The cursor only after its records: it says which versions were merged here, the
+    // base of a push (`pushOnce`).
+    await tx(p, ["state"], "readwrite", (t) => {
+      const state = t.objectStore("state");
+      state.put(answer.seq, "seq");
       if (!answer.more) {
-        t.objectStore("state").put(Date.now(), "synced_at");
+        state.put(Date.now(), "synced_at");
       }
       if (answer.password_changed) {
-        t.objectStore("state").put(answer.password_changed, "password_changed");
+        state.put(answer.password_changed, "password_changed");
       }
     });
     seq = answer.seq;
@@ -893,11 +868,96 @@ export async function pull(p, { wait = 0, signal } = {}) {
       break;
     }
   }
-  if (again > 0) {
-    // Best effort: what is not sent now waits in the outbox for the next push.
-    await push(p).catch(() => 0);
+  return { changed, again };
+}
+
+/**
+ * Merges records of the hub into the records store: `{ changed, again, left }`, `left`
+ * those to decide once more (changed here meanwhile, or a second record for the same
+ * place: a note moved to a new generation and the deletion of its old record).
+ */
+async function mergePulled(p, fromHub) {
+  // A personal record's deletion names only its hub id.
+  const deleted = fromHub.filter((r) => r.kind === c.PERSONAL_KIND && !r.data).map((r) => r.id);
+  const byHub = await tx(p, ["records"], "readonly", (t) =>
+    Promise.all(deleted.map((id) => done(t.objectStore("records").index("hub").get(id)))));
+  const kept = new Map(deleted.map((id, i) => [id, byHub[i]]));
+  const left = [];
+  const raw = [];
+  const incoming = [];
+  const places = new Set();
+  for (const r of fromHub) {
+    const remote = await localOf(p, r, kept.get(r.id));
+    const place = `${remote.kind}/${remote.id}`;
+    if (places.has(place)) {
+      left.push(r);
+      continue;
+    }
+    places.add(place);
+    raw.push(r);
+    incoming.push(remote);
   }
-  return changed;
+  // Decisions need decrypting, which cannot happen inside a transaction: decide
+  // first, then write only where the local record is still what was compared.
+  const keys = incoming.map((r) => [r.kind, r.id]);
+  const [locals, pending] = await tx(p, ["records", "outbox"], "readonly", (t) => Promise.all([
+    Promise.all(keys.map((k) => done(t.objectStore("records").get(k)))),
+    Promise.all(keys.map((k) => done(t.objectStore("outbox").get(k)))),
+  ]));
+  const take = [];
+  const keep = [];
+  for (let i = 0; i < incoming.length; i++) {
+    const remote = incoming[i];
+    const local = locals[i];
+    if (!remote.data && pending[i] && local && local.data && conditional(local)) {
+      // The book left the shelf, but a change made here has not been on the hub yet:
+      // it is not lost with the deletion, it goes there.
+      continue;
+    }
+    if (!(await remoteWins(p, remote, local))) {
+      if (!pending[i] && (await localWins(p, remote, local))) {
+        keep.push(local);
+      }
+      continue;
+    }
+    take.push({ raw: raw[i], remote, local: local ? local.data : undefined, pending: Boolean(pending[i]) });
+  }
+  let changed = 0;
+  let again = 0;
+  await tx(p, ["records", "outbox"], "readwrite", async (t) => {
+    const records = t.objectStore("records");
+    const outbox = t.objectStore("outbox");
+    const still = await Promise.all(keep.map((local) => done(records.get([local.kind, local.id]))));
+    keep.forEach((local, i) => {
+      // Unless changed here meanwhile (then it is in the outbox anyway).
+      if (still[i] && sameBytes(still[i].data, local.data)) {
+        outbox.put({ kind: local.kind, id: local.id });
+        again += 1;
+      }
+    });
+    const now = await Promise.all(take.map(({ remote }) => done(records.get([remote.kind, remote.id]))));
+    take.forEach(({ raw: r, remote, local, pending: wasPending }, i) => {
+      const current = now[i] ? now[i].data : undefined;
+      if (!sameBytes(current, local)) {
+        left.push(r); // Changed here meanwhile: decided again.
+        return;
+      }
+      if (!sameBytes(current, remote.data)) {
+        changed += 1;
+      }
+      records.put(remote);
+      if (wasPending) {
+        outbox.delete([remote.kind, remote.id]);
+      }
+      if (remote.data && remote.hub_kind === c.PERSONAL_KIND && remote.kind !== c.PERSONAL_KIND) {
+        // A deletion of this very record waiting here (`moveOlder`) is of an older
+        // version: the newer one moves at the next sync.
+        records.delete([c.PERSONAL_KIND, remote.hub_id]);
+        outbox.delete([c.PERSONAL_KIND, remote.hub_id]);
+      }
+    });
+  });
+  return { changed, again, left };
 }
 
 // The longest the hub holds a call (its `wait_max`).
@@ -926,29 +986,63 @@ export async function awaitChange(p, signal) {
 const KEEPALIVE_BYTES = 60 * 1024;
 
 /**
- * Pushes the records changed here. Returns the number pushed; a record changed again
- * while it was on its way stays in the outbox. With `keepalive` (the page is being
- * hidden or left) small pushes outlive the page.
+ * Whether the hub takes record `r` (as kept here) only if it holds no newer version:
+ * the records several devices write, the person's own and the profile.
+ */
+function conditional(r) {
+  return r.hub_kind === c.PERSONAL_KIND || r.kind === "profile";
+}
+
+// The most pushes of one `push`: the first, and two after a pull.
+const PUSHES = 3;
+
+/**
+ * Pushes the records changed here. A record the hub refuses because it holds a newer
+ * version (V3 Phase 53.6) is pulled and merged, then what is still newer here is
+ * pushed again, at most `PUSHES` times. Returns `{ pushed, changed, refused }`: the
+ * records pushed, those the pulls changed here, and those still refused (they wait in
+ * the outbox, as does a record changed again while it was on its way). With `keepalive`
+ * (the page is being hidden or left) small pushes outlive the page, and nothing is
+ * pulled.
  */
 export async function push(p, { keepalive = false } = {}) {
+  let pushed = 0;
+  let changed = 0;
+  for (let n = 1; ; n++) {
+    const once = await pushOnce(p, { keepalive });
+    pushed += once.pushed;
+    if (!once.refused || keepalive || n === PUSHES) {
+      return { pushed, changed, refused: once.refused };
+    }
+    changed += (await pullOnly(p)).changed;
+  }
+}
+
+/** One push of the outbox: `{ pushed, refused }`. */
+async function pushOnce(p, { keepalive = false } = {}) {
   const entries = await tx(p, ["outbox"], "readonly", (t) => done(t.objectStore("outbox").getAll()));
   let pushed = 0;
+  let refused = 0;
   for (let at = 0; at < entries.length; at += PUSH_BATCH) {
     const batch = entries.slice(at, at + PUSH_BATCH);
-    const records = (await tx(p, ["records"], "readonly", (t) =>
-      Promise.all(batch.map((e) => done(t.objectStore("records").get([e.kind, e.id]))))))
-      .filter((r) => r && (!r.data || r.data.length <= MAX_RECORD_BYTES));
+    // With the cursor of the same moment: everything up to it was merged into them.
+    const [seen, found] = await tx(p, ["records", "state"], "readonly", (t) => Promise.all([
+      done(t.objectStore("state").get("seq")),
+      Promise.all(batch.map((e) => done(t.objectStore("records").get([e.kind, e.id])))),
+    ]));
+    const records = found.filter((r) => r && (!r.data || r.data.length <= MAX_RECORD_BYTES));
     if (!records.length) {
       continue;
     }
     // A record without data is a deletion (`null`, as the hub takes it); a personal
-    // one goes under its hub kind and id.
+    // one goes under its hub kind and id. `base`: the newest version seen here, by a
+    // pull (the cursor) or pushed from here since (the record's own `seq`).
     const body = JSON.stringify({
-      records: records.map((r) => ({
+      records: records.map((r) => Object.assign({
         kind: r.hub_kind || r.kind,
         id: r.hub_id || r.id,
         data: r.data ? c.base64url(r.data) : null,
-      })),
+      }, conditional(r) ? { base: Math.max(seen || 0, r.seq || 0) } : {})),
     });
     const response = await api("sync", {
       method: "POST",
@@ -969,17 +1063,25 @@ export async function push(p, { keepalive = false } = {}) {
     const answer = await response.json();
     await tx(p, ["records", "outbox"], "readwrite", async (t) => {
       const store = t.objectStore("records");
+      const outbox = t.objectStore("outbox");
       const now = await Promise.all(records.map((r) => done(store.get([r.kind, r.id]))));
+      const waits = await Promise.all(records.map((r) => done(outbox.get([r.kind, r.id]))));
       records.forEach((r, i) => {
-        if (now[i] && sameBytes(now[i].data, r.data)) {
-          store.put(Object.assign({}, r, { seq: answer.seqs[i] }));
-          t.objectStore("outbox").delete([r.kind, r.id]);
+        const seq = answer.seqs[i];
+        if (seq === null) {
+          refused += 1;
+        } else if (now[i] && sameBytes(now[i].data, r.data)) {
+          store.put(Object.assign({}, r, { seq }));
+          outbox.delete([r.kind, r.id]);
           pushed += 1;
+        } else if (now[i] && waits[i] && now[i].hub_id === r.hub_id) {
+          // Changed again on top of what was just pushed: that is its base.
+          store.put(Object.assign({}, now[i], { seq: Math.max(now[i].seq || 0, seq) }));
         }
       });
     });
   }
-  return pushed;
+  return { pushed, refused };
 }
 
 /** Whether changes made here to account `p` wait to be pushed. */
@@ -1011,7 +1113,9 @@ export async function passwordChanged(p) {
 export async function forgetDevice(p, { offline = false } = {}) {
   if (!offline) {
     try {
-      await push(p);
+      if ((await push(p)).refused) {
+        throw new Error("Some changes made here are not on the hub yet. Try again in a moment.");
+      }
       const response = await api(`devices/${p.device}`, { method: "DELETE" }, p.token);
       if (!response.ok && response.status !== 404) {
         throw new Error(`The hub did not remove this device (${response.status}).`);
@@ -1051,6 +1155,17 @@ async function sealed(p, kind, id, plain) {
 }
 
 /**
+ * Puts `record`, changed here, in the place of the one kept in `records` (an object
+ * store of an open transaction). It keeps that one's `seq`, the version of the hub's it
+ * is based on (`pushOnce`), unless it goes under another hub id (a new generation).
+ */
+async function putLocal(records, record) {
+  const before = await done(records.get([record.kind, record.id]));
+  const seq = before && before.hub_id === record.hub_id ? before.seq : null;
+  records.put(Object.assign({}, record, { seq: seq || null }));
+}
+
+/**
  * Writes record `id` of `kind` changed here (sealed: an annotation, position or own
  * shelf entry under the personal key, anything else under the account key), to be
  * pushed. Throws a NoPersonalKey on a device without the personal key (a position is
@@ -1062,9 +1177,9 @@ export async function write(p, kind, id, value) {
     // The place is not kept on such a device: no error at every page turn.
     return;
   }
-  const record = Object.assign({ seq: null }, await sealed(p, kind, id, plain));
-  await tx(p, ["records", "outbox"], "readwrite", (t) => {
-    t.objectStore("records").put(record);
+  const record = await sealed(p, kind, id, plain);
+  await tx(p, ["records", "outbox"], "readwrite", async (t) => {
+    await putLocal(t.objectStore("records"), record);
     t.objectStore("outbox").put({ kind, id });
   });
 }
@@ -1079,8 +1194,8 @@ export async function remove(p, kind, id) {
   const hub = PERSONAL_KINDS.includes(kind) && p.personal
     ? { hub_kind: c.PERSONAL_KIND, hub_id: await c.personalId(p.personal.mac, kind, id) }
     : {};
-  await tx(p, ["records", "outbox"], "readwrite", (t) => {
-    t.objectStore("records").put(Object.assign({ kind, id, seq: null, data: null, deleted_at: deletedAt }, hub));
+  await tx(p, ["records", "outbox"], "readwrite", async (t) => {
+    await putLocal(t.objectStore("records"), Object.assign({ kind, id, data: null, deleted_at: deletedAt }, hub));
     t.objectStore("outbox").put({ kind, id });
   });
 }
@@ -1128,7 +1243,7 @@ export async function moveOlder(p) {
       continue;
     }
     const record = Object.assign({ seq: null }, await sealed(p, r.kind, r.id, plain));
-    const gone = { kind: c.PERSONAL_KIND, id: r.hub_id, hub_kind: c.PERSONAL_KIND, hub_id: r.hub_id, seq: null, data: null, deleted_at: deletedAt };
+    const gone = { kind: c.PERSONAL_KIND, id: r.hub_id, hub_kind: c.PERSONAL_KIND, hub_id: r.hub_id, data: null, deleted_at: deletedAt };
     await tx(p, ["records", "outbox"], "readwrite", async (t) => {
       const records = t.objectStore("records");
       const now = await done(records.get([r.kind, r.id]));
@@ -1136,7 +1251,7 @@ export async function moveOlder(p) {
         return; // Changed meanwhile: moved at the next sync if still old.
       }
       records.put(record);
-      records.put(gone);
+      records.put(Object.assign({ seq: now.seq || null }, gone));
       t.objectStore("outbox").put({ kind: r.kind, id: r.id });
       t.objectStore("outbox").put({ kind: c.PERSONAL_KIND, id: r.hub_id });
       moved += 1;
@@ -1184,7 +1299,7 @@ export async function forgetOlder(p) {
       if (!r.data) {
         continue;
       }
-      records.put(Object.assign({}, r, { seq: null, data: null, deleted_at: deletedAt }));
+      records.put(Object.assign({}, r, { data: null, deleted_at: deletedAt }));
       t.objectStore("outbox").put({ kind: r.kind, id: r.id });
       n += 1;
     }
@@ -1571,16 +1686,16 @@ export async function mergeSnapshot(p, incoming, { revive }) {
   await tx(p, ["records", "outbox"], "readwrite", async (t) => {
     const records = t.objectStore("records");
     const now = await Promise.all(take.map(({ remote }) => done(records.get([remote.kind, remote.id]))));
-    take.forEach(({ remote, local, push }, i) => {
+    for (const [i, { remote, local, push }] of take.entries()) {
       const current = now[i] ? now[i].data : undefined;
       if (!sameBytes(current, local)) {
-        return; // Changed meanwhile.
+        continue; // Changed meanwhile.
       }
-      records.put(Object.assign({}, remote, { seq: null }));
+      await putLocal(records, remote);
       if (push) {
         t.objectStore("outbox").put({ kind: remote.kind, id: remote.id });
       }
-    });
+    }
   });
 }
 

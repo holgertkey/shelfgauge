@@ -965,7 +965,7 @@ async fn changes_of_shelf_books_are_queued_and_pushed() {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(pushed, 1);
+    assert_eq!((pushed.sent, pushed.refused), (1, 0));
     assert_eq!(lib.outbox(), 0);
     let phone = lib.phone(&hub).await;
     let records = phone.pull(&hub).await;
@@ -1185,7 +1185,11 @@ async fn a_book_removed_from_the_library_keeps_its_records_on_the_hub() {
             sync::push(&userdata, target, &account, &HubClient::new(url)).unwrap()
         })
     };
-    assert_eq!(push(account.clone()).await.unwrap(), 0, "nothing to push");
+    assert_eq!(
+        push(account.clone()).await.unwrap().sent,
+        0,
+        "nothing to push"
+    );
     assert_eq!(lib.outbox(), 0);
     let records = hub.records(&phone.token).await;
     assert_eq!(records.len(), 3);
@@ -5853,4 +5857,257 @@ async fn phone_and_devices_notices_the_computer_removed_at_once() {
     let again = lib.account().unwrap();
     assert!(again.on_this_computer && again.device.is_some());
     assert_eq!(again.personal, phone.personal);
+}
+
+// ---- A late push (V3 Phase 53.6) --------------------------------------------------
+
+/// Pushes the first profile's outbox once, without a pull (the worker between its
+/// full rounds).
+async fn push_only(lib: &Lib) -> shelfgauge::hub_client::sync::Pushed {
+    use shelfgauge::hub_client::{HubClient, sync};
+    let (library, account) = (lib.hub_library(), lib.account().unwrap());
+    let userdata = lib.userdata.clone();
+    tokio::task::spawn_blocking(move || {
+        let client = HubClient::new(library.hub_url.clone());
+        let target = sync::Target::of(&library, &account).unwrap();
+        sync::push(&userdata, target, &account, &client).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+/// Sets the note of annotation `id` in the library at time `at`.
+fn edit(lib: &Lib, id: &str, text: &str, at: i64) {
+    lib.sql(&format!(
+        "UPDATE annotations SET note = '{text}', updated_at = {at} WHERE id = '{id}'"
+    ));
+}
+
+/// The same on the phone, pushed at once.
+async fn edit_on(phone: &common::hub::Phone, hub: &TestHub, id: &str, text: &str, at: i64) {
+    let mut mark = phone.record(hub, "annotation", id).await;
+    mark["note"] = serde_json::json!(text);
+    mark["updated_at"] = serde_json::json!(at);
+    phone.push(hub, "annotation", id, Some(mark)).await;
+}
+
+#[tokio::test]
+async fn saves_in_a_row_are_pushed_without_a_pull() {
+    let (hub, lib, phone, _book, mark) = with_phone().await;
+    let t = shelfgauge::annotations::now();
+    lib.sync().await;
+    for n in 1..=3 {
+        edit(&lib, &mark, &format!("edit {n}"), t + n);
+        let pushed = push_only(&lib).await;
+        assert_eq!((pushed.sent, pushed.refused), (1, 0), "edit {n}");
+        assert_eq!(
+            lib.account().unwrap().last_seq,
+            hub_seq(&hub, &phone.token).await,
+            "the cursor passes its own push"
+        );
+    }
+    assert_eq!(
+        phone.record(&hub, "annotation", &mark).await["note"],
+        "edit 3"
+    );
+}
+
+#[tokio::test]
+async fn a_late_push_of_the_library_leaves_the_newer_note_on_the_hub() {
+    let (hub, lib, phone, book, mark) = with_phone().await;
+    let t = shelfgauge::annotations::now();
+    lib.sync().await;
+    edit_on(&phone, &hub, &mark, "newer, from the phone", t + 50).await;
+    // Made here before it, pushed after it, with a new bookmark.
+    edit(&lib, &mark, "older, from home", t + 10);
+    let other = lib.bookmark(book, "b3").await;
+    let pushed = push_only(&lib).await;
+    assert_eq!((pushed.sent, pushed.refused), (1, 1), "the other one goes");
+    assert_eq!(lib.outbox(), 1, "the refused one waits");
+    phone.record(&hub, "annotation", &other).await;
+    let on_hub = phone.record(&hub, "annotation", &mark).await;
+    assert_eq!(on_hub["note"], "newer, from the phone");
+    lib.sync().await;
+    assert_eq!(
+        note(&lib, &mark).0.as_deref(),
+        Some("newer, from the phone")
+    );
+    assert_eq!(lib.outbox(), 0);
+
+    // Ours newer than one not seen yet: refused, merged and pushed in one sync.
+    edit_on(&phone, &hub, &mark, "second, from the phone", t + 60).await;
+    edit(&lib, &mark, "third, from home", t + 70);
+    assert_eq!(push_only(&lib).await.refused, 1);
+    lib.sync().await;
+    let on_hub = phone.record(&hub, "annotation", &mark).await;
+    assert_eq!(on_hub["note"], "third, from home");
+    assert_eq!(note(&lib, &mark).0.as_deref(), Some("third, from home"));
+    assert_eq!(lib.outbox(), 0);
+}
+
+#[tokio::test]
+async fn the_cursor_never_passes_another_devices_change() {
+    let (hub, lib, phone, book, mark) = with_phone().await;
+    let t = shelfgauge::annotations::now();
+    lib.sync().await;
+    let other = lib.bookmark(book, "b3").await;
+    assert_eq!(push_only(&lib).await.refused, 0);
+    let seen = lib.account().unwrap().last_seq;
+    // Between two pushes of the library.
+    edit_on(&phone, &hub, &mark, "from the phone", t + 50).await;
+    edit(&lib, &other, "a note here", t + 60);
+    assert_eq!(push_only(&lib).await.refused, 0, "another record");
+    assert_eq!(lib.account().unwrap().last_seq, seen, "a gap: pull first");
+    // Its own newer version is above the cursor now: refused once, then pushed.
+    edit(&lib, &other, "a second note here", t + 70);
+    assert_eq!(push_only(&lib).await.refused, 1);
+    lib.sync().await;
+    assert_eq!(note(&lib, &mark).0.as_deref(), Some("from the phone"));
+    assert_eq!(
+        phone.record(&hub, "annotation", &other).await["note"],
+        "a second note here"
+    );
+    assert_eq!(lib.outbox(), 0);
+}
+
+#[tokio::test]
+async fn a_push_whose_answer_was_lost_goes_through_at_the_next_sync() {
+    let (hub, lib, phone, _book, mark) = with_phone().await;
+    lib.sync().await;
+    let seen = lib.account().unwrap().last_seq;
+    edit(&lib, &mark, "kept", shelfgauge::annotations::now() + 5);
+    assert_eq!(push_only(&lib).await.sent, 1);
+    // As if the answer had not arrived: still queued, the cursor where it was.
+    lib.sql(&format!(
+        "UPDATE hub_accounts SET last_seq = {seen};
+         INSERT INTO hub_outbox (profile_id, kind, key) VALUES (1, 'annotation', '{mark}')"
+    ));
+    lib.sync().await;
+    assert_eq!(lib.outbox(), 0);
+    assert_eq!(
+        phone.record(&hub, "annotation", &mark).await["note"],
+        "kept"
+    );
+}
+
+/// A book taken off the shelf while the phone's newer note is not here yet: the note
+/// is merged into the library first, then the marks go from the hub.
+#[tokio::test]
+async fn a_removal_keeps_the_phones_newer_note_in_the_library() {
+    let (hub, lib, phone, book, mark) = with_phone().await;
+    lib.sync().await;
+    let t = shelfgauge::annotations::now();
+    edit_on(&phone, &hub, &mark, "from the phone", t + 50).await;
+    assert_eq!(lib.shelf_action(book, "remove").await, "removed");
+    assert_eq!(note(&lib, &mark), (Some("from the phone".into()), None));
+    assert!(lib.shelf().is_empty());
+    assert_eq!(lib.outbox(), 0);
+    let records = hub.records(&phone.token).await;
+    assert!(
+        (records.iter())
+            .filter(|(kind, ..)| kind == "p" || kind == "delivery")
+            .all(|(_, _, data)| data.is_none()),
+        "all deleted on the hub"
+    );
+}
+
+/// The personal records pulled while nobody's key was here were never opened: after
+/// the sign-in they are, before anything here may replace them.
+#[tokio::test]
+async fn a_computer_signed_in_again_replaces_nothing_it_has_not_opened() {
+    const PASSWORD: &str = "correct horse battery";
+    let (hub, lib, phone, _book, mark) = with_phone().await;
+    let t = shelfgauge::annotations::now();
+    lib.sync().await;
+    let form = [
+        ("action", "password"),
+        ("password", PASSWORD),
+        ("repeat", PASSWORD),
+    ];
+    lib.post("/profile/devices", &form).await;
+    lib.post("/profile/devices", &[("action", "leave")]).await;
+    edit_on(&phone, &hub, &mark, "from the phone", t + 50).await;
+    edit(&lib, &mark, "from home", t + 10);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(
+        note(&lib, &mark).0.as_deref(),
+        Some("from home"),
+        "not opened"
+    );
+    let form = [("action", "here"), ("password", PASSWORD)];
+    let signed = lib.post("/profile/devices", &form).await;
+    assert_eq!(signed.location(), "/profile/devices?done=here");
+    assert!(push_only(&lib).await.refused >= 1);
+    assert_eq!(
+        phone.record(&hub, "annotation", &mark).await["note"],
+        "from the phone"
+    );
+    lib.sync().await;
+    assert_eq!(note(&lib, &mark).0.as_deref(), Some("from the phone"));
+    assert_eq!(lib.outbox(), 0);
+}
+
+/// A hub that refuses every annotation each time: the push ends, more refused entries
+/// than a batch hold up nothing after them, and a sync pushes three times at most.
+#[tokio::test]
+async fn records_refused_every_time_end_the_round_and_hold_up_no_others() {
+    use axum::response::IntoResponse;
+    let (hub, lib, _phone, _book, mark) = with_phone().await;
+    lib.sync().await;
+    lib.sql(&format!(
+        "CREATE TEMP TABLE copies AS
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250)
+             SELECT i, a.* FROM n, annotations a WHERE a.id = '{mark}';
+         UPDATE copies SET id = printf('%08x-2fa1-11d2-883f-0016d3cca427', i);
+         ALTER TABLE copies DROP COLUMN i;
+         INSERT INTO annotations SELECT * FROM copies;
+         INSERT OR IGNORE INTO hub_outbox (profile_id, kind, key)
+             SELECT 1, 'shelf_item', book_key FROM hub_shelf;"
+    ));
+    assert_eq!(lib.outbox(), 251);
+    let pushes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&pushes);
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let counted = Arc::clone(&counted);
+        async move {
+            let path = req.uri().path().to_owned();
+            if req.method() == Method::POST && path == "/api/sync" {
+                let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let seqs: Vec<Option<i64>> = (body["records"].as_array().unwrap().iter())
+                    .map(|r| (r["kind"] != "p").then_some(9000))
+                    .collect();
+                return axum::Json(serde_json::json!({ "seqs": seqs, "seq": null }))
+                    .into_response();
+            }
+            if path == "/api/sync" {
+                let page = serde_json::json!({ "records": [], "seq": 1, "more": false });
+                return axum::Json(page).into_response();
+            }
+            if path == "/api/pub" {
+                return axum::Json(serde_json::json!({ "publications": [] })).into_response();
+            }
+            StatusCode::NOT_FOUND.into_response()
+        }
+    });
+    let port = serve(app).await;
+    point_at(&lib, &format!("http://127.0.0.1:{port}"));
+    let pushed = push_only(&lib).await;
+    assert_eq!((pushed.sent, pushed.refused), (1, 250));
+    assert_eq!(lib.outbox(), 250, "the delivery went");
+    let once = pushes.swap(0, std::sync::atomic::Ordering::SeqCst);
+    lib.sync().await;
+    let sync = pushes.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        sync <= once * 3,
+        "{sync} pushes in a sync, {once} in a push"
+    );
+    assert_eq!(lib.outbox(), 250, "they wait for the next sync");
+    // The real hub takes them.
+    point_at(&lib, &hub.url);
+    lib.sync().await;
+    assert_eq!(lib.outbox(), 0);
 }

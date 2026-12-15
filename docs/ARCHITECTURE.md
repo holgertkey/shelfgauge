@@ -1873,6 +1873,13 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
   `annotation`, `position` and an opaque ciphertext; every change gets the account's
   next `seq`, a deletion keeps the row as a tombstone (`data: null`) with a new `seq`.
   A pull answers records after `since` in `seq` order with a cursor `seq` and `more`.
+  A pushed record may carry `base`, the newest `seq` of it the client has seen (0:
+  none): the hub applies it only if it holds nothing newer, so a late push (a device
+  back online) never replaces a newer version (V3 Phase 53.6). Refusals are per
+  record: `seqs` has `null` in its place, the others are applied; a refused one takes
+  no `seq`, asks no quota and wakes nobody (`seq` is the last applied, or `null`). The
+  very bytes the hub holds, pushed again with a `base`, answer the kept `seq`. Without
+  a `base` (a 0.27 client, and the kinds with one writer) a record is always applied.
 - **Limits**: body limits per route (64 KiB JSON, 16 MiB / 500 records per push, 1 MiB
   per record, `max_blob_bytes` per blob), quotas checked inside the write transaction
   (a refused blob is not written, a refused push stores nothing), a token bucket per
@@ -2173,10 +2180,17 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   the page opens, when the device comes online and every five minutes while visible,
   pushes when the page is hidden. Pulled records merge by the instance's rule (newer
   `updated_at`, ties by plaintext bytes); a pending local change that loses leaves the
-  outbox; a `null` record (the book left the shelf) always wins; a record of this
+  outbox; a `null` record (the book left the shelf) wins, except over a change of the
+  person's own records waiting here, which goes to the hub instead; a record of this
   device's own (a personal record or the profile) that wins over a different pulled
   one goes back to the outbox and is pushed at the end of the pull (`store.localWins`:
-  the hub keeps the last push, and an older version pushed late may have replaced it). Lists redraw when a
+  a client of 0.27 pushes without a base, and its late push may have replaced it). The
+  person's own records and the profile go with a `base`: the pull cursor, moved only
+  after its page was merged, or the record's own `seq` from a push since (a change made
+  here keeps the `seq` of the record it replaces). So a refusal always means a version
+  the next pull brings: `store.push` pulls, merges and pushes again (three pushes at
+  most, then the record waits for the next sync); a push as the page is hidden
+  (`keepalive`) is not repeated. Lists redraw when a
   pull changed records (`shelfgauge:lists` event). Opened from the shelf, a book opens
   at once at this device's position and pulls in the background (Phase 41.1,
   `opening` in `hub.js`): a newer position from another device moves the page there
@@ -2307,8 +2321,14 @@ card's shelf section and the sync worker
   as finished at its `updated_at` when its progress is 1000 (the old mark).
 - **Push** (`hub_client::sync::push`): batches of 200 outbox entries; the user-data
   lock is never held during a hub call; an entry leaves the outbox only if its record
-  reads the same after the push (a change made meanwhile stays queued). Records sealed
-  larger than 1 MiB stay local (logged as a count). For a book on the shelf, a missing
+  reads the same after the push (a change made meanwhile stays queued). Personal
+  records carry a `base`, the cursor (`last_seq`) read with them; the cursor passes the
+  library's own pushes as long as their numbers follow it without a gap (`skip_own`),
+  so saves in a row are not refused. A refused entry stays queued and holds up no
+  other; `sync_once` pulls, merges and pushes again (three pushes at most), and a push
+  between the full rounds that was refused starts a full sync. Signing in on this
+  computer resets the cursor: the person's records pulled before were never opened.
+  Records sealed larger than 1 MiB stay local (logged as a count). For a book on the shelf, a missing
   annotation or position (its book removed from the library, a purged row) is never
   pushed as a deletion, so a rescan with a drive unmounted keeps the marks on the
   devices; for a book off the shelf every queued record is a deletion. A second
@@ -2320,9 +2340,9 @@ card's shelf section and the sync worker
   newer `updated_at` wins (a tombstone, `deleted_at`, like any change); on equal times
   the bytewise larger plaintext wins (the reader app must use the same rule). A winning
   record is written and its outbox entry dropped (no echo); the echo of the library's
-  own push changes nothing. The hub keeps the last push of a record (it cannot compare
-  sealed records), so an older version pushed late (a device back online) can replace
-  a newer one there: a local annotation or position that wins over a different pulled
+  own push changes nothing. Off the shelf, the queued deletion of a mark stays when the
+  mark's newer version is merged. A client of 0.27 pushes without a `base`, so its older
+  version pushed late can still replace a newer one on the hub: a local annotation or position that wins over a different pulled
   one goes back to the outbox (`merge::push_again`, only while its book is on the hub
   shelf, never for an echo, a `null` record or one that does not open), so all
   clients converge at the next sync of the one holding the newer version (V3 Phase

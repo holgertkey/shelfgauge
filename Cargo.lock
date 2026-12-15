@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge"
-version = "0.27.0+053"
+version = "0.27.0+054"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-core"
-version = "0.27.0+053"
+version = "0.27.0+054"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "shelfgauge-wasm"
-version = "0.27.0+053"
+version = "0.27.0+054"
 dependencies = [
  "askama",
  "base64",

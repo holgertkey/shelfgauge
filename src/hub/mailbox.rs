@@ -665,6 +665,7 @@ pub fn reply_write(
         kind: INBOX_KIND.into(),
         id: stored.clone(),
         data,
+        base: None,
     };
     let rules = QuotaRules::of(config);
     let seqs = store::push_records(
@@ -681,7 +682,7 @@ pub fn reply_write(
          VALUES (?1, ?2, ?3)",
         params![token.hash.as_slice(), token.account, stored],
     )?;
-    Ok(seqs.first().copied())
+    Ok(seqs.first().copied().flatten())
 }
 
 /// Revokes the reply token with the SHA-256 `hash` of `account`; whether it was one.

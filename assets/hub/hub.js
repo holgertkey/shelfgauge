@@ -2689,8 +2689,11 @@ class Sync {
   async push(options) {
     clearTimeout(this.timer);
     try {
-      await store.push(this.p, options);
-      this.pushed(true);
+      const { changed, refused } = await store.push(this.p, options);
+      this.pushed(!refused);
+      if (changed > 0) {
+        this.onChange();
+      }
     } catch (e) {
       this.pushed(false);
       this.failed(e);
@@ -2714,14 +2717,16 @@ class Sync {
     if (!this.running) {
       this.running = (async () => {
         try {
+          let changed = 0;
           try {
-            await store.push(this.p);
-            this.pushed(true);
+            const sent = await store.push(this.p);
+            changed = sent.changed;
+            this.pushed(!sent.refused);
           } catch (e) {
             this.pushed(false);
             throw e;
           }
-          if ((await store.pull(this.p)) > 0) {
+          if (changed + (await store.pull(this.p)) > 0) {
             this.onChange();
           }
           if (this.onSynced) {

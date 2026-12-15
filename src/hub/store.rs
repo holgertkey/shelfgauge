@@ -1227,6 +1227,10 @@ pub struct RecordChange {
     pub id: String,
     /// The new ciphertext; `None` deletes the record.
     pub data: Option<Vec<u8>>,
+    /// The newest sequence number of this record the client has seen (0: none): the
+    /// change is refused when the record is newer here (V3 Phase 53.6). `None` applies
+    /// it in any case.
+    pub base: Option<i64>,
 }
 
 /// A library's own quotas; `None` takes the hub's value, `Some(0)` is no limit.
@@ -4020,6 +4024,12 @@ pub fn pending_requests(
 /// number; the whole batch is refused if it would exceed the library's byte quota
 /// (its own over the hub's `defaults`) or, when it adds bytes, the hub's
 /// `max_total_bytes`. Returns the sequence numbers.
+///
+/// A change with a [`RecordChange::base`] older than the record here is refused alone
+/// (`None` in its place; the rest of the batch is applied): a device back from offline
+/// never replaces a newer version it has not seen. A change with a base that carries
+/// the very bytes kept here is the same push again (its answer was lost): nothing is
+/// written, the kept sequence number is the answer.
 #[allow(clippy::too_many_arguments)]
 pub fn push_records(
     conn: &mut Connection,
@@ -4029,7 +4039,7 @@ pub fn push_records(
     rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
-) -> Result<Vec<i64>, HubError> {
+) -> Result<Vec<Option<i64>>, HubError> {
     let tx = conn.transaction()?;
     let seqs = push_records_in(&tx, library, account, changes, rules, max_total_bytes, now)?;
     tx.commit()?;
@@ -4046,7 +4056,7 @@ pub fn push_records_in(
     rules: &QuotaRules,
     max_total_bytes: u64,
     now: i64,
-) -> Result<Vec<i64>, HubError> {
+) -> Result<Vec<Option<i64>>, HubError> {
     let quotas = effective_quotas(tx, library, rules, now)?;
     let before = if max_total_bytes > 0 {
         total_bytes(tx)?
@@ -4054,7 +4064,31 @@ pub fn push_records_in(
         0
     };
     let mut seqs = Vec::with_capacity(changes.len());
+    let mut written = false;
     for change in changes {
+        if let Some(base) = change.base {
+            let kept: Option<(i64, bool)> = tx
+                .prepare_cached(
+                    "SELECT seq, data IS ?4 FROM records
+                      WHERE account_id = ?1 AND kind = ?2 AND record_id = ?3",
+                )?
+                .query_row(params![account, change.kind, change.id, change.data], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            match kept {
+                Some((seq, true)) => {
+                    seqs.push(Some(seq));
+                    continue;
+                }
+                Some((seq, false)) if seq > base => {
+                    seqs.push(None);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        written = true;
         let seq: i64 = tx
             .prepare_cached("UPDATE accounts SET seq = seq + 1 WHERE id = ?1 RETURNING seq")?
             .query_row([account], |r| r.get(0))?;
@@ -4072,7 +4106,10 @@ pub fn push_records_in(
             change.data,
             now
         ])?;
-        seqs.push(seq);
+        seqs.push(Some(seq));
+    }
+    if !written {
+        return Ok(seqs);
     }
     if quotas.max_bytes > 0 && library_bytes(tx, library)? > quotas.max_bytes {
         return Err(HubError::Quota("bytes"));
@@ -5043,7 +5080,62 @@ mod tests {
             kind: "annotation".into(),
             id: id.into(),
             data: Some(data.to_vec()),
+            base: None,
         }
+    }
+
+    /// A push based on an older version than the one here is refused alone, takes no
+    /// sequence number and is in no quota (V3 Phase 53.6).
+    #[test]
+    fn a_change_based_on_an_older_version_is_refused_alone() {
+        let mut conn = open_in_memory();
+        let lib = library(&mut conn, "smiths");
+        let account = lib.owner.unwrap();
+        let based = |id: &str, data: Option<&[u8]>, base: i64| RecordChange {
+            data: data.map(<[u8]>::to_vec),
+            base: Some(base),
+            ..change(id, b"")
+        };
+        let mut push = |changes: &[RecordChange], max_bytes: u64| {
+            let mut rules = QuotaRules::default();
+            rules.quotas.max_bytes = max_bytes;
+            push_records(&mut conn, lib.library, account, changes, &rules, 0, 5)
+        };
+        // New records: base 0, and any base without a row.
+        let new = [based("a", Some(b"a1"), 0), based("b", Some(b"b1"), 7)];
+        assert_eq!(push(&new, 0).unwrap(), [Some(1), Some(2)]);
+        // Base 0 on a record that exists; the others of the batch go.
+        let mixed = [
+            based("a", Some(b"late"), 0),
+            based("b", Some(b"b2"), 2),
+            based("c", Some(b"c1"), 2),
+        ];
+        assert_eq!(push(&mixed, 0).unwrap(), [None, Some(3), Some(4)]);
+        // The same bytes again, whatever the base: the kept number, nothing written.
+        assert_eq!(push(&[based("b", Some(b"b2"), 0)], 0).unwrap(), [Some(3)]);
+        // Deletions by the same rule, and a deleted row like any other.
+        assert_eq!(push(&[based("b", None, 2)], 0).unwrap(), [None]);
+        assert_eq!(push(&[based("b", None, 3)], 0).unwrap(), [Some(5)]);
+        assert_eq!(push(&[based("b", None, 0)], 0).unwrap(), [Some(5)]);
+        assert_eq!(push(&[based("b", Some(b"b3"), 3)], 0).unwrap(), [None]);
+        assert_eq!(push(&[based("b", Some(b"b3"), 5)], 0).unwrap(), [Some(6)]);
+        // Refused alone: no quota is asked, even a full one.
+        assert_eq!(push(&[based("a", Some(b"long"), 0)], 1).unwrap(), [None]);
+        // Without a base as before: applied in any case, the same bytes too.
+        assert_eq!(push(&[change("a", b"a2")], 0).unwrap(), [Some(7)]);
+        assert_eq!(push(&[change("a", b"a2")], 0).unwrap(), [Some(8)]);
+        let (records, _) = pull_records(&conn, account, 0, 10, true).unwrap();
+        let kept: Vec<_> = (records.iter())
+            .map(|r| (r.id.as_str(), r.seq, r.data.as_deref()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("c", 4, Some(&b"c1"[..])),
+                ("b", 6, Some(&b"b3"[..])),
+                ("a", 8, Some(&b"a2"[..])),
+            ]
+        );
     }
 
     /// A pull pages by `limit` and never makes SQLite prepare its statement again (a
@@ -5098,7 +5190,7 @@ mod tests {
             5,
         )
         .unwrap();
-        assert_eq!(seqs, [1, 2]);
+        assert_eq!(seqs, [Some(1), Some(2)]);
         let (records, more) = pull_records(&conn, lib.owner.unwrap(), 0, 10, true).unwrap();
         assert!(!more);
         assert_eq!(records.len(), 1);

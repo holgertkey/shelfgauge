@@ -404,6 +404,7 @@ pub fn deliver(
         kind: MAIL_KIND.into(),
         id: id.clone(),
         data: Some(data),
+        base: None,
     };
     store::push_records_in(
         &tx,

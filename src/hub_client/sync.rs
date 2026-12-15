@@ -9,6 +9,11 @@
 //! The user-data lock is never held during a hub call. A pushed entry leaves the
 //! outbox only if its record still reads the same afterwards: a change made while the
 //! push was on the way stays queued for the next one.
+//!
+//! A personal record goes with its base, the pull cursor as it was when the record was
+//! read (everything up to it was merged here): the hub refuses it when it holds a
+//! newer version, so a late push never replaces one (V3 Phase 53.6). A refused entry
+//! stays in the outbox until a pull has merged that version ([`push_merged`]).
 
 use rusqlite::{Connection, params};
 
@@ -106,10 +111,13 @@ impl Out {
         }
     }
 
+    /// Sealed for the hub; `seen` is the cursor up to which the account's records were
+    /// merged here: the base of a personal record (deliveries have one writer).
     fn seal(
         &self,
         key: &AccountKey,
         personal: Option<&PersonalKey>,
+        seen: i64,
     ) -> Result<OutRecord, ClientError> {
         let data = match (&self.plain, &self.inner, personal) {
             (None, ..) => None,
@@ -123,6 +131,7 @@ impl Out {
             kind: self.kind,
             id: self.id.clone(),
             data,
+            base: (self.kind == keys::PERSONAL_KIND).then_some(seen),
         })
     }
 }
@@ -252,19 +261,21 @@ fn current(
     }))
 }
 
-/// Up to `limit` outbox entries of `profile` with their records.
+/// Up to `limit` outbox entries of `profile` with their records, without those of
+/// `skip`.
 fn pending(
     conn: &Connection,
     profile: ProfileId,
     key: &AccountKey,
     personal: Option<&PersonalKey>,
+    skip: &[(&'static str, OutboxKey)],
     limit: usize,
 ) -> Result<Vec<Pending>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT kind, key FROM hub_outbox WHERE profile_id = ?1 ORDER BY kind, key LIMIT ?2",
     )?;
     let entries: Vec<(String, rusqlite::types::Value)> = stmt
-        .query_map(params![profile.0, limit as i64], |row| {
+        .query_map(params![profile.0, (limit + skip.len()) as i64], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -275,6 +286,9 @@ fn pending(
             rusqlite::types::Value::Blob(b) => OutboxKey::Blob(b),
             _ => continue,
         };
+        if out.len() == limit || skip.iter().any(|(k, e)| *k == name && *e == entry) {
+            continue;
+        }
         match kind(&name) {
             Some(kind) => match current(conn, profile, key, personal, kind, &entry)? {
                 Some(p) => out.push(p),
@@ -299,7 +313,18 @@ fn forget(
     Ok(())
 }
 
-/// Pushes the outbox of `account`'s profile; answers the number of records pushed.
+/// What [`push`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pushed {
+    /// Records the hub took.
+    pub sent: usize,
+    /// Outbox entries it refused because it holds a newer version: they wait for a
+    /// pull ([`push_merged`]).
+    pub refused: usize,
+}
+
+/// Pushes the outbox of `account`'s profile once; a refused entry stays in it and
+/// holds up no other.
 ///
 /// Runs blocking HTTP: call it on a blocking thread.
 pub fn push(
@@ -307,59 +332,151 @@ pub fn push(
     target: Target<'_>,
     account: &HubAccount,
     client: &HubClient,
-) -> Result<usize, SyncError> {
+) -> Result<Pushed, SyncError> {
     let profile = account.profile;
     let personal = personal_key(userdata, account)?;
     let personal = personal.as_ref();
     let mut pushed = 0;
-    // Each round empties at least one entry or stops: a record changed during every
-    // push would otherwise keep the loop going.
+    let mut refused = Vec::new();
+    // Each round empties at least one entry, finds one refused (left out of the next
+    // rounds) or stops: a record changed during every push would otherwise keep the
+    // loop going.
     for _ in 0..1000 {
-        let batch = pending(&userdata.lock(), profile, &account.key, personal, BATCH)?;
+        let (batch, seen) = {
+            let conn = userdata.lock();
+            let batch = pending(&conn, profile, &account.key, personal, &refused, BATCH)?;
+            (batch, store::last_seq(&conn, profile)?)
+        };
         if batch.is_empty() {
             break;
         }
         let mut out = Vec::with_capacity(batch.len());
-        let mut too_large = Vec::new();
+        let mut too_large = 0;
+        // Where each entry's records are in `out`.
+        let mut places = Vec::with_capacity(batch.len());
         for p in &batch {
             let sealed = (p.records.iter())
-                .map(|r| r.seal(&account.key, personal))
+                .map(|r| r.seal(&account.key, personal, seen))
                 .collect::<Result<Vec<_>, _>>()?;
             if (sealed.iter()).any(|r| r.data.as_ref().is_some_and(|d| d.len() > MAX_RECORD)) {
-                too_large.push(p);
+                too_large += 1;
+                places.push(out.len()..out.len());
                 continue;
             }
+            places.push(out.len()..out.len() + sealed.len());
             out.extend(sealed);
         }
-        let sent = out.len();
-        if !out.is_empty() {
-            push_records(userdata, client, target, account, out)?;
-        }
+        let taken = if out.is_empty() {
+            Vec::new()
+        } else {
+            push_records(userdata, client, target, account, out, seen)?
+        };
         let conn = userdata.lock();
         let mut done = 0;
-        for p in &batch {
+        for (p, place) in batch.iter().zip(places) {
+            if !taken[place].iter().all(|t| *t) {
+                refused.push((p.kind, p.key.clone()));
+                done += 1;
+                continue;
+            }
             let now = current(&conn, profile, &account.key, personal, p.kind, &p.key)?;
             if now.is_none_or(|n| n.records == p.records) {
                 forget(&conn, profile, p.kind, &p.key)?;
                 done += 1;
             }
         }
-        if !too_large.is_empty() {
+        if too_large > 0 {
             tracing::warn!(
                 profile = profile.0,
-                count = too_large.len(),
+                count = too_large,
                 "records too large for the hub stay on this library"
             );
         }
-        pushed += sent;
+        pushed += taken.iter().filter(|t| **t).count();
         if done == 0 {
             break;
         }
     }
-    if pushed > 0 {
-        tracing::debug!(profile = profile.0, count = pushed, "records pushed");
+    let refused = refused.len();
+    if pushed + refused > 0 {
+        tracing::debug!(
+            profile = profile.0,
+            count = pushed,
+            refused,
+            "records pushed"
+        );
     }
-    Ok(pushed)
+    Ok(Pushed {
+        sent: pushed,
+        refused,
+    })
+}
+
+/// The most pushes of one [`push_merged`]: the first, and two after a pull.
+const PUSHES: usize = 3;
+
+/// Pushes the outbox of `account`'s profile; while the hub refuses entries for a newer
+/// version, pulls and merges it (the entry goes, or stays as the newer one) and pushes
+/// again, at most [`PUSHES`] times: what is refused even then waits for the next sync.
+/// What was pushed, pulled and merged is added to `report`. Runs blocking HTTP.
+fn push_merged(
+    userdata: &UserData,
+    target: Target<'_>,
+    account: &HubAccount,
+    client: &HubClient,
+    book_id: &dyn Fn(&[u8]) -> Option<i64>,
+    instance: &str,
+    report: &mut Report,
+) -> Result<(), SyncError> {
+    for n in 1..=PUSHES {
+        let pushed = push(userdata, target, account, client)?;
+        report.pushed += pushed.sent;
+        if pushed.refused == 0 || n == PUSHES {
+            break;
+        }
+        pull(userdata, target, account, client, book_id, instance, report)?;
+    }
+    Ok(())
+}
+
+/// Moves the pull cursor of `profile` over this library's own push, answered with
+/// `seqs`: as far as they follow `seen` (the cursor before the push) without a gap,
+/// nobody else changed the account, so everything up to there is known here. Without
+/// this, the second save of a place before the next pull would be refused for the
+/// first one. After a gap the cursor stays: another client's change is in it and must
+/// be pulled.
+fn skip_own(
+    userdata: &UserData,
+    profile: ProfileId,
+    seen: i64,
+    seqs: &[Option<i64>],
+) -> Result<i64, StorageError> {
+    let mut known = seen;
+    for seq in seqs.iter().flatten().filter(|s| **s > seen) {
+        if *seq != known + 1 {
+            break;
+        }
+        known = *seq;
+    }
+    if known > seen {
+        store::set_last_seq(&userdata.lock(), profile, known)?;
+    }
+    Ok(known)
+}
+
+/// Pushes `records` only this library writes by its token, and moves the cursor over
+/// them ([`skip_own`]).
+fn push_own(
+    userdata: &UserData,
+    client: &HubClient,
+    target: Target<'_>,
+    profile: ProfileId,
+    records: &[OutRecord],
+) -> Result<(), SyncError> {
+    let seen = store::last_seq(&userdata.lock(), profile)?;
+    let seqs = client.push(target.token, Some(target.id), records)?;
+    skip_own(userdata, profile, seen, &seqs)?;
+    Ok(())
 }
 
 /// Pushes `records` of `account`: its personal records by this computer's device
@@ -370,32 +487,46 @@ pub fn push(
 /// A device token the hub refuses (the person removed this computer from their
 /// devices elsewhere) ends "this computer is my device" here ([`signed_out`]); the
 /// library's token is untouched.
+/// Answers for each record whether it needs no other push: `false` for one the hub
+/// refused for a newer version. `seen` is the cursor the records were read at.
 fn push_records(
     userdata: &UserData,
     client: &HubClient,
     target: Target<'_>,
     account: &HubAccount,
     records: Vec<OutRecord>,
-) -> Result<(), SyncError> {
+    seen: i64,
+) -> Result<Vec<bool>, SyncError> {
     let Some((_, token)) = &account.device else {
-        client.push(target.token, Some(target.id), &records)?;
-        return Ok(());
+        let seqs = client.push(target.token, Some(target.id), &records)?;
+        skip_own(userdata, account.profile, seen, &seqs)?;
+        return Ok(seqs.iter().map(Option::is_some).collect());
     };
+    let mut taken = vec![true; records.len()];
     let (personal, library): (Vec<_>, Vec<_>) = records
         .into_iter()
-        .partition(|r| r.kind == keys::PERSONAL_KIND);
+        .enumerate()
+        .partition(|(_, r)| r.kind == keys::PERSONAL_KIND);
+    let mut seen = seen;
     if !library.is_empty() {
-        client.push(target.token, Some(target.id), &library)?;
+        let library: Vec<_> = library.into_iter().map(|(_, r)| r).collect();
+        let seqs = client.push(target.token, Some(target.id), &library)?;
+        seen = skip_own(userdata, account.profile, seen, &seqs)?;
     }
     if !personal.is_empty() {
+        let (places, personal): (Vec<_>, Vec<_>) = personal.into_iter().unzip();
         match client.push(token, None, &personal) {
             Err(e) if e.is_unauthorized() => signed_out(userdata, account.profile)?,
-            other => {
-                other?;
+            answer => {
+                let seqs = answer?;
+                skip_own(userdata, account.profile, seen, &seqs)?;
+                for (place, seq) in places.into_iter().zip(seqs) {
+                    taken[place] = seq.is_some();
+                }
             }
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// Ends "this computer is my device" for `profile` after the hub refused its device
@@ -552,10 +683,21 @@ pub fn personal_key(
     )?)
 }
 
+/// What [`take_down`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakenDown {
+    /// The book is off the hub.
+    Done,
+    /// The hub holds a newer version of a mark: to be merged here before it goes there
+    /// (a full sync does both).
+    NewerOnHub,
+    /// The hub could not be reached or refused.
+    Failed,
+}
+
 /// Deletes the publication of a book being removed from the shelf, pushes the
 /// deletions (the delivery, the marks, and a device's release of it) and forgets the
-/// entry; `false` when the hub could not be reached (the
-/// entry stays `removing` for the next sync). A book on the shelf as files only has
+/// entry; unless it is done, the entry stays `removing` for the next sync. A book on the shelf as files only has
 /// no copy on the hub. Runs blocking HTTP.
 pub fn take_down(
     userdata: &UserData,
@@ -563,7 +705,7 @@ pub fn take_down(
     account: &HubAccount,
     client: &HubClient,
     entry: &ShelfEntry,
-) -> bool {
+) -> TakenDown {
     if let Some(id) = entry
         .publication
         .as_ref()
@@ -571,21 +713,26 @@ pub fn take_down(
         && let Err(e) = client.delete_publication(target.token, id)
     {
         tracing::info!(error = %e, "the hub did not delete a publication");
-        return false;
+        return TakenDown::Failed;
     }
-    if let Err(e) = push(userdata, target, account, client) {
-        tracing::info!(error = %e, "push after removing failed");
-        return false;
+    match push(userdata, target, account, client) {
+        Ok(pushed) if pushed.refused > 0 => return TakenDown::NewerOnHub,
+        Ok(_) => {}
+        Err(e) => {
+            tracing::info!(error = %e, "push after removing failed");
+            return TakenDown::Failed;
+        }
     }
     // The release that asked for it, if a device wrote one.
     let release = OutRecord {
         kind: keys::SHELF_RELEASE_KIND,
         id: keys::shelf_id(&account.key, &entry.content_key),
         data: None,
+        base: None,
     };
-    if let Err(e) = client.push(target.token, Some(target.id), &[release]) {
+    if let Err(e) = push_own(userdata, client, target, account.profile, &[release]) {
         tracing::info!(error = %e, "deleting a release after removing failed");
-        return false;
+        return TakenDown::Failed;
     }
     let conn = userdata.lock();
     // Unless it was published again meanwhile.
@@ -598,7 +745,7 @@ pub fn take_down(
         Ok(_) => {}
         Err(e) => tracing::error!(error = %e, "cannot read the hub shelf"),
     }
-    true
+    TakenDown::Done
 }
 
 /// Marks this library's publications that the hub no longer has as expired (books on
@@ -742,11 +889,12 @@ pub fn send_library_keys(
                     &plain,
                 )?),
                 id,
+                base: None,
             })
         })
         .collect::<Result<Vec<_>, getrandom::Error>>()
         .map_err(ClientError::from)?;
-    client.push(target.token, Some(target.id), &out)?;
+    push_own(userdata, client, target, account.profile, &out)?;
     store::set_keys_sent(&userdata.lock(), account.profile, newest, library_name)?;
     Ok(out.len())
 }
@@ -765,7 +913,8 @@ fn unless_suspended(
     }
 }
 
-/// One full sync of `account`: hand it newer library keys, push the outbox, finish
+/// One full sync of `account`: hand it newer library keys, push the outbox (merging
+/// first what the hub holds newer), finish
 /// removals, pull and merge, finish the removals the pull started (a member took a
 /// book off the Bookshelf), notice expired publications; records the outcome on the
 /// account. `instance` is this library's mark on the shelf (its id), `library_name` the name
@@ -793,8 +942,16 @@ pub fn sync_once(
             let keys = send_library_keys(userdata, target, account, client, library_name);
             report.pushed += unless_suspended(keys, &mut suspended)?;
         }
-        let pushed = push(userdata, target, account, client);
-        report.pushed += unless_suspended(pushed, &mut suspended)?;
+        let pushed = push_merged(
+            userdata,
+            target,
+            account,
+            client,
+            book_id,
+            instance,
+            &mut report,
+        );
+        unless_suspended(pushed.map(|()| 0), &mut suspended)?;
         let removing = |userdata: &UserData| -> Result<Vec<ShelfEntry>, SyncError> {
             Ok(store::shelf(&userdata.lock(), account.profile)?
                 .into_iter()
@@ -823,7 +980,7 @@ pub fn sync_once(
             .filter(|_| suspended.is_none())
             .filter(|e| !before.iter().any(|b| b.content_key == e.content_key))
         {
-            let done = take_down(userdata, target, account, client, entry);
+            let done = take_down(userdata, target, account, client, entry) == TakenDown::Done;
             tracing::info!(
                 profile = account.profile.0,
                 done,

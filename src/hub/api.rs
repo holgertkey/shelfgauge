@@ -2404,6 +2404,7 @@ async fn restore_member(
                 MAX_RECORD_BYTES,
                 "invalid record data",
             )?),
+            base: None,
         });
     }
     let quotas = store::QuotaRules::of(&state.config());
@@ -3318,13 +3319,17 @@ struct PushBody {
     records: Vec<RecordIn>,
 }
 
-/// A pushed record change; `data: null` deletes the record.
+/// A pushed record change; `data: null` deletes the record. With `base`, the newest
+/// `seq` of the record the client has seen (0: none), it is applied only if the hub
+/// holds nothing newer; without (a 0.27 client), in any case.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordIn {
     kind: String,
     id: String,
     data: Option<String>,
+    #[serde(default)]
+    base: Option<i64>,
 }
 
 /// Whether `id` is a valid record id: 1 to 128 characters of `A-Z a-z 0-9 _ -`.
@@ -3336,7 +3341,8 @@ fn valid_record_id(id: &str) -> bool {
 }
 
 /// `POST /api/sync`: applies record changes of the account in order; answers their
-/// sequence numbers.
+/// sequence numbers (`null` for a record refused by its `base`: the hub holds a newer
+/// version, to be pulled and merged first) and the last of them.
 async fn push(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -3375,6 +3381,9 @@ async fn push(
         if !valid_record_id(&record.id) {
             return Err(HubError::BadRequest("invalid record id"));
         }
+        if record.base.is_some_and(|base| base < 0) {
+            return Err(HubError::BadRequest("invalid record base"));
+        }
         let data = record
             .data
             .as_deref()
@@ -3384,6 +3393,7 @@ async fn push(
             kind: record.kind,
             id: record.id,
             data,
+            base: record.base,
         });
     }
     let quotas = store::QuotaRules::of(&state.config());
@@ -3396,6 +3406,13 @@ async fn push(
     let seqs = state
         .db(move |conn| store::push_records(conn, library, account, &changes, &quotas, total, now))
         .await?;
+    let refused = seqs.iter().filter(|s| s.is_none()).count();
+    let seq = seqs.iter().rev().find_map(|s| *s);
+    tracing::debug!(account, count, refused, "records pushed");
+    if count > 0 && seq.is_none() {
+        // Nothing changed: nobody is woken.
+        return Ok(Json(json!({ "seqs": seqs, "seq": seq })));
+    }
     // After the commit: a woken call reads the change.
     state.0.held.signal(Topic::Account(account));
     if asks {
@@ -3404,8 +3421,6 @@ async fn push(
         // The library's own answers change its pending mark: its next check reads it.
         state.0.held.forget(Topic::Requests(library));
     }
-    tracing::debug!(account, count, "records pushed");
-    let seq = seqs.last().copied();
     Ok(Json(json!({ "seqs": seqs, "seq": seq })))
 }
 

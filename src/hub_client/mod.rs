@@ -2173,26 +2173,31 @@ impl HubClient {
     }
 
     /// `POST /api/sync`: pushes records (`data: None` deletes one) of `account` (with
-    /// the library's token) or of the token's own account; answers the account's
-    /// newest `seq`.
+    /// the library's token) or of the token's own account; answers their `seq`s in
+    /// order, `None` for one refused by its [`OutRecord::base`].
     pub fn push(
         &self,
         token: &Secret,
         account: Option<&AccountId>,
         records: &[OutRecord],
-    ) -> Result<i64, ClientError> {
+    ) -> Result<Vec<Option<i64>>, ClientError> {
         #[derive(Deserialize)]
         struct Body {
-            seq: i64,
+            seqs: Vec<Option<i64>>,
         }
+        let sent = records.len();
         let records: Vec<_> = records
             .iter()
             .map(|r| {
-                json!({
+                let mut record = json!({
                     "kind": r.kind,
                     "id": r.id,
                     "data": r.data.as_deref().map(|d| URL_SAFE_NO_PAD.encode(d)),
-                })
+                });
+                if let Some(base) = r.base {
+                    record["base"] = json!(base);
+                }
+                record
             })
             .collect();
         let mut request = self
@@ -2206,7 +2211,10 @@ impl HubClient {
             .send_json(json!({ "records": records }))
             .map_err(transport)?;
         let body: Body = answer(response)?;
-        Ok(body.seq)
+        if body.seqs.len() != sent {
+            return Err(ClientError::BadAnswer);
+        }
+        Ok(body.seqs)
     }
 }
 
@@ -2677,6 +2685,10 @@ pub struct OutRecord {
     pub id: String,
     /// The sealed record; `None` deletes it.
     pub data: Option<Vec<u8>>,
+    /// The newest `seq` of the record seen here: the hub refuses the change when it
+    /// holds a newer version (V3 Phase 53.6). `None` for a record only this library
+    /// writes: applied in any case.
+    pub base: Option<i64>,
 }
 
 fn bearer(token: &Secret) -> String {

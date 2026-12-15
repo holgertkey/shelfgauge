@@ -158,11 +158,16 @@ Build numbers (`+NNN`) do not get their own sections.
   its line under the top bar). Each opening moved the reading position back a little,
   and the moved place, pushed later, could replace a newer place read on another
   device.
-- Reading places, notes and bookmarks now reach every device in the end when an older
-  version reaches the hub after a newer one (a device that was offline pushes its
-  changes late): the device or library that holds the newer version pushes it again at
-  its next sync. Before, that device kept the newer version to itself, and the others
-  kept the older one.
+- A device back from offline no longer replaces a newer note, bookmark or reading place
+  on the hub with its older one. The hub refuses a change made from an older version
+  than it holds; the device or library then takes the newer one, merges it and sends
+  its own only if that is newer. Before, the newer version could be lost with the device
+  it was made on. Devices and libraries of 0.27 still send their changes the old way;
+  when one replaces a newer version, the device or library that holds it sends it again
+  at its next sync. Before, that device kept it to itself, and the others kept the
+  older one.
+- A note changed on a device while its book was taken off the shelf elsewhere is no
+  longer dropped there before it was sent.
 - The hub reader puts the page back at the place left on Forward too, not only on
   Back, and at the right line in a part with images.
 - On a computer that is one of your devices, reading on in a book of your hub shelf did

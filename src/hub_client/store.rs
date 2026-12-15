@@ -201,6 +201,8 @@ pub fn personal_key_here(
 /// Makes this computer a device of `profile`'s account (**Sign in to the hub on this
 /// computer**, V3 Phase 53.4): its device token and the person's newest personal key;
 /// queues their marks of the books on their shelf, as the outbox triggers would have.
+/// The next pull starts over: their personal records were pulled so far without being
+/// opened, and the cursor says which versions of them were seen (the base of a push).
 pub fn set_here(
     conn: &Connection,
     profile: ProfileId,
@@ -210,7 +212,7 @@ pub fn set_here(
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE hub_accounts SET on_this_computer = 1, device_id = ?2, device_token = ?3,
-             personal_key = ?4, personal_key_id = ?5
+             personal_key = ?4, personal_key_id = ?5, last_seq = 0
          WHERE profile_id = ?1",
         params![
             profile.0,
@@ -1221,9 +1223,14 @@ mod tests {
             device: 5,
             token: Secret::from_text("t"),
         };
+        set_last_seq(&conn, p, 40).unwrap();
         set_here(&conn, p, &device, Some(&fresh)).unwrap();
         let here = account(&conn, p).unwrap().unwrap();
         assert!(here.on_this_computer);
+        assert_eq!(
+            here.last_seq, 0,
+            "their records are pulled again, opened now"
+        );
         assert_eq!(
             personal_key_here(&conn, p, &fresh).unwrap().unwrap().key_id,
             1

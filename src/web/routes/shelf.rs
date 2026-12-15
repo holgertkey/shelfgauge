@@ -799,12 +799,25 @@ async fn remove(
         entry
     };
     let userdata = state.userdata_handle();
-    let done = call(state, library.hub_url.clone(), move |client| {
-        Ok(Target::of(&library, &account)
-            .is_some_and(|target| sync::take_down(&userdata, target, &account, client, &entry)))
+    let (its_library, its_account) = (library.clone(), account.clone());
+    let mut taken = call(state, library.hub_url.clone(), move |client| {
+        Ok(match Target::of(&its_library, &its_account) {
+            Some(target) => sync::take_down(&userdata, target, &its_account, client, &entry),
+            None => sync::TakenDown::Failed,
+        })
     })
     .await?
-    .unwrap_or(false);
+    .unwrap_or(sync::TakenDown::Failed);
+    if taken == sync::TakenDown::NewerOnHub {
+        // A mark changed on another device meanwhile: merged here first, then the
+        // same sync finishes the removal.
+        let synced = super::super::hub_sync::sync_account(state, library, account).await?;
+        if synced.is_ok() && store::shelf_entry(&state.userdata().lock(), profile, &key)?.is_none()
+        {
+            taken = sync::TakenDown::Done;
+        }
+    }
+    let done = taken == sync::TakenDown::Done;
     tracing::info!(
         profile = profile.0,
         book_id = id,
