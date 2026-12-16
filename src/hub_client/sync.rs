@@ -13,7 +13,7 @@
 //! A personal record goes with its base, the pull cursor as it was when the record was
 //! read (everything up to it was merged here): the hub refuses it when it holds a
 //! newer version, so a late push never replaces one (V3 Phase 53.6). A refused entry
-//! stays in the outbox until a pull has merged that version ([`push_merged`]).
+//! stays in the outbox until a pull has merged that version ([`sync_once`]).
 
 use rusqlite::{Connection, params};
 
@@ -319,7 +319,7 @@ pub struct Pushed {
     /// Records the hub took.
     pub sent: usize,
     /// Outbox entries it refused because it holds a newer version: they wait for a
-    /// pull ([`push_merged`]).
+    /// pull ([`sync_once`]).
     pub refused: usize,
 }
 

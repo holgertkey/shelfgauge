@@ -1960,6 +1960,9 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
         event.preventDefault();
         Promise.race([saving, new Promise((resolve) => window.setTimeout(resolve, LEAVE_WAIT_MS))]).then(() => {
           // Pressed again meanwhile: the part is shown already (or another one is).
+          if (signal.aborted) {
+            return;
+          }
           go(a.href, { sequential: a.matches(".reader-nav a[rel='next'], .reader-nav a[rel='prev']") });
         });
       }
