@@ -16,7 +16,7 @@ use crate::storage::books::{
     count_books, count_unreadable, failed_books, library_size, protected_books, recent_books,
 };
 use crate::storage::folders::{FolderKind, FolderPath, folder_children};
-use crate::web::layout::{Layout, PageLink, Pager, Paging, Section, SidebarMode, SidebarView};
+use crate::web::layout::{Layout, PageLink, Pager, Paging, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
@@ -64,10 +64,12 @@ struct RecentCard {
 pub(crate) async fn home(
     State(state): State<AppState>,
     current: CurrentProfile,
+    headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
+    let mode = SidebarMode::from_headers(&headers);
     let profile = current.id();
     let several = current.several();
-    let (books, reading, shelf, family) = state
+    let (books, reading, shelf, family, sidebar) = state
         .user_db(move |state, index| {
             let reading = super::annotations::reading_list(state, profile, index)?;
             let shelf = super::shelf::cards(state, profile, index, &reading)?;
@@ -76,12 +78,12 @@ pub(crate) async fn home(
             } else {
                 Vec::new()
             };
-            Ok((count_books(index)?, reading, shelf, family))
+            let sidebar = sidebar::build(index, state, mode, &Focus::None)?;
+            Ok((count_books(index)?, reading, shelf, family, sidebar))
         })
         .await?;
     render(&HomePage {
-        layout: Layout::new(&state, &current, "Bookshelf", SidebarView::default())
-            .in_section(Section::Bookshelf),
+        layout: Layout::new(&state, &current, "Bookshelf", sidebar).in_section(Section::Bookshelf),
         books,
         reading,
         shelf,

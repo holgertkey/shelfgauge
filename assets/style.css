@@ -660,14 +660,8 @@ body.resizing {
   padding: 1.5rem 2rem 3rem;
 }
 
-body.sidebar-hidden .layout,
-.layout.no-sidebar {
+body.sidebar-hidden .layout {
   grid-template-columns: minmax(0, 1fr);
-}
-
-/* The Bookshelf: in the middle, as in the hub reader. */
-.no-sidebar .main {
-  margin: 0 auto;
 }
 
 body.sidebar-hidden .sidebar,
@@ -687,6 +681,12 @@ body.sidebar-hidden .sidebar-resizer {
 
 .page-tabs {
   margin-bottom: 1rem;
+}
+
+/* Room for the scroll bar also on a short page: the page keeps its width when the tabs
+   are switched. */
+html:has(.page-tabs) {
+  scrollbar-gutter: stable;
 }
 
 .modes a,

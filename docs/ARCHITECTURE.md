@@ -237,11 +237,11 @@ Key design points to keep in mind when implementing:
     book card; every page also works without JavaScript.
   - The pages are divided as the hub reader's are (V3 Phase 53.7), by the tabs above
     them (`Section` in `web/layout.rs`, `.page-tabs`): the **Bookshelf** (`/`) is what
-    the person reads (Currently reading, On the shelf, Family is reading), without the
-    sidebar; **Explore** (`/explore`) is what the library has (recently added, the
+    the person reads (Currently reading, On the shelf, Family is reading); **Explore** (`/explore`) is what the library has (recently added, the
     figures, what needs attention), with the lists, book cards, search and statistics
     under it. Both are there with or without a hub account. The settings and My profile
-    show the tabs with none current; the reading view has none. **On the shelf** comes
+    show the tabs with none current; the reading view has none. The frame (the sidebar,
+    its button, the column) is the same under every tab, so nothing moves between them. **On the shelf** comes
     from the profile's own `hub_shelf` (`routes::shelf::cards`), without the books
     already under Currently reading; a book the library does not have is shown without
     a link. Rescan returns to Explore.

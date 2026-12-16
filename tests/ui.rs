@@ -429,10 +429,11 @@ async fn both_pages_of_an_empty_library_welcome() {
     }
 }
 
-/// V3 Phase 53.7: Bookshelf and Explore are there without a hub; the Bookshelf has
-/// neither the sidebar nor what is Explore's.
+/// V3 Phase 53.7: Bookshelf and Explore are there without a hub, in the same frame
+/// (the sidebar and its button), so nothing moves between the tabs; what the library
+/// has is only on Explore.
 #[tokio::test]
-async fn the_bookshelf_leads_to_explore_and_has_no_sidebar() {
+async fn the_bookshelf_leads_to_explore_in_the_same_frame() {
     let lib = library();
     let server = lib.server("/", 100);
     let reply = server.ok("/").await;
@@ -442,12 +443,15 @@ async fn the_bookshelf_leads_to_explore_and_has_no_sidebar() {
         "{main}"
     );
     assert!(main.contains("<a href=\"/explore\">Explore</a>"));
+    for cookies in [&[][..], &[FOLDERS][..]] {
+        let shelf = server.get_with("/", cookies).await;
+        let explore = server.get_with("/explore", cookies).await;
+        assert!(shelf.body.contains("sidebar-toggle"));
+        assert!(shelf.body.contains("sidebar-resizer"));
+        assert_eq!(shelf.sidebar(), explore.sidebar());
+    }
     assert!(main.contains("No books on your Bookshelf yet."), "{main}");
     for part in [
-        "id=\"sidebar\"",
-        "sidebar-toggle",
-        "sidebar-resizer",
-        "class=\"modes\"",
         "Recently added",
         "class=\"summary\"",
         "class=\"attention\"",

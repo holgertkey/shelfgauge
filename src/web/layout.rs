@@ -56,7 +56,7 @@ pub(crate) enum Section {
     Outside,
     /// The tabs with none current (the settings, My profile).
     Other,
-    /// What the person reads. Without the sidebar.
+    /// What the person reads.
     Bookshelf,
     /// What the library has.
     Explore,

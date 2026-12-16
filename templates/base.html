@@ -14,11 +14,9 @@
 <body>
 {% include "partials/symbols.html" %}
 <header class="topbar"{% if layout.lang != "en" %} lang="en"{% endif %}>
-  {%- if !layout.section.is_bookshelf() %}
   <button type="button" class="icon-button sidebar-toggle" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar">
     <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
   </button>
-  {%- endif %}
   <a class="brand" href="{{ layout.urls.home() }}">Shelfgauge</a>
   {#- The name leaves a narrow bar: the house takes its place. #}
   <a class="icon-button home-link" href="{{ layout.urls.home() }}" title="Bookshelf" aria-label="Bookshelf">
@@ -94,9 +92,7 @@
   <a href="{{ layout.urls.settings_hub() }}">Settings → Hub</a>
 </div>
 {%- endif %}
-<div class="layout{% if layout.section.is_bookshelf() %} no-sidebar{% endif %}">
-  {#- The Bookshelf has no sidebar, as in the hub reader (V3 Phase 53.7). #}
-  {%- if !layout.section.is_bookshelf() %}
+<div class="layout">
   <nav id="sidebar" class="sidebar" aria-label="Library" data-cookie-path="{{ layout.urls.home() }}"{% if layout.profile.admin && layout.sidebar.mode.is_folders() %} data-showcase="{{ layout.urls.showcase() }}"{% endif %}>
     {%- block sidebar %}
     <div class="modes">
@@ -112,7 +108,6 @@
     {%- endblock %}
   </nav>
 {% include "partials/sidebar_resizer.html" %}
-  {%- endif %}
   <main class="main">
   {%- block sections %}
   {%- if layout.section.has_tabs() %}
