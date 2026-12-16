@@ -31,12 +31,25 @@
         {%- endif %}
         <div class="progress-bar" aria-hidden="true"><span class="{{ item.bar }}"></span></div>
         <div class="reading-meta muted">{{ item.progress }} · {{ item.date }}</div>
+        {%- if let Some(phone) = item.phone %}
+        <div class="reading-meta muted phone-note">{{ phone.note }}</div>
+        {%- endif %}
         <div class="reading-actions">
           <a class="button primary" href="{{ item.continue_href }}" data-reading-place>Continue</a>
           <form method="post" action="{{ item.finished_action }}">
             <input type="hidden" name="finished" value="1">
             <button type="submit" class="icon-button finished-toggle" aria-pressed="false" title="Mark as finished" aria-label="Mark as finished"><svg class="icon" aria-hidden="true"><use href="#i-done"></use></svg></button>
           </form>
+          {%- if let Some(phone) = item.phone %}
+          {%- if let Some(send) = phone.send %}
+          {#- The book's page follows, with the book link and what went wrong, if
+              anything did. #}
+          <form method="post" action="{{ send }}" data-upload-progress>
+            <button type="submit" name="action" value="publish" title="Send the book to your phone through the hub, with your place and notes">Read on phone</button>
+          </form>
+          <p class="hint upload-progress" role="status" hidden></p>
+          {%- endif %}
+          {%- endif %}
         </div>
       </div>
     </li>

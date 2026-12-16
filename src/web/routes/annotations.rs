@@ -645,8 +645,15 @@ pub(crate) async fn clear_reading(
 
 /// A book on the "Currently reading" list.
 pub(crate) struct ReadingItem {
+    /// The book's id in the library.
+    pub(crate) id: i64,
     /// The book's content key.
     pub(crate) key: Vec<u8>,
+    /// Whether it is protected by DRM (it never leaves the library).
+    pub(crate) protected: bool,
+    /// What the Bookshelf says when the book is not on the person's phone
+    /// ([`mark_reading`](super::shelf::mark_reading)); `None` until then.
+    pub(crate) phone: Option<super::shelf::PhoneMark>,
     pub(crate) title: String,
     pub(crate) authors: String,
     pub(crate) card_href: String,
@@ -686,7 +693,10 @@ pub(crate) fn reading_list(
             continue; // Removed, or replaced and not re-attached yet.
         };
         items.push(ReadingItem {
+            id: book.id,
             key: position.book.key.clone(),
+            protected: book.status == BookStatus::Protected,
+            phone: None,
             title: book.title.clone(),
             authors: attach::authors(&book),
             card_href: urls.book(book.id),

@@ -145,6 +145,9 @@ Build numbers (`+NNN`) do not get their own sections.
   shelf** (the books sent to your phone) and Family is reading. **Explore** has what the
   library has: the books added last, the figures and what needs attention. The sidebar
   with the authors and folders is the same on both.
+- On the Bookshelf of a library on a hub, a book under Currently reading that is not on
+  your phone says **Only on this computer**, and an admin can send it from there with
+  **Read on phone**; your place and notes go with it.
 - The folder checkbox **Show in Explore** is now **Show to members**, beside **Show to
   other libraries**. The folders shown stay as they were.
 

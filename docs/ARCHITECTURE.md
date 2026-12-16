@@ -244,7 +244,11 @@ Key design points to keep in mind when implementing:
     its button, the column) is the same under every tab, so nothing moves between them. **On the shelf** comes
     from the profile's own `hub_shelf` (`routes::shelf::cards`), without the books
     already under Currently reading; a book the library does not have is shown without
-    a link. Rescan returns to Explore.
+    a link. Under Currently reading, `routes::shelf::mark_reading` names the books that
+    are not on the person's phone ("Only on this computer", or the shelf's state) and
+    gives admins **Read on phone**: the hub reader's Bookshelf has only the books sent
+    there, and positions of other books are not synced. Nothing is marked without an
+    account on the hub. Rescan returns to Explore.
   - The sidebar mode is a cookie (the server must know it to render the sidebar;
     cookies ignore the port, so libraries on one host share it); the theme is stored in
     the profile (0.15.0, see Profiles) and rendered on `<html>`; a small blocking script

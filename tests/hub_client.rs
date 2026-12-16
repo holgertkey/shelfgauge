@@ -1031,6 +1031,58 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
     assert!(!lib.get("/").await.body.contains("On the shelf"));
 }
 
+/// A book read only at the computer is not on the phone's Bookshelf: Currently reading
+/// says so and offers to send it.
+#[tokio::test]
+async fn currently_reading_says_what_is_not_on_the_phone() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let book = lib.book("book.txt");
+    lib.json(
+        &format!("/book/{book}/position"),
+        serde_json::json!({ "block": "b3" }),
+    )
+    .await;
+    let only = "Only on this computer";
+    let send = format!("action=\"/book/{book}/hub\" data-upload-progress");
+    let page = lib.get("/").await.body;
+    assert!(page.contains(only) && page.contains(&send), "{page}");
+
+    assert_eq!(lib.publish(book).await, "published");
+    let page = lib.get("/").await.body;
+    assert!(page.contains("Currently reading"), "{page}");
+    assert!(
+        !page.contains("phone-note") && !page.contains(&send),
+        "{page}"
+    );
+
+    let set = |sql: &str| lib.userdata.lock().execute_batch(sql).unwrap();
+    for (sql, note, sendable) in [
+        ("state = 'uploading'", "Not on the hub yet", true),
+        ("state = 'expired'", "No longer on the hub", true),
+        ("state = 'removing'", "Being taken off your shelf", false),
+        (
+            "state = 'published', kind = 'file'",
+            "As a book file",
+            false,
+        ),
+    ] {
+        set(&format!("UPDATE hub_shelf SET {sql}"));
+        let page = lib.get("/").await.body;
+        assert!(page.contains(note), "{sql}: {page}");
+        assert_eq!(page.contains(&send), sendable, "{sql}");
+    }
+
+    // A reader sees the note alone: only admins send books.
+    set("DELETE FROM hub_shelf; UPDATE profiles SET role = 'reader'");
+    let page = lib.get("/").await.body;
+    assert!(page.contains(only) && !page.contains(&send), "{page}");
+
+    // Without an account on the hub there is no phone to speak of.
+    set("UPDATE hub_accounts SET gone_at = 1");
+    assert!(!lib.get("/").await.body.contains("phone-note"));
+}
+
 #[tokio::test]
 async fn removing_from_the_shelf_deletes_the_copy_and_the_records() {
     let hub = TestHub::start().await;

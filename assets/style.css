@@ -1330,6 +1330,7 @@ button.small.primary {
 
 .reading-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   margin-top: auto;
@@ -1338,6 +1339,12 @@ button.small.primary {
 
 .reading-actions .button {
   padding: 0.25rem 0.9rem;
+}
+
+/* A line of its own under the buttons. */
+.reading-actions .upload-progress {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .reading-actions .icon-button {

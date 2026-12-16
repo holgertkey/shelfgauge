@@ -69,9 +69,11 @@ pub(crate) async fn home(
     let mode = SidebarMode::from_headers(&headers);
     let profile = current.id();
     let several = current.several();
+    let viewer = current.clone();
     let (books, reading, shelf, family, sidebar) = state
         .user_db(move |state, index| {
-            let reading = super::annotations::reading_list(state, profile, index)?;
+            let mut reading = super::annotations::reading_list(state, profile, index)?;
+            super::shelf::mark_reading(state, &viewer, &mut reading)?;
             let shelf = super::shelf::cards(state, profile, index, &reading)?;
             let family = if several {
                 super::annotations::family_reading(state, profile, index)?

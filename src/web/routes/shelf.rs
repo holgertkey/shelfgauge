@@ -62,6 +62,67 @@ pub(crate) struct ShelfCard {
     pub(crate) note: Option<&'static str>,
 }
 
+/// Where a shelf book stands, unless it is simply on the hub.
+fn note(entry: &ShelfEntry) -> Option<&'static str> {
+    match (entry.state, entry.kind) {
+        (ShelfState::Uploading, _) => Some("Not on the hub yet"),
+        (ShelfState::Expired, _) => Some("No longer on the hub"),
+        (ShelfState::Removing, _) => Some("Being taken off your shelf"),
+        (ShelfState::Published, ShelfKind::File) => Some("As a book file"),
+        (ShelfState::Published, ShelfKind::Upload) => None,
+    }
+}
+
+/// What a book under "Currently reading" says about the person's phone.
+pub(crate) struct PhoneMark {
+    /// "Only on this computer", or where it stands on the shelf.
+    pub(crate) note: &'static str,
+    /// The action of **Read on phone** (admins; not for a book protected by DRM or one
+    /// that is already being uploaded).
+    pub(crate) send: Option<String>,
+}
+
+/// Marks the books of `reading` that are not on the person's phone: the Bookshelf in
+/// the hub reader has only the books sent there. Nothing is marked while the library
+/// is not on a hub or the person has no account there.
+pub(crate) fn mark_reading(
+    state: &AppState,
+    current: &CurrentProfile,
+    reading: &mut [ReadingItem],
+) -> Result<(), AppError> {
+    let profile = current.id();
+    let conn = state.userdata().lock();
+    if store::library(&conn)?.is_none()
+        || !store::account(&conn, profile)?.is_some_and(|a| a.on_hub())
+    {
+        return Ok(());
+    }
+    for item in reading {
+        let entry = store::shelf_entry(&conn, profile, &item.key)?;
+        let (note, sendable) = match &entry {
+            // From another device "this computer" would be that device.
+            None if current.remote => ("Only on the library’s computer", true),
+            None => ("Only on this computer", true),
+            Some(entry) => match note(entry) {
+                Some(note) => (
+                    note,
+                    matches!(entry.state, ShelfState::Uploading | ShelfState::Expired),
+                ),
+                None => continue,
+            },
+        };
+        let send = sendable
+            && current.is_admin()
+            && !item.protected
+            && state.upload_progress(profile, &item.key).is_none();
+        item.phone = Some(PhoneMark {
+            note,
+            send: send.then(|| state.urls().book_hub(item.id)),
+        });
+    }
+    Ok(())
+}
+
 /// "On the shelf": the books on `profile`'s own shelf by title, without those in
 /// `reading` and those being taken off. Empty without a hub.
 pub(crate) fn cards(
@@ -94,12 +155,7 @@ pub(crate) fn cards(
                         .is_some()
                 })
                 .map(|b| urls.cover(b.id, b.updated_at)),
-            note: match (entry.state, entry.kind) {
-                (ShelfState::Uploading, _) => Some("Not on the hub yet"),
-                (ShelfState::Expired, _) => Some("No longer on the hub"),
-                (_, ShelfKind::File) => Some("As a book file"),
-                _ => None,
-            },
+            note: note(&entry),
             title: entry.title,
             authors: entry.authors,
         });
