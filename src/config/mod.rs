@@ -64,7 +64,7 @@ formats = ["fb2", "epub", "txt"]
 [library]
 # Number of entries per sidebar/list page.
 page_size = 100
-# Books shown under "Currently reading" on the library page; 0 = no list.
+# Books shown under "Currently reading" on the Bookshelf; 0 = no list.
 reading_list_size = 10
 
 [reader]
@@ -232,7 +232,7 @@ impl ScanConfig {
 pub struct LibraryConfig {
     /// Number of entries per sidebar/list page.
     pub page_size: u32,
-    /// Books shown under "Currently reading" on the library page; 0 hides the list.
+    /// Books shown under "Currently reading" on the Bookshelf; 0 hides the list.
     pub reading_list_size: u32,
 }
 

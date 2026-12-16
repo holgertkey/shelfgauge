@@ -47,6 +47,38 @@ impl SidebarMode {
     }
 }
 
+/// The section of the library's pages a page belongs to: the tabs above it (V3
+/// Phase 53.7, the hub reader's page tabs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Section {
+    /// No tabs: a page outside the library (the picker, a log in, an error).
+    #[default]
+    Outside,
+    /// The tabs with none current (the settings, My profile).
+    Other,
+    /// What the person reads. Without the sidebar.
+    Bookshelf,
+    /// What the library has.
+    Explore,
+}
+
+impl Section {
+    /// Whether the page has the tabs (for templates).
+    pub(crate) fn has_tabs(self) -> bool {
+        self != Self::Outside
+    }
+
+    /// Whether this is the Bookshelf (for templates).
+    pub(crate) fn is_bookshelf(self) -> bool {
+        self == Self::Bookshelf
+    }
+
+    /// Whether this is Explore (for templates).
+    pub(crate) fn is_explore(self) -> bool {
+        self == Self::Explore
+    }
+}
+
 /// The rendered sidebar.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SidebarView {
@@ -231,6 +263,8 @@ pub(crate) struct Layout {
     pub(crate) scan: ScanStatus,
     /// The sidebar.
     pub(crate) sidebar: SidebarView,
+    /// The section the page belongs to.
+    pub(crate) section: Section,
     /// The language of the page's main content (`<html lang>`).
     pub(crate) lang: String,
     /// The request's profile.
@@ -249,6 +283,7 @@ impl Layout {
         sidebar: SidebarView,
     ) -> Self {
         Self::with_profile(state, LayoutProfile::of(state, profile), title, sidebar)
+            .in_section(Section::Other)
     }
 
     fn with_profile(
@@ -267,6 +302,7 @@ impl Layout {
             query: String::new(),
             scan: ScanStatus::of(state),
             sidebar,
+            section: Section::default(),
             lang: "en".to_owned(),
             profile,
             recovery_alert,
@@ -287,6 +323,12 @@ impl Layout {
     /// The layout for a page that needs no profile (the picker and the PIN page).
     pub(crate) fn without_profile(state: &AppState, title: impl Into<String>) -> Self {
         Self::with_profile(state, LayoutProfile::none(), title, SidebarView::default())
+    }
+
+    /// Sets the section the page belongs to.
+    pub(crate) fn in_section(mut self, section: Section) -> Self {
+        self.section = section;
+        self
     }
 
     /// Sets the text of the search field.

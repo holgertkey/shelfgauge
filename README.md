@@ -163,8 +163,9 @@ WantedBy=multi-user.target
 
 ### In the browser
 
-- The **library page** shows the books you are reading (cover, progress, **Continue**,
-  **Mark as finished**), the books added last, one line of figures (books, authors,
+- The **Bookshelf**, the first page, shows the books you are reading (cover, progress,
+  **Continue**, **Mark as finished**) and those you sent to your phone.
+- **Explore** shows what the library has: the books added last, one line of figures (books, authors,
   size on disk) with a link to the statistics, and a short notice when something needs
   attention: books that could not be read or are protected by DRM, and books with
   identical copies. An empty library shows the supported formats and **Rescan**.
@@ -234,12 +235,12 @@ WantedBy=multi-user.target
   match on the page is highlighted. `n` / `Shift+N` go to the next or previous result,
   also across parts; `Esc` leaves the search field, a second `Esc` clears the search
   and closes the tab. Following a result does not move your reading position. The
-  library search (on library pages) covers titles, authors, series and descriptions,
+  library search (on the library's pages) covers titles, authors, series and descriptions,
   not the books' text.
 - While reading, the book link and the tabs stay at the top of the sidebar; the `‹` `›`
   buttons next to the book link page through the open tab (contents, bookmarks, quotes
   or search results).
-- Keys (also under **Keyboard shortcuts** on the library page): `/` or `s` search, `t`
+- Keys (also under **Keyboard shortcuts** on the Bookshelf): `/` or `s` search, `t`
   next theme, `m` sidebar mode, `Esc` leave the search field; while reading, `/` or `s` search in the book, `n` / `Shift+N` next / previous
   result, `←`/`→` previous/next part, `b` bookmark, `f` focus mode, `-`/`+`
   text size (`0` resets it); in the **Quote** dialog `Ctrl+Enter` saves, `Esc` cancels.
@@ -267,7 +268,7 @@ WantedBy=multi-user.target
 - The reading position is saved as you read (after you stay at a place for a few
   seconds; never in footnotes, and not while you look at a bookmark or quote). The book
   card then offers **Continue reading** and shows how much you have read.
-- The library page lists the books you are **currently reading** (not marked
+- The Bookshelf lists the books you are **currently reading** (not marked
   finished, most recently read first) with a **Continue** link. The ✓ icon marks a
   book as finished and keeps its progress; pressing it again on the book card (or in
   the hub reader) unmarks it. **Clear list** empties the list but keeps where you
@@ -326,7 +327,7 @@ the configuration are shared.
 - **Colors**: a profile's color is its avatar and the color of links and buttons.
 - **Family activity** (off by default): with **Show my reading to the other profiles**
   on **My profile**, the others see the books you are reading and how far you are, on
-  the library page and on the book card. Bookmarks, quotes and notes are never shown
+  the Bookshelf and on the book card. Bookmarks, quotes and notes are never shown
   to others.
 - The library statistics show the reading figures and quotes of the current profile.
 - **Export**: each profile's Markdown files are in
@@ -369,7 +370,7 @@ as it is now. When changes take effect:
 | `scan.exclude` | `[]` | Gitignore-style patterns of paths not to index, in addition to `.shelfgauge/`. |
 | `scan.formats` | `["fb2", "epub", "txt"]` | The book formats to index: `"fb2"` (with `.fbz`), `"epub"`, `"txt"`, `"html"` (not listed by default, see [Formats](#formats)). Books of a format taken off the list are removed from the library at the next scan (their quotes and notes are kept as for any removed book). |
 | `library.page_size` | `100` | Entries per page of the author list, folders and search results. |
-| `library.reading_list_size` | `10` | Books shown under "Currently reading" on the library page (most recently read first); `0` hides the list. |
+| `library.reading_list_size` | `10` | Books shown under "Currently reading" on the Bookshelf (most recently read first); `0` hides the list. |
 | `reader.split` | `"section"` | How a book is split into parts: `"none"` (one part), `"section"` or `"size"`. |
 | `reader.section_depth` | `1` | For `"section"`: split at sections down to this depth (1 = top level). Very short untitled parts (a copyright notice, an epigraph) join the next part. |
 | `reader.part_size` | `50000` | For `"size"`: approximate number of characters per part (cut between whole blocks; a short rest joins the previous part). |
@@ -650,8 +651,8 @@ from the phone; opening the file again puts the book back.
 search a catalog of its books in the reader (the **Explore** tab), at home and
 away, also offline, and get any of them with **Get this book**. Only the books of the
 folders you show there are in it; no folder is shown until you check it. In the
-library's sidebar, in **Folders**, admins of a library on a hub have a checkbox **Show in
-Explore** next to every folder and zip archive (also on the folder's page, with
+library's sidebar, in **Folders**, admins of a library on a hub have a checkbox **Show to
+members** next to every folder and zip archive (also on the folder's page, with
 **Save**): a checked folder is shown with everything in it, also folders added to it
 later; folders inside a shown one show checked and greyed ("shown through its parent").
 A folder that is renamed or moved is no longer shown, and the library's root folder

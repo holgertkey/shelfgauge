@@ -1,4 +1,4 @@
-//! Library pages: home, the author index, an author, a folder, the unreadable books.
+//! Library pages: the Bookshelf, Explore, the author index, an author, a folder, the unreadable books.
 
 use askama::Template;
 use axum::extract::rejection::QueryRejection;
@@ -16,27 +16,36 @@ use crate::storage::books::{
     count_books, count_unreadable, failed_books, library_size, protected_books, recent_books,
 };
 use crate::storage::folders::{FolderKind, FolderPath, folder_children};
-use crate::web::layout::{Layout, PageLink, Pager, Paging, SidebarMode};
+use crate::web::layout::{Layout, PageLink, Pager, Paging, Section, SidebarMode, SidebarView};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
 
-/// The number of newest books on the library page.
+/// The number of newest books on Explore.
 const RECENT_BOOKS: u32 = 8;
 
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomePage {
     layout: Layout,
+    books: u64,
+    /// "Currently reading".
+    reading: Vec<super::annotations::ReadingItem>,
+    /// "On the shelf": the books sent to the person's devices, without those above.
+    shelf: Vec<super::shelf::ShelfCard>,
+    /// "Family is reading" (other profiles that share their activity).
+    family: Vec<super::annotations::FamilyItem>,
+}
+
+#[derive(Template)]
+#[template(path = "explore.html")]
+struct ExplorePage {
+    layout: Layout,
     /// The library folder; not shown on other devices (a path of this computer).
     root: Option<String>,
     books: u64,
     /// "12 345 books · 2 345 authors · 4.2 GB".
     summary: String,
-    /// "Currently reading".
-    reading: Vec<super::annotations::ReadingItem>,
-    /// "Family is reading" (other profiles that share their activity).
-    family: Vec<super::annotations::FamilyItem>,
     /// "Recently added".
     recent: Vec<RecentCard>,
     /// The parts of the notice about books that need attention: text and link.
@@ -51,8 +60,37 @@ struct RecentCard {
     cover: Option<String>,
 }
 
-/// `GET /`: the library overview.
+/// `GET /`: the Bookshelf, what the person reads (V3 Phase 53.7).
 pub(crate) async fn home(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+) -> Result<Html<String>, AppError> {
+    let profile = current.id();
+    let several = current.several();
+    let (books, reading, shelf, family) = state
+        .user_db(move |state, index| {
+            let reading = super::annotations::reading_list(state, profile, index)?;
+            let shelf = super::shelf::cards(state, profile, index, &reading)?;
+            let family = if several {
+                super::annotations::family_reading(state, profile, index)?
+            } else {
+                Vec::new()
+            };
+            Ok((count_books(index)?, reading, shelf, family))
+        })
+        .await?;
+    render(&HomePage {
+        layout: Layout::new(&state, &current, "Bookshelf", SidebarView::default())
+            .in_section(Section::Bookshelf),
+        books,
+        reading,
+        shelf,
+        family,
+    })
+}
+
+/// `GET /explore`: the library overview.
+pub(crate) async fn explore(
     State(state): State<AppState>,
     current: CurrentProfile,
     headers: HeaderMap,
@@ -70,19 +108,6 @@ pub(crate) async fn home(
                 recent_books(conn, RECENT_BOOKS)?,
                 sidebar::build(conn, &s, mode, &Focus::None)?,
             ))
-        })
-        .await?;
-    let profile = current.id();
-    let several = current.several();
-    let (reading, family) = state
-        .user_db(move |state, index| {
-            let reading = super::annotations::reading_list(state, profile, index)?;
-            let family = if several {
-                super::annotations::family_reading(state, profile, index)?
-            } else {
-                Vec::new()
-            };
-            Ok((reading, family))
         })
         .await?;
     let urls = state.urls();
@@ -113,8 +138,8 @@ pub(crate) async fn home(
             urls.duplicates(false, 1),
         ));
     }
-    render(&HomePage {
-        layout: Layout::new(&state, &current, "Library", sidebar),
+    render(&ExplorePage {
+        layout: Layout::new(&state, &current, "Explore", sidebar).in_section(Section::Explore),
         root: (!current.remote).then(|| state.library().root().display().to_string()),
         books,
         summary: format!(
@@ -123,8 +148,6 @@ pub(crate) async fn home(
             count(authors, "author", "authors"),
             file_size(size)
         ),
-        reading,
-        family,
         recent: recent
             .into_iter()
             .map(|book| RecentCard {
@@ -179,7 +202,8 @@ pub(crate) async fn errors(
         .await?;
     let urls = state.urls();
     render(&ErrorsPage {
-        layout: Layout::new(&state, &current, "Books that could not be read", sidebar),
+        layout: Layout::new(&state, &current, "Books that could not be read", sidebar)
+            .in_section(Section::Explore),
         failed: failed
             .into_iter()
             .map(|book| UnreadableBook {
@@ -199,7 +223,7 @@ pub(crate) async fn errors(
     })
 }
 
-/// `GET <base_path>` without the trailing slash: redirects to the library page.
+/// `GET <base_path>` without the trailing slash: redirects to the Bookshelf.
 pub(crate) async fn to_home(State(state): State<AppState>) -> Redirect {
     Redirect::temporary(&state.urls().home())
 }
@@ -252,7 +276,7 @@ pub(crate) async fn authors(
             href: urls.authors(&prefix, n),
             src: String::new(),
         }),
-        layout: Layout::new(&state, &current, "Authors", sidebar),
+        layout: Layout::new(&state, &current, "Authors", sidebar).in_section(Section::Explore),
         prefix,
         authors: authors
             .into_iter()
@@ -309,7 +333,8 @@ pub(crate) async fn author(
         rows.push(Row::Book(BookRow::new(urls, book)));
     }
     render(&AuthorPage {
-        layout: Layout::new(&state, &current, author.display_name.clone(), sidebar),
+        layout: Layout::new(&state, &current, author.display_name.clone(), sidebar)
+            .in_section(Section::Explore),
         name: author.display_name,
         count: author.book_count,
         rows,
@@ -380,7 +405,7 @@ pub(crate) async fn folder(
         .collect();
     let name = folder_name(&folder);
     render(&FolderPage {
-        layout: Layout::new(&state, &current, name.clone(), sidebar),
+        layout: Layout::new(&state, &current, name.clone(), sidebar).in_section(Section::Explore),
         name,
         crumbs,
         folders: listing

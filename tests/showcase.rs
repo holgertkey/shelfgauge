@@ -461,16 +461,17 @@ async fn the_controls_need_an_admin_and_a_hub() {
     assert!(page.body.contains("Saved."));
     assert!(page.body.contains(r#"name="open" value="1" checked>"#));
     // A sub-folder shows shown through its parent, without a form; the section and the
-    // box speak of Explore, the reader's name for the catalog.
+    // box speak of the members: Explore on this computer is the whole library.
     let page = lib.get("/folder?path=sf%2Flem", None).await;
     assert!(page.body.contains("Shown through its parent"));
     assert!(
         page.body
-            .contains(r#"<h2 id="showcase-title">Explore</h2>"#)
+            .contains(r#"<h2 id="showcase-title">Members</h2>"#)
     );
+    assert!(!page.body.contains("Show in Explore"));
     assert!(
         page.body
-            .contains("checked disabled> Show in Explore</label>")
+            .contains("checked disabled> Show to members</label>")
     );
     assert!(!page.body.contains("Showcase"));
     assert!(page.body.contains("checked disabled"));

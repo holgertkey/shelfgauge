@@ -660,8 +660,14 @@ body.resizing {
   padding: 1.5rem 2rem 3rem;
 }
 
-body.sidebar-hidden .layout {
+body.sidebar-hidden .layout,
+.layout.no-sidebar {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* The Bookshelf: in the middle, as in the hub reader. */
+.no-sidebar .main {
+  margin: 0 auto;
 }
 
 body.sidebar-hidden .sidebar,
@@ -671,13 +677,20 @@ body.sidebar-hidden .sidebar-resizer {
 
 /* ---------- Sidebar ---------- */
 
-.modes {
+/* The sidebar's Authors | Folders, and the page tabs Bookshelf | Explore. */
+.modes,
+.page-tabs {
   display: flex;
   gap: 0.25rem;
   margin-bottom: 0.5rem;
 }
 
-.modes a {
+.page-tabs {
+  margin-bottom: 1rem;
+}
+
+.modes a,
+.page-tabs a {
   flex: 1;
   padding: 0.25rem 0.5rem;
   color: var(--muted);
@@ -685,12 +698,14 @@ body.sidebar-hidden .sidebar-resizer {
   border-radius: var(--radius);
 }
 
-.modes a:hover {
+.modes a:hover,
+.page-tabs a:hover {
   text-decoration: none;
   background: var(--hover);
 }
 
-.modes a.active {
+.modes a.active,
+.page-tabs a.active {
   color: var(--fg);
   font-weight: 600;
   background: var(--active-bg);
@@ -1385,6 +1400,11 @@ button.small.primary {
 .recent-books .authors {
   font-size: 0.8rem;
   -webkit-line-clamp: 1;
+}
+
+/* Where a book on the shelf stands: whole, also in a narrow column. */
+.recent-books .shelf-note {
+  -webkit-line-clamp: 2;
 }
 
 .summary {
@@ -2873,7 +2893,8 @@ button.danger,
     min-height: 2.75rem;
   }
 
-  .modes a {
+  .modes a,
+  .page-tabs a {
     display: flex;
     align-items: center;
     justify-content: center;

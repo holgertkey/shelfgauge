@@ -545,7 +545,7 @@ pub fn library_size(conn: &Connection) -> Result<u64, StorageError> {
     Ok(size.max(0) as u64)
 }
 
-/// A recently added book, for the library page.
+/// A recently added book, for Explore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentBook {
     /// Book id.

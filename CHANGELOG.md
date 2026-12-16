@@ -140,6 +140,13 @@ Build numbers (`+NNN`) do not get their own sections.
   in an invitation. Full addresses already took it.
 - The library's reader opens another part of a book in the same page, without loading
   the page again, as the hub reader does. Without scripts it works as before.
+- The library's pages are divided as the hub reader's are, with or without a hub.
+  **Bookshelf**, the first page, has what you read: Currently reading, the new **On the
+  shelf** (the books sent to your phone) and Family is reading. **Explore** has what the
+  library has: the books added last, the figures and what needs attention, with the
+  authors and folders in the sidebar. The Bookshelf has no sidebar.
+- The folder checkbox **Show in Explore** is now **Show to members**, beside **Show to
+  other libraries**. The folders shown stay as they were.
 
 ### Fixed
 

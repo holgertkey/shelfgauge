@@ -57,6 +57,7 @@ async fn a_library_without_a_hub_works_and_makes_no_network_call() {
         "/profile".to_owned(),
         "/profile/devices".to_owned(),
         "/showcase".to_owned(),
+        "/explore".to_owned(),
         "/settings".to_owned(),
         "/settings/server".to_owned(),
         "/settings/hub".to_owned(),

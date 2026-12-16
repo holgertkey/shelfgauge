@@ -134,7 +134,7 @@ struct Inner {
     recent: Mutex<VecDeque<RecentBook>>,
     /// The library statistics, until the next scan.
     stats: ScanCache<Arc<LibraryStats>>,
-    /// The identical copies (for the library page's notice), until the next scan.
+    /// The identical copies (for Explore's notice), until the next scan.
     identical: ScanCache<DuplicateSummary>,
     /// Requests that take longer are logged as slow.
     slow_request: Duration,
@@ -909,6 +909,7 @@ pub fn router(state: AppState) -> Router {
         );
     let read = Router::new()
         .route(&urls.home(), get(routes::library::home))
+        .route(&urls.explore(), get(routes::library::explore))
         .route(&urls.path("/authors"), get(routes::library::authors))
         .route(&urls.path("/author/{id}"), get(routes::library::author))
         .route(&urls.path("/folder"), get(routes::library::folder))

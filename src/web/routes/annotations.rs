@@ -576,7 +576,7 @@ pub(crate) struct FinishedForm {
     /// from before the toggle).
     #[serde(default = "FinishedForm::mark")]
     finished: String,
-    /// `book` goes back to the book card, anything else to the library page.
+    /// `book` goes back to the book card, anything else to the Bookshelf.
     #[serde(default)]
     back: String,
 }
@@ -590,7 +590,7 @@ impl FinishedForm {
 /// `POST /book/{id}/finished` (form, `finished=1|0`): marks the book as finished,
 /// which takes it off the "Currently reading" list, or unmarks it; the position and
 /// the progress are kept. A book without a position is left as it is. Back to the
-/// book card with `back=book`, otherwise to the library page.
+/// book card with `back=book`, otherwise to the Bookshelf.
 pub(crate) async fn finished(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -624,7 +624,7 @@ pub(crate) async fn finished(
 }
 
 /// `POST /reading/clear` (form): empties the "Currently reading" list (the positions
-/// are kept); back to the library page (the settings page with `back=settings`).
+/// are kept); back to the Bookshelf (the settings page with `back=settings`).
 pub(crate) async fn clear_reading(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -636,11 +636,17 @@ pub(crate) async fn clear_reading(
             Ok(())
         })
         .await?;
-    Ok(Redirect::to(&super::Back::url(form, state.urls())))
+    Ok(Redirect::to(&super::Back::url(
+        form,
+        state.urls(),
+        state.urls().home(),
+    )))
 }
 
 /// A book on the "Currently reading" list.
 pub(crate) struct ReadingItem {
+    /// The book's content key.
+    pub(crate) key: Vec<u8>,
     pub(crate) title: String,
     pub(crate) authors: String,
     pub(crate) card_href: String,
@@ -680,6 +686,7 @@ pub(crate) fn reading_list(
             continue; // Removed, or replaced and not re-attached yet.
         };
         items.push(ReadingItem {
+            key: position.book.key.clone(),
             title: book.title.clone(),
             authors: attach::authors(&book),
             card_href: urls.book(book.id),

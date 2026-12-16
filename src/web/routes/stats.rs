@@ -17,7 +17,7 @@ use crate::storage::stats::{
     BookFilter, DuplicateKind, LibraryStats, Share, count_books_where, duplicate_copies,
     duplicate_groups, list_books,
 };
-use crate::web::layout::{Layout, PageLink, Pager, Paging, SidebarMode};
+use crate::web::layout::{Layout, PageLink, Pager, Paging, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState, Urls};
@@ -95,7 +95,8 @@ pub(crate) async fn stats(
         .await?;
     let urls = state.urls();
     render(&StatsPage {
-        layout: Layout::new(&state, &current, "Library statistics", sidebar),
+        layout: Layout::new(&state, &current, "Library statistics", sidebar)
+            .in_section(Section::Explore),
         cards: cards(urls, &stats),
         charts: charts(urls, &stats),
         health: health(urls, &stats),
@@ -454,7 +455,8 @@ pub(crate) async fn books(
         BookFilter::WithoutAuthor => "Books without an author".to_owned(),
     };
     render(&ListPage {
-        layout: Layout::new(&state, &current, heading.clone(), sidebar),
+        layout: Layout::new(&state, &current, heading.clone(), sidebar)
+            .in_section(Section::Explore),
         heading,
         total: count(total, "book", "books"),
         rows: books
@@ -549,7 +551,7 @@ pub(crate) async fn duplicates(
         ),
     };
     render(&DuplicatesPage {
-        layout: Layout::new(&state, &current, "Duplicates", sidebar),
+        layout: Layout::new(&state, &current, "Duplicates", sidebar).in_section(Section::Explore),
         probable,
         identical_href: urls.duplicates(false, 1),
         probable_href: urls.duplicates(true, 1),

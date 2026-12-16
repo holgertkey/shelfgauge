@@ -976,6 +976,61 @@ async fn changes_of_shelf_books_are_queued_and_pushed() {
     );
 }
 
+/// V3 Phase 53.7: the Bookshelf lists the person's own shelf, each book once.
+#[tokio::test]
+async fn the_bookshelf_lists_the_books_on_the_shelf() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let book = lib.book("book.txt");
+    let link = format!("href=\"/book/{book}\"");
+    assert!(!lib.get("/").await.body.contains("On the shelf"));
+    assert_eq!(lib.publish(book).await, "published");
+    let page = lib.get("/").await.body;
+    assert!(
+        page.contains("On the shelf") && page.contains(&link),
+        "{page}"
+    );
+    assert!(!page.contains("shelf-note"), "on the hub: no note");
+
+    let set = |sql: &str| lib.userdata.lock().execute_batch(sql).unwrap();
+    for (state, note) in [
+        ("uploading", "Not on the hub yet"),
+        ("expired", "No longer on the hub"),
+    ] {
+        set(&format!("UPDATE hub_shelf SET state = '{state}'"));
+        let page = lib.get("/").await.body;
+        assert!(page.contains(note), "{state}: {page}");
+    }
+    set("UPDATE hub_shelf SET state = 'removing'");
+    assert!(!lib.get("/").await.body.contains("On the shelf"));
+    set("UPDATE hub_shelf SET state = 'published'");
+
+    // Being read: under Currently reading only, and back on the shelf once finished.
+    lib.json(
+        &format!("/book/{book}/position"),
+        serde_json::json!({ "block": "b3" }),
+    )
+    .await;
+    let page = lib.get("/").await.body;
+    assert!(page.contains("Currently reading"), "{page}");
+    assert!(!page.contains("On the shelf"), "{page}");
+    lib.post(&format!("/book/{book}/finished"), &[("finished", "1")])
+        .await;
+    let page = lib.get("/").await.body;
+    assert!(!page.contains("Currently reading"), "{page}");
+    assert!(
+        page.contains("On the shelf") && page.contains(&link),
+        "{page}"
+    );
+
+    // Another person's shelf is never shown.
+    set(
+        "PRAGMA foreign_keys = OFF; UPDATE hub_shelf SET profile_id = 99; \
+         PRAGMA foreign_keys = ON;",
+    );
+    assert!(!lib.get("/").await.body.contains("On the shelf"));
+}
+
 #[tokio::test]
 async fn removing_from_the_shelf_deletes_the_copy_and_the_records() {
     let hub = TestHub::start().await;
@@ -1549,6 +1604,14 @@ async fn records_of_a_book_this_library_lacks_are_kept_for_later() {
         1,
         "the shelf lists the book from Elsewhere"
     );
+    // On the Bookshelf without a link: there is no page for it here.
+    let page = lib.get("/").await.body;
+    assert!(
+        page.contains("On the shelf") && page.contains("Far book"),
+        "{page}"
+    );
+    assert!(page.contains("As a book file"), "{page}");
+    assert!(!page.contains("href=\"/book/"), "{page}");
     let orphan: i64 = lib.value(&format!(
         "SELECT book_id FROM annotations WHERE id = '{mark}' AND deleted_at IS NULL"
     ));

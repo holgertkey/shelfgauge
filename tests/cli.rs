@@ -170,7 +170,7 @@ fn cli_flags_override_config_file() {
     let server = Server::start(dir.path(), &["--port", &port.to_string(), "--bind", "::1"]);
     assert_eq!(server.url, format!("http://[::1]:{port}/"));
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !server.get("/").contains("1 book · ") {
+    while !server.get("/explore").contains("1 book · ") {
         assert!(Instant::now() < deadline, "the background scan did not run");
         std::thread::sleep(Duration::from_millis(50));
     }

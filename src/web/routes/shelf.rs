@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
+use super::annotations::ReadingItem;
 use super::hub::call;
 use super::parse_id;
 use crate::annotations::now;
@@ -32,7 +33,7 @@ use crate::profiles::ProfileId;
 use crate::publication::format::BlobPath;
 use crate::publication::{self, BookInfo, BookKey, Publication, generate_publication_id};
 use crate::render::load::content_key;
-use crate::storage::books::{BookDetails, BookStatus, book_by_id};
+use crate::storage::books::{BookDetails, BookStatus, book_by_id, live_books_by_key};
 use crate::web::profile::CurrentProfile;
 use crate::web::{AppError, AppState, blocking, qr};
 
@@ -47,6 +48,64 @@ pub(crate) struct ShelfView {
     /// book).
     pub(crate) pair: bool,
     pub(crate) action: String,
+}
+
+/// A book under "On the shelf" on the Bookshelf.
+pub(crate) struct ShelfCard {
+    pub(crate) title: String,
+    pub(crate) authors: String,
+    /// The book's page; `None` while the library has no such book (put on the shelf by
+    /// another library, or its file is gone).
+    pub(crate) href: Option<String>,
+    pub(crate) cover: Option<String>,
+    /// Where it stands, unless it is simply on the hub.
+    pub(crate) note: Option<&'static str>,
+}
+
+/// "On the shelf": the books on `profile`'s own shelf by title, without those in
+/// `reading` and those being taken off. Empty without a hub.
+pub(crate) fn cards(
+    state: &AppState,
+    profile: ProfileId,
+    index: &rusqlite::Connection,
+    reading: &[ReadingItem],
+) -> Result<Vec<ShelfCard>, AppError> {
+    let entries = store::shelf(&state.userdata().lock(), profile)?;
+    let urls = state.urls();
+    let mut cards = Vec::new();
+    for entry in entries {
+        if entry.state == ShelfState::Removing || reading.iter().any(|r| r.key == entry.content_key)
+        {
+            continue;
+        }
+        let book = live_books_by_key(index, &entry.content_key)?
+            .into_iter()
+            .next()
+            .and_then(|id| book_by_id(index, id).transpose())
+            .transpose()?;
+        cards.push(ShelfCard {
+            href: book.as_ref().map(|b| urls.book(b.id)),
+            cover: book
+                .as_ref()
+                .filter(|b| {
+                    b.cover_mime
+                        .as_deref()
+                        .and_then(covers::known_mime)
+                        .is_some()
+                })
+                .map(|b| urls.cover(b.id, b.updated_at)),
+            note: match (entry.state, entry.kind) {
+                (ShelfState::Uploading, _) => Some("Not on the hub yet"),
+                (ShelfState::Expired, _) => Some("No longer on the hub"),
+                (_, ShelfKind::File) => Some("As a book file"),
+                _ => None,
+            },
+            title: entry.title,
+            authors: entry.authors,
+        });
+    }
+    cards.sort_by_cached_key(|c| c.title.to_lowercase());
+    Ok(cards)
 }
 
 /// What the book card shows about the shelf: `None` for a profile that is not an

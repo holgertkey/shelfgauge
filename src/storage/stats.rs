@@ -32,7 +32,7 @@ const TOP_GENRES: u32 = 12;
 /// Everything the statistics page shows that comes from the index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryStats {
-    /// Books that are not removed (as on the library page).
+    /// Books that are not removed (as on Explore).
     pub books: u64,
     /// Readable books (status `ok`): the base of the composition.
     pub readable: u64,

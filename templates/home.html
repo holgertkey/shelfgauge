@@ -1,20 +1,15 @@
 {% extends "base.html" %}
-{% block title %}Shelfgauge library{% endblock %}
+{#- The Bookshelf (V3 Phase 53.7): what this person reads. What the library has is on
+    Explore (explore.html). #}
+{% block title %}Bookshelf · shelfgauge{% endblock %}
 {% block main %}
-<h1>Library</h1>
-{%- if let Some(root) = root %}
-<p class="muted path">{{ root }}</p>
-{%- endif %}
-{%- if books == 0 %}
-<section class="welcome">
-  <p>No books yet. Shelfgauge finds the books below this folder, also inside .zip
-  archives: FB2 (and .fbz), EPUB and plain text, and HTML pages if they are turned on
-  in the configuration (<code>[scan] formats</code>).</p>
-  <form method="post" action="{{ layout.urls.scan() }}">
-    <button type="submit">Rescan the library</button>
-  </form>
-</section>
+<h1 class="visually-hidden">Bookshelf</h1>
+{%- if books == 0 && shelf.is_empty() %}
+{% include "partials/welcome.html" %}
 {%- else %}
+{%- if reading.is_empty() && shelf.is_empty() && family.is_empty() %}
+<p class="empty">No books on your Bookshelf yet. A book you open to read appears here: find one in <a href="{{ layout.urls.explore() }}">Explore</a>.</p>
+{%- endif %}
 {%- if !reading.is_empty() %}
 <section class="home-section">
   <div class="section-head">
@@ -49,6 +44,34 @@
   </ul>
 </section>
 {%- endif %}
+{%- if !shelf.is_empty() %}
+<section class="home-section" id="on-the-shelf">
+  <h2>On the shelf</h2>
+  <ul class="recent-books">
+    {%- for book in shelf %}
+    <li>
+      {%- if let Some(href) = book.href %}
+      <a href="{{ href }}">
+        <span class="thumb">
+          {%- if let Some(cover) = book.cover %}<img src="{{ cover }}" alt="" loading="lazy">{% else %}<span class="thumb-placeholder" aria-hidden="true">{{ book.title }}</span>{% endif -%}
+        </span>
+        <span class="recent-title">{{ book.title }}</span>
+      </a>
+      {%- else %}
+      <span class="thumb"><span class="thumb-placeholder" aria-hidden="true">{{ book.title }}</span></span>
+      <span class="recent-title">{{ book.title }}</span>
+      {%- endif %}
+      {%- if !book.authors.is_empty() %}
+      <span class="authors">{{ book.authors }}</span>
+      {%- endif %}
+      {%- if let Some(note) = book.note %}
+      <span class="authors shelf-note">{{ note }}</span>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+</section>
+{%- endif %}
 {%- if !family.is_empty() %}
 <section class="home-section">
   <h2>Family is reading</h2>
@@ -71,48 +94,6 @@
   </ul>
 </section>
 {%- endif %}
-{%- if !recent.is_empty() %}
-<section class="home-section">
-  <h2>Recently added</h2>
-  <ul class="recent-books">
-    {%- for book in recent %}
-    <li>
-      <a href="{{ book.href }}">
-        <span class="thumb">
-          {%- if let Some(cover) = book.cover %}<img src="{{ cover }}" alt="" loading="lazy">{% else %}<span class="thumb-placeholder" aria-hidden="true">{{ book.title }}</span>{% endif -%}
-        </span>
-        <span class="recent-title">{{ book.title }}</span>
-      </a>
-      {%- if !book.authors.is_empty() %}
-      <span class="authors">{{ book.authors }}</span>
-      {%- endif %}
-    </li>
-    {%- endfor %}
-  </ul>
-</section>
 {%- endif %}
-<p class="summary">{{ summary }} <a class="stats-link" href="{{ layout.urls.stats() }}">Library statistics ›</a></p>
-{%- if !attention.is_empty() %}
-<p class="attention">{% for (text, href) in attention %}{% if !loop.first %} · {% endif %}<a href="{{ href }}">{{ text }}</a>{% endfor %} ›</p>
-{%- endif %}
-{%- endif %}
-<details class="keys">
-  <summary>Keyboard shortcuts</summary>
-  <dl>
-    <dt><kbd>/</kbd> or <kbd>s</kbd></dt><dd>Search the library (in a book: search the book)</dd>
-    <dt><kbd>Esc</kbd></dt><dd>Leave the search field</dd>
-    <dt><kbd>t</kbd></dt><dd>Next theme</dd>
-    <dt><kbd>m</kbd></dt><dd>Switch the sidebar between authors and folders</dd>
-  </dl>
-  <h3>While reading</h3>
-  <dl>
-    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous and next part</dd>
-    <dt><kbd>n</kbd> <kbd>Shift</kbd>+<kbd>N</kbd></dt><dd>Next and previous match of the search</dd>
-    <dt><kbd>b</kbd></dt><dd>Bookmark this place</dd>
-    <dt><kbd>w</kbd></dt><dd>Write a note on this place</dd>
-    <dt><kbd>f</kbd></dt><dd>Focus mode on and off</dd>
-    <dt><kbd>-</kbd> <kbd>+</kbd> <kbd>0</kbd></dt><dd>Smaller, larger and default text size</dd>
-    <dt><kbd>Esc</kbd></dt><dd>Close a panel, clear the search, leave focus mode</dd>
-  </dl>
-</details>
+{% include "partials/keys.html" %}
 {% endblock %}

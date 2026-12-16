@@ -235,6 +235,16 @@ Key design points to keep in mind when implementing:
     every page renders the path to its author/folder/book already expanded (askama has
     no recursion, so levels are rendered bottom-up into strings). Main area shows the
     book card; every page also works without JavaScript.
+  - The pages are divided as the hub reader's are (V3 Phase 53.7), by the tabs above
+    them (`Section` in `web/layout.rs`, `.page-tabs`): the **Bookshelf** (`/`) is what
+    the person reads (Currently reading, On the shelf, Family is reading), without the
+    sidebar; **Explore** (`/explore`) is what the library has (recently added, the
+    figures, what needs attention), with the lists, book cards, search and statistics
+    under it. Both are there with or without a hub account. The settings and My profile
+    show the tabs with none current; the reading view has none. **On the shelf** comes
+    from the profile's own `hub_shelf` (`routes::shelf::cards`), without the books
+    already under Currently reading; a book the library does not have is shown without
+    a link. Rescan returns to Explore.
   - The sidebar mode is a cookie (the server must know it to render the sidebar;
     cookies ignore the port, so libraries on one host share it); the theme is stored in
     the profile (0.15.0, see Profiles) and rendered on `<html>`; a small blocking script
@@ -450,7 +460,7 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   the block without JS) / "Read from the start" and shows progress; an explicit
   `?at=` always wins. A change of the window's width keeps the top line.
   `[reader] remember_position` turns it off.
-- **Currently reading** (library page): the books with a position and no finished
+- **Currently reading** (the Bookshelf): the books with a position and no finished
   mark (whatever their progress), most recently read first, up to
   `library.reading_list_size`, only books whose content key is live in the index.
   The finished mark (0.23.0, userdata schema v9) is `reading_positions.finished_at`
@@ -526,7 +536,7 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
 The same pages serve phones; there is no separate mobile UI and no Node toolchain.
 Below `48rem` the sidebar becomes an overlay over a dimmed page (a tap on the dimmed
 page closes it and does nothing else, `app.js`), and controls that exist elsewhere leave
-the top bar (the name, replaced by a house icon to the library page; the theme menu; Settings and Rescan move into the avatar menu; in the
+the top bar (the name, replaced by a house icon to the Bookshelf; the theme menu; Settings and Rescan move into the avatar menu; in the
 reader focus mode). Below `48rem` the reader is always in focus mode, so a phone shows
 the status line with the position and the marks: `theme.js` follows the media query
 (also after the load, since a browser may apply the viewport meta tag late), the
@@ -739,7 +749,7 @@ password (`[server] auth = "password"`, 0.16.0):
   only for known image types with a canonical `Content-Type` (the type stored from the
   book file is never echoed, so an SVG "cover" with a script is not served).
 - No built-in TLS: remote access goes through a reverse proxy with HTTPS or a private
-  network (Tailscale / WireGuard / SSH tunnel). The library page shows the library
+  network (Tailscale / WireGuard / SSH tunnel). Explore shows the library
   folder only locally.
 - **Accepted** (see `.debug/security-review.md`): the login page lists the profiles and
   which of them have a password to anyone who reaches it; a proxy on another machine
@@ -917,7 +927,7 @@ person, not authentication.
   the vectors `tests/fixtures/palette/vectors.json`, which `tests/palette.rs` rechecks
   in CI; `.debug/TESTS/theme_custom_check.mjs` runs `theme.js` with a minimal DOM.
 - **Family activity**: opt-in per profile (off by default); the others see its
-  "Currently reading" books as "Family is reading" on the library page and "Also
+  "Currently reading" books as "Family is reading" on the Bookshelf and "Also
   reading" on the book card. Positions only, never annotations. Statistics show the
   current profile's reading ("Your reading").
 - **Export**: the owner's Markdown files stay in `.shelfgauge/annotations/`, other
@@ -2534,8 +2544,9 @@ A publication in one file (decisions in `.debug/docs/sg-v2devplan.md`, Phase 27)
 
 Members browse and search a catalog of their library's books on the phone and get
 any of them with one tap (decisions in `.debug/docs/sg-v2devplan.md`, Phase 31). The
-users see it as **Explore** (the reader's tab, the folder checkbox Show in Explore;
-called the Showcase until 0.24.0); the code, the routes and this section keep the name
+users see it as **Explore** (the reader's tab; called the Showcase until 0.24.0) and
+the folder checkbox **Show to members** ("Show in Explore" until 0.27.0: Explore in the
+library's own pages has every folder); the code, the routes and this section keep the name
 Showcase (`showcase`). The
 LAN storefront planned before went to "After V2": one catalog on the hub serves home
 and away, and the circles of libraries later.

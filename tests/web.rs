@@ -102,7 +102,7 @@ fn header(reply: &Reply, name: header::HeaderName) -> &str {
 #[tokio::test]
 async fn library_page_renders_the_layout() {
     let server = server("/");
-    let reply = server.get("/").await;
+    let reply = server.get("/explore").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
         header(&reply, header::CONTENT_TYPE),
@@ -230,7 +230,7 @@ async fn state_changing_requests_need_an_allowed_origin() {
             .send(request(Method::POST, "/scan", &[("origin", origin)]))
             .await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{origin}");
-        assert_eq!(header(&reply, header::LOCATION), "/");
+        assert_eq!(header(&reply, header::LOCATION), "/explore");
     }
 }
 
@@ -307,7 +307,7 @@ async fn base_path_prefixes_routes_and_links() {
         ))
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    assert_eq!(header(&reply, header::LOCATION), "/library/books/");
+    assert_eq!(header(&reply, header::LOCATION), "/library/books/explore");
 }
 
 #[tokio::test]
@@ -538,7 +538,7 @@ async fn rescan_indexes_in_the_background() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    let reply = server.get("/").await;
+    let reply = server.get("/explore").await;
     assert!(reply.body.contains("1 book · "), "{}", reply.body);
     assert!(!reply.body.contains("Scanning"), "{}", reply.body);
 }

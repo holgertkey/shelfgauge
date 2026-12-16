@@ -942,9 +942,9 @@ function emptyShowcase() {
   }
   const name = ui.libraryName(p);
   const nodes = [ui.el("p", { class: "empty" }, `${name} hasn't shown any books in Explore yet.`)];
-  nodes.push(ui.el("p", { class: "hint" }, p.role === "owner"
-    ? "On the library's computer, show folders in Explore with the checkbox next to each folder in the sidebar (Folders)."
-    : `Ask ${name}'s admin to show folders in Explore.`));
+  // For everyone: the hub does not know who the library's admins are (Phase 53.4).
+  nodes.push(ui.el("p", { class: "hint" },
+    "Its admin chooses them on the library's computer: in Explore, open Folders in the sidebar and check Show to members next to a folder."));
   return nodes;
 }
 

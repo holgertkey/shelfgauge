@@ -57,9 +57,22 @@ impl Urls {
         format!("{}{path}", self.prefix)
     }
 
-    /// The URL of the application root (the library page).
+    /// The URL of the application root (the Bookshelf).
     pub fn home(&self) -> String {
         self.path("/")
+    }
+
+    /// Explore's front page: what the library has.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::web::Urls;
+    ///
+    /// assert_eq!(Urls::new("/books").explore(), "/books/explore");
+    /// ```
+    pub fn explore(&self) -> String {
+        self.path("/explore")
     }
 
     /// The base path without a trailing slash, or `None` when it is `/`.

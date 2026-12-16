@@ -14,7 +14,7 @@ use crate::format::fb2::genres::genre_label;
 use crate::storage::books::{BookStatus, book_by_id};
 use crate::storage::stats::BookFilter;
 use crate::web::error::PROTECTED;
-use crate::web::layout::{Layout, SidebarMode};
+use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
@@ -176,7 +176,8 @@ pub(crate) async fn card(
         shelf,
         shelf_notice,
         lists,
-        layout: Layout::new(&state, &current, book.title.clone(), sidebar),
+        layout: Layout::new(&state, &current, book.title.clone(), sidebar)
+            .in_section(Section::Explore),
         cover,
         authors: book
             .authors

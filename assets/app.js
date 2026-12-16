@@ -424,7 +424,7 @@ function setBox(box, state, label) {
 function decorateShowcase(sidebar) {
   for (const node of sidebar.querySelectorAll(".tree .node.folder, .tree .node.archive")) {
     const folder = folderOfNode(node);
-    setBox(markBox(node, "members-mark", "Show in Explore"), markState(showcase.marks, folder), "Show in Explore");
+    setBox(markBox(node, "members-mark", "Show to members"), markState(showcase.marks, folder), "Show to members");
     if (showcase.audience) {
       setBox(markBox(node, "audience-mark", "Show to other libraries"),
         markState(showcase.audience, folder), "Show to other libraries");
@@ -463,12 +463,12 @@ async function saveShowcase(sidebar, box) {
         : "No longer shown to other libraries. Their catalog changes at the next sync.");
     } else {
       showNotice(box.checked
-        ? "Shown in Explore. The hub’s catalog changes at the next sync."
-        : "No longer in Explore. The hub’s catalog changes at the next sync.");
+        ? "Shown to members. The hub’s catalog changes at the next sync."
+        : "No longer shown to members. The hub’s catalog changes at the next sync.");
     }
   } catch (e) {
     console.error(e);
-    showNotice(audience ? "Show to other libraries could not be saved." : "Show in Explore could not be saved.");
+    showNotice(audience ? "Show to other libraries could not be saved." : "Show to members could not be saved.");
   }
   decorateShowcase(sidebar);
 }

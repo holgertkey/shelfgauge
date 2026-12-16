@@ -328,14 +328,14 @@ impl Server {
 const FOLDERS: (&str, &str) = ("cookie", "shelfgauge-sidebar=folders");
 
 #[tokio::test]
-async fn home_shows_counts_and_the_sidebar() {
+async fn explore_shows_counts_and_the_sidebar() {
     let lib = library();
     let server = lib.server("/", 100);
-    let reply = server.ok("/").await;
+    let reply = server.ok("/explore").await;
     // 8 live books (one removed; the error book counts), authors: Толстой, Пушкин,
     // Чехов, Гоголь.
     reply.assert_has("8 books · 4 authors · ");
-    reply.assert_has("<title>Shelfgauge library</title>");
+    reply.assert_has("<title>Explore · shelfgauge</title>");
     assert!(
         reply.sidebar().contains("Толстой Лев"),
         "authors mode by default"
@@ -346,7 +346,7 @@ async fn home_shows_counts_and_the_sidebar() {
             .contains("data-mode=\"authors\" class=\"active\"")
     );
 
-    let reply = server.get_with("/", &[FOLDERS]).await;
+    let reply = server.get_with("/explore", &[FOLDERS]).await;
     assert!(
         reply
             .body
@@ -363,10 +363,10 @@ async fn home_shows_counts_and_the_sidebar() {
 }
 
 #[tokio::test]
-async fn home_shows_new_books_the_summary_and_what_needs_attention() {
+async fn explore_shows_new_books_the_summary_and_what_needs_attention() {
     let lib = library();
     let server = lib.server("/", 100);
-    let reply = server.ok("/").await;
+    let reply = server.ok("/explore").await;
     let main = reply.main();
     // Recently added: the 7 readable books (not the broken or the removed one).
     let recent = &main[main.find("Recently added").expect("the section")..];
@@ -406,33 +406,99 @@ async fn home_shows_new_books_the_summary_and_what_needs_attention() {
 }
 
 #[tokio::test]
-async fn home_of_an_empty_library_welcomes() {
+async fn both_pages_of_an_empty_library_welcome() {
     let lib = TestLibrary::new();
     lib.scan();
-    let reply = lib.server("/", 100).ok("/").await;
-    let main = reply.main();
-    for part in [
-        "No books yet.",
-        "FB2",
-        "EPUB",
-        "plain text",
-        "<form method=\"post\" action=\"/scan\">",
-        "<details class=\"keys\">",
-    ] {
-        assert!(main.contains(part), "{part:?} missing in {main}");
-    }
-    for part in ["Recently added", "class=\"summary\"", "class=\"attention\""] {
-        assert!(!main.contains(part), "{part}");
+    let server = lib.server("/", 100);
+    for page in ["/", "/explore"] {
+        let reply = server.ok(page).await;
+        let main = reply.main();
+        for part in [
+            "No books yet.",
+            "FB2",
+            "EPUB",
+            "plain text",
+            "<form method=\"post\" action=\"/scan\">",
+            "<details class=\"keys\">",
+        ] {
+            assert!(main.contains(part), "{page}: {part:?} missing in {main}");
+        }
+        for part in ["Recently added", "class=\"summary\"", "class=\"attention\""] {
+            assert!(!main.contains(part), "{page}: {part}");
+        }
     }
 }
 
+/// V3 Phase 53.7: Bookshelf and Explore are there without a hub; the Bookshelf has
+/// neither the sidebar nor what is Explore's.
 #[tokio::test]
-async fn home_notice_appears_only_with_unreadable_books() {
+async fn the_bookshelf_leads_to_explore_and_has_no_sidebar() {
+    let lib = library();
+    let server = lib.server("/", 100);
+    let reply = server.ok("/").await;
+    let main = reply.main();
+    assert!(
+        main.contains("<a href=\"/\" class=\"active\" aria-current=\"true\">Bookshelf</a>"),
+        "{main}"
+    );
+    assert!(main.contains("<a href=\"/explore\">Explore</a>"));
+    assert!(main.contains("No books on your Bookshelf yet."), "{main}");
+    for part in [
+        "id=\"sidebar\"",
+        "sidebar-toggle",
+        "sidebar-resizer",
+        "class=\"modes\"",
+        "Recently added",
+        "class=\"summary\"",
+        "class=\"attention\"",
+        "On the shelf",
+        ">Mail<",
+    ] {
+        assert!(!reply.body.contains(part), "{part}");
+    }
+}
+
+/// The current tab on every kind of page; the reading view has no tabs.
+#[tokio::test]
+async fn pages_show_the_section_they_belong_to() {
+    let lib = library();
+    let server = lib.server("/", 100);
+    let id = lib.id_of("Война и мир");
+    let current = "<a href=\"/explore\" class=\"active\" aria-current=\"true\">Explore</a>";
+    for page in [
+        "/explore".to_owned(),
+        "/authors".to_owned(),
+        "/folder".to_owned(),
+        format!("/book/{id}"),
+        "/search?q=a".to_owned(),
+        "/stats".to_owned(),
+        "/books?format=fb2".to_owned(),
+        "/duplicates".to_owned(),
+        "/errors".to_owned(),
+    ] {
+        let reply = server.ok(&page).await;
+        assert!(reply.main().contains(current), "{page}: {}", reply.main());
+        // The tabs are not the sidebar's switch (the key `m`, app.js).
+        assert_eq!(reply.body.matches("class=\"modes\"").count(), 1, "{page}");
+    }
+    for page in ["/settings", "/profile"] {
+        let reply = server.ok(page).await;
+        let main = reply.main();
+        assert!(main.contains("class=\"page-tabs\""), "{page}");
+        assert!(main.contains("<a href=\"/explore\">Explore</a>"), "{page}");
+        assert!(main.contains("<a href=\"/\">Bookshelf</a>"), "{page}");
+    }
+    let read = server.ok(&format!("/book/{id}/read")).await;
+    assert!(!read.body.contains("page-tabs"));
+}
+
+#[tokio::test]
+async fn explore_notice_appears_only_with_unreadable_books() {
     let lib = TestLibrary::new();
     lib.write("good.fb2", &Book::new("Хорошая", "Гоголь", "Николай").fb2());
     lib.scan();
     let server = lib.server("/", 100);
-    let main = server.ok("/").await.main().to_owned();
+    let main = server.ok("/explore").await.main().to_owned();
     assert!(!main.contains("class=\"attention\""), "{main}");
     assert!(main.contains("1 book · 1 author · "), "{main}");
 
@@ -440,7 +506,7 @@ async fn home_notice_appears_only_with_unreadable_books() {
     lib.write("a.fb2", b"<broken");
     lib.write("b.fb2", b"<broken too");
     lib.scan();
-    let main = server.ok("/").await.main().to_owned();
+    let main = server.ok("/explore").await.main().to_owned();
     assert!(
         main.contains(
             "<a href=\"/errors\">2 books could not be read</a> · \
@@ -889,7 +955,7 @@ async fn scan_status_and_json_rescan() {
 async fn base_path_applies_to_pages_fragments_and_data_urls() {
     let lib = library();
     let server = lib.server("/books", 2);
-    let reply = server.ok("/books/").await;
+    let reply = server.ok("/books/explore").await;
     for part in [
         "data-src=\"/books/scan/status\"",
         "data-cookie-path=\"/books/\"",

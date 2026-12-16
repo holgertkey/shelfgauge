@@ -116,12 +116,12 @@ pub(crate) struct Back {
 }
 
 impl Back {
-    /// The page to redirect to: the settings page for `back=settings`, otherwise the
-    /// library page. A request without a form body counts as no `back`.
-    fn url<T>(form: Result<axum::Form<Back>, T>, urls: &Urls) -> String {
+    /// The page to redirect to: the settings page for `back=settings`, otherwise
+    /// `page`. A request without a form body counts as no `back`.
+    fn url<T>(form: Result<axum::Form<Back>, T>, urls: &Urls, page: String) -> String {
         match form {
             Ok(axum::Form(Back { back })) if back == "settings" => urls.settings(),
-            _ => urls.home(),
+            _ => page,
         }
     }
 }

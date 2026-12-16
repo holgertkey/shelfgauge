@@ -16,7 +16,7 @@ use crate::web::layout::ScanStatus;
 
 /// `POST /scan` (admin): starts a rescan unless one is running.
 ///
-/// A form post is redirected to the library page (the settings page with
+/// A form post is redirected to Explore (the settings page with
 /// `back=settings`); a request that accepts JSON (the
 /// page's script) gets `202 Accepted` with the scan status.
 pub(crate) async fn rescan(
@@ -39,7 +39,7 @@ pub(crate) async fn rescan(
         )
             .into_response()
     } else {
-        Redirect::to(&Back::url(form, state.urls())).into_response()
+        Redirect::to(&Back::url(form, state.urls(), state.urls().explore())).into_response()
     }
 }
 
