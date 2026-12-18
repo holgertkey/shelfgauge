@@ -14,8 +14,9 @@
 //! One's own address and anything passed on (links, QR codes) are shown in full; the
 //! short form, with a leading `@` as a handle, only where the hub is plain from the
 //! place (decided with the user 2026-11-23). Typing is forgiving: the leading `@` may be
-//! left out or kept before a full address (`@olga.smiths@hub.shelfgauge.org`), and in
-//! one's own library a name alone (`olga`) is read as that library's person.
+//! left out or kept before a full address (`@olga.smiths@hub.shelfgauge.org`). A single
+//! label (`smiths`, `@smiths`) is always a library: a person is always written with
+//! their library (`@olga.smiths`), in one's own library too (V3 Phase 53.1 decision 10).
 //!
 //! Names and handles follow one format, chosen for easy typing: ASCII `a–z`, `0–9`, `_`
 //! and `-` (no dot, which separates them), 3 to 32 characters, the first and last a
@@ -221,24 +222,11 @@ pub enum Address {
     },
 }
 
-/// Where an address is read or shown from: the viewer's hub and, for a person, their
-/// own library.
+/// Where an address is read or shown from: the viewer's hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Here<'a> {
     /// The viewer's hub (normalized, as [`normalize_hub`] gives it).
     pub hub: &'a str,
-    /// The viewer's library handle, if the viewer is a person of a library.
-    pub library: Option<&'a str>,
-}
-
-/// How a single label without `@` (`smiths`, `olga`) is read: as a library on one's
-/// own hub, or as a person in one's own library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bare {
-    /// `smiths` is the library `smiths` on the viewer's hub.
-    Library,
-    /// `olga` is the person `olga` in the viewer's library.
-    Person,
 }
 
 /// Why a text is not an address.
@@ -254,8 +242,6 @@ pub enum AddressError {
     Handle,
     /// The hub's name is not a DNS name.
     Hub,
-    /// A bare name was given, but the viewer has no library to complete it with.
-    NoLibrary,
 }
 
 impl fmt::Display for AddressError {
@@ -270,7 +256,6 @@ impl fmt::Display for AddressError {
                 "A library's name has 3–32 characters: a–z, 0–9, _ and -, starting and ending with a letter or digit."
             }
             Self::Hub => "The part after @ is not a hub's name.",
-            Self::NoLibrary => "Give the library too: name.library.",
         })
     }
 }
@@ -278,28 +263,33 @@ impl fmt::Display for AddressError {
 impl std::error::Error for AddressError {}
 
 /// Reads an address in its full or partial form from where `here` is; a single label
-/// without `@` is read as `bare` says (with `@hub` it is always a library).
+/// (`smiths`, `@smiths`, `smiths@hub`) is always a library, a person is always
+/// `name.library`.
 ///
 /// # Examples
 ///
 /// ```
-/// use shelfgauge_core::address::{parse, Address, Bare, Here};
+/// use shelfgauge_core::address::{parse, Address, Here};
 ///
-/// let here = Here { hub: "hub.shelfgauge.org", library: Some("smiths") };
+/// let here = Here { hub: "hub.shelfgauge.org" };
 /// assert_eq!(
-///     parse("olga", here, Bare::Person).unwrap(),
+///     parse("@olga.smiths", here).unwrap(),
 ///     Address::Person { name: "olga".into(), handle: "smiths".into(), hub: "hub.shelfgauge.org".into() },
 /// );
 /// assert_eq!(
-///     parse("@brothers", here, Bare::Library).unwrap().to_string(),
+///     parse("olga", here).unwrap(),
+///     Address::Library { handle: "olga".into(), hub: "hub.shelfgauge.org".into() },
+/// );
+/// assert_eq!(
+///     parse("@brothers", here).unwrap().to_string(),
 ///     "brothers@hub.shelfgauge.org",
 /// );
 /// assert_eq!(
-///     parse("*.smiths@other.example", here, Bare::Library).unwrap().to_string(),
+///     parse("*.smiths@other.example", here).unwrap().to_string(),
 ///     "*.smiths@other.example",
 /// );
 /// ```
-pub fn parse(text: &str, here: Here<'_>, bare: Bare) -> Result<Address, AddressError> {
+pub fn parse(text: &str, here: Here<'_>) -> Result<Address, AddressError> {
     let text = strip_handle_mark(text.trim());
     if text.is_empty() {
         return Err(AddressError::Empty);
@@ -309,7 +299,6 @@ pub fn parse(text: &str, here: Here<'_>, bare: Bare) -> Result<Address, AddressE
         Some((left, hub)) => (left, Some(normalize_hub(hub).ok_or(AddressError::Hub)?)),
         None => (text, None),
     };
-    let given_hub = hub.is_some();
     let hub = hub.unwrap_or_else(|| here.hub.to_owned());
     let handle = |text: &str| normalize_label(text).ok_or(AddressError::Handle);
     if let Some(rest) = left.strip_prefix("*.") {
@@ -331,13 +320,8 @@ pub fn parse(text: &str, here: Here<'_>, bare: Bare) -> Result<Address, AddressE
             handle: handle(library)?,
             hub,
         }),
-        None if given_hub || bare == Bare::Library => Ok(Address::Library {
+        None => Ok(Address::Library {
             handle: handle(left)?,
-            hub,
-        }),
-        None => Ok(Address::Person {
-            name: normalize_label(left).ok_or(AddressError::Name)?,
-            handle: here.library.ok_or(AddressError::NoLibrary)?.to_owned(),
             hub,
         }),
     }
@@ -368,12 +352,12 @@ impl Address {
     /// # Examples
     ///
     /// ```
-    /// use shelfgauge_core::address::{parse, Bare, Here};
+    /// use shelfgauge_core::address::{parse, Here};
     ///
-    /// let mine = Here { hub: "hub.shelfgauge.org", library: Some("smiths") };
-    /// let olga = parse("olga.smiths@hub.shelfgauge.org", mine, Bare::Person).unwrap();
+    /// let mine = Here { hub: "hub.shelfgauge.org" };
+    /// let olga = parse("olga.smiths@hub.shelfgauge.org", mine).unwrap();
     /// assert_eq!(olga.display_from(mine), "@olga.smiths");
-    /// let other_hub = Here { hub: "other.example", library: None };
+    /// let other_hub = Here { hub: "other.example" };
     /// assert_eq!(olga.display_from(other_hub), "olga.smiths@hub.shelfgauge.org");
     /// ```
     pub fn display_from(&self, here: Here<'_>) -> String {
@@ -463,10 +447,7 @@ mod tests {
     }
 
     fn mine() -> Here<'static> {
-        Here {
-            hub: HUB,
-            library: Some("smiths"),
-        }
+        Here { hub: HUB }
     }
 
     fn library(handle: &str, hub: &str) -> Address {
@@ -550,47 +531,40 @@ mod tests {
     #[test]
     fn every_row_of_the_concepts_table_parses() {
         let here = mine();
-        for (text, bare, address) in [
-            (
-                "smiths@hub.shelfgauge.org",
-                Bare::Person,
-                library("smiths", HUB),
-            ),
-            ("smiths", Bare::Library, library("smiths", HUB)),
+        for (text, address) in [
+            ("smiths@hub.shelfgauge.org", library("smiths", HUB)),
+            ("smiths", library("smiths", HUB)),
             (
                 "olga.smiths@hub.shelfgauge.org",
-                Bare::Library,
                 person("olga", "smiths", HUB),
             ),
-            ("olga.smiths", Bare::Library, person("olga", "smiths", HUB)),
-            ("olga", Bare::Person, person("olga", "smiths", HUB)),
-            ("@olga.smiths", Bare::Library, person("olga", "smiths", HUB)),
-            ("@smiths", Bare::Library, library("smiths", HUB)),
+            ("olga.smiths", person("olga", "smiths", HUB)),
+            ("@olga.smiths", person("olga", "smiths", HUB)),
+            ("@smiths", library("smiths", HUB)),
             (
                 "@olga.smiths@hub.shelfgauge.org",
-                Bare::Library,
                 person("olga", "smiths", HUB),
             ),
-            (
-                "*.smiths@hub.shelfgauge.org",
-                Bare::Person,
-                pattern("smiths", HUB),
-            ),
-            ("*.smiths", Bare::Person, pattern("smiths", HUB)),
+            ("*.smiths@hub.shelfgauge.org", pattern("smiths", HUB)),
+            ("*.smiths", pattern("smiths", HUB)),
             (
                 " Olga.Smiths@Other.Example ",
-                Bare::Person,
                 person("olga", "smiths", "other.example"),
             ),
         ] {
-            assert_eq!(parse(text, here, bare), Ok(address), "{text}");
+            assert_eq!(parse(text, here), Ok(address), "{text}");
         }
     }
 
     #[test]
-    fn a_bare_label_with_a_hub_is_a_library() {
+    fn a_single_label_is_always_a_library() {
+        // A person is always written with the library (V3 Phase 53.1 decision 10),
+        // so `olga` and `@olga` name the library `olga`, never a person.
+        for text in ["olga", "@olga", " Olga ", "olga@hub.shelfgauge.org"] {
+            assert_eq!(parse(text, mine()), Ok(library("olga", HUB)), "{text}");
+        }
         assert_eq!(
-            parse("brothers@other.example", mine(), Bare::Person),
+            parse("brothers@other.example", mine()),
             Ok(library("brothers", "other.example"))
         );
     }
@@ -612,64 +586,35 @@ mod tests {
             ("ol.smiths", AddressError::Name),
             ("olga.sm", AddressError::Handle),
             ("*.sm", AddressError::Handle),
+            ("ol", AddressError::Handle),
             ("olga.smiths@", AddressError::Hub),
             ("olga.smiths@hub.shelfgauge.org.", AddressError::Hub),
             ("olga.smiths@хаб.рф", AddressError::Hub),
             ("ольга.smiths", AddressError::Name),
             (".smiths", AddressError::Name),
         ] {
-            assert_eq!(parse(text, here, Bare::Person), Err(error), "{text}");
+            assert_eq!(parse(text, here), Err(error), "{text}");
         }
-        let nowhere = Here {
-            hub: HUB,
-            library: None,
-        };
-        assert_eq!(
-            parse("olga", nowhere, Bare::Person),
-            Err(AddressError::NoLibrary)
-        );
-        assert_eq!(
-            parse("olga", nowhere, Bare::Library),
-            Ok(library("olga", HUB))
-        );
     }
 
     #[test]
     fn the_shortest_unambiguous_form_is_shown() {
         let mine = mine();
-        let neighbour = Here {
-            hub: HUB,
-            library: Some("brothers"),
-        };
-        let operator = Here {
-            hub: HUB,
-            library: None,
-        };
         let abroad = Here {
             hub: "other.example",
-            library: Some("smiths"),
         };
         let cases = [
-            (
-                person("olga", "smiths", HUB),
-                ["@olga.smiths", "@olga.smiths", "@olga.smiths"],
-            ),
-            (library("smiths", HUB), ["@smiths", "@smiths", "@smiths"]),
-            (pattern("smiths", HUB), ["*.smiths", "*.smiths", "*.smiths"]),
+            (person("olga", "smiths", HUB), "@olga.smiths"),
+            (library("smiths", HUB), "@smiths"),
+            (pattern("smiths", HUB), "*.smiths"),
         ];
-        for (address, [in_library, on_hub, as_operator]) in cases {
-            assert_eq!(address.display_from(mine), in_library);
-            assert_eq!(address.display_from(neighbour), on_hub);
-            assert_eq!(address.display_from(operator), as_operator);
+        for (address, short) in cases {
+            assert_eq!(address.display_from(mine), short);
             assert_eq!(address.display_from(abroad), address.to_string());
             // What is shown reads back as the same address.
-            let bare = match address {
-                Address::Library { .. } => Bare::Library,
-                _ => Bare::Person,
-            };
-            for here in [mine, neighbour, operator, abroad] {
+            for here in [mine, abroad] {
                 assert_eq!(
-                    parse(&address.display_from(here), here, bare).as_ref(),
+                    parse(&address.display_from(here), here).as_ref(),
                     Ok(&address)
                 );
             }

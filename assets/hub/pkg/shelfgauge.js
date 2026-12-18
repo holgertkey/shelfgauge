@@ -745,32 +745,28 @@ export function deriveKeys(password, salt, memory_kib, iterations) {
 }
 
 /**
- * The shortest unambiguous form of the full address `full` from the hub `hub` and the
- * viewer's library `library` (empty for none), or `undefined` if `full` is not a full
- * address.
+ * The shortest unambiguous form of the full address `full` from the hub `hub`, or
+ * `undefined` if `full` is not a full address.
  * @param {string} full
  * @param {string} hub
- * @param {string} library
  * @returns {string | undefined}
  */
-export function displayAddress(full, hub, library) {
+export function displayAddress(full, hub) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
         const ptr0 = passStringToWasm0(full, wasm.__wbindgen_export, wasm.__wbindgen_export3);
         const len0 = WASM_VECTOR_LEN;
         const ptr1 = passStringToWasm0(hub, wasm.__wbindgen_export, wasm.__wbindgen_export3);
         const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
-        const len2 = WASM_VECTOR_LEN;
-        wasm.displayAddress(retptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        wasm.displayAddress(retptr, ptr0, len0, ptr1, len1);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        let v4;
+        let v3;
         if (r0 !== 0) {
-            v4 = getStringFromWasm0(r0, r1);
+            v3 = getStringFromWasm0(r0, r1);
             wasm.__wbindgen_export2(r0, r1 * 1, 1);
         }
-        return v4;
+        return v3;
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
     }
@@ -1220,44 +1216,39 @@ export function openSealed(seed, label, context, sealed) {
 }
 
 /**
- * Reads an address from the hub `hub` and the viewer's library `library` (empty for
- * none); a single label is a library when `bare_library` is true, else a person of
- * `library`. Answers JSON `{ "kind": "library" | "person" | "pattern", "name"?,
+ * Reads an address from the hub `hub`; a single label is a library, a person is
+ * `name.library`. Answers JSON `{ "kind": "library" | "person" | "pattern", "name"?,
  * "handle", "hub", "full" }`, or throws the reason in English.
  * @param {string} text
  * @param {string} hub
- * @param {string} library
- * @param {boolean} bare_library
  * @returns {string}
  */
-export function parseAddress(text, hub, library, bare_library) {
-    let deferred5_0;
-    let deferred5_1;
+export function parseAddress(text, hub) {
+    let deferred4_0;
+    let deferred4_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
         const ptr0 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export3);
         const len0 = WASM_VECTOR_LEN;
         const ptr1 = passStringToWasm0(hub, wasm.__wbindgen_export, wasm.__wbindgen_export3);
         const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(library, wasm.__wbindgen_export, wasm.__wbindgen_export3);
-        const len2 = WASM_VECTOR_LEN;
-        wasm.parseAddress(retptr, ptr0, len0, ptr1, len1, ptr2, len2, bare_library);
+        wasm.parseAddress(retptr, ptr0, len0, ptr1, len1);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr4 = r0;
-        var len4 = r1;
+        var ptr3 = r0;
+        var len3 = r1;
         if (r3) {
-            ptr4 = 0; len4 = 0;
+            ptr3 = 0; len3 = 0;
             throw takeObject(r2);
         }
-        deferred5_0 = ptr4;
-        deferred5_1 = len4;
-        return getStringFromWasm0(ptr4, len4);
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export2(deferred5_0, deferred5_1, 1);
+        wasm.__wbindgen_export2(deferred4_0, deferred4_1, 1);
     }
 }
 

@@ -37,7 +37,7 @@ function fragmentAddress() {
 async function readAddress(text) {
   const wasm = await account.wasm();
   try {
-    const parsed = JSON.parse(wasm.parseAddress(text, account.hubName(), "", true));
+    const parsed = JSON.parse(wasm.parseAddress(text, account.hubName()));
     if (parsed.hub !== await hubName()) {
       return { error: `${parsed.full} is on another hub: libraries of other hubs cannot be looked up yet.` };
     }
@@ -107,7 +107,7 @@ export class KeysNotTaken extends Error {}
  */
 export async function currentKeys(p, full) {
   const wasm = await account.wasm();
-  const handle = JSON.parse(wasm.parseAddress(full, account.hubName(), "", true)).handle;
+  const handle = JSON.parse(wasm.parseAddress(full, account.hubName())).handle;
   const kept = await pinOf(p, full);
   const body = { address: handle };
   if (kept) {

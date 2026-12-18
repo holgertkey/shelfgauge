@@ -145,7 +145,7 @@ function newContact(id, kind, address, library) {
 async function libraryAddress(handle) {
   const wasm = await account.wasm();
   try {
-    return JSON.parse(wasm.parseAddress(handle, account.hubName(), "", true)).full;
+    return JSON.parse(wasm.parseAddress(handle, account.hubName())).full;
   } catch (e) {
     return handle;
   }
@@ -473,7 +473,7 @@ export async function find(p, text, { needKey = true } = {}) {
   const wasm = await account.wasm();
   let parsed;
   try {
-    parsed = JSON.parse(wasm.parseAddress(text.trim(), account.hubName(), "", true));
+    parsed = JSON.parse(wasm.parseAddress(text.trim(), account.hubName()));
   } catch (e) {
     throw new NotSent(e && e.message ? e.message : "This is not an address.", "address");
   }

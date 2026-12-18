@@ -1117,7 +1117,8 @@ otherwise.
   shows it (the library's `@smiths` instead of a missing name, "from @smiths" on the
   Bookshelf, the Hub page); the end of a full address (`.smiths@hub`) and a handle to
   type stay bare; typing is forgiving (`olga.smiths`,
-  `@olga.smiths`, the full form, `olga` in one's own library: `Here`, `Bare`); a hub's
+  `@olga.smiths`, the full form; `Here`); a single label is always a library, a person
+  is always written with the library, in one's own library too (Phase 53.1); a hub's
   name is
   checked in the core (DNS labels, an optional port, no trailing dot, no IDN). The
   hub's sign-in takes only `name.handle` (`parse_sign_in`); the reader also accepts

@@ -2137,7 +2137,7 @@ async fn lookup(
     uri: axum::http::Uri,
     body: Result<Json<LookupBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HubError> {
-    use shelfgauge_core::address::{Address, Bare, Here, normalize_hub, parse};
+    use shelfgauge_core::address::{Address, Here, normalize_hub, parse};
     let device = device_only(auth)?;
     let body = json_body(body)?;
     if body.address.len() > 300 {
@@ -2172,11 +2172,8 @@ async fn lookup(
         .or_else(|| uri.authority().map(|a| a.as_str()))
         .and_then(normalize_hub)
         .unwrap_or_default();
-    let here = Here {
-        hub: &host,
-        library: None,
-    };
-    let (handle, name) = match parse(&body.address, here, Bare::Library) {
+    let here = Here { hub: &host };
+    let (handle, name) = match parse(&body.address, here) {
         Ok(Address::Library { hub, .. }) if hub != host => return Err(HubError::OtherHub),
         Ok(Address::Library { handle, .. }) => (handle, None),
         Ok(Address::Person { hub, .. } | Address::Pattern { hub, .. }) if hub != host => {

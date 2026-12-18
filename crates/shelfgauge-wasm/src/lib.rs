@@ -322,11 +322,8 @@ pub fn qr_svg(text: &str, label: &str) -> Option<String> {
 #[wasm_bindgen(js_name = normalizeSignIn)]
 pub fn normalize_sign_in(text: &str, hub: &str) -> Option<String> {
     let hub = address::normalize_hub(hub)?;
-    let here = address::Here {
-        hub: &hub,
-        library: None,
-    };
-    match address::parse(text, here, address::Bare::Person).ok()? {
+    let here = address::Here { hub: &hub };
+    match address::parse(text, here).ok()? {
         address::Address::Person {
             name,
             handle,
@@ -336,28 +333,14 @@ pub fn normalize_sign_in(text: &str, hub: &str) -> Option<String> {
     }
 }
 
-/// Reads an address from the hub `hub` and the viewer's library `library` (empty for
-/// none); a single label is a library when `bare_library` is true, else a person of
-/// `library`. Answers JSON `{ "kind": "library" | "person" | "pattern", "name"?,
+/// Reads an address from the hub `hub`; a single label is a library, a person is
+/// `name.library`. Answers JSON `{ "kind": "library" | "person" | "pattern", "name"?,
 /// "handle", "hub", "full" }`, or throws the reason in English.
 #[wasm_bindgen(js_name = parseAddress)]
-pub fn parse_address(
-    text: &str,
-    hub: &str,
-    library: &str,
-    bare_library: bool,
-) -> Result<String, JsError> {
+pub fn parse_address(text: &str, hub: &str) -> Result<String, JsError> {
     let hub = address::normalize_hub(hub).ok_or_else(|| JsError::new("invalid hub"))?;
-    let here = address::Here {
-        hub: &hub,
-        library: (!library.is_empty()).then_some(library),
-    };
-    let bare = if bare_library {
-        address::Bare::Library
-    } else {
-        address::Bare::Person
-    };
-    let parsed = address::parse(text, here, bare).map_err(|e| JsError::new(&e.to_string()))?;
+    let here = address::Here { hub: &hub };
+    let parsed = address::parse(text, here).map_err(|e| JsError::new(&e.to_string()))?;
     let full = parsed.to_string();
     let value = match &parsed {
         address::Address::Library { handle, hub } => {
@@ -373,20 +356,16 @@ pub fn parse_address(
     Ok(value.to_string())
 }
 
-/// The shortest unambiguous form of the full address `full` from the hub `hub` and the
-/// viewer's library `library` (empty for none), or `undefined` if `full` is not a full
-/// address.
+/// The shortest unambiguous form of the full address `full` from the hub `hub`, or
+/// `undefined` if `full` is not a full address.
 #[wasm_bindgen(js_name = displayAddress)]
-pub fn display_address(full: &str, hub: &str, library: &str) -> Option<String> {
+pub fn display_address(full: &str, hub: &str) -> Option<String> {
     let hub = address::normalize_hub(hub)?;
     if !full.contains('@') {
         return None;
     }
-    let here = address::Here {
-        hub: &hub,
-        library: (!library.is_empty()).then_some(library),
-    };
-    let parsed = address::parse(full, here, address::Bare::Library).ok()?;
+    let here = address::Here { hub: &hub };
+    let parsed = address::parse(full, here).ok()?;
     Some(parsed.display_from(here))
 }
 
@@ -476,4 +455,31 @@ fn block_id(text: &str) -> Result<BlockId, JsError> {
 
 fn json(value: &impl serde::Serialize) -> Result<String, JsError> {
     serde_json::to_string(value).map_err(|e| JsError::new(&e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_sign_in;
+
+    #[test]
+    fn sign_in_takes_a_person_and_never_a_single_label() {
+        // A single label is a library (V3 Phase 53.1 decision 10), never a person of
+        // one's own library, so sign-in refuses it.
+        let hub = "hub.shelfgauge.org";
+        for text in ["olga", "@olga", "olga@hub.shelfgauge.org", "olga@smiths"] {
+            assert_eq!(normalize_sign_in(text, hub), None, "{text}");
+        }
+        for text in [
+            " Olga.Smiths ",
+            "@olga.smiths",
+            "olga.smiths@hub.shelfgauge.org",
+        ] {
+            assert_eq!(
+                normalize_sign_in(text, hub).as_deref(),
+                Some("olga.smiths"),
+                "{text}"
+            );
+        }
+        assert_eq!(normalize_sign_in("olga.smiths@other.example", hub), None);
+    }
 }
