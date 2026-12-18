@@ -9,8 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use shelfgauge_core::crypto::{
-    self, CryptoError, KeyKind, MailKey, MailLabel, SealKey, SealLabel, SenderKey, SignLabel,
-    SigningKey,
+    self, CryptoError, KeyKind, MailKey, MailLabel, SealKey, SealLabel, SignLabel, SigningKey,
 };
 
 fn vectors_dir() -> PathBuf {
@@ -53,7 +52,6 @@ fn crypto_vectors_are_stable() {
         MailKey::from_seed(seed(0x50)),
     );
     let signing = SigningKey::from_seed(seed(0x70));
-    let sender = SenderKey::from_seed(seed(0x90));
     let ephemeral = seed(0xb0);
 
     let seal_context = b"library 7 | request 0f1e2d3c";
@@ -99,8 +97,6 @@ fn crypto_vectors_are_stable() {
 
     let card = br#"{"name":"The Smiths' books","languages":["en","ru"]}"#;
     let card_signature = crypto::sign(&signing, SignLabel::Card, card);
-    let message = b"conversation 9 | generation 1 | message 4";
-    let message_signature = crypto::sign_message(&sender, message);
 
     // What must fail, and how.
     let mut tampered = sealed.clone();
@@ -131,16 +127,6 @@ fn crypto_vectors_are_stable() {
             ),
         ),
         (
-            "the letter opened as a conversation_key",
-            crypto::open_letter(
-                &bob,
-                &alice.public(),
-                MailLabel::ConversationKey,
-                letter_context,
-                &sealed_letter,
-            ),
-        ),
-        (
             "a seal to the small-order public key 0100…00",
             crypto::seal(&order8, 1, SealLabel::Grant, b"", b"x", ephemeral),
         ),
@@ -149,30 +135,15 @@ fn crypto_vectors_are_stable() {
         .into_iter()
         .map(|(case, result)| json!({ "case": case, "error": error_name(result.unwrap_err()) }))
         .collect();
-    let signature_failures = [
-        (
-            "the card's signature checked as a key_change",
-            crypto::verify(
-                &signing.public(),
-                SignLabel::KeyChange,
-                card,
-                &card_signature,
-            ),
+    let signature_failures = [(
+        "the card's signature checked as a key_change",
+        crypto::verify(
+            &signing.public(),
+            SignLabel::KeyChange,
+            card,
+            &card_signature,
         ),
-        (
-            "the card's signature checked as a conversation message",
-            crypto::verify_message(&signing.public(), card, &card_signature),
-        ),
-        (
-            "the message's signature checked as a card",
-            crypto::verify(
-                &sender.public(),
-                SignLabel::Card,
-                message,
-                &message_signature,
-            ),
-        ),
-    ];
+    )];
     let signature_failures: Vec<Value> = signature_failures
         .into_iter()
         .map(|(case, result)| json!({ "case": case, "error": error_name(result.unwrap_err()) }))
@@ -183,7 +154,7 @@ fn crypto_vectors_are_stable() {
     check_vector(
         "crypto.json",
         &json!({
-            "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail, signing or sender; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing, sender) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
+            "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail or signing; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
             "seal": {
                 "label": "access_request",
                 "seed": hex(library.seed()),
@@ -213,23 +184,15 @@ fn crypto_vectors_are_stable() {
                 "message": hex(card),
                 "signature": hex(&card_signature),
             },
-            "conversation_message": {
-                "seed": hex(sender.seed()),
-                "public": hex(&sender.public()),
-                "message": hex(message),
-                "signature": hex(&message_signature),
-            },
             "fingerprints": {
                 "seal": fingerprint(KeyKind::Seal, library.public()),
                 "mail": fingerprint(KeyKind::Mail, alice.public()),
                 "signing": fingerprint(KeyKind::Signing, signing.public()),
-                "sender": fingerprint(KeyKind::Sender, sender.public()),
             },
             "labels": {
                 "seal": ["access_request", "book_request", "cover_request", "grant"],
-                "mail": ["letter", "conversation_key"],
+                "mail": ["letter"],
                 "sign": ["card", "key_change", "hub_stamp"],
-                "sender": ["conversation_message"],
             },
             "failures": failures,
             "signature_failures": signature_failures,
@@ -247,7 +210,7 @@ fn every_label_has_its_name() {
     );
     assert_eq!(
         names(MailLabel::ALL.map(MailLabel::as_str).into()),
-        "letter,conversation_key"
+        "letter"
     );
     assert_eq!(
         names(SignLabel::ALL.map(SignLabel::as_str).into()),
@@ -315,13 +278,8 @@ fn the_reader_apps_bindings_reproduce_the_vectors() {
         w::sign_with(&f("sign", "seed"), "card", &f("sign", "message")).unwrap(),
         f("sign", "signature")
     );
-    let c = "conversation_message";
     assert_eq!(
-        w::sign_message_with(&f(c, "seed"), &f(c, "message")).unwrap(),
-        f(c, "signature")
-    );
-    assert_eq!(
-        w::fingerprint_of("sender", &f(c, "public")).unwrap(),
-        unhex(v["fingerprints"]["sender"].as_str().unwrap())
+        w::fingerprint_of("signing", &f("sign", "public")).unwrap(),
+        unhex(v["fingerprints"]["signing"].as_str().unwrap())
     );
 }

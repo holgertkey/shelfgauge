@@ -1,11 +1,5 @@
 {
-  "conversation_message": {
-    "message": "636f6e766572736174696f6e2039207c2067656e65726174696f6e2031207c206d6573736167652034",
-    "public": "cb5b2013f05785123cd72ecf10e298c6a3442c8350de42b31f228d1adeb4c824",
-    "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
-    "signature": "4c76a4c30c667e7bf9528d893b824314c1651977b2495e8727b9c5a49cd29f025a1d7ccb8bf2051065df916e328c97ccab3074897227c177820b0fe375bd300b"
-  },
-  "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail, signing or sender; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing, sender) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly; a sender key signs with the label conversation_message only. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
+  "description": "shelfgauge's public-key constructions (shelfgauge_core::crypto). Keys from 32-byte seeds: k = HMAC-SHA256(key = seed, 'shelfgauge ' || kind || ' key v1') with kind seal, mail or signing; X25519 (seal, mail) by RFC 9180's DeriveKeyPair(k) of DHKEM(X25519, HKDF-SHA256), Ed25519 (signing) with k as RFC 8032's secret key. Sealing is HPKE single-shot with kem 0x0020, kdf 0x0001, aead 0x0002 (AES-256-GCM), the ephemeral seed as ikmE; Base mode to a seal key, Auth mode between two mail keys. info = 'shelfgauge ' || label || ' v1' || 0x00 || context; aad empty. Sealed = version u8 (1) || suite u8 (1) || key_id u32 BE (the recipient key's generation) || enc (32) || ciphertext and tag. A signature is Ed25519 of 'shelfgauge ' || label || ' v1' || 0x00 || message, verified strictly. Fingerprint = the first 16 bytes of SHA-256('shelfgauge key' || 0x00 || kind || 0x00 || public key).",
   "failures": [
     {
       "case": "the seal with one bit of its tag flipped",
@@ -24,10 +18,6 @@
       "error": "open"
     },
     {
-      "case": "the letter opened as a conversation_key",
-      "error": "open"
-    },
-    {
       "case": "a seal to the small-order public key 0100…00",
       "error": "public_key"
     }
@@ -35,22 +25,17 @@
   "fingerprints": {
     "mail": "18fa36dbeda9406e37cce9d08b5ddba8",
     "seal": "a564ea749986b4d4ead89c258368d694",
-    "sender": "19499455f07ee72b059ed8e1b6dfcf87",
     "signing": "52efaa19a39ccabbe26b03f5074e29df"
   },
   "labels": {
     "mail": [
-      "letter",
-      "conversation_key"
+      "letter"
     ],
     "seal": [
       "access_request",
       "book_request",
       "cover_request",
       "grant"
-    ],
-    "sender": [
-      "conversation_message"
     ],
     "sign": [
       "card",
@@ -90,14 +75,6 @@
   "signature_failures": [
     {
       "case": "the card's signature checked as a key_change",
-      "error": "signature"
-    },
-    {
-      "case": "the card's signature checked as a conversation message",
-      "error": "signature"
-    },
-    {
-      "case": "the message's signature checked as a card",
       "error": "signature"
     }
   ]

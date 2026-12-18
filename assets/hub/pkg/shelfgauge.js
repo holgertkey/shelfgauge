@@ -1301,8 +1301,8 @@ export function passwordRules() {
 }
 
 /**
- * The public key (32 bytes) of the key pair of `kind` (`seal`, `mail`, `signing`,
- * `sender`) made from a 32-byte seed.
+ * The public key (32 bytes) of the key pair of `kind` (`seal`, `mail`, `signing`)
+ * made from a 32-byte seed.
  * @param {string} kind
  * @param {Uint8Array} seed
  * @returns {Uint8Array}
@@ -1768,36 +1768,6 @@ export function sign(seed, label, message) {
 }
 
 /**
- * The signature (64 bytes) of a group conversation's `message` by the sender key of
- * `seed`.
- * @param {Uint8Array} seed
- * @param {Uint8Array} message
- * @returns {Uint8Array}
- */
-export function signMessage(seed, message) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        const ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_export);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(message, wasm.__wbindgen_export);
-        const len1 = WASM_VECTOR_LEN;
-        wasm.signMessage(retptr, ptr0, len0, ptr1, len1);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        if (r3) {
-            throw takeObject(r2);
-        }
-        var v3 = getArrayU8FromWasm0(r0, r1).slice();
-        wasm.__wbindgen_export2(r0, r1 * 1, 1);
-        return v3;
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-
-/**
  * The SHA-256 of a token's bearer text (what the hub keeps of it).
  * @param {string} text
  * @returns {Uint8Array}
@@ -1838,33 +1808,6 @@ export function verify(_public, label, message, signature) {
         const ptr3 = passArray8ToWasm0(signature, wasm.__wbindgen_export);
         const len3 = WASM_VECTOR_LEN;
         wasm.verify(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        if (r1) {
-            throw takeObject(r0);
-        }
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-}
-
-/**
- * Checks a group conversation message's signature by a public sender key; throws
- * `signature` if it does not verify.
- * @param {Uint8Array} _public
- * @param {Uint8Array} message
- * @param {Uint8Array} signature
- */
-export function verifyMessage(_public, message, signature) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        const ptr0 = passArray8ToWasm0(_public, wasm.__wbindgen_export);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(message, wasm.__wbindgen_export);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passArray8ToWasm0(signature, wasm.__wbindgen_export);
-        const len2 = WASM_VECTOR_LEN;
-        wasm.verifyMessage(retptr, ptr0, len0, ptr1, len1, ptr2, len2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

@@ -8,12 +8,9 @@
 //!   recipient alone and is repudiable (whoever holds the recipient's private key could
 //!   have made it).
 //! - **Signatures** are Ed25519 (RFC 8032), verified strictly (no small-order keys, no
-//!   malleable signatures): a library's [`SigningKey`] ([`sign`], [`verify`]) and a
-//!   member's [`SenderKey`] in a group conversation ([`sign_message`],
-//!   [`verify_message`]).
-//! - **One key pair, one use** (S33): the four key types cannot be mixed, and every use
-//!   has its own label ([`SealLabel`], [`MailLabel`], [`SignLabel`], and
-//!   `conversation_message` for a sender key).
+//!   malleable signatures): a library's [`SigningKey`] ([`sign`], [`verify`]).
+//! - **One key pair, one use** (S33): the three key types cannot be mixed, and every
+//!   use has its own label ([`SealLabel`], [`MailLabel`], [`SignLabel`]).
 //!
 //! HPKE's `info` is `"shelfgauge "` ‖ label ‖ `" v1"` ‖ 0 ‖ context, where the context
 //! is the caller's binding (the account or library ids of both sides and the record's
@@ -180,13 +177,11 @@ impl SealLabel {
 pub enum MailLabel {
     /// A letter between two accounts, or from or to a library.
     Letter,
-    /// A group conversation's key, to one member.
-    ConversationKey,
 }
 
 impl MailLabel {
     /// All of them, in the order of their declaration.
-    pub const ALL: [Self; 2] = [Self::Letter, Self::ConversationKey];
+    pub const ALL: [Self; 1] = [Self::Letter];
 
     /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
     ///
@@ -201,7 +196,6 @@ impl MailLabel {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "letter" => Some(Self::Letter),
-            "conversation_key" => Some(Self::ConversationKey),
             _ => None,
         }
     }
@@ -210,7 +204,6 @@ impl MailLabel {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Letter => "letter",
-            Self::ConversationKey => "conversation_key",
         }
     }
 }
@@ -268,13 +261,11 @@ pub enum KeyKind {
     Mail,
     /// A [`SigningKey`]'s public part.
     Signing,
-    /// A [`SenderKey`]'s public part.
-    Sender,
 }
 
 impl KeyKind {
     /// All of them, in the order of their declaration.
-    pub const ALL: [Self; 4] = [Self::Seal, Self::Mail, Self::Signing, Self::Sender];
+    pub const ALL: [Self; 3] = [Self::Seal, Self::Mail, Self::Signing];
 
     /// The one named `name` (as [`Self::as_str`] gives it), or `None`.
     ///
@@ -291,7 +282,6 @@ impl KeyKind {
             "seal" => Some(Self::Seal),
             "mail" => Some(Self::Mail),
             "signing" => Some(Self::Signing),
-            "sender" => Some(Self::Sender),
             _ => None,
         }
     }
@@ -302,7 +292,6 @@ impl KeyKind {
             Self::Seal => "seal",
             Self::Mail => "mail",
             Self::Signing => "signing",
-            Self::Sender => "sender",
         }
     }
 }
@@ -455,7 +444,7 @@ struct Ed25519 {
 }
 
 impl Ed25519 {
-    /// The key pair of a kind (signing or sender) made from `seed`.
+    /// The key pair of a kind (signing) made from `seed`.
     fn of_kind(kind: KeyKind, seed: [u8; SEED_LEN]) -> Self {
         let mut secret = kind_key(kind, &seed);
         let key = ed25519_dalek::SigningKey::from_bytes(&secret);
@@ -493,37 +482,6 @@ impl SigningKey {
 impl fmt::Debug for SigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SigningKey(..)")
-    }
-}
-
-/// The label of a group conversation's messages, signed with a [`SenderKey`].
-const CONVERSATION_MESSAGE: &str = "conversation_message";
-
-/// An Ed25519 key pair of one member in one group conversation: it signs that member's
-/// messages there and nothing else (S33), made anew with every generation of the
-/// conversation key.
-pub struct SenderKey(Ed25519);
-
-impl SenderKey {
-    /// The key pair of a 32-byte seed (see the module's docs).
-    pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        Self(Ed25519::of_kind(KeyKind::Sender, seed))
-    }
-
-    /// The seed, as the private key is stored.
-    pub fn seed(&self) -> &[u8; SEED_LEN] {
-        &self.0.seed
-    }
-
-    /// The public key.
-    pub fn public(&self) -> [u8; PUBLIC_KEY_LEN] {
-        self.0.key.verifying_key().to_bytes()
-    }
-}
-
-impl fmt::Debug for SenderKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SenderKey(..)")
     }
 }
 
@@ -804,25 +762,6 @@ pub fn sign(key: &SigningKey, label: SignLabel, message: &[u8]) -> [u8; SIGNATUR
         .to_bytes()
 }
 
-/// Signs a group conversation's `message` with the member's sender key (the label
-/// `conversation_message`).
-///
-/// # Examples
-///
-/// ```
-/// use shelfgauge_core::crypto::{sign_message, verify_message, SenderKey};
-///
-/// let member = SenderKey::from_seed([6; 32]);
-/// let signature = sign_message(&member, b"hello all");
-/// assert!(verify_message(&member.public(), b"hello all", &signature).is_ok());
-/// ```
-pub fn sign_message(key: &SenderKey, message: &[u8]) -> [u8; SIGNATURE_LEN] {
-    key.0
-        .key
-        .sign(&labelled(CONVERSATION_MESSAGE, message))
-        .to_bytes()
-}
-
 /// Checks a [`sign`]ature of `message` for the use `label` by the public signing key
 /// `public`, strictly (RFC 8032 with no small-order keys and no malleable signatures).
 pub fn verify(
@@ -832,16 +771,6 @@ pub fn verify(
     signature: &[u8; SIGNATURE_LEN],
 ) -> Result<(), CryptoError> {
     verify_labelled(public, label.as_str(), message, signature)
-}
-
-/// Checks a [`sign_message`] signature of a group conversation's `message` by the
-/// member's public sender key `public`, strictly as [`verify`].
-pub fn verify_message(
-    public: &[u8; PUBLIC_KEY_LEN],
-    message: &[u8],
-    signature: &[u8; SIGNATURE_LEN],
-) -> Result<(), CryptoError> {
-    verify_labelled(public, CONVERSATION_MESSAGE, message, signature)
 }
 
 fn verify_labelled(
@@ -992,8 +921,6 @@ mod tests {
         for kind in KeyKind::ALL {
             assert_eq!(KeyKind::from_name(kind.as_str()), Some(kind));
         }
-        // A sender key's label is no SignLabel (S33).
-        assert_eq!(SignLabel::from_name(CONVERSATION_MESSAGE), None);
     }
 
     #[test]
@@ -1112,16 +1039,6 @@ mod tests {
         );
         assert!(open_letter(&bob, &eve.public(), MailLabel::Letter, b"ids", &sealed).is_err());
         assert!(open_letter(&eve, &alice.public(), MailLabel::Letter, b"ids", &sealed).is_err());
-        assert!(
-            open_letter(
-                &bob,
-                &alice.public(),
-                MailLabel::ConversationKey,
-                b"ids",
-                &sealed
-            )
-            .is_err()
-        );
         assert!(open_letter(&bob, &alice.public(), MailLabel::Letter, b"idz", &sealed).is_err());
     }
 
@@ -1221,36 +1138,12 @@ mod tests {
     }
 
     #[test]
-    fn a_signing_key_cannot_sign_conversation_messages_or_the_other_way_round() {
-        // The same seed as a library's signing key and as a sender key: two key pairs
-        // (S33), and no label of the one verifies as the other's.
-        let (signing, sender) = (
-            SigningKey::from_seed([5; 32]),
-            SenderKey::from_seed([5; 32]),
-        );
-        assert_ne!(signing.public(), sender.public());
-        let message = sign_message(&sender, b"m");
-        assert_eq!(verify_message(&sender.public(), b"m", &message), Ok(()));
-        for label in [SignLabel::Card, SignLabel::KeyChange, SignLabel::HubStamp] {
-            assert!(verify(&signing.public(), label, b"m", &message).is_err());
-            let signature = sign(&signing, label, b"m");
-            assert!(verify_message(&sender.public(), b"m", &signature).is_err());
-        }
-        assert_eq!(
-            SenderKey::from_seed(*sender.seed()).public(),
-            sender.public()
-        );
-        assert_eq!(format!("{sender:?}"), "SenderKey(..)");
-    }
-
-    #[test]
     fn small_order_signing_keys_are_refused() {
         // The identity point (y = 1) is of small order: refused by verify_strict.
         let mut identity = [0; 32];
         identity[0] = 1;
         let signature = [0; 64];
         assert!(verify(&identity, SignLabel::Card, b"", &signature).is_err());
-        assert!(verify_message(&identity, b"", &signature).is_err());
     }
 
     #[test]
@@ -1260,12 +1153,11 @@ mod tests {
             SealKey::from_seed(*seal_key.seed()).public(),
             seal_key.public()
         );
-        // One seed, four kinds: four different key pairs (S33).
+        // One seed, three kinds: three different key pairs (S33).
         let publics = [
             seal_key.public(),
             MailKey::from_seed([8; 32]).public(),
             SigningKey::from_seed([8; 32]).public(),
-            SenderKey::from_seed([8; 32]).public(),
         ];
         for (i, a) in publics.iter().enumerate() {
             for b in &publics[i + 1..] {
@@ -1273,12 +1165,7 @@ mod tests {
             }
         }
         let public = seal_key.public();
-        let kinds = [
-            KeyKind::Seal,
-            KeyKind::Mail,
-            KeyKind::Signing,
-            KeyKind::Sender,
-        ];
+        let kinds = [KeyKind::Seal, KeyKind::Mail, KeyKind::Signing];
         for a in kinds {
             for b in kinds {
                 assert_eq!(a == b, fingerprint(a, &public) == fingerprint(b, &public));

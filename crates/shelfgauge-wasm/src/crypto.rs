@@ -11,7 +11,7 @@
 
 use shelfgauge_core::crypto::{
     self, CryptoError, KeyKind, MailKey, MailLabel, PUBLIC_KEY_LEN, SEED_LEN, SIGNATURE_LEN,
-    SealKey, SealLabel, SenderKey, SignLabel, SigningKey,
+    SealKey, SealLabel, SignLabel, SigningKey,
 };
 use wasm_bindgen::prelude::*;
 
@@ -71,7 +71,7 @@ fn sign_label(name: &str) -> Result<SignLabel, Refusal> {
     SignLabel::from_name(name).ok_or(Refusal::Label)
 }
 
-/// The public key of the key pair of `kind` (`seal`, `mail`, `signing`, `sender`) made
+/// The public key of the key pair of `kind` (`seal`, `mail`, `signing`) made
 /// from a 32-byte seed.
 pub fn public_key_of(kind: &str, seed_bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     let seed = seed(seed_bytes)?;
@@ -79,7 +79,6 @@ pub fn public_key_of(kind: &str, seed_bytes: &[u8]) -> Result<Vec<u8>, Refusal> 
         KeyKind::Seal => SealKey::from_seed(seed).public(),
         KeyKind::Mail => MailKey::from_seed(seed).public(),
         KeyKind::Signing => SigningKey::from_seed(seed).public(),
-        KeyKind::Sender => SenderKey::from_seed(seed).public(),
     };
     Ok(public.to_vec())
 }
@@ -182,28 +181,8 @@ pub fn verify_with(
     )?)
 }
 
-/// [`crypto::sign_message`] with the sender key's seed.
-pub fn sign_message_with(key_seed: &[u8], message: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let key = SenderKey::from_seed(seed(key_seed)?);
-    Ok(crypto::sign_message(&key, message).to_vec())
-}
-
-/// [`crypto::verify_message`] with byte slices.
-pub fn verify_message_with(
-    public_bytes: &[u8],
-    message: &[u8],
-    signature: &[u8],
-) -> Result<(), Refusal> {
-    let signature: [u8; SIGNATURE_LEN] = bytes(signature)?;
-    Ok(crypto::verify_message(
-        &public(public_bytes)?,
-        message,
-        &signature,
-    )?)
-}
-
-/// The public key (32 bytes) of the key pair of `kind` (`seal`, `mail`, `signing`,
-/// `sender`) made from a 32-byte seed.
+/// The public key (32 bytes) of the key pair of `kind` (`seal`, `mail`, `signing`)
+/// made from a 32-byte seed.
 #[wasm_bindgen(js_name = publicKey)]
 pub fn public_key(kind: &str, seed: &[u8]) -> Result<Vec<u8>, JsError> {
     thrown(public_key_of(kind, seed))
@@ -303,20 +282,6 @@ pub fn js_verify(
     thrown(verify_with(public, label, message, signature))
 }
 
-/// The signature (64 bytes) of a group conversation's `message` by the sender key of
-/// `seed`.
-#[wasm_bindgen(js_name = signMessage)]
-pub fn js_sign_message(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, JsError> {
-    thrown(sign_message_with(seed, message))
-}
-
-/// Checks a group conversation message's signature by a public sender key; throws
-/// `signature` if it does not verify.
-#[wasm_bindgen(js_name = verifyMessage)]
-pub fn js_verify_message(public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), JsError> {
-    thrown(verify_message_with(public, message, signature))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,9 +304,14 @@ mod tests {
             seal_letter_from(&[1; 32], &library, 1, "grant", b"", b"x", &[2; 32]),
             Err(Refusal::Label)
         );
-        // The sender key's label is not a signing key's.
+        // Labels of the removed group conversation keys are no labels (Phase 53.1).
         assert_eq!(
             sign_with(&[1; 32], "conversation_message", b""),
+            Err(Refusal::Label)
+        );
+        assert_eq!(public_key_of("sender", &[1; 32]), Err(Refusal::Label));
+        assert_eq!(
+            open_letter_to(&[1; 32], &library, "conversation_key", b"", &[0; 60]),
             Err(Refusal::Label)
         );
         assert_eq!(
@@ -378,9 +348,6 @@ mod tests {
             verify_with(&signing, "key_change", b"m", &signature),
             Err(Refusal::Crypto("signature"))
         );
-        let sender = public_key_of("sender", &[8; 32]).unwrap();
-        let signature = sign_message_with(&[8; 32], b"m").unwrap();
-        assert_eq!(verify_message_with(&sender, b"m", &signature), Ok(()));
         assert_eq!(fingerprint_of("seal", &library).unwrap().len(), 16);
     }
 }
