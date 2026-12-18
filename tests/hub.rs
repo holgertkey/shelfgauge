@@ -9759,4 +9759,321 @@ mod mail {
             "the admin does not see it"
         );
     }
+
+    /// Group conversations on one hub (V3 Phase 53.1): copies delivered by passes.
+    mod groups {
+        use super::*;
+        use shelfgauge_core::group::{pass, pass_text};
+
+        const SECRET: [u8; 32] = [0x42; 32];
+
+        fn pass_of(member: &Device) -> String {
+            pass_text(&pass(&SECRET, &id_bytes(&member.account)))
+        }
+
+        async fn join(hub: &TestHub, member: &Device, pass: &str) -> Answer {
+            hub.post(
+                "/api/mail/pass",
+                Some(&member.token),
+                json!({ "pass": pass }),
+            )
+            .await
+        }
+
+        async fn leave(hub: &TestHub, member: &Device, pass: &str) -> Answer {
+            hub.post(
+                "/api/mail/pass/revoke",
+                Some(&member.token),
+                json!({ "pass": pass }),
+            )
+            .await
+        }
+
+        /// One copy for `to` (key seed `seed`) of letter `id` from `from` (seed 1).
+        fn copy(from: &Device, from_seed: u8, to: &Device, seed: u8, id: &str) -> Value {
+            json!({
+                "to": to.account,
+                "generation": 1,
+                "pass": pass_of(to),
+                "data": b64(&sealed(from, from_seed, &to.account, seed, 1, id)),
+            })
+        }
+
+        async fn send_group(hub: &TestHub, from: &Device, id: &str, copies: Vec<Value>) -> Answer {
+            hub.post(
+                "/api/mail/group",
+                Some(&from.token),
+                json!({ "id": id, "from_generation": 1, "copies": copies }),
+            )
+            .await
+        }
+
+        /// The error of each copy in the answer (`None` for a delivered one).
+        fn outcomes(answer: &Answer) -> Vec<Option<String>> {
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+            answer.json()["copies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["error"].as_str().map(str::to_owned))
+                .collect()
+        }
+
+        /// `smiths` with Olga and Ivan (seeds 1, 2), `brothers` with Anna (seed 5).
+        async fn three(hub: &TestHub) -> (Device, Device, Device) {
+            let (_smiths, olga, ivan) = setup(hub).await;
+            let brothers = hub.library("brothers").await;
+            let anna = hub.member(&brothers, "anna", 3).await;
+            put_key(hub, &anna, 1, 5).await;
+            (olga, ivan, anna)
+        }
+
+        #[tokio::test]
+        async fn a_group_letter_is_taken_by_the_pass_alone() {
+            let hub = TestHub::open();
+            let (olga, ivan, anna) = three(&hub).await;
+            // Nobody joined: refused in one library too, and across libraries.
+            let answer = send_group(
+                &hub,
+                &olga,
+                "g1",
+                vec![
+                    copy(&olga, 1, &ivan, 2, "g1"),
+                    copy(&olga, 1, &anna, 5, "g1"),
+                ],
+            )
+            .await;
+            let not = Some("not_allowed".to_owned());
+            assert_eq!(outcomes(&answer), [not.clone(), not.clone()]);
+            assert!(pulled(&hub, &ivan).await.is_empty());
+            // Both join; Anna keeps her library-only mode.
+            for m in [&ivan, &anna] {
+                let joined = join(&hub, m, &pass_of(m)).await;
+                assert_eq!(joined.status, StatusCode::OK, "{}", joined.json());
+                assert_eq!(joined.json()["passes"], 1);
+            }
+            let answer = send_group(
+                &hub,
+                &olga,
+                "g2",
+                vec![
+                    copy(&olga, 1, &ivan, 2, "g2"),
+                    copy(&olga, 1, &anna, 5, "g2"),
+                ],
+            )
+            .await;
+            assert_eq!(outcomes(&answer), [None, None]);
+            assert_eq!(answer.json()["copies"][1]["to"], anna.account);
+            let letters = pulled(&hub, &anna).await;
+            assert_eq!(letters.len(), 1);
+            assert_eq!(letters[0]["stamp"]["sender"], olga.account);
+            assert_eq!(letters[0]["stamp"]["letter"], "g2");
+            // A resend writes nothing twice.
+            hub.advance(10);
+            let again = send_group(&hub, &olga, "g2", vec![copy(&olga, 1, &anna, 5, "g2")]).await;
+            assert_eq!(again.json()["copies"][0]["delivered_at"], T0);
+            assert_eq!(pulled(&hub, &anna).await.len(), 1);
+            // Anna writes to Ivan of another library by his pass.
+            let answer = send_group(&hub, &anna, "a1", vec![copy(&anna, 5, &ivan, 2, "a1")]).await;
+            assert_eq!(outcomes(&answer), [None]);
+            // A pass opens nobody to ordinary letters.
+            refused(
+                &send(
+                    &hub,
+                    &olga,
+                    &anna.account,
+                    "o1",
+                    1,
+                    &sealed(&olga, 1, &anna.account, 5, 1, "o1"),
+                )
+                .await,
+                StatusCode::FORBIDDEN,
+                "not_allowed",
+            );
+            // Another member's pass does not open Ivan's copy.
+            let mut wrong = copy(&olga, 1, &ivan, 2, "g3");
+            wrong["pass"] = json!(pass_of(&anna));
+            assert_eq!(
+                outcomes(&send_group(&hub, &olga, "g3", vec![wrong]).await),
+                std::slice::from_ref(&not)
+            );
+            // Ivan leaves: his pass is revoked, and the group's letters stop.
+            let left = leave(&hub, &ivan, &pass_of(&ivan)).await;
+            assert_eq!(left.json()["passes"], 0);
+            let answer = send_group(
+                &hub,
+                &olga,
+                "g4",
+                vec![
+                    copy(&olga, 1, &ivan, 2, "g4"),
+                    copy(&olga, 1, &anna, 5, "g4"),
+                ],
+            )
+            .await;
+            assert_eq!(outcomes(&answer), [not, None]);
+        }
+
+        #[tokio::test]
+        async fn a_block_and_probation_hold_over_a_pass() {
+            let hub = TestHub::new(|c| c.libraries.probation_days = 14);
+            let (olga, ivan, anna) = three(&hub).await;
+            for m in [&olga, &ivan] {
+                join(&hub, m, &pass_of(m)).await;
+            }
+            // Anna's library is in probation: nothing to another library, by pass too.
+            let answer = send_group(&hub, &anna, "a1", vec![copy(&anna, 5, &ivan, 2, "a1")]).await;
+            assert_eq!(outcomes(&answer), [Some("probation".to_owned())]);
+            // Within one library a block refuses as a missing pass does.
+            hub.post(
+                "/api/mail/block",
+                Some(&ivan.token),
+                json!({ "account": olga.account }),
+            )
+            .await;
+            let answer = send_group(&hub, &olga, "o1", vec![copy(&olga, 1, &ivan, 2, "o1")]).await;
+            assert_eq!(outcomes(&answer), [Some("not_allowed".to_owned())]);
+            assert_eq!(
+                answer.json()["copies"][0]["message"],
+                "this person takes no letters from you"
+            );
+        }
+
+        #[tokio::test]
+        async fn one_refused_copy_leaves_the_others_and_the_request_counts_once() {
+            let hub = TestHub::new(|c| c.mail.letters_per_day = 2);
+            let (olga, ivan, anna) = three(&hub).await;
+            join(&hub, &anna, &pass_of(&anna)).await;
+            // Ivan has not joined: his copy alone is refused.
+            let answer = send_group(
+                &hub,
+                &olga,
+                "g1",
+                vec![
+                    copy(&olga, 1, &ivan, 2, "g1"),
+                    copy(&olga, 1, &anna, 5, "g1"),
+                ],
+            )
+            .await;
+            assert_eq!(outcomes(&answer), [Some("not_allowed".to_owned()), None]);
+            join(&hub, &ivan, &pass_of(&ivan)).await;
+            // A copy sealed to an old key is refused alone; Send again with the new one.
+            let mut stale = copy(&olga, 1, &ivan, 2, "g2");
+            stale["generation"] = json!(7);
+            let answer = send_group(
+                &hub,
+                &olga,
+                "g2",
+                vec![stale, copy(&olga, 1, &anna, 5, "g2")],
+            )
+            .await;
+            assert_eq!(outcomes(&answer), [Some("stale_keys".to_owned()), None]);
+            // Two requests of two copies: two letters of the day. The third waits, but a
+            // resend of a copy already there is still answered.
+            let answer = send_group(&hub, &olga, "g3", vec![copy(&olga, 1, &ivan, 2, "g3")]).await;
+            assert_eq!(outcomes(&answer), [Some("mail_limit".to_owned())]);
+            let resend = send_group(&hub, &olga, "g2", vec![copy(&olga, 1, &anna, 5, "g2")]).await;
+            assert_eq!(outcomes(&resend), [None]);
+            // Send again of the refused copy is a new delivery: it waits too.
+            let again = send_group(&hub, &olga, "g2", vec![copy(&olga, 1, &ivan, 2, "g2")]).await;
+            assert_eq!(outcomes(&again), [Some("mail_limit".to_owned())]);
+            assert!(answer.json()["copies"][0]["message"].is_string());
+        }
+
+        #[tokio::test]
+        async fn a_request_carries_at_most_group_members_less_one_copies() {
+            let hub = TestHub::new(|c| c.mail.max_letter_bytes = 65_536);
+            let smiths = hub.library("smiths").await;
+            let brothers = hub.library("brothers").await;
+            let olga = hub.member(&smiths, "olga", 1).await;
+            put_key(&hub, &olga, 1, 1).await;
+            let mut members = Vec::new();
+            for n in 0..20u8 {
+                let lib = if n < 10 { &smiths } else { &brothers };
+                let m = hub.member(lib, &format!("reader{n}"), 10 + n).await;
+                put_key(&hub, &m, 1, 10 + n).await;
+                join(&hub, &m, &pass_of(&m)).await;
+                members.push(m);
+            }
+            // The largest letter: a text that seals to about 64 000 bytes.
+            let big = |to: &Device, seed: u8| {
+                let (sender, recipient) = (id_bytes(&olga.account), id_bytes(&to.account));
+                let sealed = seal(
+                    &mail_key(&[1; 32]),
+                    &mail_key(&[seed; 32]).public(),
+                    1,
+                    &Envelope {
+                        sender: &sender,
+                        recipient: &recipient,
+                    },
+                    &letter("big", &"ж".repeat(30_000)),
+                    [9; 32],
+                )
+                .unwrap();
+                assert!(
+                    sealed.len() > 60_000 && sealed.len() <= 65_536,
+                    "{}",
+                    sealed.len()
+                );
+                json!({ "to": to.account, "generation": 1, "pass": pass_of(to), "data": b64(&sealed) })
+            };
+            let copies: Vec<Value> = (members.iter().enumerate())
+                .map(|(n, m)| big(m, 10 + n as u8))
+                .collect();
+            let too_many = send_group(&hub, &olga, "big", copies.clone()).await;
+            refused(&too_many, StatusCode::BAD_REQUEST, "bad_request");
+            let answer = send_group(&hub, &olga, "big", copies[..19].to_vec()).await;
+            assert_eq!(outcomes(&answer), vec![None; 19]);
+            // The same member twice, and no copies, are refused.
+            let twice = vec![copies[0].clone(), copies[0].clone()];
+            refused(
+                &send_group(&hub, &olga, "big", twice).await,
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+            );
+            refused(
+                &send_group(&hub, &olga, "big", vec![]).await,
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+            );
+        }
+
+        #[tokio::test]
+        async fn passes_are_limited_and_go_with_a_new_personal_key() {
+            let hub = TestHub::new(|c| c.mail.groups_per_account = 2);
+            let (olga, ivan, _anna) = three(&hub).await;
+            let p = |n: u8| pass_text(&pass(&[n; 32], &id_bytes(&ivan.account)));
+            assert_eq!(join(&hub, &ivan, &p(1)).await.json()["passes"], 1);
+            assert_eq!(join(&hub, &ivan, &p(2)).await.json()["passes"], 2);
+            // At the limit: a held one again changes nothing, a new one is refused.
+            assert_eq!(join(&hub, &ivan, &p(2)).await.json()["passes"], 2);
+            let full = join(&hub, &ivan, &p(3)).await;
+            refused(&full, StatusCode::FORBIDDEN, "quota_exceeded");
+            assert_eq!(full.json()["message"], "the quota of groups is used up");
+            let settings = hub.get("/api/mail/settings", Some(&ivan.token)).await;
+            assert_eq!(settings.json()["passes"], 2);
+            assert_eq!(settings.json()["groups_per_account"], 2);
+            assert_eq!(settings.json()["group_members"], 20);
+            // A malformed pass is refused before anything.
+            refused(
+                &join(&hub, &ivan, "short").await,
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+            );
+            // Ivan starts his notes anew: a new mail key generation, and his passes go
+            // (the secrets went with his records; the starters invite him again).
+            put_key(&hub, &ivan, 2, 3).await;
+            let settings = hub.get("/api/mail/settings", Some(&ivan.token)).await;
+            assert_eq!(settings.json()["passes"], 0);
+            // The same key again keeps what he joins after it.
+            join(&hub, &ivan, &p(1)).await;
+            put_key(&hub, &ivan, 2, 3).await;
+            let settings = hub.get("/api/mail/settings", Some(&ivan.token)).await;
+            assert_eq!(settings.json()["passes"], 1);
+            // The limits are published.
+            let info = hub.get("/api/info", None).await.json();
+            assert_eq!(info["mail"]["groups_per_account"], 2);
+            assert_eq!(info["mail"]["group_members"], 20);
+            let _ = olga;
+        }
+    }
 }

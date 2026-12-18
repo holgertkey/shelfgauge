@@ -99,6 +99,7 @@ pub fn fixed_limits() -> Vec<(&'static str, String)> {
         ("max_record_bytes", api::MAX_RECORD_BYTES.to_string()),
         ("max_sync_records", api::MAX_SYNC_RECORDS.to_string()),
         ("max_sync_body_bytes", api::SYNC_BODY_LIMIT.to_string()),
+        ("max_group_body_bytes", api::GROUP_BODY_LIMIT.to_string()),
         (
             "max_catalog_blob_bytes",
             api::MAX_CATALOG_BLOB_BYTES.to_string(),
@@ -351,7 +352,7 @@ pub enum HubError {
 
 impl HubError {
     /// The status and the stable error code of the JSON answer.
-    fn status_and_code(&self) -> (StatusCode, &'static str) {
+    pub(crate) fn status_and_code(&self) -> (StatusCode, &'static str) {
         match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),

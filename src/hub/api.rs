@@ -109,6 +109,10 @@ const INBOX_KIND: &str = super::mailbox::INBOX_KIND;
 /// `[lending] max_record_bytes`, at most 64 KiB, in base64url).
 const MAILBOX_BODY_LIMIT: usize = 128 * 1024;
 
+/// The largest body of `POST /api/mail/group` (V3 Phase 53.1 decision 17): 19 copies
+/// of the largest letter `[mail] max_letter_bytes` allows (65 536 sealed), in base64.
+pub const GROUP_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
 /// The kind of a personal record (sealed under the person's personal key; its kind,
 /// book and content are hidden from the hub and the library).
 const PERSONAL_KIND: &str = shelfgauge_core::keys::PERSONAL_KIND;
@@ -251,6 +255,12 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/lookup"), post(lookup))
         .route(&state.path("/api/mail"), post(mail_write))
         .route(&state.path("/api/mail/key"), put(put_mail_key))
+        .route(
+            &state.path("/api/mail/group"),
+            post(mail_group.layer(DefaultBodyLimit::max(GROUP_BODY_LIMIT))),
+        )
+        .route(&state.path("/api/mail/pass"), post(mail_pass))
+        .route(&state.path("/api/mail/pass/revoke"), post(mail_pass_revoke))
         .route(
             &state.path("/api/mail/settings"),
             get(mail_settings).put(set_mail_settings),
@@ -414,6 +424,8 @@ const READ_ONLY_CHANGES: &[(Method, &str)] = &[
     // Taking back what one gave another library (V3 Phase 49).
     (Method::POST, "/api/mailbox/withdraw"),
     (Method::POST, "/api/tokens/revoke"),
+    // Leaving a group conversation (V3 Phase 53.1).
+    (Method::POST, "/api/mail/pass/revoke"),
     // The library's recovery code (V3 Phase 48.1): keeping it current and refusing a
     // restore someone else started.
     (Method::PUT, "/api/library/vault"),
@@ -670,6 +682,8 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "library_reply_days": config.mail.library_reply_days,
             "max_allowed": config.mail.max_allowed,
             "max_blocks": config.mail.max_blocks,
+            "group_members": config.mail.group_members,
+            "groups_per_account": config.mail.groups_per_account,
         },
         "quotas": {
             "max_bytes": config.quotas.max_bytes,
@@ -3688,6 +3702,211 @@ fn store_person(
     super::mail::person_by_id(conn, &AccountId::new(id))?.ok_or(HubError::Suspended)
 }
 
+/// One copy of a group letter in `POST /api/mail/group`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupCopy {
+    /// The member's public id (hex), from the group's list.
+    to: String,
+    /// The member's key generation the copy is sealed to.
+    generation: u32,
+    /// The member's pass (base64url), worked out from the group's secret.
+    pass: String,
+    /// The sealed copy (base64url).
+    data: String,
+}
+
+/// The body of `POST /api/mail/group`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupBody {
+    /// The letter's client-made id, the same in every copy.
+    id: String,
+    /// The generation of the sender's own mail key the copies are sealed with.
+    from_generation: u32,
+    /// A copy per member, at most `[mail] group_members` − 1.
+    copies: Vec<GroupCopy>,
+}
+
+/// `POST /api/mail/group` (a signed-in device only, V3 Phase 53.1): a group letter, a
+/// copy per member, each delivered by the member's pass alone
+/// ([`super::mail::deliver_by_pass`]); answers `{copies: [{to, delivered_at} |
+/// {to, error, message}]}` in the order given, so one refused copy leaves the others
+/// delivered. The request counts as one letter of the day for the sender and its
+/// library, however many copies it has. A resend writes nothing twice. Logs the
+/// sender's library number and the counts only, never a member, a pass or the id.
+async fn mail_group(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<GroupBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let body = json_body(body)?;
+    if !shelfgauge_core::mail::valid_letter_id(&body.id) {
+        return Err(HubError::BadRequest("invalid letter id"));
+    }
+    let config = state.config();
+    let max_copies = config.mail.group_members.saturating_sub(1) as usize;
+    if body.copies.is_empty() || body.copies.len() > max_copies {
+        return Err(HubError::BadRequest("too many or no copies"));
+    }
+    let mut copies: Vec<(AccountId, u32, [u8; 32], Vec<u8>)> =
+        Vec::with_capacity(body.copies.len());
+    for copy in body.copies {
+        let to: AccountId = copy
+            .to
+            .parse()
+            .map_err(|_| HubError::BadRequest("invalid member"))?;
+        if copies.iter().any(|(t, ..)| *t == to) {
+            return Err(HubError::BadRequest("a member twice"));
+        }
+        if !shelfgauge_core::group::valid_pass_text(&copy.pass) {
+            return Err(HubError::BadRequest("invalid pass"));
+        }
+        let data = decode(
+            &copy.data,
+            config.mail.max_letter_bytes as usize,
+            "invalid letter",
+        )?;
+        let hash = shelfgauge_core::group::pass_hash(&copy.pass);
+        copies.push((to, copy.generation, hash, data));
+    }
+    let (account, library) = (device.account, device.library);
+    let (from_generation, id) = (body.from_generation, body.id);
+    let (letter_left, wait) = mail_budget(&state, account, library);
+    let now = state.now();
+    let count = copies.len();
+    let results = state
+        .db(move |conn| {
+            store::check_mail_pause(conn, now)?;
+            match super::mail::key_of(conn, account)? {
+                Some(held) if held.generation == from_generation => {}
+                Some(_) => return Err(HubError::StaleSenderKey),
+                None => return Err(HubError::NoMailKey),
+            }
+            let sender = store_person(conn, account)?;
+            let mut results = Vec::with_capacity(copies.len());
+            for (to, generation, hash, data) in copies {
+                let delivered = match super::mail::person_by_id(conn, &to)? {
+                    Some(recipient) => super::mail::deliver_by_pass(
+                        conn,
+                        &sender,
+                        &recipient,
+                        &hash,
+                        &id,
+                        generation,
+                        data,
+                        letter_left,
+                        &config,
+                        now,
+                    ),
+                    None => Err(HubError::NoSuchAddress),
+                };
+                match delivered {
+                    Err(e) if e.status_and_code().0 == StatusCode::INTERNAL_SERVER_ERROR => {
+                        return Err(e);
+                    }
+                    other => results.push((to, other)),
+                }
+            }
+            Ok(results)
+        })
+        .await?;
+    let mut new = 0;
+    let mut answers = Vec::with_capacity(results.len());
+    for (to, result) in results {
+        answers.push(match result {
+            Ok(delivered) => {
+                if delivered.new {
+                    new += 1;
+                    state.0.held.signal(Topic::Account(delivered.account));
+                }
+                json!({ "to": to.to_string(), "delivered_at": delivered.at })
+            }
+            Err(e) => {
+                let e = match (e, wait) {
+                    (HubError::MailLimit(_), Some(wait)) => HubError::MailLimit(wait),
+                    (HubError::MailLimit(_), None) => {
+                        HubError::MailLimit(Duration::from_secs(DAY_SECS))
+                    }
+                    (e, _) => e,
+                };
+                json!({ "to": to.to_string(), "error": e.status_and_code().1, "message": e.to_string() })
+            }
+        });
+    }
+    if new > 0 {
+        state.0.letters.count(account);
+        state.0.library_letters.count(library);
+        state.count_outward(library, OutwardEvent::LetterSent);
+    }
+    tracing::debug!(
+        library,
+        copies = count,
+        delivered = new,
+        "group letter delivered"
+    );
+    Ok(Json(json!({ "copies": answers })))
+}
+
+/// The body of `POST /api/mail/pass` and `POST /api/mail/pass/revoke`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassBody {
+    /// The pass (base64url), as the device worked it out from the group's secret.
+    pass: String,
+}
+
+fn pass_hash_of(body: &PassBody) -> Result<[u8; 32], HubError> {
+    if !shelfgauge_core::group::valid_pass_text(&body.pass) {
+        return Err(HubError::BadRequest("invalid pass"));
+    }
+    Ok(shelfgauge_core::group::pass_hash(&body.pass))
+}
+
+/// `POST /api/mail/pass` (a signed-in device, V3 Phase 53.1): registers a pass at
+/// **Join**; the hub keeps its SHA-256 only. At most `[mail] groups_per_account`
+/// (`quota_exceeded` beyond). Answers `{passes}`, how many the account holds.
+async fn mail_pass(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<PassBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let hash = pass_hash_of(&json_body(body)?)?;
+    let account = device.account;
+    let max = state.config().mail.groups_per_account;
+    let now = state.now();
+    let passes = state
+        .db(move |conn| {
+            super::mail::add_pass(conn, account, &hash, max, now)?;
+            super::mail::passes_of(conn, account)
+        })
+        .await?;
+    tracing::debug!("pass registered");
+    Ok(Json(json!({ "passes": passes })))
+}
+
+/// `POST /api/mail/pass/revoke` (a signed-in device, V3 Phase 53.1): revokes a pass
+/// at **Leave**; revoking one not held changes nothing. Answers `{passes}`.
+async fn mail_pass_revoke(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<PassBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let device = device_only(auth)?;
+    let hash = pass_hash_of(&json_body(body)?)?;
+    let account = device.account;
+    let passes = state
+        .db(move |conn| {
+            super::mail::revoke_pass(conn, account, &hash)?;
+            super::mail::passes_of(conn, account)
+        })
+        .await?;
+    tracing::debug!("pass revoked");
+    Ok(Json(json!({ "passes": passes })))
+}
+
 /// The body of `POST /api/library/mail`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3861,6 +4080,9 @@ async fn mail_settings(
         "blocked": list(&settings.blocked),
         "max_allowed": config.mail.max_allowed,
         "max_blocks": config.mail.max_blocks,
+        "passes": settings.passes,
+        "group_members": config.mail.group_members,
+        "groups_per_account": config.mail.groups_per_account,
     })))
 }
 

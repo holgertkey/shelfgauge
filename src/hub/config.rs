@@ -242,6 +242,10 @@ library_reply_days = 30
 # Accounts a person allows letters from, and accounts a person blocks (0 = no limit).
 max_allowed = 500
 max_blocks = 200
+# Group conversations (V3 Phase 53.1): the most members of a group, its starter
+# included (2 to 20), and the groups one account joins (its passes; 0 = no limit).
+group_members = 20
+groups_per_account = 50
 
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
@@ -823,7 +827,20 @@ pub struct MailConfig {
     pub max_allowed: u32,
     /// Accounts a person blocks; 0 = no limit.
     pub max_blocks: u32,
+    /// The most members of a group conversation, the starter included
+    /// ([`MIN_GROUP_MEMBERS`] to [`MAX_GROUP_MEMBERS`], V3 Phase 53.1): a request
+    /// carries at most one copy fewer.
+    pub group_members: u32,
+    /// The groups one account joins (its passes); 0 = no limit.
+    pub groups_per_account: u32,
 }
+
+/// The smallest `mail.group_members`.
+pub const MIN_GROUP_MEMBERS: u32 = 2;
+
+/// The largest `mail.group_members` (the format's bound,
+/// [`shelfgauge_core::group::MAX_MEMBERS`]).
+pub const MAX_GROUP_MEMBERS: u32 = shelfgauge_core::group::MAX_MEMBERS as u32;
 
 /// The smallest `mail.max_letter_bytes`.
 pub const MIN_LETTER_BYTES: u32 = 1024;
@@ -848,6 +865,8 @@ impl Default for MailConfig {
             library_reply_days: 30,
             max_allowed: 500,
             max_blocks: 200,
+            group_members: 20,
+            groups_per_account: 50,
         }
     }
 }
@@ -1117,6 +1136,12 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "mail.library_reply_days",
                 format!("must be between {MIN_LIBRARY_REPLY_DAYS} and {MAX_LIBRARY_REPLY_DAYS}"),
+            ));
+        }
+        if !(MIN_GROUP_MEMBERS..=MAX_GROUP_MEMBERS).contains(&mail.group_members) {
+            return Err(ConfigError::new(
+                "mail.group_members",
+                format!("must be between {MIN_GROUP_MEMBERS} and {MAX_GROUP_MEMBERS}"),
             ));
         }
         if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
@@ -1591,6 +1616,8 @@ mod tests {
             key("[mail]\nlibrary_reply_days = 0"),
             "mail.library_reply_days"
         );
+        assert_eq!(key("[mail]\ngroup_members = 1"), "mail.group_members");
+        assert_eq!(key("[mail]\ngroup_members = 21"), "mail.group_members");
         assert_eq!(
             key("[operator]\nterms_file = \"../etc/passwd\""),
             "operator.terms_file"

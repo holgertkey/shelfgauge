@@ -2330,6 +2330,50 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    // A group letter by Ivan's pass (V3 Phase 53.1): neither the pass nor its id is
+    // logged.
+    let pass = shelfgauge_core::group::pass_text(&shelfgauge_core::group::pass(&[8; 32], &i));
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mail/pass".into(),
+        Some(ivan_device.clone()),
+        serde_json::json!({ "pass": pass }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let copy = seal(
+        &mail_key(&[1; 32]),
+        &ivan_public,
+        1,
+        &Envelope {
+            sender: &o,
+            recipient: &i,
+        },
+        &letter("groupletmarker"),
+        [7; 32],
+    )
+    .unwrap();
+    let (status, answer) = call(
+        Method::POST,
+        "/api/mail/group".into(),
+        Some(olga_device.clone()),
+        serde_json::json!({
+            "id": "groupletmarker", "from_generation": 1,
+            "copies": [{ "to": ivan, "generation": 1, "pass": pass, "data": URL_SAFE_NO_PAD.encode(&copy) }],
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["copies"][0]["delivered_at"].is_number(), "{answer}");
+    let (status, _) = call(
+        Method::POST,
+        "/api/mail/pass/revoke".into(),
+        Some(ivan_device.clone()),
+        serde_json::json!({ "pass": pass }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _) = call(
         Method::POST,
         "/api/mail/block".into(),
@@ -2342,6 +2386,9 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
     let log = capture.text();
     for line in [
         "letter delivered",
+        "group letter delivered",
+        "pass registered",
+        "pass revoked",
         "letter to a library written",
         "library reply delivered",
         "person looked up",
@@ -2365,6 +2412,8 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         "letteridmarker",
         "tolibrarymarker",
         "replyletmarker",
+        "groupletmarker",
+        pass.as_str(),
         "lettertextmarker",
         "displaynamemarker",
         olga_key.as_str(),

@@ -20,6 +20,13 @@
 //!   key, [`super::mailbox`]); each one writes a **reply allowance**
 //!   (`mail_allowances`) and renews the sender's others, and the library replies only
 //!   within one ([`reply`], S28).
+//! - **Group conversations** (V3 Phase 53.1, decision 20): the hub keeps no group.
+//!   A member registers a **pass** at **Join** ([`add_pass`]: its SHA-256 in
+//!   `mail_passes`, with no group id) and revokes it at **Leave** ([`revoke_pass`]);
+//!   a group letter is delivered by the pass alone ([`deliver_by_pass`]), inside one
+//!   library too, so a person who has not joined or has left gets none. A pass opens
+//!   nobody to ordinary letters; a block and the sender library's probation hold over
+//!   it. Passes go with the account and when its mail key starts a new generation.
 //! - **Books before mail** (S25): a letter is refused once the recipient's library
 //!   stores `[mail] quota_percent` of its quota.
 //!
@@ -75,7 +82,12 @@ pub fn put_key(conn: &Connection, account: i64, key: &MailKey, now: i64) -> Resu
                 ))
             }
         }
-        _ => {
+        held => {
+            if held.is_some() {
+                // A new personal key: the group secrets went with the old records, so
+                // the passes go too and the starters invite again (Phase 53.1).
+                conn.execute("DELETE FROM mail_passes WHERE account_id = ?1", [account])?;
+            }
             conn.execute(
                 "INSERT INTO mail_keys (account_id, generation, public, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
@@ -391,23 +403,60 @@ pub fn deliver(
         }
         Sender::Library { .. } => {}
     }
-    let held = key_of(&tx, recipient.account)?.ok_or(HubError::NoMailKey)?;
+    store_letter(
+        &tx, sender, recipient, &id, letter_id, generation, data, config, now,
+    )?;
+    if let Sender::Person(p) = sender
+        && new_correspondent
+    {
+        // The person wrote to them: their answer may come (S10).
+        tx.execute(
+            "INSERT OR IGNORE INTO mail_allow (account_id, allowed_account, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![p.account, recipient.account, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(Delivered {
+        account: recipient.account,
+        at: now,
+        new: true,
+        new_correspondent,
+    })
+}
+
+/// Writes the letter `letter_id` (record id `id`) from `sender` into `recipient`'s
+/// account with the hub's stamp, once its sealing names the recipient's current key
+/// generation and the recipient's library has room for mail.
+#[allow(clippy::too_many_arguments)]
+fn store_letter(
+    tx: &Transaction<'_>,
+    sender: &Sender,
+    recipient: &Person,
+    id: &str,
+    letter_id: &str,
+    generation: u32,
+    data: Vec<u8>,
+    config: &HubConfig,
+    now: i64,
+) -> Result<(), HubError> {
+    let held = key_of(tx, recipient.account)?.ok_or(HubError::NoMailKey)?;
     let sealed_to = shelfgauge_core::crypto::sealed_key_id(&data)
         .map_err(|_| HubError::BadRequest("not a sealed letter"))?;
     if generation != held.generation || sealed_to != held.generation {
         return Err(HubError::StaleMailKey);
     }
-    if !room_for_mail(&tx, recipient.library, data.len(), config, now)? {
+    if !room_for_mail(tx, recipient.library, data.len(), config, now)? {
         return Err(HubError::Quota("mail"));
     }
     let change = RecordChange {
         kind: MAIL_KIND.into(),
-        id: id.clone(),
+        id: id.to_owned(),
         data: Some(data),
         base: None,
     };
     store::push_records_in(
-        &tx,
+        tx,
         recipient.library,
         recipient.account,
         &[change],
@@ -417,7 +466,7 @@ pub fn deliver(
     )?;
     let (kind, library, address, sender_generation, sender_public) = match sender {
         Sender::Person(p) => {
-            let held = key_of(&tx, p.account)?.ok_or(HubError::NoMailKey)?;
+            let held = key_of(tx, p.account)?.ok_or(HubError::NoMailKey)?;
             (
                 "person",
                 p.library_public,
@@ -458,23 +507,125 @@ pub fn deliver(
             sender_public.as_slice(),
         ],
     )?;
-    if let Sender::Person(p) = sender
-        && new_correspondent
-    {
-        // The person wrote to them: their answer may come (S10).
-        tx.execute(
-            "INSERT OR IGNORE INTO mail_allow (account_id, allowed_account, created_at)
-             VALUES (?1, ?2, ?3)",
-            params![p.account, recipient.account, now],
-        )?;
+    Ok(())
+}
+
+/// Delivers the group letter `letter_id` from the person `sender` to `recipient` by
+/// the pass whose text has the SHA-256 `pass_hash` (V3 Phase 53.1): accepted only if
+/// `recipient` registered that pass, whatever their S10 mode and in one library too;
+/// a block by the recipient and the sender library's probation (toward another
+/// library) refuse it, a missing pass and a block alike as [`HubError::NotAllowed`].
+/// No correspondent is added: a pass opens nobody to ordinary letters. `letter` says
+/// whether the day's budget has room for the request; a resend still there writes
+/// nothing and is answered without it.
+#[allow(clippy::too_many_arguments)]
+pub fn deliver_by_pass(
+    conn: &mut Connection,
+    sender: &Person,
+    recipient: &Person,
+    pass_hash: &[u8; 32],
+    letter_id: &str,
+    generation: u32,
+    data: Vec<u8>,
+    letter: bool,
+    config: &HubConfig,
+    now: i64,
+) -> Result<Delivered, HubError> {
+    let tx = conn.transaction()?;
+    let key = store::hub_key(&tx)?;
+    let id = record_id(&key, &sender.public_id, letter_id);
+    if let Some(stamp) = stamp(&tx, recipient.account, &id)? {
+        return Ok(Delivered {
+            account: recipient.account,
+            at: stamp.at,
+            new: false,
+            new_correspondent: false,
+        });
     }
+    if !letter {
+        return Err(HubError::MailLimit(std::time::Duration::ZERO));
+    }
+    if sender.account == recipient.account {
+        return Err(HubError::BadRequest("a letter to oneself"));
+    }
+    if sender.library != recipient.library {
+        let standing =
+            store::standing(&tx, sender.library, &config.libraries)?.ok_or(HubError::NotFound)?;
+        if config.libraries.probation_days > 0 && standing.in_probation(now) {
+            return Err(HubError::Probation);
+        }
+    }
+    if blocked_by(&tx, recipient.account, sender.account)?
+        || !holds_pass(&tx, recipient.account, pass_hash)?
+    {
+        return Err(HubError::NotAllowed);
+    }
+    let from = Sender::Person(sender.clone());
+    store_letter(
+        &tx, &from, recipient, &id, letter_id, generation, data, config, now,
+    )?;
     tx.commit()?;
     Ok(Delivered {
         account: recipient.account,
         at: now,
         new: true,
-        new_correspondent,
+        new_correspondent: false,
     })
+}
+
+fn holds_pass(tx: &Connection, account: i64, hash: &[u8; 32]) -> Result<bool, HubError> {
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM mail_passes WHERE account_id = ?1 AND hash = ?2")?
+        .query_row(params![account, hash.as_slice()], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Registers the pass with the SHA-256 `hash` for `account` (**Join**), at most `max`
+/// passes an account (0 = no limit; `[mail] groups_per_account`); `true` if it was
+/// new. Registering one held already changes nothing, also at the limit.
+pub fn add_pass(
+    conn: &Connection,
+    account: i64,
+    hash: &[u8; 32],
+    max: u32,
+    now: i64,
+) -> Result<bool, HubError> {
+    if holds_pass(conn, account, hash)? {
+        return Ok(false);
+    }
+    if max > 0 {
+        let held = count_of(
+            conn,
+            "SELECT count(*) FROM mail_passes WHERE account_id = ?1",
+            account,
+        )?;
+        if held >= u64::from(max) {
+            return Err(HubError::Quota("groups"));
+        }
+    }
+    conn.execute(
+        "INSERT INTO mail_passes (account_id, hash, created_at) VALUES (?1, ?2, ?3)",
+        params![account, hash.as_slice(), now],
+    )?;
+    Ok(true)
+}
+
+/// Revokes `account`'s pass with the SHA-256 `hash` (**Leave**); `true` if it held one.
+pub fn revoke_pass(conn: &Connection, account: i64, hash: &[u8; 32]) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "DELETE FROM mail_passes WHERE account_id = ?1 AND hash = ?2",
+        params![account, hash.as_slice()],
+    )? > 0)
+}
+
+/// How many passes `account` holds.
+pub fn passes_of(conn: &Connection, account: i64) -> Result<u64, HubError> {
+    count_of(
+        conn,
+        "SELECT count(*) FROM mail_passes WHERE account_id = ?1",
+        account,
+    )
 }
 
 /// Records that `sender` wrote the mailbox letter `record_id` to `library` at `now`:
@@ -577,6 +728,8 @@ pub struct Settings {
     pub allowed: Vec<(AccountId, String)>,
     /// The accounts blocked: `(public id, address)`.
     pub blocked: Vec<(AccountId, String)>,
+    /// The passes of group conversations held (V3 Phase 53.1).
+    pub passes: u64,
 }
 
 fn listed(
@@ -617,6 +770,7 @@ pub fn settings(conn: &Connection, account: i64) -> Result<Settings, HubError> {
         mail_from,
         allowed,
         blocked,
+        passes: passes_of(conn, account)?,
     })
 }
 
@@ -763,5 +917,40 @@ mod tests {
         put_key(&conn, 1, &key(3, 4), 4).unwrap();
         assert_eq!(key_of(&conn, 1).unwrap(), Some(key(3, 4)));
         assert!(put_key(&conn, 1, &key(0, 4), 4).is_err());
+    }
+
+    #[test]
+    fn passes_go_with_the_account_and_a_new_mail_key() {
+        let conn = store::open_in_memory();
+        conn.execute_batch(
+            "INSERT INTO libraries (id, public_id, handle, token_hash, created_at, last_seen_at)
+               VALUES (1, x'01010101010101010101010101010101', 'smiths', x'02', 0, 0);
+             INSERT INTO accounts (id, library_id, public_id, name, role, created_at, last_seen_at)
+               VALUES (1, 1, x'03030303030303030303030303030303', 'olga', 'owner', 0, 0),
+                      (2, 1, x'04040404040404040404040404040404', 'ivan', 'reader', 0, 0);",
+        )
+        .unwrap();
+        let key = |generation, b| MailKey {
+            generation,
+            public: [b; 32],
+        };
+        // The first key and the same one again keep the passes; a new generation not.
+        assert!(add_pass(&conn, 1, &[1; 32], 0, 0).unwrap());
+        put_key(&conn, 1, &key(1, 1), 0).unwrap();
+        put_key(&conn, 1, &key(1, 1), 0).unwrap();
+        assert_eq!(passes_of(&conn, 1).unwrap(), 1);
+        put_key(&conn, 1, &key(2, 2), 0).unwrap();
+        assert_eq!(passes_of(&conn, 1).unwrap(), 0);
+        // A deleted account takes its passes along; another's stay.
+        add_pass(&conn, 2, &[1; 32], 0, 0).unwrap();
+        add_pass(&conn, 2, &[2; 32], 0, 0).unwrap();
+        add_pass(&conn, 1, &[3; 32], 0, 0).unwrap();
+        store::delete_account(&conn, 2).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM mail_passes", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+        assert!(revoke_pass(&conn, 1, &[3; 32]).unwrap());
+        assert!(!revoke_pass(&conn, 1, &[3; 32]).unwrap());
     }
 }

@@ -680,6 +680,19 @@ own library; a person may also take them from the people they write to and allow
 A library in probation writes to no one outside it; a suspended person writes to no
 one. The journal never names who wrote to whom.
 
+**Group conversations** are letters to several people of this hub: each member gets
+a sealed copy of their own, and the hub keeps no group, no list and no name. Joining
+registers a pass with the person's account (the hub keeps only its hash, with no
+group id), and a group letter is delivered by the pass alone, also inside one library;
+leaving revokes it. A block and probation hold over a pass. `group_members` (20,
+2–20) is the most members of a group, its starter included, so one request carries at
+most 19 copies; `groups_per_account` (50) the passes one person holds (`quota_exceeded`
+at **Join** past it). A request with its copies counts as one letter of
+`letters_per_day` and `library_letters_per_day`; an invite is an ordinary letter to
+each person invited. Each copy counts in its recipient's library quota. From the
+copies and the passes the hub can guess who is in a group together; it never learns
+the name, the list or the text.
+
 - `shelfgauge hub mail` tells whether mail between libraries is paused and shows the
   day's counts; `hub mail pause --for 2h --reason` refuses every letter and every
   record written into a mailbox or with a reply token for a while (an emergency, such as a wave of spam:

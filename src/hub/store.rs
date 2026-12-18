@@ -23,7 +23,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -833,6 +833,20 @@ CREATE TABLE library_recoveries (
     started_at INTEGER NOT NULL,
     ready_at   INTEGER NOT NULL
 );
+"#;
+
+/// Version 18 (V3 Phase 53.1): the passes of group conversations. `mail_passes` holds
+/// the SHA-256 of each pass an account registered at **Join** (a letter that carries
+/// it is accepted), with no group id; it goes with the account, at **Leave**, and when
+/// the account's mail key starts a new generation (a new personal key: the secrets
+/// are lost with the records, the starter invites again).
+const V18: &str = r#"
+CREATE TABLE mail_passes (
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    hash       BLOB    NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, hash)
+) WITHOUT ROWID;
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):

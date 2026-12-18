@@ -171,6 +171,10 @@ library_reply_days = 30
 # Accounts a person allows letters from, and blocks (0 = no limit).
 max_allowed = 500
 max_blocks = 200
+# Group conversations: the most members of a group, its starter included (2 to 20),
+# and the groups one account joins (0 = no limit).
+group_members = 20
+groups_per_account = 50
 
 [watch]
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this
