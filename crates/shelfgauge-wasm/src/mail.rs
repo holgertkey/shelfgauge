@@ -5,6 +5,7 @@
 //! functions take that seed. Ids are the 32 hex digits the hub uses; letters are JSON.
 
 use shelfgauge_core::crypto::MailKey;
+use shelfgauge_core::group;
 use shelfgauge_core::mail::{self as core, Envelope, Letter, MailError};
 use wasm_bindgen::prelude::*;
 
@@ -28,6 +29,8 @@ fn refusal(e: MailError) -> &'static str {
         MailError::Format("text") => "text",
         MailError::Format("name") => "name",
         MailError::Format("attachments") => "attachments",
+        MailError::Format("group starter") => "starter",
+        MailError::Format(what) if what.starts_with("group") => "group",
         MailError::Format(_) => "letter",
         MailError::Crypto(_) => "open",
     }
@@ -107,8 +110,8 @@ pub fn open_letter_json(
 /// Seals the letter `letter` (JSON, checked) from the mail key of `sender_seed` (the
 /// account `sender`, hex) to the public mail key `recipient_key` of generation
 /// `generation` (the account or library `recipient`, hex); `ephemeral` is 32 fresh
-/// random bytes. Throws `text`, `name`, `attachments` or `letter` when it is out of
-/// bounds.
+/// random bytes. Throws `text`, `name`, `attachments`, `group` (its `group` field,
+/// V3 Phase 53.1) or `letter` when it is out of bounds.
 #[wasm_bindgen(js_name = sealMail)]
 pub fn js_seal_letter(
     sender_seed: &[u8],
@@ -134,7 +137,8 @@ pub fn js_seal_letter(
 /// Opens the letter `sealed` with the id `letter_id`, from the public mail key
 /// `sender_key` of `sender` (hex, the hub's stamp) to `recipient` (hex), with the
 /// recipient's mail seed `key_seed`; the letter as JSON. Throws `open` when it does not
-/// open, `letter` when it is not a letter of this version.
+/// open, `letter` or `group` when it is not a letter of this version, `starter` when it
+/// carries a group's list but `sender` is not the list's starter.
 #[wasm_bindgen(js_name = openMail)]
 pub fn js_open_letter(
     key_seed: &[u8],
@@ -155,15 +159,54 @@ pub fn js_mail_public(seed: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(MailKey::from_seed(seed).public().to_vec())
 }
 
-/// The format's bounds: `{max_text_chars, max_name_chars, max_attachments}`.
+/// The format's bounds: `{max_text_chars, max_name_chars, max_attachments,
+/// group_members, group_name_chars, list_text_bytes}`.
 #[wasm_bindgen(js_name = mailLimits)]
 pub fn js_mail_limits() -> String {
     serde_json::json!({
         "max_text_chars": core::MAX_TEXT_CHARS,
         "max_name_chars": core::MAX_NAME_CHARS,
         "max_attachments": core::MAX_ATTACHMENTS,
+        "group_members": group::MAX_MEMBERS,
+        "group_name_chars": group::MAX_NAME_CHARS,
+        "list_text_bytes": group::MAX_LIST_TEXT_BYTES,
     })
     .to_string()
+}
+
+/// [`js_group_secret`] natively.
+pub fn group_secret_text(random: &[u8]) -> Result<String, &'static str> {
+    let secret: [u8; group::SECRET_LEN] = random.try_into().map_err(|_| "secret")?;
+    Ok(group::secret_text(&secret))
+}
+
+/// [`js_group_pass`] natively.
+///
+/// # Examples
+///
+/// ```
+/// let secret = shelfgauge_wasm::mail::group_secret_text(&[7; 32]).unwrap();
+/// let pass = shelfgauge_wasm::mail::group_pass_text(&secret, "01010101010101010101010101010101");
+/// assert_eq!(pass.unwrap().len(), 43);
+/// ```
+pub fn group_pass_text(secret: &str, member: &str) -> Result<String, &'static str> {
+    let secret = group::secret_from_text(secret).ok_or("secret")?;
+    Ok(group::pass_text(&group::pass(&secret, &id16(member)?)))
+}
+
+/// A group's secret (V3 Phase 53.1) as a letter carries it, from 32 fresh random
+/// bytes. Throws `secret` for another length.
+#[wasm_bindgen(js_name = groupSecret)]
+pub fn js_group_secret(random: &[u8]) -> Result<String, JsError> {
+    group_secret_text(random).map_err(JsError::new)
+}
+
+/// The pass of the member `member` (an account's public id, hex) in the group of
+/// `secret` (as the invite carries it): what the member registers at the hub at
+/// **Join**, and what a letter to them carries. Throws `secret` or `not an id`.
+#[wasm_bindgen(js_name = groupPass)]
+pub fn js_group_pass(secret: &str, member: &str) -> Result<String, JsError> {
+    group_pass_text(secret, member).map_err(JsError::new)
 }
 
 #[cfg(test)]
@@ -197,5 +240,55 @@ mod tests {
             seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &long, &[3; 32]),
             Err("text")
         );
+    }
+
+    #[test]
+    fn a_group_letter_is_checked_and_its_list_comes_from_the_starter() {
+        let ivan = MailKey::from_seed([2; 32]);
+        let olga = MailKey::from_seed([1; 32]);
+        let secret = group_secret_text(&[9; 32]).unwrap();
+        assert_eq!(group_secret_text(&[9; 31]), Err("secret"));
+        let key = |n: u8| group::secret_text(&[n; 32]);
+        let invite = |starter: &str| {
+            serde_json::json!({
+                "id": "l1", "at": 1, "from": {"name": "Olga"}, "text": "Join us",
+                "group": {
+                    "id": "g1", "version": 1, "mark": "invite", "secret": secret,
+                    "list": {
+                        "name": "Melville", "starter": starter,
+                        "members": [
+                            {"account": A, "address": "olga.smiths", "mail": {"generation": 1, "public": key(1)}},
+                            {"account": B, "address": "ivan.smiths", "mail": {"generation": 1, "public": key(2)}},
+                        ],
+                    },
+                },
+            })
+            .to_string()
+        };
+        let sealed =
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &invite(A), &[3; 32]).unwrap();
+        let opened = open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed).unwrap();
+        assert!(opened.contains("\"mark\":\"invite\""));
+        // The list names Ivan as the starter, but Olga sent it.
+        let sealed =
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &invite(B), &[3; 32]).unwrap();
+        assert_eq!(
+            open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed),
+            Err("starter")
+        );
+        let broken = invite(A).replace("\"version\":1", "\"version\":0");
+        assert_eq!(
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &broken, &[3; 32]),
+            Err("group")
+        );
+        // Every member works out every other's pass from the secret.
+        let pass = group_pass_text(&secret, B).unwrap();
+        assert_eq!(
+            pass,
+            group::pass_text(&group::pass(&[9; 32], &id16(B).unwrap()))
+        );
+        assert_ne!(pass, group_pass_text(&secret, A).unwrap());
+        assert_eq!(group_pass_text("short", B), Err("secret"));
+        assert_eq!(group_pass_text(&secret, "xyz"), Err("not an id"));
     }
 }

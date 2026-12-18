@@ -2204,6 +2204,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         by_person: false,
         reply_to: None,
         quote: None,
+        group: None,
         extra: Default::default(),
     };
     let (o, i) = (bytes(&olga), bytes(&ivan));

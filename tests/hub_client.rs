@@ -5334,6 +5334,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
         by_person: false,
         reply_to: None,
         quote: None,
+        group: None,
         extra: Default::default(),
     };
     let write = |id: &str, sealed: Vec<u8>| {

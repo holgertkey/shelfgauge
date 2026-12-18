@@ -2740,7 +2740,10 @@ The repository is a Cargo workspace of three crates with one version
   key generations in grants and `audience_key` messages; the catalog's `Scope` and
   `ScopedPath` for the audience catalog under `a/`; Phase 52: book requests, `receipt`
   and `lent_book` messages, the publication's `audience` scope), and `mail` (V3 Phase 53:
-  the mail key from the personal key, the letter and its sealing). It does no IO, parses no
+  the mail key from the personal key, the letter and its sealing), and `group` (V3
+  Phase 53.1: a letter's `group` field with the starter's list, the marks, the
+  group's secret and the pass, interop vector `tests/fixtures/mail/group.json`). It
+  does no IO, parses no
   book files and takes no randomness: keys, seeds, nonces and salts come from the
   caller (`getrandom` in the library, `crypto.getRandomValues` in the reader); its
   dependencies are `postcard`, `serde`, `serde_json`, `thiserror`, `tracing`,

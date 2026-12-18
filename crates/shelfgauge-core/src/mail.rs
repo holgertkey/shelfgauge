@@ -17,6 +17,8 @@
 //!   again under another sender, recipient or id does not open. Only the recipient
 //!   opens it, and the sender's key proves the sender to the recipient alone
 //!   (deniable: static-static X25519, no signature).
+//! - **A group conversation** (V3 Phase 53.1, [`crate::group`]) is letters to several
+//!   people: each member's copy is an ordinary letter with the [`Letter::group`] field.
 //! - **Attachments** are references, never files: a book of a library's catalog, a
 //!   quote with its book and place, a place in a book. Each is a JSON object with a
 //!   `type`; types this build does not know are kept as they are (a later build's),
@@ -34,6 +36,7 @@ use serde_json::Value;
 use sha2::Sha256;
 
 use crate::crypto::{self, CryptoError, MailKey, MailLabel, PUBLIC_KEY_LEN, SEED_LEN};
+use crate::group::{self, Group};
 use crate::keys::KEY_LEN;
 use crate::mailbox::{ID_LEN, valid_record_id};
 use crate::publication::{pad, unpad};
@@ -182,6 +185,11 @@ pub struct Letter {
     /// it among [`Letter::extra`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// The group conversation the letter belongs to (V3 Phase 53.1), checked by
+    /// [`Group::check`]; a letter with a list opens only from the list's starter
+    /// ([`open`]). An older build keeps it among [`Letter::extra`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
     /// Fields of a later build, kept.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -190,7 +198,7 @@ pub struct Letter {
 impl Letter {
     /// Checks the bounds: a valid id, a name and a text within their lengths, at most
     /// [`MAX_ATTACHMENTS`] objects with a `type`, a valid `reply_to`, a `quote` within
-    /// [`MAX_QUOTE_CHARS`] and only with a `reply_to`.
+    /// [`MAX_QUOTE_CHARS`] and only with a `reply_to`, and the [`Group`].
     pub fn check(&self) -> Result<(), MailError> {
         if !valid_letter_id(&self.id) {
             return Err(MailError::Format("id"));
@@ -220,7 +228,20 @@ impl Letter {
         {
             return Err(MailError::Format("quote"));
         }
+        if let Some(group) = &self.group {
+            group.check(self.content_bytes())?;
+        }
         Ok(())
+    }
+
+    /// What the letter says besides its group's list, in bytes: its text, its quote and
+    /// its attachments as compact JSON (V3 Phase 53.1: a letter with the list keeps
+    /// these within [`group::MAX_LIST_TEXT_BYTES`]).
+    pub fn content_bytes(&self) -> usize {
+        let attachments: usize = (self.attachments.iter())
+            .map(|a| serde_json::to_vec(a).map_or(0, |json| json.len()))
+            .sum();
+        self.text.len() + self.quote.as_deref().map_or(0, str::len) + attachments
     }
 
     /// The letter's plaintext: `[1]` ‖ compact JSON, [`pad`]ded.
@@ -274,6 +295,7 @@ pub struct Envelope<'a> {
 ///     by_person: false,
 ///     reply_to: None,
 ///     quote: None,
+///     group: None,
 ///     extra: BTreeMap::new(),
 /// };
 /// let envelope = Envelope { sender: &[3; 16], recipient: &[4; 16] };
@@ -306,7 +328,8 @@ pub fn seal(
 /// Opens the letter `sealed` with the id `letter_id` (as the hub stored it) from the
 /// holder of the public mail key `sender`, with the recipient's mail key `key` of the
 /// generation the letter names ([`crypto::sealed_key_id`]); the letter inside must
-/// carry the same id.
+/// carry the same id, and a group's list must come from its starter (the envelope's
+/// sender): the list is the starter's alone (V3 Phase 53.1).
 pub fn open(
     key: &MailKey,
     sender: &[u8; PUBLIC_KEY_LEN],
@@ -319,6 +342,10 @@ pub fn open(
     let letter = Letter::decode(&plain)?;
     if letter.id != letter_id {
         return Err(MailError::Format("id"));
+    }
+    let list = letter.group.as_ref().and_then(|g| g.list.as_ref());
+    if list.is_some_and(|l| l.starter != group::account_hex(envelope.sender)) {
+        return Err(MailError::Format("group starter"));
     }
     Ok(letter)
 }
@@ -342,6 +369,7 @@ mod tests {
             by_person: false,
             reply_to: None,
             quote: None,
+            group: None,
             extra: BTreeMap::new(),
         }
     }
@@ -443,6 +471,120 @@ mod tests {
         assert_eq!(Letter::decode(&q.encode()).unwrap(), q);
         let json = serde_json::to_value(&q).unwrap();
         assert_eq!(json["quote"], "Have you read it?");
+    }
+
+    /// The largest invite the format allows: a list of [`group::MAX_MEMBERS`] with the
+    /// longest addresses and a name of the longest characters, the secret, and a text
+    /// of [`group::MAX_LIST_TEXT_BYTES`].
+    fn largest_invite(starter: &[u8; 16]) -> Letter {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let members = (0..group::MAX_MEMBERS as u8)
+            .map(|n| {
+                let account = if n == 0 { *starter } else { [0x40 + n; 16] };
+                group::Member {
+                    account: group::account_hex(&account),
+                    // 32 + 1 + 32 characters, distinct per member.
+                    address: format!("{:a<32}.{:b<32}", format!("m{n}"), "lib"),
+                    mail: group::MemberKey {
+                        generation: u32::MAX,
+                        public: b64.encode([n; 32]),
+                    },
+                    extra: BTreeMap::new(),
+                }
+            })
+            .collect();
+        let mut l = letter("Vb3-x_9LetterId0000000");
+        l.from.name = "\u{1F4DA}".repeat(MAX_NAME_CHARS);
+        l.attachments = vec![];
+        // Three-byte characters up to the bound.
+        l.text = "\u{0905}".repeat(group::MAX_LIST_TEXT_BYTES / 3);
+        l.group = Some(Group {
+            id: "Gb3-x_9GroupId00000000".into(),
+            version: u32::MAX,
+            mark: Some(group::INVITE.into()),
+            secret: Some(group::secret_text(&[0xff; 32])),
+            list: Some(group::List {
+                name: "\u{1F4DA}".repeat(group::MAX_NAME_CHARS),
+                starter: group::account_hex(starter),
+                members,
+                extra: BTreeMap::new(),
+            }),
+            extra: BTreeMap::new(),
+        });
+        l
+    }
+
+    #[test]
+    fn the_largest_invite_fits_the_hubs_default_letter_size() {
+        // `[mail] max_letter_bytes = 16384` by default (V3 Phase 53.1 decision 17).
+        let (olga, ivan) = (MailKey::from_seed([1; 32]), MailKey::from_seed([2; 32]));
+        let (a, b) = ([1; 16], [2; 16]);
+        let l = largest_invite(&a);
+        assert_eq!(l.check(), Ok(()));
+        let env = Envelope {
+            sender: &a,
+            recipient: &b,
+        };
+        let sealed = seal(&olga, &ivan.public(), 1, &env, &l, [5; 32]).unwrap();
+        assert!(sealed.len() <= 16_384, "{} bytes", sealed.len());
+        assert_eq!(
+            open(&ivan, &olga.public(), &env, &l.id, &sealed).unwrap(),
+            l
+        );
+        // The bound counts the quote and the attachments with the text.
+        let mut l = largest_invite(&a);
+        l.text = "x".repeat(7000);
+        l.attachments = vec![json!({"type": "quote", "text": "q".repeat(1000)})];
+        assert_eq!(l.check(), Err(MailError::Format("text")));
+        l.attachments.clear();
+        l.reply_to = Some("l0".into());
+        l.quote = Some("q".repeat(MAX_QUOTE_CHARS));
+        assert_eq!(l.check(), Ok(()));
+        l.text.push_str(&"x".repeat(501));
+        assert_eq!(l.check(), Err(MailError::Format("text")));
+        // A group letter without the list keeps the letters' bounds.
+        let g = l.group.as_mut().unwrap();
+        (g.mark, g.secret, g.list) = (None, None, None);
+        assert_eq!(l.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_list_opens_only_from_its_starter() {
+        let (olga, ivan) = (MailKey::from_seed([1; 32]), MailKey::from_seed([2; 32]));
+        let (a, b) = ([1; 16], [2; 16]);
+        let env = Envelope {
+            sender: &a,
+            recipient: &b,
+        };
+        // Written by Olga, but naming another starter: not opened.
+        let l = largest_invite(&[3; 16]);
+        let sealed = seal(&olga, &ivan.public(), 1, &env, &l, [5; 32]).unwrap();
+        assert_eq!(
+            open(&ivan, &olga.public(), &env, &l.id, &sealed),
+            Err(MailError::Format("group starter"))
+        );
+        // A group letter without a list opens from any member.
+        let mut plain = letter("l1");
+        plain.group = Some(Group {
+            id: "g1".into(),
+            version: 2,
+            mark: None,
+            secret: None,
+            list: None,
+            extra: BTreeMap::new(),
+        });
+        let sealed = seal(&olga, &ivan.public(), 1, &env, &plain, [5; 32]).unwrap();
+        assert_eq!(
+            open(&ivan, &olga.public(), &env, "l1", &sealed).unwrap(),
+            plain
+        );
+        // A group the format refuses is not sealed.
+        plain.group.as_mut().unwrap().secret = Some(group::secret_text(&[1; 32]));
+        assert_eq!(
+            seal(&olga, &ivan.public(), 1, &env, &plain, [5; 32]),
+            Err(MailError::Format("group secret"))
+        );
     }
 
     #[test]

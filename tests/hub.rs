@@ -8792,6 +8792,7 @@ mod mail {
             by_person: false,
             reply_to: None,
             quote: None,
+            group: None,
             extra: BTreeMap::new(),
         }
     }

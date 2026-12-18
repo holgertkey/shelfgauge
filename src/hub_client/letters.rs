@@ -426,6 +426,7 @@ fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
                 by_person: true,
                 reply_to,
                 quote: None,
+                group: None,
                 extra: Default::default(),
             },
             correspondent,
@@ -610,6 +611,7 @@ mod tests {
                 by_person: false,
                 reply_to: quote.map(|_| "l0".into()),
                 quote: quote.map(str::to_owned),
+                group: None,
                 extra: Default::default(),
             },
         };
@@ -642,6 +644,7 @@ mod tests {
                 by_person: true,
                 reply_to: Some("y".repeat(mail::MAX_LETTER_ID)),
                 quote: None,
+                group: None,
                 extra: Default::default(),
             };
             let sealed = mail::seal(

@@ -21,6 +21,7 @@ pub mod config;
 pub mod crypto;
 pub mod fold;
 pub mod format;
+pub mod group;
 pub mod keys;
 pub mod mail;
 pub mod mailbox;

@@ -62,6 +62,7 @@ fn letters_match_their_vectors() {
         by_person: false,
         reply_to: None,
         quote: None,
+        group: None,
         extra: BTreeMap::new(),
     };
     let envelope = Envelope {
@@ -115,6 +116,7 @@ fn a_letter_from_a_library_is_sealed_with_its_mail_key() {
         by_person: true,
         reply_to: Some("asked1".into()),
         quote: None,
+        group: None,
         extra: BTreeMap::new(),
     };
     let envelope = Envelope {
@@ -125,4 +127,103 @@ fn a_letter_from_a_library_is_sealed_with_its_mail_key() {
     let opened = open(&olga, &smiths.public(), &envelope, "reply1", &sealed).unwrap();
     assert!(opened.by_person);
     assert_eq!(opened.reply_to.as_deref(), Some("asked1"));
+}
+
+#[test]
+fn a_group_invite_and_passes_match_their_vectors() {
+    // V3 Phase 53.1: an invite (the group's secret and the list, from the starter) and
+    // the passes every member works out from the secret, as the hub keeps them.
+    use shelfgauge_core::group::{
+        self, Group, INVITE, List, Member, MemberKey, pass, pass_hash, pass_text, secret_text,
+    };
+    let ids: [[u8; 16]; 3] = [
+        std::array::from_fn(|i| i as u8),
+        std::array::from_fn(|i| 0xf0 | i as u8),
+        std::array::from_fn(|i| 0x50 + i as u8),
+    ];
+    let personals = [seed(1), seed(2), seed(5)];
+    let keys: Vec<MailKey> = personals.iter().map(mail_key).collect();
+    let b64 = |bytes: &[u8]| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    };
+    let secret = seed(0x60);
+    let members: Vec<Member> = ["olga.smiths", "ivan.smiths", "juri.brothers"]
+        .iter()
+        .zip(&ids)
+        .zip(&keys)
+        .map(|((address, id), key)| Member {
+            account: group::account_hex(id),
+            address: (*address).into(),
+            mail: MemberKey {
+                generation: 1,
+                public: b64(&key.public()),
+            },
+            extra: BTreeMap::new(),
+        })
+        .collect();
+    let invite = Letter {
+        id: "Gi3-x_9InviteId0000000".into(),
+        at: 1_765_000_000,
+        from: From {
+            name: "Olga".into(),
+            extra: BTreeMap::new(),
+        },
+        text: "Readers of Melville\nShall we read it together?".into(),
+        attachments: vec![],
+        auto: false,
+        by_person: false,
+        reply_to: None,
+        quote: None,
+        group: Some(Group {
+            id: "Gg3-x_9GroupId00000000".into(),
+            version: 1,
+            mark: Some(INVITE.into()),
+            secret: Some(secret_text(&secret)),
+            list: Some(List {
+                name: "Readers of Melville".into(),
+                starter: group::account_hex(&ids[0]),
+                members,
+                extra: BTreeMap::new(),
+            }),
+            extra: BTreeMap::new(),
+        }),
+        extra: BTreeMap::new(),
+    };
+    let envelope = Envelope {
+        sender: &ids[0],
+        recipient: &ids[2],
+    };
+    let sealed = seal(&keys[0], &keys[2].public(), 1, &envelope, &invite, seed(3)).unwrap();
+    assert_eq!(
+        open(&keys[2], &keys[0].public(), &envelope, &invite.id, &sealed).unwrap(),
+        invite
+    );
+    let passes: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            let text = pass_text(&pass(&secret, id));
+            json!({
+                "account": group::account_hex(id),
+                "pass": text,
+                "hash": hex(&pass_hash(&text)),
+            })
+        })
+        .collect();
+    let vectors = json!({
+        "description": "A group conversation's invite (shelfgauge_core::group, V3 Phase 53.1): an ordinary letter (mail.json) with the field group {id, version, mark, secret, list}, sealed from the starter to the invited member. The secret is base64url without padding; a member's pass = HMAC-SHA256(key = secret, 'shelfgauge group pass v1' || 0x00 || the member's public id, 16 bytes), sent as base64url without padding; the hub keeps SHA-256 of that text.",
+        "sender": hex(&ids[0]),
+        "recipient": hex(&ids[2]),
+        "sender_mail_public": hex(&keys[0].public()),
+        "recipient_personal": hex(&personals[2]),
+        "recipient_mail_seed": hex(&mail_seed(&personals[2])),
+        "generation": 1,
+        "secret": hex(&secret),
+        "letter": serde_json::to_value(&invite).unwrap(),
+        "plaintext": hex(&invite.encode()),
+        "ephemeral": hex(&seed(3)),
+        "sealed": hex(&sealed),
+        "passes": passes,
+    });
+    check_vector("group.json", &vectors);
 }

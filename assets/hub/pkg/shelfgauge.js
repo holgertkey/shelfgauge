@@ -773,6 +773,76 @@ export function displayAddress(full, hub) {
 }
 
 /**
+ * The pass of the member `member` (an account's public id, hex) in the group of
+ * `secret` (as the invite carries it): what the member registers at the hub at
+ * **Join**, and what a letter to them carries. Throws `secret` or `not an id`.
+ * @param {string} secret
+ * @param {string} member
+ * @returns {string}
+ */
+export function groupPass(secret, member) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(secret, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(member, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len1 = WASM_VECTOR_LEN;
+        wasm.groupPass(retptr, ptr0, len0, ptr1, len1);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr3 = r0;
+        var len3 = r1;
+        if (r3) {
+            ptr3 = 0; len3 = 0;
+            throw takeObject(r2);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * A group's secret (V3 Phase 53.1) as a letter carries it, from 32 fresh random
+ * bytes. Throws `secret` for another length.
+ * @param {Uint8Array} random
+ * @returns {string}
+ */
+export function groupSecret(random) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passArray8ToWasm0(random, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.groupSecret(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr2 = r0;
+        var len2 = r1;
+        if (r3) {
+            ptr2 = 0; len2 = 0;
+            throw takeObject(r2);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export2(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * Judges the hub's lookup answer `found` (its JSON) for the full `address` on hub
  * `hub` against `pin` (the kept pin's JSON, empty for none) at `now` (Unix seconds).
  * Answers JSON `{ "verdict", "at"?, "card": { name, description, languages, mode,
@@ -849,7 +919,8 @@ export function keyFingerprint(kind, _public) {
 }
 
 /**
- * The format's bounds: `{max_text_chars, max_name_chars, max_attachments}`.
+ * The format's bounds: `{max_text_chars, max_name_chars, max_attachments,
+ * group_members, group_name_chars, list_text_bytes}`.
  * @returns {string}
  */
 export function mailLimits() {
@@ -1134,7 +1205,8 @@ export function openLetter(seed, sender, label, context, sealed) {
  * Opens the letter `sealed` with the id `letter_id`, from the public mail key
  * `sender_key` of `sender` (hex, the hub's stamp) to `recipient` (hex), with the
  * recipient's mail seed `key_seed`; the letter as JSON. Throws `open` when it does not
- * open, `letter` when it is not a letter of this version.
+ * open, `letter` or `group` when it is not a letter of this version, `starter` when it
+ * carries a group's list but `sender` is not the list's starter.
  * @param {Uint8Array} key_seed
  * @param {Uint8Array} sender_key
  * @param {string} sender
@@ -1629,8 +1701,8 @@ export function sealLetter(sender_seed, recipient, key_id, label, context, plain
  * Seals the letter `letter` (JSON, checked) from the mail key of `sender_seed` (the
  * account `sender`, hex) to the public mail key `recipient_key` of generation
  * `generation` (the account or library `recipient`, hex); `ephemeral` is 32 fresh
- * random bytes. Throws `text`, `name`, `attachments` or `letter` when it is out of
- * bounds.
+ * random bytes. Throws `text`, `name`, `attachments`, `group` (its `group` field,
+ * V3 Phase 53.1) or `letter` when it is out of bounds.
  * @param {Uint8Array} sender_seed
  * @param {Uint8Array} recipient_key
  * @param {number} generation
