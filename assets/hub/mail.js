@@ -38,6 +38,8 @@ const CONTACT = "contact";
 // letter's record id, so a star on one device and a read mark on another never undo
 // each other (a letter record is rewritten whole).
 const STAR = "star";
+// A group conversation this account is in, was invited to or left (V3 Phase 53.1).
+const GROUP = "group";
 // Accepted keys kept per contact (an older letter still opens after a key change).
 const MAX_KEYS = 4;
 
@@ -189,6 +191,7 @@ export async function absorb(p) {
   }
   const wasm = await account.wasm();
   const known = await contacts(p);
+  const knownGroups = await groups(p);
   const checkedLibraries = new Map();
   for (const record of records) {
     const stamp = record.stamp;
@@ -252,8 +255,20 @@ export async function absorb(p) {
         seed.fill(0);
       }
     }
+    // A group letter: its group's conversation, or hidden (shelfgauge_core::group).
+    let inGroup = null;
+    if (letter && letter.group && typeof letter.group === "object") {
+      inGroup = await groupLetterIn(p, stamp, letter, knownGroups).catch((e) => {
+        console.error(e);
+        return { drop: true };
+      });
+      if (inGroup.drop) {
+        letter = null;
+      }
+    }
     if (letter) {
-      await store.write(p, LETTER, id, {
+      const text = String(letter.text || "");
+      await store.write(p, LETTER, id, Object.assign({
         id,
         dir: "in",
         with: stamp.sender,
@@ -268,7 +283,12 @@ export async function absorb(p) {
         auto: Boolean(letter.auto),
         read: false,
         updated_at: Number(stamp.at) || nowS(),
-      });
+      }, inGroup ? Object.assign({
+        from: stamp.sender,
+        from_address: stamp.address,
+        // A mark alone (joined, left, a new list) is a line in the thread, not unread.
+        read: !text.trim() && inGroup.fields.mark !== MARK.invite,
+      }, inGroup.fields) : {}));
       contact.kind = stamp.kind;
       contact.address = stamp.address;
       contact.library = stamp.library;
@@ -300,18 +320,24 @@ export async function unread(p) {
   if (!p) {
     return 0;
   }
-  return (await letters(p)).filter((l) => l.dir === "in" && !l.read).length;
+  return (await letters(p)).filter((l) => l.dir === "in" && !l.read && !l.waiting).length;
 }
 
 /** The conversations of account `p`, newest first: `{ contact, letters, unread }`. */
 export async function conversations(p) {
-  return group(await letters(p), await contacts(p));
+  return byConversation(await letters(p), await contacts(p));
 }
 
-/** Letters `list` (oldest first) as conversations with the `known` contacts. */
-function group(list, known) {
+/**
+ * Letters `list` (oldest first) as direct conversations with the `known` contacts
+ * (the letters of groups left out: groupConversations).
+ */
+function byConversation(list, known) {
   const byWith = new Map();
   for (const l of list) {
+    if (l.group) {
+      continue;
+    }
     if (!byWith.has(l.with)) {
       byWith.set(l.with, []);
     }
@@ -329,6 +355,30 @@ function group(list, known) {
       unread: list.filter((l) => l.dir === "in" && !l.read).length,
     }))
     .sort((a, b) => lastAt(b) - lastAt(a));
+}
+
+/**
+ * The group conversations of `groups` with their letters from `list` (oldest first),
+ * newest first: `{ group, contact, letters, unread }` (`contact` names the group, its
+ * `account` the group's key). A declined invitation is not listed; letters waiting
+ * for a newer list, and quiet ones (a list alone), are not shown.
+ */
+function groupConversations(list, groups) {
+  const out = [];
+  for (const g of groups.values()) {
+    if (g.state === "declined") {
+      continue;
+    }
+    const mine = list.filter((l) => l.group === g.key && !l.waiting
+      && !(l.quiet && !String(l.text || "").trim() && !l.event));
+    out.push({
+      group: g,
+      contact: { account: g.key, kind: "group", name: g.name, address: "", count: (g.members || []).length },
+      letters: mine,
+      unread: mine.filter((l) => l.dir === "in" && !l.read).length,
+    });
+  }
+  return out.sort((a, b) => lastAt(b) - lastAt(a));
 }
 
 function lastAt(conversation) {
@@ -493,6 +543,10 @@ export async function find(p, text, { needKey = true } = {}) {
       throw new NotSent(`Look ${parsed.full} up first (Find a library).`, "keys");
     }
     return { kind: "library", id: pin.value.library, address: parsed.handle, full: parsed.full, name: "", key: { generation: keys.generation, public: keys.mail } };
+  }
+  const here = JSON.parse(wasm.parseAddress("x", account.hubName())).hub;
+  if (parsed.hub !== here) {
+    throw new NotSent(`${parsed.full} is on another hub: letters go to people of this hub only.`, "other_hub");
   }
   const handle = parsed.full.split("@")[0];
   const response = await store.api("lookup", store.json("POST", { address: handle }), p.token);
@@ -675,6 +729,737 @@ export function setPerson(p, action, id) {
   return post(p, `mail/${action}`, { account: id });
 }
 
+// ---- Group conversations (V3 Phase 53.1) ----
+//
+// A group is letters to several people of this hub, not an object on the hub
+// (shelfgauge_core::group): every member gets a sealed copy of their own, with the
+// group's id, the version of its list and, in some letters, a mark inside. The list
+// (the name, the starter, the members with their addresses and mail keys) is the
+// starter's alone: a device takes a newer version only from the starter it joined,
+// so a group is kept by (id, starter) as a personal record `group` (its `key`, 32 hex
+// digits, is also its conversation's id in `#with=`). Joining registers a pass with
+// the hub (made from the group's secret and one's public id); group letters go by
+// the members' passes, invites as ordinary letters. Never passed to sgLog: the
+// secret, a pass, the list, the name.
+
+/** The marks a group letter may carry (shelfgauge_core::group). */
+const MARK = { invite: "invite", joined: "joined", declined: "declined", list: "list", left: "left", removed: "removed" };
+// The most bytes of a letter that carries the list besides it (text, quote and
+// attachments: shelfgauge_core::group::MAX_LIST_TEXT_BYTES), and of a group's name.
+const MAX_LIST_TEXT_BYTES = 8000;
+const MAX_GROUP_NAME_CHARS = 80;
+// Automatic lists (the current one to a member who wrote under an older one, by the
+// starter's device): at most this many a day, of all groups.
+const MAX_AUTO_LISTS = 10;
+
+/** The key of the group `id` started by `starter`: SHA-256 of `starter:id`, 16 bytes in hex. */
+async function groupKeyOf(id, starter) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${starter}:${id}`));
+  return c.hex(new Uint8Array(digest).slice(0, 16));
+}
+
+/** Every group of account `p`, by key. */
+async function groups(p) {
+  const list = await store.records(p, GROUP).catch(() => []);
+  return new Map(list.map((r) => [r.id, r.value]));
+}
+
+async function keepGroup(p, g) {
+  g.updated_at = nowS();
+  await store.write(p, GROUP, g.key, g);
+}
+
+/** This account's address on the hub, `name.handle`, normalized as a list keeps it. */
+async function myAddress(p) {
+  const wasm = await account.wasm();
+  const parsed = JSON.parse(wasm.parseAddress(`${p.name}.${p.handle}`, account.hubName()));
+  return `${parsed.name}.${parsed.handle}`;
+}
+
+/**
+ * Refuses a group letter's text before anything changes: the bounds of every letter,
+ * and with the list (`withList`) the group's own (shelfgauge_core::group).
+ */
+function checkGroupText(text, withList) {
+  const clean = String(text || "").trim();
+  if ([...clean].length > MAX_TEXT_CHARS || new TextEncoder().encode(clean).length > MAX_TEXT_BYTES) {
+    throw new NotSent(`A letter has at most ${MAX_TEXT_CHARS} characters (fewer in some scripts): shorten it.`, "long");
+  }
+  if (withList && new TextEncoder().encode(clean).length > MAX_LIST_TEXT_BYTES) {
+    throw new NotSent("A letter that starts a group or invites someone has at most about 8000 bytes of text: shorten it.", "long");
+  }
+  return clean;
+}
+
+/** The group's name from a letter's text: its first line, at most 80 characters. */
+export function groupName(text) {
+  const first = String(text || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
+  return [...first].slice(0, MAX_GROUP_NAME_CHARS).join("") || "A group";
+}
+
+/** The member `id` of group `g`, or null. */
+function memberOf(g, id) {
+  return (g.members || []).find((m) => m.account === id) || null;
+}
+
+/**
+ * The state of member `id` of `g` as this device knows it: `starter`, `joined`,
+ * `invited` (awaited), `declined` or `left`; null if not on the list.
+ */
+export function memberState(g, id) {
+  if (!memberOf(g, id)) {
+    return null;
+  }
+  if (id === g.starter) {
+    return (g.seen || {})[id] === MARK.left ? "left" : "starter";
+  }
+  return (g.seen || {})[id] || "invited";
+}
+
+/** Whom a group letter of `g` goes to from `p`: the list but oneself and those who left. */
+function recipients(p, g) {
+  return (g.members || []).filter((m) => m.account !== p.account && !["left", "declined"].includes(memberState(g, m.account)));
+}
+
+/** The letters' share of a group's bound when they carry the list (text, quote, attachments). */
+function listContentBytes(value) {
+  const enc = new TextEncoder();
+  return enc.encode(value.text || "").length + enc.encode(value.quote || "").length
+    + (value.attachments || []).reduce((n, a) => n + enc.encode(JSON.stringify(a)).length, 0);
+}
+
+/** The `group` field of a letter of `g` with `mark`; the list from its starter only. */
+function envelopeOf(p, g, mark = null) {
+  const field = { id: g.id, version: g.version };
+  if (mark) {
+    field.mark = mark;
+  }
+  if (mark === MARK.invite) {
+    field.secret = g.secret;
+  }
+  if (g.starter === p.account && [MARK.invite, MARK.list, MARK.removed].includes(mark)) {
+    field.list = { name: g.name, starter: g.starter, members: g.members };
+  }
+  return field;
+}
+
+/**
+ * The key to seal a copy for member `m` with (decision 15): the one pinned for them
+ * wins; else the list's, pinned now. A difference is noted in `g.key_changed` (the
+ * members' list warns).
+ */
+async function memberKey(p, g, m) {
+  const pinned = await pinnedKey(p, m.account);
+  if (pinned) {
+    g.key_changed = g.key_changed || {};
+    if (pinned.public !== m.mail.public) {
+      g.key_changed[m.account] = true;
+    } else {
+      delete g.key_changed[m.account];
+    }
+    return pinned;
+  }
+  const contact = (await contactOf(p, m.account)) || newContact(m.account, "person", m.address, "");
+  contact.address = contact.address || m.address;
+  accept(contact, m.mail);
+  await keepContact(p, contact);
+  return m.mail;
+}
+
+/** Seals letter object `letter` from `p` to `to` (a public id) with `key`. */
+async function sealFor(p, key, to, letter) {
+  const wasm = await account.wasm();
+  const seed = await seedOf(p.personal);
+  try {
+    return wasm.sealMail(seed, c.unbase64url(key.public), key.generation, p.account, to, JSON.stringify(letter), random(32));
+  } catch (e) {
+    throw new NotSent(e && e.message === "text" ? "This letter is too long." : "This letter cannot be sealed.", "letter");
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** The letter object of record `value` (written here) as sealed. */
+function letterOf(value) {
+  const letter = {
+    id: value.letter, at: value.at, from: { name: value.name }, text: value.text,
+    attachments: value.attachments || [],
+  };
+  if (value.reply_to) {
+    letter.reply_to = value.reply_to;
+    if (value.quote) {
+      letter.quote = value.quote;
+    }
+  }
+  if (value.envelope) {
+    letter.group = value.envelope;
+  }
+  return letter;
+}
+
+/** The current key of account `id` from the hub (`POST /api/lookup {account}`), judged against the pin. */
+async function freshKey(p, id) {
+  const response = await store.api("lookup", store.json("POST", { account: id }), p.token);
+  if (!response.ok) {
+    return null;
+  }
+  const found = await response.json().catch(() => ({}));
+  if (!found.mail) {
+    return null;
+  }
+  const key = { generation: found.mail.generation, public: found.mail.public };
+  const contact = (await contactOf(p, id)) || newContact(id, "person", found.address, found.library);
+  if (!knows(contact, key.public)) {
+    if ((contact.keys || []).length) {
+      return { changed: true };
+    }
+    accept(contact, key);
+    await keepContact(p, contact);
+  }
+  return key;
+}
+
+/** Why a copy was not delivered, in words. */
+export function copyRefusal(code) {
+  switch (code) {
+    case "keys_changed":
+      return "their keys changed (open a letter from them to decide)";
+    case "offline":
+      return "the hub could not be reached";
+    default:
+      return refusal(0, code, "").replace(/\.$/, "").replace(/^This person/, "they").replace(/^Their/, "their");
+  }
+}
+
+/**
+ * Sends the group letter `value` (an `out:` record of group `g`, written here) to
+ * the members it has not reached yet: invites (`value.invite_to`) one by one as
+ * ordinary letters, the rest in one request by their passes. A member who has not
+ * joined, or left, refuses by the pass: no error (`absent`). Each copy's outcome goes
+ * into `value.copies`; the record is kept after. Returns it.
+ */
+export async function sendGroup(p, g, value) {
+  if (!p.personal) {
+    throw new NotSent("This device does not hold your personal key: write from one that does.", "personal");
+  }
+  const wasm = await account.wasm();
+  value.copies = value.copies || {};
+  const open = (id) => !["sent", "absent"].includes(value.copies[id]);
+  const letter = letterOf(value);
+  const targets = (value.to || []).map((id) => memberOf(g, id) || (value.extra || []).find((m) => m.account === id)).filter((m) => m && open(m.account));
+  const invites = targets.filter((m) => (value.invite_to || []).includes(m.account));
+  const byPass = targets.filter((m) => !(value.invite_to || []).includes(m.account));
+  let offline = false;
+  for (const m of invites) {
+    let key = await memberKey(p, g, m);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const data = await sealFor(p, key, m.account, letter);
+      let response;
+      try {
+        response = await store.api("mail", store.json("POST", {
+          to: m.account, library: false, id: value.letter, generation: key.generation,
+          from_generation: p.personal.key_id, data: c.base64url(data),
+        }), p.token);
+      } catch (e) {
+        offline = true;
+        value.copies[m.account] = "offline";
+        break;
+      }
+      if (response.ok) {
+        value.copies[m.account] = "sent";
+        break;
+      }
+      const answer = await response.json().catch(() => ({}));
+      if (answer.error === "stale_keys" && attempt === 0) {
+        const fresh = await freshKey(p, m.account);
+        if (fresh && !fresh.changed) {
+          key = fresh;
+          continue;
+        }
+        value.copies[m.account] = "keys_changed";
+        break;
+      }
+      value.copies[m.account] = answer.error || String(response.status);
+      break;
+    }
+  }
+  let pending = byPass;
+  for (let attempt = 0; attempt < 2 && pending.length && !offline; attempt++) {
+    const keys = new Map();
+    const copies = [];
+    for (const m of pending) {
+      const key = keys.get(m.account) || await memberKey(p, g, m);
+      keys.set(m.account, key);
+      copies.push({
+        to: m.account, generation: key.generation, pass: wasm.groupPass(g.secret, m.account),
+        data: c.base64url(await sealFor(p, key, m.account, letter)),
+      });
+    }
+    let response;
+    try {
+      response = await store.api("mail/group", store.json("POST", {
+        id: value.letter, from_generation: p.personal.key_id, copies,
+      }), p.token);
+    } catch (e) {
+      offline = true;
+      pending.forEach((m) => { value.copies[m.account] = "offline"; });
+      break;
+    }
+    if (!response.ok) {
+      const answer = await response.json().catch(() => ({}));
+      pending.forEach((m) => { value.copies[m.account] = answer.error || String(response.status); });
+      break;
+    }
+    const answer = await response.json().catch(() => ({ copies: [] }));
+    const again = [];
+    for (const copy of answer.copies || []) {
+      if (copy.delivered_at) {
+        value.copies[copy.to] = "sent";
+      } else if (copy.error === "not_allowed") {
+        value.copies[copy.to] = "absent";
+      } else if (copy.error === "stale_keys" && attempt === 0) {
+        // Their key changed: looked up by their id alone, and judged (decision 15).
+        const fresh = await freshKey(p, copy.to);
+        const m = pending.find((x) => x.account === copy.to);
+        if (fresh && !fresh.changed && m) {
+          const contact = await contactOf(p, copy.to);
+          if (contact) {
+            await keepContact(p, accept(contact, fresh));
+          }
+          again.push(m);
+        } else {
+          value.copies[copy.to] = "keys_changed";
+        }
+      } else {
+        value.copies[copy.to] = copy.error || "refused";
+      }
+    }
+    pending = again;
+  }
+  const failed = Object.values(value.copies).some((s) => !["sent", "absent"].includes(s));
+  value.state = failed ? "failed" : "sent";
+  value.sent_at = value.sent_at || nowS();
+  value.updated_at = nowS();
+  await store.write(p, LETTER, value.id, value);
+  await keepGroup(p, g);
+  store.push(p).catch(() => {});
+  return value;
+}
+
+/**
+ * Writes a letter of group `g` from `p`: `text` with `mark` (and the list, from the
+ * starter, for a list, an invite or a removal) to `to` (public ids; all recipients by
+ * default). `invite_to` are sent the invite as ordinary letters; `extra` are members
+ * no longer on the list (a removed person). Kept here first, then sent.
+ */
+async function writeGroup(p, g, text, { mark = null, to = null, invite_to = [], extra = [], event = "", quiet = false, replyTo = null, quote = null } = {}) {
+  const clean = checkGroupText(text, false);
+  const letter = c.base64url(random(16));
+  const id = letterId("out", g.key, letter);
+  const value = {
+    id, dir: "out", with: g.key, group: g.key, letter, at: nowS(), name: await myName(p), text: clean,
+    attachments: [], reply_to: replyTo, quote: replyTo && quote ? String(quote).slice(0, MAX_QUOTE_CHARS) : "",
+    envelope: envelopeOf(p, g, mark), mark, event, quiet,
+    to: to || recipients(p, g).map((m) => m.account), invite_to, extra,
+    copies: {}, state: "sending", read: true, version: g.version, updated_at: nowS(),
+  };
+  if (value.envelope.list && listContentBytes(value) > MAX_LIST_TEXT_BYTES) {
+    throw new NotSent("A letter that changes the group has at most about 8000 bytes of text: shorten it.", "long");
+  }
+  await store.write(p, LETTER, id, value);
+  if (!value.to.length) {
+    value.state = "sent";
+    value.updated_at = nowS();
+    await store.write(p, LETTER, id, value);
+    await keepGroup(p, g);
+    return value;
+  }
+  return sendGroup(p, g, value);
+}
+
+/** Registers (or revokes, `revoke`) account `p`'s pass of group `g` with the hub. */
+async function pass(p, g, revoke = false) {
+  const wasm = await account.wasm();
+  const response = await store.api(revoke ? "mail/pass/revoke" : "mail/pass",
+    store.json("POST", { pass: wasm.groupPass(g.secret, p.account) }), p.token);
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    if (answer.error === "quota_exceeded") {
+      throw new NotSent("You are in as many groups as the hub allows: leave one first.", answer.error);
+    }
+    throw new NotSent(answer.message || `The hub refused it (${response.status}).`, answer.error);
+  }
+}
+
+/**
+ * Looks up the people `texts` (addresses) for a group of `p`: persons of this hub
+ * only, always with their library (`@olga.mylib`). `{ account, address, mail }` each.
+ */
+async function membersFor(p, texts) {
+  const out = [];
+  for (const raw of texts) {
+    const text = raw.trim();
+    if (!text) {
+      continue;
+    }
+    const bare = text.replace(/^@/, "");
+    if (!bare.includes(".") && !bare.includes("@")) {
+      throw new NotSent(`${text} is a library's address: write a person with their library, such as @${bare}.mylib.`, "address");
+    }
+    const found = await find(p, text);
+    if (found.kind !== "person") {
+      throw new NotSent(`${found.full} is a library: a library cannot be a member of a group.`, "address");
+    }
+    if (found.id === p.account || out.some((m) => m.account === found.id)) {
+      continue;
+    }
+    out.push({ account: found.id, address: found.address, mail: found.key });
+  }
+  return out;
+}
+
+/** The most members of a group on this hub, the starter included (`[mail] group_members`). */
+function groupMembers() {
+  return Number(page.groupMembers) || 20;
+}
+
+/**
+ * Starts a group of `p` with the people at `addresses` (two or more): its name is
+ * the first line of `text`; the invite (the text, the secret, the list) goes to each
+ * as an ordinary letter. Returns the group record.
+ */
+export async function startGroup(p, addresses, text) {
+  if (!p.personal) {
+    throw new NotSent("This device does not hold your personal key: write from one that does.", "personal");
+  }
+  const clean = checkGroupText(text, true);
+  if (!clean) {
+    throw new NotSent("Write something first: its first line names the group.", "empty");
+  }
+  const others = await membersFor(p, addresses);
+  if (others.length < 1) {
+    throw new NotSent("Give the addresses of the others, separated by commas.", "address");
+  }
+  if (others.length + 1 > groupMembers()) {
+    throw new NotSent(`A group has at most ${groupMembers()} people, you included.`, "address");
+  }
+  const wasm = await account.wasm();
+  const seed = await seedOf(p.personal);
+  const mine = { generation: p.personal.key_id, public: c.base64url(wasm.mailPublic(seed)) };
+  seed.fill(0);
+  const id = c.base64url(random(16));
+  const g = {
+    key: await groupKeyOf(id, p.account), id, starter: p.account, secret: wasm.groupSecret(random(32)),
+    version: 1, name: groupName(clean), state: "joined", seen: {},
+    members: [{ account: p.account, address: await myAddress(p), mail: mine }, ...others],
+  };
+  await pass(p, g);
+  await keepGroup(p, g);
+  await writeGroup(p, g, clean, { mark: MARK.invite, invite_to: others.map((m) => m.account) });
+  return g;
+}
+
+/** **Join** an invite of group `key`, with an optional reply `text`. */
+export async function joinGroup(p, key, text = "") {
+  const g = (await groups(p)).get(key);
+  if (!g || g.state !== "invited") {
+    return null;
+  }
+  await pass(p, g);
+  g.state = "joined";
+  g.seen = Object.assign(g.seen || {}, { [p.account]: MARK.joined });
+  await keepGroup(p, g);
+  await writeGroup(p, g, text, { mark: MARK.joined, event: "You joined" });
+  return g;
+}
+
+/** **Decline** an invite of group `key`: the starter is told. */
+export async function declineGroup(p, key) {
+  const g = (await groups(p)).get(key);
+  if (!g || g.state !== "invited") {
+    return null;
+  }
+  // The starter's pass takes it (the starter registered it at the start).
+  g.state = "declined";
+  await keepGroup(p, g);
+  await writeGroup(p, g, "", { mark: MARK.declined, to: [g.starter], event: "You declined" });
+  return g;
+}
+
+/** **Leave** group `key`: "left" to the others, then the pass revoked. */
+export async function leaveGroup(p, key) {
+  const g = (await groups(p)).get(key);
+  if (!g || g.state !== "joined") {
+    return null;
+  }
+  await writeGroup(p, g, "", { mark: MARK.left, event: "You left" }).catch(() => null);
+  await pass(p, g, true).catch(() => null);
+  g.state = "left";
+  await keepGroup(p, g);
+  return g;
+}
+
+/** The starter's new version of `g`'s list: `change(g)` edits it, the version goes up. */
+function nextVersion(g, change) {
+  change(g);
+  g.version += 1;
+  return g;
+}
+
+/** The starter invites the people at `addresses` into group `key`, with `text`. */
+export async function inviteToGroup(p, key, addresses, text = "") {
+  const g = (await groups(p)).get(key);
+  if (!g || g.starter !== p.account || g.state !== "joined") {
+    throw new NotSent("Only the group's starter invites.", "starter");
+  }
+  checkGroupText(text || g.name, true);
+  // Someone who left or declined comes back only by a new invitation.
+  const back = (m) => ["left", "declined"].includes(memberState(g, m.account));
+  const fresh = (await membersFor(p, addresses)).filter((m) => !memberOf(g, m.account) || back(m));
+  if (!fresh.length) {
+    throw new NotSent("They are on the list already.", "address");
+  }
+  const added = fresh.filter((m) => !memberOf(g, m.account)).length;
+  if (g.members.length + added > groupMembers()) {
+    throw new NotSent(`A group has at most ${groupMembers()} people, you included.`, "address");
+  }
+  const before = recipients(p, g).map((m) => m.account);
+  nextVersion(g, (x) => {
+    const ids = new Set(fresh.map((m) => m.account));
+    // Their key as the hub has it now (looked up just now, judged against the pin).
+    x.members = [...x.members.filter((m) => !ids.has(m.account)), ...fresh];
+    for (const m of fresh) {
+      delete (x.seen || {})[m.account];
+    }
+  });
+  await keepGroup(p, g);
+  const names = fresh.map((m) => `@${m.address}`).join(", ");
+  const invite = await writeGroup(p, g, text || g.name, { mark: MARK.invite, to: fresh.map((m) => m.account), invite_to: fresh.map((m) => m.account), event: `You invited ${names}` });
+  // The others get the new list, so they write to the new people too.
+  await writeGroup(p, g, "", { mark: MARK.list, to: before, quiet: true });
+  return invite;
+}
+
+/** The starter takes member `id` off group `key`'s list. */
+export async function removeFromGroup(p, key, id) {
+  const g = (await groups(p)).get(key);
+  const m = g && memberOf(g, id);
+  if (!g || !m || g.starter !== p.account || id === p.account) {
+    return null;
+  }
+  if (g.members.length <= 2) {
+    throw new NotSent("A group has at least two people: leave it instead.", "group");
+  }
+  nextVersion(g, (x) => {
+    x.members = x.members.filter((y) => y.account !== id);
+  });
+  await keepGroup(p, g);
+  // The removed person is told too, so their device stops writing to the group.
+  return writeGroup(p, g, "", { mark: MARK.removed, to: [...recipients(p, g).map((y) => y.account), id], extra: [m], event: `You removed @${m.address}` });
+}
+
+/** The starter renames group `key`. */
+export async function renameGroup(p, key, name) {
+  const g = (await groups(p)).get(key);
+  const clean = groupName(name);
+  if (!g || g.starter !== p.account || clean === g.name) {
+    return null;
+  }
+  nextVersion(g, (x) => {
+    x.name = clean;
+  });
+  await keepGroup(p, g);
+  return writeGroup(p, g, "", { mark: MARK.list, event: `You renamed the group to ${clean}` });
+}
+
+/** A letter of group `key` from `p`. */
+export async function writeToGroup(p, key, text, { replyTo = null, quote = null } = {}) {
+  const g = (await groups(p)).get(key);
+  if (!g || g.state !== "joined") {
+    throw new NotSent("You are not in this group.", "group");
+  }
+  if (!String(text || "").trim()) {
+    throw new NotSent("Write something first.", "empty");
+  }
+  return writeGroup(p, g, text, { replyTo, quote });
+}
+
+/** Members' names in a list change from `before` to `after` (address lists), in words. */
+function listChange(who, before, after) {
+  const was = new Set(before.members.map((m) => m.account));
+  const now = new Set(after.members.map((m) => m.account));
+  const added = after.members.filter((m) => !was.has(m.account)).map((m) => `@${m.address}`);
+  const gone = before.members.filter((m) => !now.has(m.account)).map((m) => `@${m.address}`);
+  const parts = [];
+  if (added.length) {
+    parts.push(`${who} invited ${added.join(", ")}`);
+  }
+  if (gone.length) {
+    parts.push(`${who} removed ${gone.join(", ")}`);
+  }
+  if (before.name !== after.name) {
+    parts.push(`${who} renamed the group to ${after.name}`);
+  }
+  return parts.join("; ");
+}
+
+/**
+ * What a group letter (`letter`, opened, from the stamp's sender) does here, in
+ * `absorb`: `{ fields }` for the `letter` record (its conversation, mark, version, an
+ * event line, or `waiting` while it is under a newer list than this device holds),
+ * or `{ drop: true }` (not of a group this account is in, or from someone not on its
+ * list: hidden). The group record changes with it.
+ */
+async function groupLetterIn(p, stamp, letter, known) {
+  const field = letter.group;
+  const sender = stamp.sender;
+  if (stamp.kind !== "person" || typeof field.id !== "string") {
+    return { drop: true };
+  }
+  const version = Number(field.version) || 0;
+  const mark = typeof field.mark === "string" ? field.mark : null;
+  const who = `@${stamp.address}`;
+  if (field.list && typeof field.list === "object") {
+    // The core opened it only from the list's starter: this sender.
+    const key = await groupKeyOf(field.id, sender);
+    const list = field.list;
+    const meIn = (list.members || []).some((m) => m.account === p.account);
+    let g = known.get(key) || null;
+    if (mark === MARK.invite && meIn && (!g || ["declined", "left", "removed"].includes(g.state) || (g.state === "invited" && version > g.version))) {
+      g = {
+        key, id: field.id, starter: sender, secret: field.secret, version, name: list.name,
+        members: list.members, state: "invited", seen: {}, invite: letterId("in", sender, letter.id),
+      };
+      await keepGroup(p, g);
+      known.set(key, g);
+      return { fields: { with: key, group: key, mark, version, event: `${who} invited you` } };
+    }
+    if (!g) {
+      return { drop: true };
+    }
+    let event = "";
+    if (version > g.version) {
+      event = listChange(who, g, list);
+      g.version = version;
+      g.name = list.name;
+      g.members = list.members;
+      if (!meIn) {
+        g.state = "removed";
+        event = `${who} removed you`;
+        // The pass opens nothing any more: taken off the hub.
+        await pass(p, g, true).catch(() => null);
+      }
+      await keepGroup(p, g);
+      await settleWaiting(p, g);
+    }
+    return { fields: { with: key, group: key, mark, version, event, quiet: !event && !String(letter.text || "").trim() } };
+  }
+  // A letter of a member: the group by its id with the sender on the list (the newest).
+  const mine = [...known.values()].filter((g) => g.id === field.id && ["joined", "invited"].includes(g.state));
+  const g = mine.find((x) => memberOf(x, sender)) || mine.find((x) => x.version < version) || null;
+  if (!g) {
+    return { drop: true };
+  }
+  if (version > g.version) {
+    return { fields: { with: g.key, group: g.key, mark, version, waiting: true } };
+  }
+  if (!memberOf(g, sender)) {
+    return { drop: true };
+  }
+  g.seen = g.seen || {};
+  let event = "";
+  if (mark === MARK.joined) {
+    g.seen[sender] = MARK.joined;
+    event = `${who} joined`;
+  } else if (mark === MARK.left) {
+    g.seen[sender] = MARK.left;
+    event = `${who} left`;
+  } else if (mark === MARK.declined) {
+    g.seen[sender] = MARK.declined;
+    event = `${who} declined`;
+  } else if (!g.seen[sender]) {
+    g.seen[sender] = MARK.joined;
+  }
+  await keepGroup(p, g);
+  if (version < g.version && g.starter === p.account) {
+    await autoList(p, g, sender).catch((e) => console.error(e));
+  }
+  return { fields: { with: g.key, group: g.key, mark, version, event } };
+}
+
+/**
+ * The letters of group `g` that waited for a newer list: shown once `g` holds their
+ * version, if the writer is on its list; deleted otherwise (hidden).
+ */
+async function settleWaiting(p, g) {
+  for (const l of await letters(p)) {
+    if (l.group !== g.key || !l.waiting || l.version > g.version) {
+      continue;
+    }
+    if (memberOf(g, l.from)) {
+      delete l.waiting;
+      // Its mark counts now, as when it came.
+      const said = { [MARK.joined]: "joined", [MARK.left]: "left", [MARK.declined]: "declined" }[l.mark];
+      if (said) {
+        g.seen = Object.assign(g.seen || {}, { [l.from]: l.mark });
+        l.event = `@${l.from_address} ${said}`;
+      } else if (!(g.seen || {})[l.from]) {
+        g.seen = Object.assign(g.seen || {}, { [l.from]: MARK.joined });
+      }
+      l.updated_at = nowS();
+      await store.write(p, LETTER, l.id, l);
+    } else {
+      await store.remove(p, LETTER, l.id);
+    }
+  }
+  await keepGroup(p, g);
+}
+
+/**
+ * The starter's current list to member `id`, who wrote under an older one (decision
+ * 16): at most one per member and version, and MAX_AUTO_LISTS a day of all groups;
+ * the rest wait for a later letter. The letter's id comes from the group, the version
+ * and the member, so another device of the starter writes nothing twice.
+ */
+async function autoList(p, g, id) {
+  g.sent_lists = g.sent_lists || {};
+  if ((g.sent_lists[id] || 0) >= g.version || memberState(g, id) === "left") {
+    return;
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const counter = `shelfgauge-mail-auto-${p.account}`;
+  let used = { day, n: 0 };
+  try {
+    const kept = JSON.parse(localStorage.getItem(counter) || "null");
+    if (kept && kept.day === day) {
+      used = kept;
+    }
+  } catch (e) {
+    // Counted from here.
+  }
+  if (used.n >= MAX_AUTO_LISTS) {
+    return;
+  }
+  used.n += 1;
+  try {
+    localStorage.setItem(counter, JSON.stringify(used));
+  } catch (e) {
+    // Not remembered.
+  }
+  g.sent_lists[id] = g.version;
+  await keepGroup(p, g);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`list:${g.id}:${g.version}:${id}`));
+  const letter = c.base64url(new Uint8Array(digest).slice(0, 16));
+  const value = {
+    id: letterId("out", g.key, letter), dir: "out", with: g.key, group: g.key, letter, at: nowS(),
+    name: await myName(p), text: "", attachments: [], envelope: envelopeOf(p, g, MARK.list), mark: MARK.list,
+    event: "", quiet: true, to: [id], invite_to: [], extra: [], copies: {}, state: "sending", read: true,
+    version: g.version, updated_at: nowS(),
+  };
+  await store.write(p, LETTER, value.id, value);
+  await sendGroup(p, g, value);
+}
+
 // ---- The page `/mail` (V3 Phase 53.2: the reader's layout) ----
 //
 // templates/hub/mail.html: the conversations in the sidebar (tabs Direct, Saved and
@@ -705,6 +1490,11 @@ const page = {
   contacts: new Map(),
   stars: new Set(),
   conversations: [],
+  // Group conversations (V3 Phase 53.1): the `group` records by key, and as shown.
+  groups: new Map(),
+  groupConvs: [],
+  // The most members of a group on this hub (`[mail] group_members`), once known.
+  groupMembers: null,
   mailFrom: null,
   find: "",
   // Letters being written, kept across drawings: by conversation id, `new` for New
@@ -777,6 +1567,9 @@ function button(text, fn, { cls = "", status = null } = {}) {
 
 /** A contact's full address on this hub. */
 function fullOf(contact) {
+  if (contact && contact.kind === "group") {
+    return contact.name;
+  }
   return contact && contact.address ? `${contact.address}@${account.hubName()}` : "someone";
 }
 
@@ -788,6 +1581,9 @@ function nameOf(contact) {
 /** The name and address of a contact (S18: the address always beside the name). */
 function who(contact) {
   const el = ui.el;
+  if (contact.kind === "group") {
+    return [el("strong", {}, contact.name), " ", el("span", { class: "muted" }, `· ${contact.count} people`)];
+  }
   const name = contact.kind === "library" ? "" : contact.name;
   return name
     ? [el("strong", {}, name), " ", el("span", { class: "muted" }, `<${fullOf(contact)}>`)]
@@ -796,6 +1592,9 @@ function who(contact) {
 
 /** The same in one line of text (the running head). */
 function whoText(contact) {
+  if (contact.kind === "group") {
+    return `${contact.name} · ${contact.count} people`;
+  }
   const name = contact.kind === "library" ? "" : contact.name;
   return name ? `${name} <${fullOf(contact)}>` : fullOf(contact);
 }
@@ -920,15 +1719,17 @@ async function load() {
   page.letters = list;
   page.contacts = known;
   page.stars = starred;
-  page.conversations = group(list, known);
+  page.groups = await groups(p);
+  regroup();
 }
 
 function regroup() {
-  page.conversations = group(page.letters, page.contacts);
+  page.conversations = byConversation(page.letters, page.contacts);
+  page.groupConvs = groupConversations(page.letters, page.groups);
 }
 
 function conversationOf(id) {
-  return page.conversations.find((x) => x.contact.account === id)
+  return groupConvOf(id) || page.conversations.find((x) => x.contact.account === id)
     || { contact: page.contacts.get(id) || newContact(id, "person", "", ""), letters: [], unread: 0 };
 }
 
@@ -953,7 +1754,7 @@ function letterNode(l, contact, words) {
   const p = page.p;
   const mine = l.dir === "out";
   const starred = page.stars.has(l.id);
-  const from = mine ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || fullOf(contact)));
+  const from = mine ? "You" : writerOf(l, contact);
   // The letter's actions behind ⋯: Reply (a letter in), Star or Unstar, Delete (later
   // Copy, Send in a letter). A starred letter also shows a star button beside ⋯ (CSS)
   // that unstars it.
@@ -994,6 +1795,9 @@ function letterNode(l, contact, words) {
   if (!mine && contact.kind === "library" && l.name) {
     head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
   }
+  if (!mine && l.group && l.from_address && l.name) {
+    head.append(" ", el("span", { class: "muted" }, `<@${l.from_address}>`));
+  }
   head.append(el("span", { class: "letter-tools" }, mark, more));
   const node = el("section", {
     class: `mail-letter ${mine ? "out" : "in"}${starred ? " starred" : ""}${!mine && !l.read ? " unread" : ""}`,
@@ -1001,6 +1805,11 @@ function letterNode(l, contact, words) {
     tabindex: "-1",
     "aria-label": `${mine ? "Your letter" : `A letter from ${from}`}, ${when(l.at)}`,
   }, head);
+  // A change of the group (joined, left, invited, removed, renamed): a line of its own.
+  if (l.event) {
+    node.classList.add("mail-event-letter");
+    node.append(el("p", { class: "mail-event" }, l.event));
+  }
   // A quote of the letter it answers (a reply from a letter's ⋯ → Reply): above the
   // text, a link to that letter here (words only when it is gone).
   if (l.quote) {
@@ -1034,7 +1843,9 @@ function letterNode(l, contact, words) {
   }
   const status = el("span", { class: "muted", role: "status" });
   const actions = el("div", { class: "mail-letter-actions" });
-  if (mine && l.state !== "sent") {
+  if (mine && l.group) {
+    deliveryNodes(l, status, actions);
+  } else if (mine && l.state !== "sent") {
     status.textContent = l.state === "failed" ? `Not sent: ${refusal(0, l.error, "")}` : "Not sent yet.";
     actions.append(button("Send again", async () => {
       const sent = await send(p, l).catch((e) => {
@@ -1178,6 +1989,33 @@ function writeForm({ to = null, done }) {
     status.textContent = "Sending…";
     let target = to;
     try {
+      if (to && to.kind === "group") {
+        // A letter to the group; one that starts with a person's address not in it
+        // asks the starter whether to invite them.
+        const g = page.groups.get(to.id);
+        const asked = inviteAsked(g, text.value, p.account);
+        if (asked && confirm(`Invite @${asked}?`)) {
+          await inviteToGroup(p, to.id, [asked], text.value);
+        } else {
+          await writeToGroup(p, to.id, text.value, { replyTo: draft.reply_to || null, quote: draft.quote || null });
+        }
+        status.textContent = "";
+        sent();
+        await load();
+        done(to.id);
+        return;
+      }
+      const several = address ? address.value.split(",").map((x) => x.trim()).filter(Boolean) : [];
+      if (several.length > 1) {
+        // Several addresses: a group, named by the letter's first line.
+        const g = await startGroup(p, several, text.value);
+        status.textContent = "";
+        sent();
+        await load();
+        showTab("groups");
+        done(g.key);
+        return;
+      }
       if (!target) {
         target = await find(p, address.value);
       }
@@ -1256,7 +2094,7 @@ function newLetterNodes() {
     ...notices(),
     el("div", { class: "hub-mail-new" },
       writeForm({ done: (id) => openConversation(id) }),
-      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. The hub sees who writes to whom and when, never what is written.")),
+      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. Several people of this hub, their addresses separated by commas, make a group: the letter's first line is its name. The hub sees who writes to whom and when, never what is written.")),
   ];
 }
 
@@ -1290,10 +2128,185 @@ function conversationNodes(conv) {
         draw();
       })));
   }
+  // A line with the day before the first letter of each day (in either order).
+  const letters = lettersNode(conv);
+  const last = [...conv.letters].reverse().find((l) => l.dir === "in");
+  nodes.push(letters);
+  if (conv.contact.kind === "library" && !last) {
+    nodes.push(el("p", { class: "hint" }, "The library replies here when it answers."));
+  }
+  return nodes;
+}
+
+// ---- Group conversations on the page (V3 Phase 53.1) ----
+
+/** The group conversation of key `id` shown here, or null. */
+function groupConvOf(id) {
+  return (page.groupConvs || []).find((x) => x.contact.account === id) || null;
+}
+
+/** The address of member `id` of group `g` (or of a letter's extra), `@name.library`. */
+function memberAddress(g, id, extra = []) {
+  const m = memberOf(g, id) || extra.find((x) => x.account === id);
+  return m ? `@${m.address}` : "someone";
+}
+
+/** A member's state in words. */
+function stateText(state) {
+  switch (state) {
+    case "starter":
+      return "started the group";
+    case "joined":
+      return "joined";
+    case "declined":
+      return "declined";
+    case "left":
+      return "left";
+    default:
+      return "invited, not joined yet";
+  }
+}
+
+/** The line of a group letter's delivery: who it did not reach and why, with Send again. */
+function deliveryNodes(l, status, actions) {
+  const g = page.groups.get(l.group);
+  if (!g) {
+    return;
+  }
+  const failed = Object.entries(l.copies || {}).filter(([, s]) => !["sent", "absent"].includes(s));
+  if (l.state === "sending" && !failed.length) {
+    status.textContent = "Not sent yet.";
+  } else if (failed.length) {
+    status.textContent = `Not delivered to ${failed.map(([id, s]) => `${memberAddress(g, id, l.extra || [])} (${copyRefusal(s)})`).join(", ")}.`;
+  } else {
+    return;
+  }
+  actions.append(button("Send again", async () => {
+    for (const [id] of failed) {
+      delete l.copies[id];
+    }
+    const sent = await sendGroup(page.p, g, l);
+    Object.assign(l, sent);
+    regroup();
+    draw();
+  }, { status }));
+}
+
+/** The invite notice of group `g`: Join (with an optional reply) and Decline. */
+function inviteNotice(g) {
+  const el = ui.el;
+  const p = page.p;
+  const status = el("p", { class: "muted", role: "status" });
+  const reply = el("textarea", { rows: "2", name: "join-reply", maxlength: String(MAX_TEXT_CHARS), placeholder: "A reply with your joining (optional)", "aria-label": "A reply with your joining" });
+  return el("div", { class: "notice mail-invite", role: "region", "aria-label": "Invitation" },
+    el("p", {}, `${memberAddress(g, g.starter)} invited you to this group of ${g.members.length} people. Join to write in it and get its letters; Decline tells ${memberAddress(g, g.starter)} alone.`),
+    reply,
+    el("div", { class: "mail-letter-actions" },
+      button("Join", async () => {
+        await joinGroup(p, g.key, reply.value);
+        await load();
+        draw();
+      }, { cls: "primary", status }),
+      button("Decline", async () => {
+        if (!confirm(`Decline the invitation? ${memberAddress(g, g.starter)} is told.`)) {
+          return;
+        }
+        await declineGroup(p, g.key);
+        await load();
+        draw();
+      }, { status })),
+    status);
+}
+
+/** The members of group `g`, with Invite, Remove and Rename for the starter, Leave for all. */
+function membersNode(g) {
+  const el = ui.el;
+  const p = page.p;
+  const starter = g.starter === p.account && g.state === "joined";
+  const status = el("p", { class: "muted", role: "status" });
+  const ul = el("ul", { class: "mail-members-list" });
+  for (const m of g.members) {
+    const mine = m.account === p.account;
+    const li = el("li", {}, el("strong", {}, `@${m.address}`), " ",
+      el("span", { class: "muted" }, mine ? "(you)" : stateText(memberState(g, m.account))));
+    if ((g.key_changed || {})[m.account]) {
+      li.append(" ", el("span", { class: "badge" }, "keys differ from the list"));
+    }
+    if (starter && !mine) {
+      li.append(" ", button("Remove", async () => {
+        if (g.members.length <= 2) {
+          throw new Error("A group has at least two people: leave it instead.");
+        }
+        if (!confirm(`Remove @${m.address} from the group? They are told, and get its letters no more.`)) {
+          return;
+        }
+        await removeFromGroup(p, g.key, m.account);
+        await load();
+        draw();
+      }, { status }));
+    }
+    ul.append(li);
+  }
+  const body = [ul];
+  if (starter) {
+    const field = el("input", { type: "text", name: "invite", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "juri.mylib, anna.smiths", "aria-label": "Invite people" });
+    body.push(el("div", { class: "mail-members-invite" }, field,
+      button("Invite", async () => {
+        await inviteToGroup(p, g.key, field.value.split(","), "");
+        field.value = "";
+        await load();
+        draw();
+      }, { status }),
+      button("Rename", async () => {
+        const name = prompt("The group's name:", g.name);
+        if (name === null || !name.trim()) {
+          return;
+        }
+        await renameGroup(p, g.key, name);
+        await load();
+        draw();
+      }, { status })));
+  }
+  if (g.state === "joined") {
+    body.push(el("div", { class: "mail-letter-actions" }, button("Leave", async () => {
+      if (!confirm("Leave this group? The others are told; you get its letters no more, and only an invitation brings you back.")) {
+        return;
+      }
+      await leaveGroup(p, g.key);
+      await load();
+      draw();
+    }, { status })));
+  }
+  body.push(status);
+  return el("details", { class: "mail-members" },
+    el("summary", {}, `Members (${g.members.length})`), ...body);
+}
+
+/** The column of group conversation `conv`. */
+function groupNodes(conv) {
+  const el = ui.el;
+  const g = conv.group;
+  const nodes = [el("h1", { class: "mail-with" }, ...who(conv.contact)), ...notices()];
+  if (g.state === "invited") {
+    nodes.push(inviteNotice(g));
+  } else if (g.state === "left") {
+    nodes.push(el("p", { class: "hint" }, "You left this group: its letters no longer come here."));
+  } else if (g.state === "removed") {
+    nodes.push(el("p", { class: "hint" }, `${memberAddress(g, g.starter)} removed you from this group: its letters no longer come here.`));
+  } else if (g.state === "declined") {
+    nodes.push(el("p", { class: "hint" }, "You declined this invitation."));
+  }
+  nodes.push(membersNode(g));
+  nodes.push(lettersNode(conv));
+  return nodes;
+}
+
+/** The letters of `conv` as the column shows them, with the day's lines. */
+function lettersNode(conv) {
+  const el = ui.el;
   const words = findWords(page.find);
   const list = newestFirst() ? [...conv.letters].reverse() : conv.letters;
   const letters = el("div", { class: "mail-letters" });
-  // A line with the day before the first letter of each day (in either order).
   let shownDay = "";
   for (const l of list) {
     const day = dayOf(l.at);
@@ -1303,12 +2316,59 @@ function conversationNodes(conv) {
     }
     letters.append(letterNode(l, conv.contact, words));
   }
-  const last = [...conv.letters].reverse().find((l) => l.dir === "in");
-  nodes.push(letters);
-  if (conv.contact.kind === "library" && !last) {
-    nodes.push(el("p", { class: "hint" }, "The library replies here when it answers."));
+  return letters;
+}
+
+function drawGroups(current) {
+  const el = ui.el;
+  const ul = document.querySelector(".mail-groups");
+  if (!ul) {
+    return;
   }
-  return nodes;
+  const items = [];
+  for (const conv of page.groupConvs || []) {
+    const id = conv.contact.account;
+    const last = conv.letters.filter((l) => String(l.text || "").trim()).pop();
+    const a = el("a", { href: `#with=${id}` }, el("span", { class: "conv-who" }, el("strong", {}, conv.group.name)));
+    if (conv.unread) {
+      a.append(" ", el("span", { class: "hub-badge", "aria-label": `${conv.unread} unread` }, String(conv.unread)));
+    }
+    if (conv.group.state === "invited") {
+      a.append(" ", el("span", { class: "badge" }, "invitation"));
+    } else if (conv.group.state !== "joined") {
+      a.append(" ", el("span", { class: "badge" }, conv.group.state));
+    }
+    if (last) {
+      a.append(el("span", { class: "conv-last" }, `${last.dir === "out" ? "You" : (last.name || `@${last.from_address}`)}: ${(last.text || "").slice(0, 120)}`),
+        el("span", { class: "conv-when" }, when(last.at)));
+    }
+    const li = el("li", { class: `conv-item${conv.unread ? " unread" : ""}${id === current ? " current" : ""}`, "data-id": id }, a);
+    if (id === current) {
+      a.setAttribute("aria-current", "page");
+    }
+    items.push(li);
+  }
+  if (!items.length) {
+    items.push(el("li", { class: "hint" }, "No groups yet. A letter to several people, their addresses separated by commas, starts one."));
+  }
+  ul.replaceChildren(...items);
+}
+
+/**
+ * The group the letter `text` would invite to (the starter's question "Invite
+ * @juri.mylib?"): the address it starts with when it is a person not in group `g`,
+ * else null. `@juri` alone is plain text.
+ */
+export function inviteAsked(g, text, me) {
+  if (!g || g.starter !== me) {
+    return null;
+  }
+  const m = /^@([\p{L}\p{N}_-]+\.[\p{L}\p{N}_-]+)(?![\p{L}\p{N}_.@-])/u.exec(String(text || "").trim());
+  if (!m) {
+    return null;
+  }
+  const address = m[1].toLowerCase();
+  return (g.members || []).some((x) => x.address === address) ? null : address;
 }
 
 // ---- The reply panel ----
@@ -1401,6 +2461,9 @@ function alignReply() {
 
 /** Who wrote letter `l` of the conversation with `contact`: "You", or their name. */
 function writerOf(l, contact) {
+  if (l.dir !== "out" && l.group) {
+    return l.name || `@${l.from_address || "someone"}`;
+  }
   return l.dir === "out" ? "You" : (contact.kind === "library" ? fullOf(contact) : (l.name || nameOf(contact)));
 }
 
@@ -1605,8 +2668,11 @@ function drawSaved() {
   const items = [];
   const starred = page.letters.filter((l) => page.stars.has(l.id)).sort((a, b) => b.at - a.at);
   for (const l of starred) {
+    const g = l.group ? page.groups.get(l.group) : null;
     const contact = page.contacts.get(l.with) || newContact(l.with, "person", "", "");
-    const from = l.dir === "out" ? `You to ${nameOf(contact)}` : nameOf(contact);
+    const from = g
+      ? `${l.dir === "out" ? "You" : writerOf(l, contact)} in ${g.name}`
+      : (l.dir === "out" ? `You to ${nameOf(contact)}` : nameOf(contact));
     const a = el("a", { href: letterHref(l) },
       el("span", { class: "conv-who" }, el("strong", {}, from)),
       el("span", { class: "conv-last" }, (l.text || "").slice(0, 120)),
@@ -1639,7 +2705,7 @@ function drawFind() {
   }
   let count = 0;
   const groups = [];
-  for (const conv of page.conversations) {
+  for (const conv of [...page.conversations, ...(page.groupConvs || [])]) {
     const found = [];
     for (const l of [...conv.letters].reverse()) {
       const ranges = hits(String(l.text || ""), words);
@@ -1716,8 +2782,8 @@ function syncTools() {
   const tab = activeTab();
   const panel = document.querySelector(".tab-panel.active");
   const boxes = panel ? [...panel.querySelectorAll(".item-select")] : [];
-  tools.hidden = tab === "find";
-  actions.hidden = tab === "find";
+  tools.hidden = tab === "find" || tab === "groups";
+  actions.hidden = tab === "find" || tab === "groups";
   const ids = checked();
   const none = ids.length === 0;
   const direct = tab === "direct";
@@ -1912,12 +2978,15 @@ async function drawNow() {
     history.replaceState(null, "", `#with=${open}`);
   }
   drawDirect(open);
+  drawGroups(open);
   drawSaved();
   drawFind();
   syncTools();
   let nodes;
   if (want.write || (!open && !page.conversations.length)) {
     nodes = newLetterNodes();
+  } else if (open && groupConvOf(open)) {
+    nodes = groupNodes(groupConvOf(open));
   } else if (open) {
     nodes = conversationNodes(conversationOf(open));
   } else {
@@ -1927,6 +2996,9 @@ async function drawNow() {
   // The same view drawn again keeps its place; another one is scrolled to.
   const key = `${open || ""}|${want.letter || ""}|${want.write ? "new" : ""}`;
   const same = key === page.shown;
+  if (!same && open && groupConvOf(open) && activeTab() === "direct") {
+    showTab("groups");
+  }
   page.shown = key;
   const y = window.scrollY;
   // A field of the form being typed in gets the focus back, with its selection.
@@ -1936,7 +3008,9 @@ async function drawNow() {
     : null;
   ui.show(...nodes);
   // The reply line before the scrolling: the room below the letters is made first.
-  dockReply(open && !want.write ? open : null);
+  // A group has it only while one is in it.
+  const inGroup = open ? groupConvOf(open) : null;
+  dockReply(open && !want.write && (!inGroup || inGroup.group.state === "joined") ? open : null);
   if (same) {
     window.scrollTo({ top: y });
     const field = typing && typing.name ? document.querySelector(`#hub-app .hub-mail-form [name="${typing.name}"]`) : null;
@@ -1984,6 +3058,7 @@ async function drawNow() {
       await markRead(page.p, open, page.letters);
       regroup();
       drawDirect(open);
+      drawGroups(open);
       refreshTab();
     }
   }
@@ -2506,7 +3581,7 @@ function setupTopbar() {
       });
     }
     const saved = sessionGet(TAB_KEY);
-    showTab(saved === "saved" ? "saved" : "direct");
+    showTab(["saved", "groups"].includes(saved) ? saved : "direct");
   }
 }
 
@@ -2554,7 +3629,9 @@ export async function mailPage(helpers) {
   try {
     p = await ui.syncAccount(p);
     page.p = p;
-    page.mailFrom = (await settings(p).catch(() => null) || {}).mail_from || null;
+    const kept = (await settings(p).catch(() => null)) || {};
+    page.mailFrom = kept.mail_from || null;
+    page.groupMembers = Number(kept.group_members) || null;
     await load();
     // Drafts and the place in the column are kept.
     await draw();

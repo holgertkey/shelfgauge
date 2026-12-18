@@ -32,10 +32,11 @@ pub const VERSION: u32 = 1;
 /// 50; `contact`, a correspondent's pinned mail key, and `letter`, a letter sent or
 /// received, since V3 Phase 53; `star`, a starred letter, since V3 Phase 53.2: an
 /// older Import skips them as a newer build's kinds).
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 9] = [
     "access",
     "annotation",
     "contact",
+    "group",
     "letter",
     "pin",
     "position",
@@ -103,7 +104,8 @@ pub struct Parsed {
 
 /// The inner id of `record` of `kind`, or `None` if the kind is unknown or the record
 /// lacks it (a non-empty `id` for an annotation, a letter or a star, `library` for a pin or an
-/// access, `account` for a contact, `content_key` otherwise).
+/// access, `account` for a contact, `key` for a group conversation, `content_key`
+/// otherwise).
 ///
 /// # Examples
 ///
@@ -116,6 +118,7 @@ pub struct Parsed {
 /// assert_eq!(inner_id("pin", &json!({"library": "00ff"})).as_deref(), Some("00ff"));
 /// assert_eq!(inner_id("letter", &json!({"id": "in:00ff:l1"})).as_deref(), Some("in:00ff:l1"));
 /// assert_eq!(inner_id("star", &json!({"id": "in:00ff:l1"})).as_deref(), Some("in:00ff:l1"));
+/// assert_eq!(inner_id("group", &json!({"key": "00ff"})).as_deref(), Some("00ff"));
 /// assert_eq!(inner_id("film", &json!({"id": "n1"})), None);
 /// ```
 pub fn inner_id(kind: &str, record: &Value) -> Option<String> {
@@ -123,6 +126,7 @@ pub fn inner_id(kind: &str, record: &Value) -> Option<String> {
         "annotation" | "letter" | "star" => "id",
         "pin" | "access" => "library",
         "contact" => "account",
+        "group" => "key",
         "position" | "shelf_item" => "content_key",
         _ => return None,
     };

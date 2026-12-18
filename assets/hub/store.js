@@ -60,7 +60,7 @@ export const INBOX_KIND = "inbox";
 // mail.js.
 export const MAIL_KIND = "mail";
 
-export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item", "star"];
+export const PERSONAL_KINDS = ["access", "annotation", "contact", "group", "letter", "pin", "position", "shelf_item", "star"];
 // The hub protocol this reader speaks (`protocol` in `GET /api/info`; V3 is 3).
 export const PROTOCOL = 3;
 // The most records in one push, and the largest record the hub takes.

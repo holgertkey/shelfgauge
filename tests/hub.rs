@@ -2269,7 +2269,7 @@ async fn the_reader_keeps_personal_records_under_the_personal_key() {
     };
     let store = text("store.js").await;
     for part in [
-        r#"export const PERSONAL_KINDS = ["access", "annotation", "contact", "letter", "pin", "position", "shelf_item", "star"];"#,
+        r#"export const PERSONAL_KINDS = ["access", "annotation", "contact", "group", "letter", "pin", "position", "shelf_item", "star"];"#,
         r#"createIndex("hub", "hub_id")"#,
         "kind: r.hub_kind || r.kind,",
         r#"await write(p, "shelf_release", deliveryId, {"#,
@@ -6608,6 +6608,8 @@ mod lookup {
             r#"<nav id="sidebar" class="sidebar mail-sidebar""#,
             r#"data-tab="direct">Direct</a>"#,
             r#"data-tab="saved">Saved</a>"#,
+            r#"data-tab="groups">Groups</a>"#,
+            r#"class="annotation-links mail-groups""#,
             r#"class="tab-panel" id="tab-find" data-tab="find""#,
             r#"class="list-actions" hidden"#,
             r#"class="reader mail-column""#,
@@ -6657,6 +6659,16 @@ mod lookup {
             "await store.remove(p, STAR, id);",
             // Letters opened once per page load, kept in memory.
             "const [list, known, starred] = await Promise.all([letters(p), contacts(p), stars(p)]);",
+            // Groups (V3 Phase 53.1): a personal record per (id, starter); letters by
+            // the members' passes, invites as ordinary letters; a list only from the
+            // starter the device joined; a pass registered before joined is sent.
+            r#"const GROUP = "group";"#,
+            "new TextEncoder().encode(`${starter}:${id}`)",
+            r#"store.api("mail/group", store.json("POST", {"#,
+            r#"store.api(revoke ? "mail/pass/revoke" : "mail/pass","#,
+            "const key = await groupKeyOf(field.id, sender);",
+            "await pass(p, g);\n  g.state = \"joined\";",
+            "return { fields: { with: g.key, group: g.key, mark, version, waiting: true } };",
         ] {
             assert!(mail.contains(part), "{part} missing in mail.js");
         }
