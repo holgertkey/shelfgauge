@@ -544,11 +544,12 @@ export async function find(p, text, { needKey = true } = {}) {
     }
     return { kind: "library", id: pin.value.library, address: parsed.handle, full: parsed.full, name: "", key: { generation: keys.generation, public: keys.mail } };
   }
-  const here = JSON.parse(wasm.parseAddress("x", account.hubName())).hub;
+  const handle = parsed.full.split("@")[0];
+  // This hub as the core writes it: the same person read without a hub.
+  const here = JSON.parse(wasm.parseAddress(handle, account.hubName())).hub;
   if (parsed.hub !== here) {
     throw new NotSent(`${parsed.full} is on another hub: letters go to people of this hub only.`, "other_hub");
   }
-  const handle = parsed.full.split("@")[0];
   const response = await store.api("lookup", store.json("POST", { address: handle }), p.token);
   if (response.status === 404) {
     throw new NotSent(`No one has the address ${parsed.full}.`, "no_such_address");
@@ -926,8 +927,14 @@ export function copyRefusal(code) {
       return "their keys changed (open a letter from them to decide)";
     case "offline":
       return "the hub could not be reached";
-    default:
-      return refusal(0, code, "").replace(/\.$/, "").replace(/^This person/, "they").replace(/^Their/, "their");
+    case "not_allowed":
+      return "they take no letters from you";
+    case "no_mail_key":
+      return "they cannot receive letters yet";
+    default: {
+      const said = refusal(0, code, "").replace(/\.$/, "");
+      return said.charAt(0).toLowerCase() + said.slice(1);
+    }
   }
 }
 

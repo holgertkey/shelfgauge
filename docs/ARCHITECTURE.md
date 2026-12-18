@@ -1653,7 +1653,31 @@ otherwise.
   the search runs over them on the device (words in any order, case and accents
   ignored). A **star** is a personal record `star` (`{id, starred, updated_at}`, keyed
   by the letter's record id), not a field of the letter, so a star and a read mark
-  from two devices never overwrite each other. My account → Mail settings. **To a library**: a mailbox record of kind `letter` sealed to the
+  from two devices never overwrite each other. My account → Mail settings.
+  **Groups** (Phase 53.1; `shelfgauge_core::group`): letters to several people of one
+  hub, not an object on the hub. A letter carries `group {id, version, mark, secret,
+  list}` inside its sealing: `mark` one of `invite`, `joined`, `declined`, `list`,
+  `left`, `removed`; the secret (32 bytes) only in an invite; the list (`name` ≤ 80
+  characters, `starter`, 2–20 `members` with public id, `name.library` and mail key)
+  in an invite, a list and a removal, with at most 8000 bytes of other content.
+  `mail::open` takes a list only from its own starter, and the reader keeps a group
+  by (id, starter) as a personal record `group` (`key` = 16 bytes of SHA-256 of
+  `starter:id`, also its conversation's `#with=`), taking a newer list only from that
+  starter. A member registers a **pass** with the hub at **Join**
+  (`POST /api/mail/pass`; HMAC-SHA256 of the secret over "shelfgauge group pass v1" ‖
+  0 ‖ the member's public id; the hub keeps the SHA-256 of its text in
+  `mail_passes`, schema V18, with no group id) and revokes it at **Leave**
+  (`/api/mail/pass/revoke`); a new personal key drops the passes. A group letter goes
+  in one `POST /api/mail/group {id, from_generation, copies}`, a copy per member by
+  their pass (inside one library too), answered per copy; a missing pass and a block
+  are the same `not_allowed`, probation holds; the request is one letter of the day.
+  Invites are ordinary letters. The reader keeps a letter under a newer list waiting
+  until the list comes, drops one from someone off its list, takes keys from the list
+  only when none is pinned, and the starter's device sends its current list to a
+  member who wrote under an older one (once per member and version, 10 a day). **What
+  the hub sees:** who sends copies to whom and when, the passes' hashes and their
+  number per account; from these it can guess who is in a group together, never the
+  name, the list or the text. **To a library**: a mailbox record of kind `letter` sealed to the
   library's mail key, taken only while its card is *On request* and its software said
   it reads letters (`libraries.reads_letters`, hub schema V13: `letters=1` on
   `GET /api/library/pending` and `PUT /api/library/card`; `403 closed` until then, so

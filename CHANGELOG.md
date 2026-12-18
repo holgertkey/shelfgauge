@@ -88,11 +88,24 @@ Build numbers (`+NNN`) do not get their own sections.
   request*). Its admin reads the letters in **Settings → Letters** and replies there,
   signed with the library's name and optionally their own; a library never writes
   first, and replies only for a while after the person's last letter.
+- **Group conversations.** A letter to several people of the hub, their addresses
+  separated by commas in **New letter**, starts a group; the letter's first line is
+  its name. Each person gets an invitation with **Join** (with a reply if you like)
+  and **Decline**, and groups have a **Groups** tab of their own with their unread
+  letters. The group's members are listed above its letters, with who joined, who is
+  still invited and who left; the one who started it can **Invite**, **Remove** and
+  **Rename**, and anyone can **Leave**. A letter that starts with the address of
+  someone not in the group asks the starter whether to invite them. Each letter is
+  sealed for every member separately, and the hub keeps no group, no list and no
+  name. A letter that did not reach someone says so, with **Send again**. Groups go
+  with Export and Import.
 - Hub operators get a `[mail]` section in `hub.toml`: the largest letter, letters per
   day per person and per library, new correspondents per day, the share of a library's
   quota left for books, how long a library may reply, and the most allowed and blocked
   people. `shelfgauge hub status` and `hub library <n>` count the day's letters and
   library replies, and `hub mail pause` stops letters too.
+- Hub operators can set `group_members` (20, the most people of a group) and
+  `groups_per_account` (50, the groups one person can be in) in `[mail]`.
 - A hub sheds load when its server is too slow: once requests wait for the database
   longer than `[limits] shed_wait_ms` (500 ms), devices' and other libraries'
   readers' reads are answered "busy" for a moment, which the reader and the library
