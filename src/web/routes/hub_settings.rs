@@ -111,7 +111,7 @@ struct HubSettingsPage {
     create: Option<CreateView>,
     /// The library as its hub sees it, when it is on one.
     on_hub: Option<OnHubView>,
-    /// Whether the library holds its handle on the hub (Change handle is hidden).
+    /// Whether the library's handle can no longer be changed (Change handle is hidden).
     handle_held: bool,
     action: String,
     settings_action: String,
@@ -791,10 +791,10 @@ struct OnHubView {
     notices: Vec<OperatorNoticeView>,
     /// Probation and the deletion as unused, one sentence each (V3 Phase 44).
     standing: Vec<String>,
-    /// Whether the library holds its handle (it can no longer change it).
+    /// Whether the library can no longer change its handle (it was used).
     handle_held: bool,
-    /// What the handle section says about holding it.
-    handle_text: Option<String>,
+    /// The names of deleted members nobody gets yet: `olga until 3 Jun 2027`.
+    held_names: Vec<String>,
     /// The hub deleted the library as unused: its hub data here was just cleared.
     removed: bool,
 }
@@ -867,13 +867,13 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
                 .unwrap_or_default()
         ),
         "established" => {
-            "The library holds its handle now: it can no longer be changed.".to_owned()
-        }
-        "unestablished" => {
-            "The hub's operator took the hold on the library's handle away: it can be \
-             changed again, and is held again after another month online."
+            "The library is established on the hub: should it ever be deleted there, its \
+             handle is not given to another library soon."
                 .to_owned()
         }
+        "unestablished" => "The hub's operator took the library's established status away: it is \
+             established again after another month online."
+            .to_owned(),
         "keys_reset" => "The hub's operator removed the library's keys and card, as asked: the \
                          library published new ones; people who looked the library up before \
                          are warned that its keys changed."
@@ -977,18 +977,12 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
             date(until)
         ));
     }
-    let handle_text = Some(if hub_state.handle_held {
-        "Your handle is held: it can no longer be changed.".to_owned()
-    } else {
-        match hub_state.handle_held_earliest {
-            Some(at) => format!(
-                "You can still change your handle until it is held (after {} at the \
-                 earliest: once the library is in use and was online for a month).",
-                date(at)
-            ),
-            None => "You can still change your handle until it is held.".to_owned(),
-        }
-    });
+    let held_names = (hub_state.held_names.iter())
+        .map(|h| match h.until {
+            Some(until) => format!("{} until {}", h.name, date(until)),
+            None => format!("{} for good", h.name),
+        })
+        .collect();
     let names: Vec<(String, String)> = super::profiles::user(state, |_, conn| {
         let mut names = Vec::new();
         for account in store::accounts(conn)? {
@@ -1035,7 +1029,7 @@ async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<On
             .collect(),
         standing,
         handle_held: hub_state.handle_held,
-        handle_text,
+        held_names,
         removed: false,
     })
 }

@@ -363,7 +363,7 @@ pub struct HubCounts {
     pub registrations_hour: u64,
     /// Libraries in probation.
     pub in_probation: u64,
-    /// Libraries holding their handles.
+    /// Established libraries.
     pub established: u64,
     /// Accounts, the libraries' own included.
     pub accounts: u64,

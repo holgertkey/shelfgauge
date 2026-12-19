@@ -124,17 +124,19 @@
 
 <section class="settings-section" id="handle">
   <h2>The library's handle</h2>
-  <p>Every member's address ends in <code>{{ library.address_end }}</code>. A new handle changes every address at once; the devices stay signed in, but tell the members.</p>
+  <p>Every member's address ends in <code>{{ library.address_end }}</code>. Handles and names are chosen for good, so that letters never reach someone else.</p>
   {%- if let Some(on_hub) = on_hub %}
-  {%- if let Some(text) = on_hub.handle_text %}
-  <p class="hint">{{ text }}</p>
+  {%- if !on_hub.held_names.is_empty() %}
+  <p>Names of deleted members, not given to anyone else: {% for held in on_hub.held_names %}{% if !loop.first %}, {% endif %}{{ held }}{% endfor %}.</p>
   {%- endif %}
   {%- endif %}
-  {%- if !handle_held %}
+  {%- if handle_held %}
+  <p class="hint">The library is in use: its handle can no longer be changed.</p>
+  {%- else %}
   {%- if remote %}
   <p class="muted">Changed only on the computer with the library.</p>
   {%- else %}
-  <p class="hint">A new handle starts the count of days online again: the library holds it only after a month online with it.</p>
+  <p class="hint">A mistake can be corrected only until the library is first used: until someone signs in on a device or a book is sent to the hub.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="handle">
     <div class="field">
@@ -217,7 +219,7 @@
     <div class="field">
       <label for="hub-handle">The library’s handle</label>
       <input type="text" id="hub-handle" name="handle" value="{{ create.handle }}" autocomplete="off" spellcheck="false" maxlength="33" required aria-describedby="hub-handle-hint">
-      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. It can be changed until the library holds it (a month or more after it is in use).</p>
+      <p class="hint" id="hub-handle-hint">The end of every member’s address, as in <code>grandma.{{ create.handle }}</code>: 3 to 32 Latin letters, digits, dashes or underscores, unlike any other library’s. Choose it for good: it can be corrected only until the library is first used.</p>
     </div>
     <div class="field">
       <label class="check"><input type="checkbox" name="here" value="on" checked aria-describedby="hub-here-hint"> This computer is my device</label>
@@ -226,7 +228,7 @@
     <div class="field">
       <label for="hub-owner">Your name</label>
       <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="33" aria-describedby="hub-owner-hint">
-      <p class="hint" id="hub-owner-hint">With the box ticked, your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>.</p>
+      <p class="hint" id="hub-owner-hint">With the box ticked, your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>. The name cannot be changed later.</p>
     </div>
     {%- if create.invite %}
     <div class="field">

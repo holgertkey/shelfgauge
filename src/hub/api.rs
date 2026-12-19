@@ -666,6 +666,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "probation_days": config.libraries.probation_days,
             "unused_library_days": config.libraries.unused_library_days,
             "established_active_days": config.libraries.established_active_days,
+            "name_reuse_days": config.libraries.name_reuse_days,
         },
         "lending": {
             "access_request_days": config.lending.access_request_days,
@@ -694,9 +695,9 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
 }
 
 /// `GET /api/library/state` (the library's token only): whether the operator
-/// suspended it, what it stores against its quotas, the operator's notices about it
-/// and its accounts (oldest first, the newest 50) with the reasons, and its own
-/// outward counters of today (`today`, [`operator::LibraryDay::library_own`]: never
+/// suspended it, whether its handle is fixed, its held names, what it stores against
+/// its quotas, the operator's notices about it and its accounts (oldest first, the
+/// newest 50) with the reasons, and its own outward counters of today (`today`, [`operator::LibraryDay::library_own`]: never
 /// its people's requests or refusals; at most a minute old).
 async fn library_state(
     State(state): State<HubState>,
@@ -707,7 +708,7 @@ async fn library_state(
     let rules = store::QuotaRules::of(&config);
     let libraries = config.libraries.clone();
     let now = state.now();
-    let (suspended, usage, quotas, notices, standing, today) = state
+    let (suspended, usage, quotas, notices, standing, today, held) = state
         .read(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
@@ -720,6 +721,7 @@ async fn library_state(
                 operator::notices(conn, library)?,
                 store::standing(conn, library, &libraries)?.ok_or(HubError::NotFound)?,
                 operator::library_day(conn, library, now)?,
+                store::held_names(conn, library)?,
             ))
         })
         .await?;
@@ -738,15 +740,19 @@ async fn library_state(
             })
         })
         .collect();
-    let held = standing.established_at.is_some();
+    let name_days = config.libraries.name_reuse_days;
+    let held_names: Vec<_> = (held.into_iter())
+        .map(|h| json!({ "name": h.name, "until": expires_at(h.held_at, name_days) }))
+        .collect();
     Ok(Json(json!({
         "suspended": suspended,
         "probation_until": in_probation.then_some(standing.probation_end),
         "unused_delete_at": standing.unused_delete_at(config.libraries.unused_library_days),
         "first_used": standing.first_used_at.is_some(),
-        "handle_held": held,
-        "handle_held_earliest": standing
-            .established_earliest(config.libraries.established_active_days, now),
+        "handle_held": standing.handle_fixed(),
+        "established": standing.established_at.is_some(),
+        // The names of deleted members, and until when nobody gets them (null: never).
+        "held_names": held_names,
         "invites_per_day": invites_per_day,
         "usage": {
             "bytes": usage.0,
@@ -1304,8 +1310,9 @@ async fn leave(
     }
     let body = json_body(body)?;
     confirm(&state, device, &body.login_key).await?;
+    let now = state.now();
     state
-        .db(move |conn| store::delete_account(conn, device.account))
+        .db(move |conn| store::delete_account(conn, device.account, now))
         .await?;
     tracing::info!(account = device.account, "left the library");
     Ok(StatusCode::NO_CONTENT)
@@ -1846,39 +1853,11 @@ async fn library_recovery_finish(
     })))
 }
 
-/// The body of `POST /api/name`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChangeName {
-    /// The current password's login key: asked when the account has a password.
-    login_key: Option<String>,
-    name: String,
-}
-
-/// `POST /api/name`: changes the name part of the device's account address (asks
-/// the current password when the account has one); the old name is free at once.
-async fn change_name(
-    State(state): State<HubState>,
-    Extension(auth): Extension<Auth>,
-    body: Result<Json<ChangeName>, JsonRejection>,
-) -> Result<StatusCode, HubError> {
-    let device = device_only(auth)?;
-    let body = json_body(body)?;
-    let name = label(&body.name, "invalid name")?;
-    let has_password = state
-        .db(move |conn| store::has_password(conn, device.account))
-        .await?;
-    match (body.login_key.as_deref(), has_password) {
-        (Some(key), true) => confirm(&state, device, key).await?,
-        (None, false) => {}
-        (None, true) => return Err(HubError::BadRequest("the current password is asked")),
-        (Some(_), false) => return Err(HubError::InvalidLogin),
-    }
-    state
-        .db(move |conn| store::set_name(conn, device.account, &name))
-        .await?;
-    tracing::info!(account = device.account, "name changed");
-    Ok(StatusCode::NO_CONTENT)
+/// `POST /api/name`: always refused (`name_fixed`): a name is chosen for good (V3
+/// Phase 54). Kept for the libraries of 0.27 and before, which still offer it.
+async fn change_name(Extension(auth): Extension<Auth>) -> Result<StatusCode, HubError> {
+    device_only(auth)?;
+    Err(HubError::NameFixed)
 }
 
 /// `GET /api/devices`: the devices of the device's account.
@@ -1988,8 +1967,8 @@ struct HandleBody {
 }
 
 /// `POST /api/library/handle`: changes the library's handle (every member's
-/// address); the old one is free at once. Refused (`handle_held`) once the library
-/// holds its handle.
+/// address) before its first use, to correct it; the old one is free at once. Refused
+/// (`handle_held`) once the library was used or established.
 async fn change_handle(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -2140,8 +2119,9 @@ fn person_json(
 }
 
 /// `POST /api/lookup` (a signed-in device, S34): the library at an address on this
-/// hub, its keys, card and key changes; `404 no_such_address` honestly otherwise. The
-/// address is in the body, never in a URL; it is not logged (a found library by its
+/// hub, its keys, card and key changes, or a person and their mail key; `410 gone` for
+/// an address held after its holder was deleted (V3 Phase 54), which counts as unknown
+/// too; `404 no_such_address` honestly otherwise. The address is in the body, never in a URL; it is not logged (a found library by its
 /// number). Per account `[lookup] per_hour` lookups and `unknown_per_day` unknown
 /// answers; once the latter are used up every lookup waits, so guessing costs.
 async fn lookup(
@@ -2207,45 +2187,52 @@ async fn lookup(
         tracing::debug!("refused a lookup: the hour's lookups are used up");
         return Err(HubError::RateLimited(wait));
     }
+    let unknown = |held: bool| {
+        state.0.unknown_lookups.count(account);
+        Err(if held {
+            HubError::AddressGone
+        } else {
+            HubError::NoSuchAddress
+        })
+    };
     if let Some(name) = name {
         let found = state
             .db(move |conn| {
                 Ok(match super::mail::person(conn, &handle, &name)? {
                     Some(p) => {
                         let key = super::mail::key_of(conn, p.account)?;
-                        Some(person_json(&p, key))
+                        Ok(person_json(&p, key))
                     }
-                    None => None,
+                    None => Err(store::address_held(conn, &handle, Some(&name))?),
                 })
             })
             .await?;
         return match found {
-            Some(found) => {
+            Ok(found) => {
                 tracing::debug!("person looked up");
                 Ok(Json(found))
             }
-            None => {
-                state.0.unknown_lookups.count(account);
-                Err(HubError::NoSuchAddress)
-            }
+            Err(held) => unknown(held),
         };
     }
     let since = body.since;
     let looked = state
-        .db(move |conn| super::library_keys::lookup(conn, &handle, since))
+        .db(
+            move |conn| match super::library_keys::lookup(conn, &handle, since)? {
+                Some(looked) => Ok(Ok(looked)),
+                None => Ok(Err(store::address_held(conn, &handle, None)?)),
+            },
+        )
         .await?;
     match looked {
-        Some(looked) => {
+        Ok(looked) => {
             tracing::debug!(found = looked.library, "library looked up");
             Ok(Json(
                 serde_json::to_value(looked.found)
                     .map_err(|e| HubError::Io(std::io::Error::other(e)))?,
             ))
         }
-        None => {
-            state.0.unknown_lookups.count(account);
-            Err(HubError::NoSuchAddress)
-        }
+        Err(held) => unknown(held),
     }
 }
 
@@ -2315,8 +2302,9 @@ async fn delete_member(
     let account = member(&state, library, &id).await?;
     let days = state.config().libraries.deletion_delay_days;
     if days == 0 {
+        let now = state.now();
         state
-            .db(move |conn| store::delete_account(conn, account))
+            .db(move |conn| store::delete_account(conn, account, now))
             .await?;
         tracing::info!(library, account, "member removed");
         return Ok(Json(json!({ "delete_at": null })));
@@ -2521,29 +2509,10 @@ async fn set_owner_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The body of `POST /api/library/owner/name`.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OwnerName {
-    name: String,
-}
-
-/// `POST /api/library/owner/name`: changes the owner account's name.
-async fn set_owner_name(
-    State(state): State<HubState>,
-    Extension(auth): Extension<Auth>,
-    body: Result<Json<OwnerName>, JsonRejection>,
-) -> Result<StatusCode, HubError> {
-    let library = library_only(auth)?;
-    let name = label(&json_body(body)?.name, "invalid name")?;
-    state
-        .db(move |conn| {
-            let owner = store::owner_account(conn, library)?;
-            store::set_name(conn, owner, &name)
-        })
-        .await?;
-    tracing::info!(library, "owner name changed");
-    Ok(StatusCode::NO_CONTENT)
+/// `POST /api/library/owner/name`: always refused, as [`change_name`].
+async fn set_owner_name(Extension(auth): Extension<Auth>) -> Result<StatusCode, HubError> {
+    library_only(auth)?;
+    Err(HubError::NameFixed)
 }
 
 /// `GET /api/library/owner/devices`: the owner account's devices.

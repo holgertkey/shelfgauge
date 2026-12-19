@@ -23,7 +23,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -849,6 +849,28 @@ CREATE TABLE mail_passes (
 ) WITHOUT ROWID;
 "#;
 
+/// Version 19 (V3 Phase 54): the addresses of the deleted are held.
+///
+/// - `held_names`: the name of an account that ended, with its public id, since
+///   `held_at`: nobody in the library gets it until the daily sweep frees it after
+///   `[libraries] name_reuse_days`.
+/// - `retired_handles.established`: whether the deleted library was established (its
+///   handle is freed after `handle_reuse_days`) or only used (`name_reuse_days`). Only
+///   established ones were retired before.
+const V19: &str = r#"
+CREATE TABLE held_names (
+    library_id INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    name       TEXT    NOT NULL,
+    account    BLOB    NOT NULL,
+    held_at    INTEGER NOT NULL,
+    PRIMARY KEY (library_id, name)
+) WITHOUT ROWID;
+
+CREATE INDEX held_names_held_at ON held_names (held_at);
+
+ALTER TABLE retired_handles ADD COLUMN established INTEGER NOT NULL DEFAULT 1;
+"#;
+
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
 /// above every number the table ever gave, so a deleted row's number is never given
 /// again.
@@ -1324,7 +1346,7 @@ pub struct LibrarySummary {
     pub standing: Standing,
 }
 
-/// Where a library stands on its way from registration to holding its handle (V3
+/// Where a library stands on its way from registration to being established (V3
 /// Phase 44).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Standing {
@@ -1334,7 +1356,8 @@ pub struct Standing {
     pub probation_end: i64,
     /// Its first use: a sign-in on a device or its first publication.
     pub first_used_at: Option<i64>,
-    /// Since when it holds its handle.
+    /// Since when it is established (its handle, once retired, waits
+    /// `handle_reuse_days`).
     pub established_at: Option<i64>,
     /// The UTC days its own token made a request.
     pub active_days: u32,
@@ -1359,6 +1382,12 @@ impl LibrarySummary {
 }
 
 impl Standing {
+    /// Whether its handle can no longer be changed: it was used, or the operator
+    /// established it (V3 Phase 54).
+    pub fn handle_fixed(&self) -> bool {
+        self.first_used_at.is_some() || self.established_at.is_some()
+    }
+
     /// Whether it is in probation at `now`.
     pub fn in_probation(&self, now: i64) -> bool {
         now < self.probation_end
@@ -1369,23 +1398,6 @@ impl Standing {
     pub fn unused_delete_at(&self, unused_days: u32) -> Option<i64> {
         (unused_days > 0 && self.first_used_at.is_none() && self.established_at.is_none())
             .then(|| self.created_at + i64::from(unused_days) * DAY)
-    }
-
-    /// The earliest time it may hold its handle, if it does not yet: the end of
-    /// probation, and the days online still missing from `now` on (`active_days`
-    /// needed).
-    pub fn established_earliest(&self, active_days: u32, now: i64) -> Option<i64> {
-        if self.established_at.is_some() {
-            return None;
-        }
-        let missing = i64::from(active_days.saturating_sub(self.active_days));
-        let today = now - now.rem_euclid(DAY);
-        let online = if missing == 0 {
-            now
-        } else {
-            today + missing * DAY
-        };
-        Some(self.probation_end.max(online).max(now))
     }
 }
 
@@ -1856,26 +1868,28 @@ fn handle_taken(conn: &Connection, handle: &str, except: Option<i64>) -> Result<
         .is_some())
 }
 
-/// Changes the handle of `library` (normalized); the old one is free at once, and
-/// its days online count from 0 again (a change to the same handle changes nothing).
-/// Refused once the library holds its handle (decision 12).
+/// Changes the handle of `library` (normalized) before its first use, to correct it;
+/// the old one is free at once, and its days online count from 0 again (a change to the
+/// same handle changes nothing). Refused once the library was used or established (V3
+/// Phase 54).
 pub fn set_handle(conn: &Connection, library: i64, handle: &str) -> Result<(), HubError> {
-    let (current, established): (String, Option<i64>) = conn.query_row(
-        "SELECT handle, established_at FROM libraries WHERE id = ?1",
+    let (current, fixed): (String, bool) = conn.query_row(
+        "SELECT handle, established_at IS NOT NULL OR first_used_at IS NOT NULL
+         FROM libraries WHERE id = ?1",
         [library],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if current == handle {
         return Ok(());
     }
-    if established.is_some() {
+    if fixed {
         return Err(HubError::HandleHeld);
     }
     if handle_taken(conn, handle, Some(library))? {
         return Err(HubError::HandleTaken);
     }
     // The days online count again from the new handle (V3 Phase 44.1, decision 7):
-    // holding a handle costs `established_active_days` online days after it was
+    // being established costs `established_active_days` online days after it was
     // chosen, so a library kept online under a throwaway handle cannot take a wanted
     // one the day before it is established.
     conn.execute(
@@ -2263,16 +2277,77 @@ pub fn members(conn: &Connection, library: i64) -> Result<Vec<MemberInfo>, HubEr
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Deletes the reader account `account` with its devices and records; the owner
-/// account ends only with its library.
-pub fn delete_account(conn: &Connection, account: i64) -> Result<(), HubError> {
+/// Deletes the accounts `ids` and holds their names from `now` on (V3 Phase 54): the
+/// one way a member account ends apart from its whole library. The caller's
+/// transaction keeps both together.
+fn end_accounts(conn: &Connection, ids: &[i64], now: i64) -> Result<(), HubError> {
+    let mut hold = conn.prepare_cached(
+        "INSERT OR REPLACE INTO held_names (library_id, name, account, held_at)
+         SELECT library_id, name, public_id, ?2 FROM accounts WHERE id = ?1",
+    )?;
+    let mut delete = conn.prepare_cached("DELETE FROM accounts WHERE id = ?1")?;
+    for id in ids {
+        hold.execute(params![id, now])?;
+        delete.execute([id])?;
+    }
+    Ok(())
+}
+
+/// A name of a deleted account that nobody in the library may take yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldName {
+    /// The name.
+    pub name: String,
+    /// Since when (the account's end).
+    pub held_at: i64,
+}
+
+/// The most held names [`held_names`] lists.
+const MAX_HELD_LISTED: i64 = 100;
+
+/// The held names of `library`, newest first (at most 100).
+pub fn held_names(conn: &Connection, library: i64) -> Result<Vec<HeldName>, HubError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT name, held_at FROM held_names WHERE library_id = ?1
+         ORDER BY held_at DESC, name LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![library, MAX_HELD_LISTED], |r| {
+        Ok(HeldName {
+            name: r.get(0)?,
+            held_at: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Whether the address of the library `handle`, or of the person `name` in it, was
+/// someone's who is gone and is still held.
+pub fn address_held(conn: &Connection, handle: &str, name: Option<&str>) -> Result<bool, HubError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM retired_handles WHERE handle = ?1
+             UNION ALL
+             SELECT 1 FROM held_names h JOIN libraries l ON l.id = h.library_id
+             WHERE l.handle = ?1 AND l.state = 'active' AND h.name = ?2
+             LIMIT 1",
+        )?
+        .query_row(params![handle, name], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Deletes the reader account `account` with its devices and records and holds its
+/// name from `now` on; the owner account ends only with its library.
+pub fn delete_account(conn: &Connection, account: i64, now: i64) -> Result<(), HubError> {
     let (_, _, role) = account_ids(conn, account)?;
     if role == Role::Owner {
         return Err(HubError::Forbidden(
             "the owner account ends only with its library",
         ));
     }
-    conn.execute("DELETE FROM accounts WHERE id = ?1", [account])?;
+    let tx = conn.unchecked_transaction()?;
+    end_accounts(&tx, &[account], now)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -2550,10 +2625,15 @@ pub fn redeem_invite(
     Ok(device)
 }
 
+/// Whether an account of `library` has `name`, or a deleted one's hold keeps it
+/// (exactly: names are not folded, V3 Phase 44 decision 4).
 fn name_taken(conn: &Connection, library: i64, name: &str) -> Result<bool, HubError> {
     Ok(conn
         .query_row(
-            "SELECT 1 FROM accounts WHERE library_id = ?1 AND name = ?2",
+            "SELECT 1 FROM accounts WHERE library_id = ?1 AND name = ?2
+             UNION ALL
+             SELECT 1 FROM held_names WHERE library_id = ?1 AND name = ?2
+             LIMIT 1",
             params![library, name],
             |_| Ok(()),
         )
@@ -2893,41 +2973,24 @@ pub fn delete_at(conn: &Connection, account: i64) -> Result<Option<i64>, HubErro
         .query_row([account], |r| r.get(0))?)
 }
 
-/// Deletes, at most `limit`, the accounts whose pending deletion is due; returns their
-/// internal ids.
+/// Deletes, at most `limit`, the accounts whose pending deletion is due, and holds
+/// their names; returns their internal ids.
 pub fn delete_due_accounts(
     conn: &Connection,
     now: i64,
     limit: usize,
 ) -> Result<Vec<i64>, HubError> {
-    let mut stmt = conn.prepare(
-        "DELETE FROM accounts WHERE id IN (
-           SELECT id FROM accounts WHERE delete_at <= ?1 AND role = 'reader' LIMIT ?2)
-         RETURNING id",
-    )?;
-    let rows = stmt.query_map(params![now, limit as i64], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Changes the name of `account` (normalized) within its library; the old one is
-/// free at once.
-pub fn set_name(conn: &Connection, account: i64, name: &str) -> Result<(), HubError> {
-    let (library, current): (i64, String) = conn.query_row(
-        "SELECT library_id, name FROM accounts WHERE id = ?1",
-        [account],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if current == name {
-        return Ok(());
-    }
-    if name_taken(conn, library, name)? {
-        return Err(HubError::NameTaken);
-    }
-    conn.execute(
-        "UPDATE accounts SET name = ?2 WHERE id = ?1",
-        params![account, name],
-    )?;
-    Ok(())
+    let tx = conn.unchecked_transaction()?;
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM accounts WHERE delete_at <= ?1 AND role = 'reader' LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![now, limit as i64], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    end_accounts(&tx, &ids, now)?;
+    tx.commit()?;
+    Ok(ids)
 }
 
 fn insert_device(
@@ -3694,13 +3757,12 @@ pub fn expire_libraries(
     let left = limit.saturating_sub(expired.libraries.len());
     expired.accounts = {
         let mut stmt = tx.prepare(
-            "DELETE FROM accounts WHERE id IN (
-               SELECT id FROM accounts WHERE role = 'reader' AND last_seen_at <= ?1 LIMIT ?2)
-             RETURNING id",
+            "SELECT id FROM accounts WHERE role = 'reader' AND last_seen_at <= ?1 LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![cutoff, left as i64], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
+    end_accounts(&tx, &expired.accounts, now)?;
     tx.commit()?;
     Ok(expired)
 }
@@ -3742,8 +3804,9 @@ pub fn expire_unused(
 
 /// The daily sweep of the libraries' standing at `now` (V3 Phase 44): the
 /// registration networks of libraries out of probation are erased, the libraries
-/// that meet decision 12 are established, retired handles older than
-/// `handle_reuse_days` (if above 0) are freed, spent challenges and the day's
+/// that meet decision 12 are established, the handles of established libraries retired
+/// `handle_reuse_days` ago, and those of other used ones and the names of deleted
+/// accounts held `name_reuse_days`, are freed (0: never), spent challenges and the day's
 /// registrations past their time are dropped. Returns the libraries established.
 pub fn sweep_standing(
     conn: &Connection,
@@ -3773,9 +3836,17 @@ pub fn sweep_standing(
     };
     if config.handle_reuse_days > 0 {
         conn.execute(
-            "DELETE FROM retired_handles WHERE retired_at <= ?1",
+            "DELETE FROM retired_handles WHERE established = 1 AND retired_at <= ?1",
             [now - i64::from(config.handle_reuse_days) * DAY],
         )?;
+    }
+    if config.name_reuse_days > 0 {
+        let until = now - i64::from(config.name_reuse_days) * DAY;
+        conn.execute(
+            "DELETE FROM retired_handles WHERE established = 0 AND retired_at <= ?1",
+            [until],
+        )?;
+        conn.execute("DELETE FROM held_names WHERE held_at <= ?1", [until])?;
     }
     conn.execute("DELETE FROM spent_challenges WHERE expires_at <= ?1", [now])?;
     conn.execute("DELETE FROM registrations WHERE at <= ?1", [now - DAY])?;
@@ -3868,12 +3939,14 @@ fn delete_library_rows(
         let rows = stmt.query_map([library], |r| Ok(PublicationId::new(r.get(0)?)))?;
         rows.collect::<Result<_, _>>()?
     };
-    // An established library's handle is retired (decision 9): kept without any id,
-    // so nobody takes it, nor one that looks like it, for `handle_reuse_days`.
+    // The handle of a library that was used is retired (V3 Phase 54): kept without any
+    // id, so nobody takes it, nor one that looks like it, for `handle_reuse_days` if
+    // the library was established, else for `name_reuse_days`.
     tx.execute(
-        "INSERT OR IGNORE INTO retired_handles (handle, skeleton, retired_at)
-         SELECT handle, coalesce(handle_skeleton, handle), ?2 FROM libraries
-         WHERE id = ?1 AND established_at IS NOT NULL",
+        "INSERT OR IGNORE INTO retired_handles (handle, skeleton, retired_at, established)
+         SELECT handle, coalesce(handle_skeleton, handle), ?2, established_at IS NOT NULL
+         FROM libraries
+         WHERE id = ?1 AND (established_at IS NOT NULL OR first_used_at IS NOT NULL)",
         params![library, now],
     )?;
     // The foreign keys cascade to accounts, devices, pairings, invites, publications,
@@ -5037,18 +5110,10 @@ mod tests {
         member(&mut conn, one.library, "ivan", 0);
         member(&mut conn, two.library, "olga", 0);
         assert!(matches!(
-            set_name(&conn, olga.account, "ivan"),
-            Err(HubError::NameTaken)
-        ));
-        set_name(&conn, olga.account, "olga_s").unwrap();
-        set_name(&conn, olga.account, "olga_s").unwrap();
-        login(&mut conn, "olga_s", "smiths", &[1; 32], None, None, 5, 0).unwrap();
-        member(&mut conn, one.library, "olga", 0);
-        assert!(matches!(
-            delete_account(&conn, one.owner.unwrap()),
+            delete_account(&conn, one.owner.unwrap(), 2000),
             Err(HubError::Forbidden(_))
         ));
-        delete_account(&conn, olga.account).unwrap();
+        delete_account(&conn, olga.account, 2000).unwrap();
         assert_eq!(authenticate(&conn, &olga.token, 0).unwrap(), None);
     }
 
@@ -5473,7 +5538,7 @@ mod tests {
         check(&conn, 29);
         delete_library(&mut conn, one.library, 0).unwrap();
         check(&conn, 9);
-        delete_account(&conn, olga.account).unwrap();
+        delete_account(&conn, olga.account, 2000).unwrap();
         check(&conn, 0);
     }
 
@@ -5584,7 +5649,7 @@ mod tests {
                     if let Some(at) = members.iter().position(|m| m.0 == library) {
                         let (_, account) = members.remove(at);
                         if next(2) == 0 {
-                            delete_account(&conn, account).unwrap();
+                            delete_account(&conn, account, 2000).unwrap();
                         } else {
                             let changes = [change("restored", &[1u8; 40])];
                             let _ = restore_records(
@@ -5683,7 +5748,14 @@ mod tests {
         let rules = QuotaRules::default();
         let one = library(&mut conn, "one");
         let two = library(&mut conn, "two");
-        let olga = member(&mut conn, two.library, "olga", 0);
+        // Written as the schema of version 14 has it (no held names yet).
+        conn.execute(
+            "INSERT INTO accounts (library_id, public_id, name, role, created_at, last_seen_at)
+             VALUES (?1, randomblob(16), 'olga', 'reader', 0, 0)",
+            [two.library],
+        )
+        .unwrap();
+        let olga = conn.last_insert_rowid();
         let a = PublicationId::new([1; 16]);
         let b = PublicationId::new([2; 16]);
         reserve_blob(
@@ -5718,7 +5790,7 @@ mod tests {
         push_records(
             &mut conn,
             two.library,
-            olga.account,
+            olga,
             &[change("x", &[0; 5])],
             &rules,
             0,

@@ -945,7 +945,7 @@ mod tests {
         add_pass(&conn, 2, &[1; 32], 0, 0).unwrap();
         add_pass(&conn, 2, &[2; 32], 0, 0).unwrap();
         add_pass(&conn, 1, &[3; 32], 0, 0).unwrap();
-        store::delete_account(&conn, 2).unwrap();
+        store::delete_account(&conn, 2, 2000).unwrap();
         let left: i64 = conn
             .query_row("SELECT count(*) FROM mail_passes", [], |r| r.get(0))
             .unwrap();

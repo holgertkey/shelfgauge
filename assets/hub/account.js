@@ -115,7 +115,7 @@ async function refusal(response) {
   const text = {
     invalid_login: "The address or the password is wrong.",
     invalid_secret: "This link was used already or has expired. Ask your library’s admin for a new one.",
-    name_taken: "This name is taken in the library: choose another one.",
+    name_taken: "This name is taken in the library, or was until not long ago: choose another one.",
     device_limit: "Your account has as many devices as the hub allows: remove one to sign in here.",
     bundle_changed: "Your keys changed on another device meanwhile. Try again.",
     suspended: "The hub’s operator suspended this account: it can only read for now.",
@@ -623,16 +623,6 @@ export async function addDevice(p, password) {
   const link = `${location.origin}${store.base}/pair#${answer.secret}.${c.base64url(raw)}`;
   raw.fill(0);
   return { link, expires_at: answer.expires_at };
-}
-
-/** Changes the name part of account `p`'s address (asks the password). */
-export async function changeName(p, password, name) {
-  const normalized = await normalizeName(name);
-  if (!normalized) {
-    throw new Refused("A name has 3 to 32 Latin letters, digits, dashes or underscores.", "bad_request");
-  }
-  await confirmed(p, "name", "POST", password, { name: normalized });
-  return store.updateAccount(p, { name: normalized });
 }
 
 /** The devices of account `p`, their names opened: `[{ id, name, created_at, last_seen_at, current }]`. */

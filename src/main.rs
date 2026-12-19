@@ -215,14 +215,14 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 None => {
                     anyhow::bail!("there is no library {library} (see `shelfgauge hub libraries`)")
                 }
-                Some(false) if establish => println!("Library {library} holds its handle already."),
-                Some(false) => println!("Library {library} does not hold its handle."),
+                Some(false) if establish => println!("Library {library} is established already."),
+                Some(false) => println!("Library {library} is not established."),
                 Some(true) if establish => println!(
-                    "Library {library} holds its handle now: it can no longer change it, and \
-                     its deletion retires it. Its admin is told the reason."
+                    "Library {library} is established now: it can no longer change its handle, \
+                     and its deletion retires it. Its admin is told the reason."
                 ),
                 Some(true) => println!(
-                    "Library {library} no longer holds its handle; it counts its days online \
+                    "Library {library} is no longer established; it counts its days online \
                      from 0 again."
                 ),
             }
@@ -383,11 +383,11 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 }
             );
             println!(
-                "  handle         {}",
+                "  established    {}",
                 match standing.established_at {
-                    Some(at) => format!("held since {}", unix_time_text(at)),
+                    Some(at) => format!("since {}", unix_time_text(at)),
                     None => format!(
-                        "not held yet ({} of {} days online)",
+                        "not yet ({} of {} days online)",
                         standing.active_days, libraries.established_active_days
                     ),
                 }
@@ -669,8 +669,8 @@ fn hub_registration(
                 }
             );
             println!(
-                "New libraries: {} in the last hour, {} in 24 h  in probation: {}  holding \
-                 their handles: {}",
+                "New libraries: {} in the last hour, {} in 24 h  in probation: {}  \
+                 established: {}",
                 counts.registrations_hour,
                 counts.new_libraries_day,
                 counts.in_probation,
@@ -984,11 +984,11 @@ fn refusals_text(refused: &std::collections::BTreeMap<String, u64>) -> String {
 }
 
 /// A library's standing for `hub libraries`: `  probation  unused  from 192.0.2.0/24`
-/// or `  holds its handle`.
+/// or `  established`.
 fn standing_text(standing: &shelfgauge::hub::Standing, now: i64) -> String {
     let mut text = String::new();
     if standing.established_at.is_some() {
-        text.push_str("  holds its handle");
+        text.push_str("  established");
     }
     if standing.in_probation(now) {
         text.push_str("  probation");
@@ -1051,8 +1051,8 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
         c.new_libraries_day
     );
     println!(
-        "Registrations: {} in the last hour, {} in 24 h{}  in probation: {}  holding their \
-         handles: {}",
+        "Registrations: {} in the last hour, {} in 24 h{}  in probation: {}  \
+         established: {}",
         c.registrations_hour,
         c.new_libraries_day,
         match r.registration_paused_until {

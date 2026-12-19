@@ -628,8 +628,7 @@ safe in the library either way; sign in again if it happens).
 
 **My account** (the button at the right of the top bar on the Bookshelf) shows each
 account's address and devices (**Remove**; a new device is announced on the others),
-**Change password**, **Change name** and **Leave library** (these ask the current
-password), what the phone keeps offline (**Remove downloaded books** frees the space),
+**Change password** and **Leave library** (these ask the current password), what the phone keeps offline (**Remove downloaded books** frees the space),
 the hub's version, and who runs it with their contact and terms of use when the hub
 names them. **Sign out of this library** sends the marks made on the phone and removes
 the library's books, marks and keys from the browser (**Sign out of all** before

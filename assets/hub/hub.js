@@ -1429,17 +1429,11 @@ async function accountSection(p) {
   if (owner) {
     section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and devices), its devices there too; Add a device above adds one from here."));
   } else {
-    const nameField = textField("New address", p.name, { maxlength: "33", autocomplete: "username" });
-    const namePw = passwordField("Your password");
     const oldPw = passwordField("Current password");
     const newPw = passwordField("New password", "new-password");
     const leavePw = passwordField("Your password");
     section.append(
       await appearanceForm(p),
-      smallForm("Change your address", [nameField, namePw], "Change address", async () => {
-        p = await account.changeName(p, namePw.input.value, nameField.input.value);
-        return `Your address is now ${fullAddress(p.name, p.handle)}.`;
-      }, { username: `${fullAddress(p.name, p.handle)}` }),
       smallForm("Change your password", [oldPw, newPw], "Change password", async () => {
         const min = (await account.rules()).min_chars;
         if ([...newPw.input.value].length < min) {
@@ -1449,7 +1443,7 @@ async function accountSection(p) {
         return "Your password is changed; your other devices stay signed in and are told.";
       }, { username: `${fullAddress(p.name, p.handle)}` }),
       smallForm("Leave the library", [leavePw], "Leave library", async () => {
-        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Export your personal data first (above) to keep it.`)) {
+        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Your address there is then not given to anyone for a long time, not to you either. Export your personal data first (above) to keep it.`)) {
           return "Not left.";
         }
         await account.leave(p, leavePw.input.value);
@@ -1750,7 +1744,7 @@ async function invitePage() {
   const name = {
     input: field.input,
     node: el("div", {}, field.node, address,
-      el("p", { class: "hint" }, "You sign in with it: Latin letters, digits, dashes or underscores.")),
+      el("p", { class: "hint" }, "You sign in with it: Latin letters, digits, dashes or underscores. Choose it for good: it cannot be changed later.")),
   };
   show(
     el("h1", {}, `Join ${library}`),

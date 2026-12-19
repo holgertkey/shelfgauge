@@ -1499,18 +1499,16 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
             json!({ "login_key": b64(&[key; 32]), "name": name }),
         )
     };
-    assert_eq!(rename(1, "olga_s").await.error(), "invalid_login");
-    assert_eq!(rename(3, "admin").await.error(), "name_taken");
-    assert_eq!(rename(3, "olga_s").await.status, StatusCode::NO_CONTENT);
+    // A name is chosen for good, whatever the password (V3 Phase 54).
+    for key in [1, 3] {
+        let refused = rename(key, "olga_s").await;
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert_eq!(refused.error(), "name_fixed");
+    }
     assert_eq!(
-        hub.login("olga_s.smiths", 3).await.status,
+        hub.login("olga.smiths", 3).await.status,
         StatusCode::CREATED
     );
-    assert_eq!(hub.login("olga.smiths", 3).await.error(), "invalid_login");
-    // The old name is free at once; the old address then belongs to someone else.
-    let other = hub.member(&lib, "olga", 4).await;
-    assert_ne!(other.account, olga.account);
-    assert_eq!(hub.login("olga.smiths", 3).await.error(), "invalid_login");
 
     // Leaving asks the password; the own device signs out without one.
     let leave = |key: u8| {
@@ -1542,7 +1540,7 @@ async fn changes_that_could_take_the_account_away_ask_the_current_password() {
         .iter()
         .map(|a| a["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["admin", "olga"]);
+    assert_eq!(names, ["admin"]);
 }
 
 #[tokio::test]
@@ -1550,19 +1548,20 @@ async fn wrong_current_passwords_slow_the_account_down() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
     let olga = hub.member(&lib, "olga", 1).await;
-    let rename = |key: u8| {
-        hub.post(
-            "/api/name",
+    let leave = |key: u8| {
+        hub.send(
+            Method::DELETE,
+            "/api/account",
             Some(&olga.token),
-            json!({ "login_key": b64(&[key; 32]), "name": "olga_s" }),
+            json!({ "login_key": b64(&[key; 32]) }),
         )
     };
     for _ in 0..4 {
-        assert_eq!(rename(9).await.error(), "invalid_login");
+        assert_eq!(leave(9).await.error(), "invalid_login");
     }
-    assert_eq!(rename(1).await.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(leave(1).await.status, StatusCode::TOO_MANY_REQUESTS);
     hub.advance(1);
-    assert_eq!(rename(1).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(leave(1).await.status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -1661,10 +1660,9 @@ async fn the_library_manages_its_members() {
 }
 
 #[tokio::test]
-async fn a_changed_handle_changes_every_address_and_frees_the_old_one() {
+async fn a_handle_is_corrected_only_before_the_first_use() {
     let hub = TestHub::open();
     let lib = hub.library("smiths").await;
-    let olga = hub.member(&lib, "olga", 1).await;
     let other = hub.library("joneses").await;
     let hub = &hub;
     let change = |token: String, handle: &'static str| async move {
@@ -1683,22 +1681,26 @@ async fn a_changed_handle_changes_every_address_and_frees_the_old_one() {
         change(lib.token.clone(), "smith-family").await.status,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        hub.login("olga.smith-family", 1).await.status,
-        StatusCode::CREATED
-    );
-    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
-    // Devices stay signed in; the old handle is free for anyone.
-    assert_eq!(
-        hub.get("/api/sync", Some(&olga.token)).await.status,
-        StatusCode::OK
-    );
+    // The old handle is free for anyone.
     assert_eq!(
         change(other.token.clone(), "smiths").await.status,
         StatusCode::NO_CONTENT
     );
-    hub.member(&other, "olga", 7).await;
-    assert_eq!(hub.login("olga.smiths", 1).await.error(), "invalid_login");
+    // A member's sign-in is the first use: from then on it stays (V3 Phase 54).
+    let olga = hub.member(&lib, "olga", 1).await;
+    assert_eq!(
+        hub.login("olga.smith-family", 1).await.status,
+        StatusCode::CREATED
+    );
+    let fixed = change(lib.token.clone(), "smithies").await;
+    assert_eq!(fixed.status, StatusCode::CONFLICT);
+    assert_eq!(fixed.error(), "handle_held");
+    // So is a publication.
+    hub.publish(&other, &pub_id(1), 10).await;
+    assert_eq!(
+        change(other.token.clone(), "joneses").await.error(),
+        "handle_held"
+    );
     assert_eq!(
         change(olga.token.clone(), "mine").await.status,
         StatusCode::FORBIDDEN
@@ -1833,7 +1835,7 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
             json!({ "name": "anna" }),
         )
         .await;
-    assert_eq!(renamed.status, StatusCode::NO_CONTENT);
+    assert_eq!(renamed.error(), "name_fixed");
     assert_eq!(
         hub.get("/api/library/owner/devices", Some(&lib.token))
             .await
@@ -1843,7 +1845,7 @@ async fn the_owners_phone_pairs_and_its_password_is_set_by_the_library() {
             .len(),
         2
     );
-    assert_eq!(hub.login("anna.smiths", 6).await.error(), "device_limit");
+    assert_eq!(hub.login("admin.smiths", 6).await.error(), "device_limit");
     // The owner cannot leave; a device asks the library for nothing of this.
     let leave = hub
         .send(
@@ -3075,9 +3077,9 @@ async fn deleted_and_idle_libraries_and_members_lose_everything() {
     }
     assert_eq!(hub.blob_files(), 1);
     assert_eq!(
-        hub.try_create_library(None, "gone").await.status,
-        StatusCode::CREATED,
-        "the handle is free again"
+        hub.try_create_library(None, "gone").await.error(),
+        "handle_taken",
+        "the handle of a deleted library that was used is held"
     );
     // The library token keeps the library and its owner, but no member; a member's
     // own device keeps them.
@@ -3093,9 +3095,9 @@ async fn deleted_and_idle_libraries_and_members_lose_everything() {
         .iter()
         .map(|l| l.id)
         .collect();
-    // `idle` and the new `gone` (created at the start) go; one member of `kept` goes.
-    assert_eq!(hub.state.hub().expire(hub.now()).unwrap(), (0, 3));
-    assert_eq!(hub.state.hub().libraries().unwrap().len(), ids.len() - 2);
+    // `idle` goes; one member of `kept` goes.
+    assert_eq!(hub.state.hub().expire(hub.now()).unwrap(), (0, 2));
+    assert_eq!(hub.state.hub().libraries().unwrap().len(), ids.len() - 1);
     assert_eq!(
         hub.get("/api/pub", Some(&idle.token)).await.status,
         StatusCode::UNAUTHORIZED
@@ -5620,7 +5622,7 @@ async fn lookalike_handles_are_refused_but_not_a_librarys_own() {
         )
     };
     assert_eq!(change("modern").await.error(), "handle_taken");
-    // Its own lookalike is no other library's.
+    // Its own lookalike is no other library's (before its first use).
     assert_eq!(change("sm1ths").await.status, StatusCode::NO_CONTENT);
     assert_eq!(change("smiths").await.status, StatusCode::NO_CONTENT);
     // Member names are not folded (decision 4).
@@ -5788,11 +5790,12 @@ async fn unused_libraries_go_after_a_week_and_free_their_handles() {
 }
 
 #[tokio::test]
-async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_deleted() {
+async fn the_handle_of_a_deleted_library_is_held_by_its_standing() {
     let hub = TestHub::new(|c| {
         c.libraries.probation_days = 1;
         c.libraries.established_active_days = 3;
         c.libraries.handle_reuse_days = 10;
+        c.libraries.name_reuse_days = 5;
     });
     let smiths = hub.library("smiths").await;
     hub.member(&smiths, "olga", 1).await;
@@ -5809,20 +5812,19 @@ async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_dele
         .get("/api/library/state", Some(&smiths.token))
         .await
         .json();
-    assert_eq!(state["handle_held"], false);
+    assert_eq!(state["established"], false);
     hub.state.hub().expire(hub.now()).unwrap();
     let state = hub
         .get("/api/library/state", Some(&smiths.token))
         .await
         .json();
-    assert_eq!(state["handle_held"], true);
-    assert!(state["handle_held_earliest"].is_null());
+    assert_eq!(state["established"], true);
     let state = hub
         .get("/api/library/state", Some(&joneses.token))
         .await
         .json();
-    assert_eq!(state["handle_held"], false);
-    assert!(state["handle_held_earliest"].as_i64().unwrap() > hub.now());
+    assert_eq!(state["established"], false);
+    assert_eq!(state["handle_held"], true, "it was used");
     let notices = &hub
         .get("/api/library/state", Some(&smiths.token))
         .await
@@ -5845,7 +5847,8 @@ async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_dele
         .await;
     assert_eq!(change.status, StatusCode::CONFLICT);
     assert_eq!(change.error(), "handle_held");
-    // Deleted, its handle is retired (and its lookalikes), joneses' not.
+    // Deleted, both handles are retired with their lookalikes: the established one's
+    // for `handle_reuse_days`, the used one's for `name_reuse_days`.
     assert_eq!(
         hub.delete("/api/library", &smiths.token).await.status,
         StatusCode::NO_CONTENT
@@ -5862,10 +5865,18 @@ async fn a_library_online_for_its_days_holds_its_handle_and_retires_it_when_dele
         hub.try_create_library(None, "sm1ths").await.error(),
         "handle_taken"
     );
-    hub.library("joneses").await;
-    hub.advance(10 * DAY);
-    hub.state.hub().expire(hub.now()).unwrap();
-    hub.library("smiths").await;
+    for handle in ["joneses", "smiths"] {
+        hub.advance(5 * DAY - 1);
+        hub.state.hub().expire(hub.now()).unwrap();
+        assert_eq!(
+            hub.try_create_library(None, handle).await.error(),
+            "handle_taken",
+            "{handle}"
+        );
+        hub.advance(1);
+        hub.state.hub().expire(hub.now()).unwrap();
+        hub.library(handle).await;
+    }
 }
 
 #[tokio::test]
@@ -5875,7 +5886,6 @@ async fn a_changed_handle_counts_its_days_online_again() {
         c.libraries.established_active_days = 3;
     });
     let lib = hub.library("smiths").await;
-    hub.member(&lib, "olga", 1).await;
     let id = hub.state.hub().libraries().unwrap()[0].id;
     let active_days = || {
         hub.state.hub().flush_seen().unwrap();
@@ -5887,11 +5897,10 @@ async fn a_changed_handle_counts_its_days_online_again() {
             .standing
             .active_days
     };
-    let earliest = |state: &serde_json::Value| state["handle_held_earliest"].as_i64().unwrap();
     // Online on two days: one more is missing.
     hub.get("/api/library/state", Some(&lib.token)).await;
     hub.advance(DAY);
-    let before = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    hub.get("/api/library/state", Some(&lib.token)).await;
     assert_eq!(active_days(), 2);
 
     // The same handle again is no change: the count stays.
@@ -5914,23 +5923,182 @@ async fn a_changed_handle_counts_its_days_online_again() {
         .await;
     assert_eq!(change.status, StatusCode::NO_CONTENT);
     assert_eq!(active_days(), 0);
-    // The next request of the library's token is day 1 under the new handle, and the
-    // earliest hold moves by the days counted before.
-    let after = hub.get("/api/library/state", Some(&lib.token)).await.json();
-    assert_eq!(active_days(), 1);
-    assert_eq!(earliest(&after), earliest(&before) + DAY);
-
-    // Two more days online: not held before them, held after.
-    hub.advance(DAY);
-    hub.get("/api/library/state", Some(&lib.token)).await;
-    hub.state.hub().expire(hub.now()).unwrap();
+    // The next request of the library's token is day 1 under the new handle.
     let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(active_days(), 1);
     assert_eq!(state["handle_held"], false);
-    hub.advance(DAY);
-    hub.get("/api/library/state", Some(&lib.token)).await;
-    hub.state.hub().expire(hub.now()).unwrap();
+
+    // The first use fixes the handle at once.
+    hub.member(&lib, "olga", 1).await;
     let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
     assert_eq!(state["handle_held"], true);
+    let change = hub
+        .post(
+            "/api/library/handle",
+            Some(&lib.token),
+            json!({ "handle": "smithsons" }),
+        )
+        .await;
+    assert_eq!(change.error(), "handle_held");
+
+    // Two more days online: not established before them, established after.
+    hub.advance(DAY);
+    hub.get("/api/library/state", Some(&lib.token)).await;
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["established"], false);
+    hub.advance(DAY);
+    hub.get("/api/library/state", Some(&lib.token)).await;
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["established"], true);
+}
+
+/// V3 Phase 54: every way a member's account ends holds its name for
+/// `name_reuse_days`; the lookup says `gone`, the admin sees until when.
+#[tokio::test]
+async fn the_name_of_a_deleted_member_is_held() {
+    let hub = TestHub::new(|c| {
+        c.libraries.deletion_delay_days = 2;
+        c.libraries.expiry_days = 60;
+        c.libraries.name_reuse_days = 180;
+        c.libraries.probation_days = 0;
+        c.libraries.invites_per_day = 0;
+        c.lookup.unknown_per_day = 4;
+    });
+    let lib = hub.library("smiths").await;
+    let other = hub.library("joneses").await;
+    let anna = hub.member(&other, "anna", 9).await;
+    let names = ["leaver", "removed", "stopped", "idle"];
+    let mut members = Vec::new();
+    for name in names {
+        members.push(hub.member(&lib, name, 1).await);
+    }
+    let lookup = |address: &'static str| {
+        hub.post(
+            "/api/lookup",
+            Some(&anna.token),
+            json!({ "address": address }),
+        )
+    };
+    assert_eq!(lookup("idle.smiths").await.status, StatusCode::OK);
+    // Left by themselves, deleted by the admin (after the delay), by the operator, and
+    // after `expiry_days` without a request.
+    let left = hub
+        .send(
+            Method::DELETE,
+            "/api/account",
+            Some(&members[0].token),
+            json!({ "login_key": b64(&[1; 32]) }),
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT);
+    let removed = format!("/api/library/accounts/{}", members[1].account);
+    hub.delete(&removed, &lib.token).await;
+    let operator = hub.state.hub();
+    let stopped = operator.account("stopped", "smiths").unwrap().unwrap();
+    operator
+        .delete_account_by_operator(&stopped, "spam", true, hub.now())
+        .unwrap();
+    let taken = |name: &'static str| {
+        let (hub, lib) = (&hub, &lib);
+        async move {
+            let secret = hub.invite(lib, None).await;
+            let answer = hub.redeem(&secret, Some(name), 2).await;
+            let error = answer.status != StatusCode::CREATED;
+            if error {
+                assert_eq!(answer.error(), "name_taken");
+            }
+            error
+        }
+    };
+    hub.advance(2 * DAY);
+    operator.expire(hub.now()).unwrap();
+    for _ in 0..3 {
+        hub.advance(20 * DAY);
+        hub.get("/api/account", Some(&lib.token)).await;
+        hub.get("/api/account", Some(&anna.token)).await;
+    }
+    operator.expire(hub.now()).unwrap();
+    for name in names {
+        assert!(taken(name).await, "{name} is held");
+    }
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    let held = state["held_names"].as_array().unwrap();
+    assert_eq!(held.len(), 4, "{held:?}");
+    assert_eq!(
+        held[0],
+        json!({ "name": "idle", "until": hub.now() + 180 * DAY })
+    );
+    let first = held.iter().find(|h| h["name"] == "leaver").unwrap();
+    assert_eq!(first["until"], T0 + 180 * DAY);
+
+    // The lookup tells a held name from one nobody had; both count as unknown.
+    let gone = lookup("leaver.smiths").await;
+    assert_eq!(
+        (gone.status, gone.error()),
+        (StatusCode::GONE, "gone".into())
+    );
+    assert_eq!(lookup("idle.smiths").await.error(), "gone");
+    assert_eq!(lookup("nobody.smiths").await.error(), "no_such_address");
+    assert_eq!(lookup("leaver.joneses").await.error(), "no_such_address");
+    assert_eq!(
+        lookup("leaver.smiths").await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Free again after the term, for another account.
+    hub.advance(118 * DAY - 1);
+    hub.get("/api/account", Some(&lib.token)).await;
+    operator.expire(hub.now()).unwrap();
+    assert!(taken("leaver").await);
+    hub.advance(1);
+    operator.expire(hub.now()).unwrap();
+    assert!(!taken("leaver").await);
+    assert!(taken("idle").await);
+}
+
+/// `name_reuse_days = 0`: never given again; a deleted library's address says `gone`,
+/// with those of its people.
+#[tokio::test]
+async fn held_for_good_and_the_addresses_of_a_deleted_library() {
+    let hub = TestHub::new(|c| c.libraries.name_reuse_days = 0);
+    let lib = hub.library("smiths").await;
+    let used = hub.library("joneses").await;
+    let anna = hub.member(&lib, "anna", 1).await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    hub.member(&used, "ivan", 1).await;
+    let left = hub
+        .send(
+            Method::DELETE,
+            "/api/account",
+            Some(&olga.token),
+            json!({ "login_key": b64(&[1; 32]) }),
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT);
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(
+        state["held_names"],
+        json!([{ "name": "olga", "until": null }])
+    );
+    hub.delete("/api/library", &used.token).await;
+    for address in ["joneses", "ivan.joneses", "olga.smiths"] {
+        let answer = hub
+            .post(
+                "/api/lookup",
+                Some(&anna.token),
+                json!({ "address": address }),
+            )
+            .await;
+        assert_eq!(answer.error(), "gone", "{address}");
+    }
+    hub.advance(5000 * DAY);
+    hub.state.hub().expire(hub.now()).unwrap();
+    assert_eq!(
+        hub.try_create_library(None, "joneses").await.error(),
+        "handle_taken"
+    );
 }
 
 #[tokio::test]
@@ -6358,7 +6526,9 @@ mod lookup {
     async fn a_card_must_verify_name_its_library_and_keep_to_the_policy() {
         let hub = TestHub::new(|c| c.lookup.max_card_bytes = 400);
         let smiths = hub.library("smiths").await;
-        let olga = hub.member(&smiths, "olga", 1).await;
+        // Of another library: smiths, not used yet, may still correct its handle.
+        let brothers = hub.library("brothers").await;
+        let olga = hub.member(&brothers, "olga", 1).await;
         let (k1, s1) = keys(1, 1);
         let (_, other) = keys(1, 2);
         put_keys(&hub, &smiths, &k1, None).await;

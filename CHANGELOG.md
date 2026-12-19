@@ -27,8 +27,8 @@ Build numbers (`+NNN`) do not get their own sections.
   made there reach their phone. The page warns that whoever administers the computer
   can read the notes made there. **This computer is no longer my device** takes their
   personal key off the computer again. While the computer is their device, the same
-  page pairs their phone, lists and removes their devices, changes their name and hub
-  password, and makes their own recovery code. Putting the library on a hub asks the
+  page pairs their phone, lists and removes their devices, changes their hub password,
+  and makes their own recovery code. Putting the library on a hub asks the
   admin who does it whether the computer is their device (ticked by default); left
   unticked, nobody gets an account until they are invited.
 - **The admin log.** Settings → Profiles lists, for a year, what admins did that
@@ -115,6 +115,21 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **Addresses on a hub are permanent.** A person's name in their library
+  (`olga.smiths`) is chosen for good: **Change name** and **Change your address** are
+  gone. How a person appears to the library can still be changed at any time. A
+  library's handle can be corrected only until the library is first used (someone signs
+  in on a device, or a book is sent to the hub). The pages where a name or a handle is
+  chosen say so.
+- **The address of someone deleted is not given to anyone else soon.** The name of a
+  deleted person, and the handle of a deleted library that was used, are held for 180
+  days (`[libraries] name_reuse_days` in `hub.toml`; 0 = never given again). An
+  established library's handle is held as before (`handle_reuse_days`), an unused one's
+  is free at once. Looking up a held address says that it is no longer here, and
+  Settings → Hub lists the names held in the library and until when.
+- When an address you know belongs to someone else now, the hub reader says so before it
+  sends anything there, also for the addresses of a new group and **Allow letters
+  from**.
 - **A library has no owner any more.** Profiles are readers or admins, and the first
   profile is an admin like any other: another admin may change its role or delete
   it, as long as one admin stays. Nobody's personal key is kept on the library's
@@ -149,8 +164,7 @@ Build numbers (`+NNN`) do not get their own sections.
 - A field that takes only a library's handle or a person's name also takes it with a
   leading `@`, as the short form shows it (`@mylib` for `mylib`): putting a library on
   a hub, changing its handle, restoring it from its recovery code (on Settings → Hub
-  and `shelfgauge recovery restore`), changing one's name, and choosing one's address
-  in an invitation. Full addresses already took it.
+  and `shelfgauge recovery restore`), and choosing one's address in an invitation. Full addresses already took it.
 - The library's reader opens another part of a book in the same page, without loading
   the page again, as the hub reader does. Without scripts it works as before.
 - The library's pages are divided as the hub reader's are, with or without a hub.

@@ -237,7 +237,7 @@ move its handle: the hub cannot tell an owner from someone who wants the handle.
 |---|---|
 | the library's folder, with a copy | the copy: everything, local profiles included |
 | the folder, no copy, with the library's code | the code: the library on the hub with its id, handle, keys, members and grants; profiles without PINs and passwords; nobody's notes on the computer: each person who wants it as their device signs in on it again |
-| the folder, no copy, no code | the library on the hub is lost: the operator deletes it (`hub delete-library`), a new registration (an established handle stays retired), invites again; the members move their notes by Export and Import |
+| the folder, no copy, no code | the library on the hub is lost: the operator deletes it (`hub delete-library`), a new registration under another handle (the old one is held, see "Addresses are permanent"), invites again; the members move their notes by Export and Import |
 
 **Owner accounts (0.28)**: libraries of 0.27 have an owner account that the
 library's own token reads and writes. A 0.28 library pairs its computer as a device
@@ -599,29 +599,46 @@ on **Settings → Hub** before, and why after, and never registers again by
 itself. A handle that looks like a taken one (`0`→`o`, `i` and `1`→`l`, `rn`→`m`, `-`
 and `_` dropped) is refused; member names are not folded.
 
-A library **holds its handle** once it was used, its probation ended and it was online
-(a request by its own token) on `established_active_days` (30) different UTC days:
-**Change handle** is refused from then on (a change before that starts the count of
-days online again), and when it is deleted (by its owner, the
-operator or expiry) its handle and lookalikes are retired, not given out again for
-`handle_reuse_days` (0 = never). This says nothing about who is behind the library;
-the reader never calls it "verified".
+**Addresses are permanent.** A person's name in their library never changes, and a
+library's handle only before its first use, to correct a mistake. When someone is
+deleted, nobody soon gets their address, so letters meant for them do not reach a
+stranger:
+
+| Deleted (by its holder, the admin, the operator or expiry) | Its address is held |
+|---|---|
+| A person, in any library | `[libraries] name_reuse_days` (180) |
+| A library nobody used | not at all |
+| A library that was used, not established yet | `name_reuse_days` |
+| An established library | `handle_reuse_days` (0 = never given again) |
+
+0 means never for both settings. A library is **established** once it was used, its
+probation ended and it was online (a request by its own token) on
+`established_active_days` (30) different UTC days. This says nothing about who is behind
+it; the reader never calls it "verified". A held handle keeps its lookalikes too. A
+look-up of a held address answers "no longer here" (`gone`), so any signed-in reader can
+learn that someone had it. The library's admin sees the held names on
+**Settings → Hub**. Nobody releases one early, the operator neither; the daily run frees
+them, so up to a day after their term. Names freed by a hub of 0.27 or before are not
+held.
+
+**The hub's own DNS name is permanent too:** it is the end of every address
+(`olga.smiths@hub.example.org`), and nothing forwards addresses to a renamed hub. Choose
+one you will keep.
 
 - `shelfgauge hub registration` shows the rule, the pause, the proof of work, the new
-  libraries of the last hour and day, those in probation and those holding their
-  handles; `hub registration open|invite|closed --reason` writes `hub.toml` and makes
+  libraries of the last hour and day, those in probation and the established ones; `hub registration open|invite|closed --reason` writes `hub.toml` and makes
   the serving hub reload it; `hub registration pause --for 2h --reason` refuses new
   libraries for a while whatever the setting, `resume --reason` lifts it.
 - `shelfgauge hub deny add|remove <network> --reason` (an address or a CIDR range)
   refuses new libraries from a network; `hub deny` lists them.
 - `shelfgauge hub probation <n> end|extend --days N --reason` ends a library's
-  probation now or lengthens it; `hub library <n> establish|unestablish --reason` sets
-  or takes away the hold on its handle by hand (an unestablished library counts its
+  probation now or lengthens it; `hub library <n> establish|unestablish --reason` makes
+  it established or takes that away by hand (an unestablished library counts its
   days online from 0 again). The library's admin is told each with the reason.
 
 **Looking libraries up** (`[lookup]`): a signed-in reader finds a library on this hub
 by its address (`/to#smiths`). `per_hour` (60) limits look-ups per account,
-`unknown_per_day` (20) the answers "no such library" per account (once used up, every
+`unknown_per_day` (20) the answers "no such address" and "no longer here" per account (once used up, every
 look-up of that account is refused for a day, so guessing handles stops),
 `max_card_bytes` (2048) the size of a library's signed card and `max_key_changes`
 (100) the signed key changes the hub keeps per library (beyond it, Change library keys

@@ -719,7 +719,7 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             json(serde_json::json!({ "login_key": login_key, "name": "numbat-renamed" })),
         )
         .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(status, StatusCode::CONFLICT);
         // Add a device (V3 Phase 42): the member's phone makes a pairing with the key
         // slots sealed under its one-time key; the new device gets them.
         let device_payload = b64(b"Device-Pairing-Slots-Kiwi");
@@ -946,7 +946,6 @@ async fn hub_secrets_and_publication_ids_are_never_logged() {
             "invite redeemed",
             "signed in",
             "failed sign-in",
-            "name changed",
             "password changed",
             "device paired",
             "publication deleted",

@@ -4,7 +4,7 @@
 <p>Its bookmarks, quotes, notes, reading places and settings are deleted, and its devices are signed out. This cannot be undone.</p>
 <p>Its Markdown export is kept in <code>{{ folder }}</code>.</p>
 {%- if on_hub %}
-<p>Its account on the hub is deleted after a delay the hub sets: until then the person can sign in, read and export their personal data, and you can cancel the deletion in Settings → Profiles. The profile goes here when the account does.</p>
+<p>Its account on the hub is deleted after a delay the hub sets: until then the person can sign in, read and export their personal data, and you can cancel the deletion in Settings → Profiles. The profile goes here when the account does. Their name on the hub is then not given to anyone else for a time the hub sets.</p>
 {%- endif %}
 {%- if let Some(n) = exported %}
 <div class="notice settings-notice ok" role="status"><span>Exported {{ n }} annotations to {{ folder }}.</span></div>

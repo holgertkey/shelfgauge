@@ -1056,8 +1056,7 @@ otherwise.
   Only the library publishes; member accounts read.
 - **Addresses** (`shelfgauge_core::address`): name and handle are 3–32 of ASCII
   `a–z 0–9 . _ -`, first and last a letter or digit, stored in lower case; the name is
-  unique in its library, the handle on the hub; an old name or handle is free at
-  once. Display names (any script) live in the sealed `profile` record.
+  unique in its library, the handle on the hub; both are chosen for good (V3 Phase 54, below). Display names (any script) live in the sealed `profile` record.
 - **Passwords** (`shelfgauge_core::password`, also in the WASM module): NFKC, Argon2id
   with a random 16-byte salt per account (default and built-in minimum m = 19 MiB,
   t = 2, p = 1; `[passwords]` in `hub.toml` may raise them, never lower; the reader
@@ -1319,17 +1318,26 @@ otherwise.
   `unused_library_days`, erases `reg_network` after probation, establishes
   (`established_at`) the used libraries out of probation online on
   `established_active_days` UTC days (`active_days`/`last_active_day`, counted by the
-  library's own token in `authenticate`), and frees retired handles after
-  `handle_reuse_days`. A real change of the handle (`store::set_handle`, not to the
+  library's own token in `authenticate`), and frees held addresses (below). A real change of the handle (`store::set_handle`, not to the
   same one) sets `active_days` to 0 and `last_active_day` to NULL (Phase 44.1,
-  decision 7): holding a handle costs its days online after it was chosen, so a
+  decision 7): being established costs its days online after the handle was chosen, so a
   library kept online under a throwaway handle cannot take a wanted one the day before
-  it is established. An established library's **Change handle** answers
-  `409 handle_held`; deleting one (`delete_library_rows`) moves its handle and skeleton to
-  `retired_handles` (no id). Handles are compared by `handle_skeleton` too
+  it is established. **Permanent addresses** (V3 Phase 54): `store::set_handle` answers
+  `409 handle_held` once the library was used or established
+  (`Standing::handle_fixed`), and `POST /api/name` and `/api/library/owner/name` always
+  `409 name_fixed` (kept for libraries of 0.27). Deleting a library
+  (`delete_library_rows`) moves the handle and skeleton of a used one to
+  `retired_handles` (no id; `established`, schema V19), freed by the daily sweep after
+  `handle_reuse_days` (established) or `name_reuse_days` (only used). Every way a member
+  account ends apart from its library goes through `store::end_accounts`, which writes
+  its name, public id and the time into `held_names` (deleted with the library) in the
+  same transaction; `name_taken` refuses a held name, by exact match. `POST /api/lookup`
+  answers `410 gone` for a held handle, a held name and anyone in a retired library, and
+  counts it as an unknown answer. Handles are compared by `handle_skeleton` too
   (`libraries.handle_skeleton`, not unique), against live and retired ones; member
   names are not folded. `GET /api/library/state` answers `probation_until`,
-  `unused_delete_at`, `first_used`, `handle_held`, `handle_held_earliest`,
+  `unused_delete_at`, `first_used`, `handle_held`, `established`, `held_names` (with
+  `until`, the newest 100),
   `invites_per_day` and the probation's caps. The library solves the challenge on
   every core in the background (`Challenge::solve`, at most 26 bits) while the page
   refreshes itself (`Registering` in `AppState`), waits out pauses up to an hour,
@@ -1340,8 +1348,9 @@ otherwise.
   /24 or /64, during probation only), when each library was created (a day of
   `registrations`, deleted ones included), the hashes of spent challenges for 5
   minutes, the deny list and the pause with the operator's reasons, a library's
-  first use, days online (a count and the last day), when it came to hold its handle,
-  and the retired handles with their day. Never logged: challenges, nonces, networks,
+  first use, days online (a count and the last day), when it was established,
+  and the retired handles with their day. Since Phase 54 also the names and public ids of
+  deleted accounts, until the hold ends. Never logged: challenges, nonces, networks,
   handles.
 - **What the hub sees, Phase 45 additions:** one more write of the library into a
   member's account when it takes requests up (`seen`, right after the pending check
@@ -1624,7 +1633,12 @@ otherwise.
   (`in:<sender>:<id>` / `out:<to>:<id>`, with the hub's time) and `contact` (by the
   correspondent's public id, up to four pinned keys): a person's first key is trusted
   on first use, a library's is checked against its pin (`lookup.currentKeys`); a key
-  that differs holds the letters (`pending`) until **Continue** or their deletion. A
+  that differs holds the letters (`pending`) until **Continue** or their deletion. An
+  address that went to another account (V3 Phase 54, `claimAddress`): contacts are kept
+  by account, so a look-up or a letter that brings a known address under another account
+  id marks the earlier contact `former` and the later one `instead_of`; until
+  **Continue** (`acceptHolder`) nothing is sent to it (`AddressTaken` from `find`,
+  `write` and `send`: New letter, a group's addresses, Allow letters from, a reply). A
   letter written is kept first (`sending`), then sent; refused, it stays with
   **Send again**. The page `/mail` (the Mail tab with its unread count; Phase 53.2)
   is a shell page of its own, `templates/hub/mail.html`, with the reading view's
@@ -2053,7 +2067,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   password; at the device limit the page lists the devices to remove one), **Invite**
   (`/invite#…`: the library's name and `@handle` before anything is spent, then name,
   display name, colour and password), My account (`/device`: per account the address,
-  devices with **Remove**, **Change password**, **Change name**, **Leave library**,
+  devices with **Remove**, **Change password**, **Leave library**,
   **Sign out**), notices of a new device and of a password changed elsewhere. Several
   accounts per browser: the registry database `shelfgauge-reader` and one database
   `shelfgauge-account-<id>` per account (keys non-extractable, records, outbox,

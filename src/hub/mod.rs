@@ -195,8 +195,8 @@ pub enum HubError {
     /// The address or the password is wrong (never told apart).
     #[error("the address or the password is wrong")]
     InvalidLogin,
-    /// The name is taken by another account of the library.
-    #[error("this name is taken in the library")]
+    /// The name is taken by another account of the library, or held after a deleted one.
+    #[error("this name is taken in the library, or was until not long ago")]
     NameTaken,
     /// The handle, or one that looks like it, is taken by another library on the hub
     /// or was retired.
@@ -249,9 +249,12 @@ pub enum HubError {
     /// The proof of work is missing, wrong, expired or used: get a new challenge.
     #[error("the proof of work is missing, wrong or expired; get a new challenge")]
     InvalidProof,
-    /// The library holds its handle (it is established): it can no longer be changed.
-    #[error("the library holds its handle: it can no longer be changed")]
+    /// The library was used (or established): its handle can no longer be changed.
+    #[error("the library is in use: its handle can no longer be changed")]
     HandleHeld,
+    /// A person's name is chosen for good (V3 Phase 54).
+    #[error("a name on the hub is chosen for good and cannot be changed")]
+    NameFixed,
     /// The library created as many invites of new members today as the hub allows;
     /// retry after the duration.
     #[error("the library created as many invites today as the hub allows")]
@@ -259,6 +262,9 @@ pub enum HubError {
     /// No library has this address (or it is suspended).
     #[error("no library has this address")]
     NoSuchAddress,
+    /// Whoever had this address was deleted; it is held (V3 Phase 54).
+    #[error("whoever had this address is no longer here")]
+    AddressGone,
     /// The address is a person's or a pattern: only libraries are looked up for now.
     #[error("only a library's address can be looked up")]
     NotALibrary,
@@ -378,8 +384,10 @@ impl HubError {
             Self::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             Self::InvalidProof => (StatusCode::FORBIDDEN, "invalid_proof"),
             Self::HandleHeld => (StatusCode::CONFLICT, "handle_held"),
+            Self::NameFixed => (StatusCode::CONFLICT, "name_fixed"),
             Self::InviteLimit(_) => (StatusCode::TOO_MANY_REQUESTS, "invite_limit"),
             Self::NoSuchAddress => (StatusCode::NOT_FOUND, "no_such_address"),
+            Self::AddressGone => (StatusCode::GONE, "gone"),
             Self::NotALibrary => (StatusCode::BAD_REQUEST, "not_a_library"),
             Self::OtherHub => (StatusCode::BAD_REQUEST, "other_hub"),
             Self::KeyChange(_) => (StatusCode::CONFLICT, "key_change"),
@@ -1059,7 +1067,7 @@ impl Hub {
             ));
         }
         let conn = self.lock();
-        store::delete_account(&conn, account.id)?;
+        store::delete_account(&conn, account.id, now)?;
         let entry = operator::Action {
             action: "account-delete",
             library: Some(account.library),
@@ -1253,10 +1261,7 @@ impl Hub {
             operator::add_notice(&conn, *library, "established", None, "", "", now)?;
         }
         if !established.is_empty() {
-            tracing::info!(
-                count = established.len(),
-                "libraries now hold their handles"
-            );
+            tracing::info!(count = established.len(), "libraries now established");
         }
         Ok(())
     }

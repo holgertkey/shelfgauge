@@ -114,7 +114,7 @@ export async function currentKeys(p, full) {
     body.since = kept.value.generation;
   }
   const response = await store.api("lookup", store.json("POST", body), p.token);
-  if (response.status === 404) {
+  if (response.status === 404 || response.status === 410) {
     throw new KeysNotTaken(`No library has the address ${full} any more.`);
   }
   if (!response.ok) {
@@ -192,6 +192,9 @@ async function answerNodes(p, parsed, response, redraw) {
   const el = ui.el;
   if (response.status === 404) {
     return [el("p", { role: "status" }, `No library has the address ${parsed.full}. Check its spelling, or ask for a link to it.`)];
+  }
+  if (response.status === 410) {
+    return [el("p", { role: "status" }, `The library ${parsed.full} is no longer here: it was deleted from the hub.`)];
   }
   if (response.status === 429) {
     return [el("p", { role: "status" }, "Too many look-ups for now: try again later.")];

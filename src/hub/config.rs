@@ -83,12 +83,17 @@ invites_per_day = 10
 # A library nobody used (no sign-in on a device, no publication) is deleted this many
 # days after its creation, and its handle is free again (0 = never).
 unused_library_days = 7
-# A library holds its handle (Change handle is refused; when it is deleted, its handle
-# is retired) once it was used, its probation ended and it was online on this many
-# different days (0 = at the end of probation).
+# A library is established once it was used, its probation ended and it was online on
+# this many different days (0 = at the end of probation): when it is deleted, its
+# handle waits `handle_reuse_days`.
 established_active_days = 30
-# Days before the retired handle of a deleted library may be taken again (0 = never).
+# Days before the handle of a deleted established library may be taken again (0 =
+# never).
 handle_reuse_days = 0
+# Days before the name of a deleted person may be given to someone else in the same
+# library, and before the handle of a deleted library that was used but not
+# established may be taken again (0 = never). Nobody releases them earlier.
+name_reuse_days = 180
 # A member account none of whose devices made a request for this many days is deleted;
 # a library is deleted with everything it stores when neither it nor any device of its
 # accounts made a request for this long (0 = never).
@@ -490,10 +495,14 @@ pub struct LibrariesConfig {
     pub invites_per_day: u32,
     /// Days after which a library nobody used is deleted; 0 = never.
     pub unused_library_days: u32,
-    /// The days online a used library needs after probation to hold its handle.
+    /// The days online a used library needs after probation to be established.
     pub established_active_days: u32,
-    /// Days before a retired handle may be taken again; 0 = never.
+    /// Days before the handle of a deleted established library may be taken again; 0 =
+    /// never.
     pub handle_reuse_days: u32,
+    /// Days before the name of a deleted account, or the handle of a deleted library
+    /// that was used but not established, may be taken again; 0 = never.
+    pub name_reuse_days: u32,
     /// Days without a request after which a member account (by its own devices) or a
     /// library (by its token or any device of its accounts) is deleted; 0 = never.
     pub expiry_days: u32,
@@ -531,6 +540,7 @@ impl Default for LibrariesConfig {
             unused_library_days: 7,
             established_active_days: 30,
             handle_reuse_days: 0,
+            name_reuse_days: 180,
             expiry_days: 0,
             expiry_warning_days: 30,
             deletion_delay_days: 14,

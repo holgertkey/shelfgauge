@@ -314,7 +314,7 @@ impl ClientError {
                     .to_owned()
             }
             Some("handle_held") => {
-                "The library holds its handle on the hub: it can no longer be changed.".to_owned()
+                "The library is in use on the hub: its handle can no longer be changed.".to_owned()
             }
             Some("registration_closed") => {
                 "This hub creates no new libraries (its operator closed registration).".to_owned()
@@ -334,7 +334,9 @@ impl ClientError {
                     .to_owned()
             }
             Some("name_taken") => {
-                "This name is taken in the library; choose another one.".to_owned()
+                "This name is taken in the library, or was until not long ago; choose \
+                 another one."
+                    .to_owned()
             }
             Some("invalid_secret") => "The code is not valid (wrong, used or expired).".to_owned(),
             Some("quota_exceeded") => format!("The hub refused: {}.", self.hub_message()),
@@ -546,12 +548,13 @@ pub struct LibraryState {
     /// When the hub deletes it unless someone signs in or it publishes a book.
     #[serde(default)]
     pub unused_delete_at: Option<i64>,
-    /// Whether it holds its handle (it can no longer change it).
+    /// Whether it can no longer change its handle (it was used, V3 Phase 54).
     #[serde(default)]
     pub handle_held: bool,
-    /// The earliest time it may hold its handle, if it does not yet.
+    /// The names of deleted members nobody gets yet, newest first (empty from an older
+    /// hub).
     #[serde(default)]
-    pub handle_held_earliest: Option<i64>,
+    pub held_names: Vec<HeldName>,
     /// What it stores.
     pub usage: LibraryUsage,
     /// Its quotas in effect (0 = no limit).
@@ -561,6 +564,15 @@ pub struct LibraryState {
     /// Its outward counters of today (V3 Phase 56; empty from an older hub).
     #[serde(default)]
     pub today: crate::hub::operator::LibraryDay,
+}
+
+/// A deleted member's name in [`LibraryState`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HeldName {
+    /// The name.
+    pub name: String,
+    /// Until when nobody in the library gets it; `None`: never again.
+    pub until: Option<i64>,
 }
 
 /// The usage in [`LibraryState`].
@@ -1548,17 +1560,6 @@ impl HubClient {
         empty(response)
     }
 
-    /// `POST /api/library/owner/name`.
-    pub fn set_owner_name(&self, token: &Secret, name: &str) -> Result<(), ClientError> {
-        let response = self
-            .agent()
-            .post(self.url.api("library/owner/name"))
-            .header("Authorization", bearer(token))
-            .send_json(json!({ "name": name }))
-            .map_err(transport)?;
-        empty(response)
-    }
-
     /// `POST /api/pairings`: a one-time pairing secret for the owner's phone, with
     /// `slots` (the owner's account and personal keys) sealed under a fresh one-time
     /// key as its payload.
@@ -1803,26 +1804,6 @@ impl HubClient {
                     "generations": generations,
                 },
                 "rev": rev,
-            }))
-            .map_err(transport)?;
-        empty(response)
-    }
-
-    /// `POST /api/name` with a device token (the current password's login key when
-    /// the account has one).
-    pub fn set_name(
-        &self,
-        token: &Secret,
-        login_key: Option<&[u8; 32]>,
-        name: &str,
-    ) -> Result<(), ClientError> {
-        let response = self
-            .agent()
-            .post(self.url.api("name"))
-            .header("Authorization", bearer(token))
-            .send_json(json!({
-                "login_key": login_key.map(|k| URL_SAFE_NO_PAD.encode(k)),
-                "name": name,
             }))
             .map_err(transport)?;
         empty(response)

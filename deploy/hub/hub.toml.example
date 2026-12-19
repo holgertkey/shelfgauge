@@ -44,10 +44,13 @@ probation_invites_per_day = 3
 invites_per_day = 10
 # A library nobody used (no sign-in on a device, no book) is deleted after a week.
 unused_library_days = 7
-# A used library holds its handle after probation and 30 days online; a deleted one's
-# handle is never given out again (0 = never; e.g. 730 for two years).
+# A used library is established after probation and 30 days online; the handle of a
+# deleted established one is never given out again (0 = never; e.g. 730 for two years).
 established_active_days = 30
 handle_reuse_days = 0
+# The name of a deleted person, and the handle of a deleted library that was used but
+# not established, are not given to anyone else for this many days (0 = never).
+name_reuse_days = 180
 # Accounts and libraries unused for a year are deleted (0 = never).
 expiry_days = 365
 # The library's admin sees a member's expiry date this many days ahead.

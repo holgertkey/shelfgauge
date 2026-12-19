@@ -143,6 +143,67 @@ function newContact(id, kind, address, library) {
   return { account: id, kind, address, library, name: "", keys: [] };
 }
 
+/**
+ * Notes that `contact` (a person, its `address` set) had its address at `at` (the
+ * hub's time): another person kept here under the same address is its former holder
+ * (V3 Phase 54: their account was deleted, the name went to someone else later). The
+ * later of the two gets `instead_of` until the person accepts it (`acceptHolder`), the
+ * earlier `former`. The other contact is kept here, `contact` by the caller.
+ */
+export async function claimAddress(p, contact, at, known = null) {
+  if (contact.kind !== "person" || !contact.address) {
+    return;
+  }
+  contact.address_at = Math.max(Number(contact.address_at) || 0, at);
+  // A late letter of a former holder: the later one stays as the person decided.
+  const wasFormer = Boolean(contact.former);
+  delete contact.former;
+  for (const other of (known || await contacts(p)).values()) {
+    if (other.account === contact.account || other.kind !== "person"
+      || other.address !== contact.address || other.former) {
+      continue;
+    }
+    const later = (Number(other.address_at) || 0) > contact.address_at;
+    if (later && wasFormer) {
+      contact.former = true;
+      continue;
+    }
+    const [now, before] = later ? [other, contact] : [contact, other];
+    before.former = true;
+    delete before.instead_of;
+    now.instead_of = { account: before.account, name: before.name || "" };
+    await keepContact(p, other);
+  }
+}
+
+/**
+ * `claimAddress` for a look-up's answer: the hub names the current holder, so `contact`
+ * is the latest whatever this device's clock says.
+ */
+async function claimCurrent(p, contact) {
+  const known = await contacts(p);
+  const latest = [...known.values()]
+    .filter((other) => other.address === contact.address && other.account !== contact.account)
+    .reduce((at, other) => Math.max(at, (Number(other.address_at) || 0) + 1), nowS());
+  await claimAddress(p, contact, latest, known);
+}
+
+/** Accepts contact `id` as the new holder of its address (the person decided). */
+export async function acceptHolder(p, id) {
+  const contact = await contactOf(p, id);
+  if (contact && contact.instead_of) {
+    delete contact.instead_of;
+    await keepContact(p, contact);
+    store.push(p).catch(() => {});
+  }
+}
+
+/** That the address of `contact` is now someone else's, for the person. */
+function takenText(contact) {
+  const before = contact.instead_of && contact.instead_of.name ? ` (${contact.instead_of.name})` : "";
+  return `${contact.address} is now someone else than the person you knew there${before}.`;
+}
+
 /** The full address of a library's handle on this hub. */
 async function libraryAddress(handle) {
   const wasm = await account.wasm();
@@ -296,6 +357,7 @@ export async function absorb(p) {
         contact.name = String(letter.from.name);
       }
       contact.last_at = Math.max(Number(contact.last_at) || 0, Number(stamp.at) || 0);
+      await claimAddress(p, contact, Number(stamp.at) || 0, known);
       await keepContact(p, contact);
       known.set(stamp.sender, contact);
       out.taken += 1;
@@ -479,6 +541,17 @@ export class KeyChanged extends Error {
   }
 }
 
+/**
+ * Thrown when an address kept here belongs to another account than before (V3 Phase
+ * 54): the person decides before anything is sent.
+ */
+export class AddressTaken extends Error {
+  constructor(contact) {
+    super(takenText(contact));
+    this.contact = contact;
+  }
+}
+
 function refusal(status, code, message, retryAfter) {
   switch (code) {
     case "not_allowed":
@@ -500,6 +573,8 @@ function refusal(status, code, message, retryAfter) {
       return "This library takes no letters.";
     case "own_library":
       return "This is your own library: write to its people instead.";
+    case "gone":
+      return "They are no longer here: the account was deleted.";
     case "no_such_address":
       return "No one has this address any more.";
     case "suspended":
@@ -517,7 +592,7 @@ function refusal(status, code, message, retryAfter) {
  * Looks up `text` (a person's address `name.library`, or a library's `library`) for
  * account `p`: `{ kind, id, address, name, key: { generation, public } }`. The key is
  * judged against the pin (a person's `contact`, a library's `pin`); a change throws
- * KeyChanged.
+ * KeyChanged, an address that went to another account AddressTaken.
  */
 export async function find(p, text, { needKey = true } = {}) {
   const wasm = await account.wasm();
@@ -551,6 +626,9 @@ export async function find(p, text, { needKey = true } = {}) {
     throw new NotSent(`${parsed.full} is on another hub: letters go to people of this hub only.`, "other_hub");
   }
   const response = await store.api("lookup", store.json("POST", { address: handle }), p.token);
+  if (response.status === 410) {
+    throw new NotSent(`${parsed.full} is no longer here: the account or its library was deleted.`, "gone");
+  }
   if (response.status === 404) {
     throw new NotSent(`No one has the address ${parsed.full}.`, "no_such_address");
   }
@@ -562,6 +640,14 @@ export async function find(p, text, { needKey = true } = {}) {
   if (found.kind !== "person" || typeof found.account !== "string") {
     throw new NotSent(`${parsed.full} is not a person's address.`, "address");
   }
+  const contact = (await contactOf(p, found.account)) || newContact(found.account, "person", found.address, found.library);
+  contact.address = found.address;
+  contact.library = found.library;
+  await claimCurrent(p, contact);
+  if (contact.instead_of && !found.mail) {
+    await keepContact(p, contact);
+    throw new AddressTaken(contact);
+  }
   if (!found.mail) {
     if (!needKey) {
       return { kind: "person", id: found.account, address: found.address, full: parsed.full, name: "", key: null };
@@ -569,9 +655,6 @@ export async function find(p, text, { needKey = true } = {}) {
     throw new NotSent(`${parsed.full} cannot receive letters yet.`, "no_mail_key");
   }
   const key = { generation: found.mail.generation, public: found.mail.public };
-  const contact = (await contactOf(p, found.account)) || newContact(found.account, "person", found.address, found.library);
-  contact.address = found.address;
-  contact.library = found.library;
   if (!knows(contact, key.public)) {
     if ((contact.keys || []).length) {
       throw new KeyChanged(`The keys of ${parsed.full} changed. It may be a new start of their account, or someone posing as them.`, contact, key);
@@ -579,6 +662,9 @@ export async function find(p, text, { needKey = true } = {}) {
     accept(contact, key);
   }
   await keepContact(p, contact);
+  if (contact.instead_of) {
+    throw new AddressTaken(contact);
+  }
   return { kind: "person", id: found.account, address: found.address, full: parsed.full, name: contact.name || "", key };
 }
 
@@ -599,7 +685,7 @@ async function pinnedKey(p, id) {
  * Writes the letter `text` from account `p` to `to` (`{ kind, id, address, key? }`,
  * as `find` gives it or a conversation's contact), answering `replyTo` (a letter id)
  * if given: kept here first, then sent. Throws NotSent or KeyChanged; the letter then
- * stays here as not sent (Send again).
+ * stays here as not sent (Send again). AddressTaken comes before anything is kept.
  */
 export async function write(p, to, text, { replyTo = null, quote = null, attachments = [] } = {}) {
   if (!p.personal) {
@@ -620,6 +706,9 @@ export async function write(p, to, text, { replyTo = null, quote = null, attachm
     state: "sending", read: true, updated_at: nowS(),
   };
   const contact = (await contactOf(p, to.id)) || newContact(to.id, to.kind, to.address, to.library || "");
+  if (contact.instead_of) {
+    throw new AddressTaken(contact);
+  }
   contact.kind = to.kind;
   contact.address = to.address || contact.address;
   contact.last_at = value.at;
@@ -635,6 +724,9 @@ export async function write(p, to, text, { replyTo = null, quote = null, attachm
 export async function send(p, value) {
   const wasm = await account.wasm();
   const contact = await contactOf(p, value.with);
+  if (contact && contact.instead_of) {
+    throw new AddressTaken(contact);
+  }
   const library = contact && contact.kind === "library";
   let key = await pinnedKey(p, value.with);
   if (!key) {
@@ -684,8 +776,21 @@ export async function send(p, value) {
     if (answer.error === "stale_keys" && attempt === 0) {
       // Their key changed since it was pinned: looked up again, and judged.
       try {
-        key = (await find(p, contact.address)).key;
+        const found = await find(p, contact.address);
+        if (found.id !== value.with) {
+          throw new NotSent(refusal(0, "gone"), "gone");
+        }
+        key = found.key;
       } catch (e) {
+        if (e instanceof AddressTaken || e.code === "gone") {
+          // Deleted meanwhile (their address may be someone else's already): the
+          // letter is not for a new holder.
+          value.state = "failed";
+          value.error = "gone";
+          value.updated_at = nowS();
+          await store.write(p, LETTER, value.id, value);
+          throw new NotSent(refusal(0, "gone"), "gone", value);
+        }
         e.letter = value;
         throw e;
       }
@@ -2051,6 +2156,8 @@ function writeForm({ to = null, done }) {
               form.requestSubmit();
             }
           }, { status }));
+      } else if (e instanceof AddressTaken) {
+        status.replaceChildren(...holderQuestion(p, e, () => form.requestSubmit(), status));
       } else if (e instanceof NotSent && e.kept) {
         // Kept here as not sent: shown in the conversation with Send again.
         flash = e.message;
@@ -2068,6 +2175,15 @@ function writeForm({ to = null, done }) {
     }
   });
   return form;
+}
+
+/** The question of an AddressTaken `e`: Continue accepts the new holder, then `again()`. */
+function holderQuestion(p, e, again, status) {
+  return [ui.el("span", {}, `${e.message} Continue only if you mean the new person. `),
+    button("Continue", async () => {
+      await acceptHolder(p, e.contact.account);
+      await again();
+    }, { status })];
 }
 
 /** Opens conversation `id` (a letter of it: `letter`) through the fragment. */
@@ -2110,6 +2226,19 @@ function conversationNodes(conv) {
   const p = page.p;
   const open = conv.contact.account;
   const nodes = [el("h1", { class: "mail-with" }, ...who(conv.contact)), ...notices()];
+  if (conv.contact.former) {
+    nodes.push(el("div", { class: "notice hub-notice", role: "status" },
+      el("span", {}, `This person is no longer here: ${fullOf(conv.contact)} is someone else now.`)));
+  }
+  if (conv.contact.instead_of) {
+    nodes.push(el("div", { class: "notice error", role: "alert" },
+      el("span", {}, `${takenText(conv.contact)} Continue only if you mean the new person.`),
+      button("Continue", async () => {
+        await acceptHolder(p, open);
+        await load();
+        draw();
+      })));
+  }
   if (conv.contact.pending) {
     nodes.push(el("div", { class: "notice error", role: "alert" },
       el("span", {}, `The keys of ${fullOf(conv.contact)} changed: their new letters wait. It may be a new start of their account, or someone posing as them. Continue only if you trust it, e.g. they told you so.`),
@@ -2256,14 +2385,23 @@ function membersNode(g) {
   }
   const body = [ul];
   if (starter) {
+    const invite = async () => {
+      try {
+        await inviteToGroup(p, g.key, field.value.split(","), "");
+      } catch (e) {
+        if (!(e instanceof AddressTaken)) {
+          throw e;
+        }
+        status.replaceChildren(...holderQuestion(p, e, invite, status));
+        return;
+      }
+      field.value = "";
+      await load();
+      draw();
+    };
     const field = el("input", { type: "text", name: "invite", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "juri.mylib, anna.smiths", "aria-label": "Invite people" });
     body.push(el("div", { class: "mail-members-invite" }, field,
-      button("Invite", async () => {
-        await inviteToGroup(p, g.key, field.value.split(","), "");
-        field.value = "";
-        await load();
-        draw();
-      }, { status }),
+      button("Invite", invite, { status }),
       button("Rename", async () => {
         const name = prompt("The group's name:", g.name);
         if (name === null || !name.trim()) {
@@ -3733,7 +3871,11 @@ export async function settingsSection(p, helpers) {
       await setPerson(p, "allow", found.id);
       section.replaceWith(await settingsSection(p, helpers));
     } catch (e) {
-      status.textContent = e && e.message ? e.message : String(e);
+      if (e instanceof AddressTaken) {
+        status.replaceChildren(...holderQuestion(p, e, () => form.requestSubmit(), status));
+      } else {
+        status.textContent = e && e.message ? e.message : String(e);
+      }
     } finally {
       allowButton.disabled = false;
     }

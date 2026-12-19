@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::{date, date_time, render};
-use crate::hub::address::{normalize_label, read_label};
+use crate::hub::address::normalize_label;
 use crate::hub_client::keys;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
 use crate::hub_client::{ClientError, HubClient, HubUrl};
@@ -119,7 +119,6 @@ fn done_text(done: Option<&str>) -> Option<String> {
         match done? {
             "synced" => "Synced with the hub.",
             "removed" => "The device was removed from your hub account.",
-            "renamed" => "Your address on the hub changed.",
             "password" => "Your hub password is set: sign in with it in the hub reader.",
             "here" => {
                 "This computer is one of your devices now: your marks and reading \
@@ -390,8 +389,6 @@ pub(crate) struct HubForm {
     #[serde(default)]
     device: String,
     #[serde(default)]
-    name: String,
-    #[serde(default)]
     password: String,
     #[serde(default)]
     repeat: String,
@@ -546,33 +543,6 @@ pub(crate) async fn save(
                 Ok(()) => {
                     tracing::info!(profile = id.0, device, "hub device removed");
                     Outcome::Done("removed")
-                }
-                Err(text) => Outcome::Refused(text),
-            }
-        }
-        ("name", Some(library)) if here.is_some() => {
-            let (account, (_, token)) = here.expect("checked");
-            let Some(name) = read_label(&form.name) else {
-                return refused(&state, &current, mode, NAME_RULES.to_owned()).await;
-            };
-            let client = state.hub_client(&library.hub_url);
-            let (sent, current_password) = (name.clone(), form.current.clone());
-            let changed = blocking(move || {
-                let opened =
-                    super::hub_here::open_current(&client, &token, &account, &current_password)?;
-                client
-                    .set_name(&token, opened.login_key.as_ref(), &sent)
-                    .map_err(|e| e.user_text())
-            })
-            .await?;
-            match changed {
-                Ok(()) => {
-                    super::profiles::user(&state, move |_, conn| {
-                        Ok(store::set_name(conn, id, &name)?)
-                    })
-                    .await?;
-                    tracing::info!(profile = id.0, "hub account name changed");
-                    Outcome::Done("renamed")
                 }
                 Err(text) => Outcome::Refused(text),
             }

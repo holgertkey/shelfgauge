@@ -179,7 +179,7 @@ pub enum HubCommand {
     Libraries,
     /// Show one library in detail (the number from `hub libraries`) with the operator
     /// log's entries about it; `suspend` or `resume` it, `establish` or
-    /// `unestablish` its hold on its handle, or `reset-keys` (it lost its keys).
+    /// `unestablish` it, or `reset-keys` (it lost its keys).
     Library {
         /// The library's internal number.
         library: i64,
@@ -315,7 +315,7 @@ pub enum StateCommand {
         #[arg(long)]
         reason: String,
     },
-    /// Let the library hold its handle now (it can no longer change it, and a
+    /// Make the library established now (it can no longer change its handle, and a
     /// deletion retires it): the "official status", which says nothing about who is
     /// behind it.
     Establish {
@@ -323,7 +323,7 @@ pub enum StateCommand {
         #[arg(long)]
         reason: String,
     },
-    /// Take the hold on its handle away; it counts its days online from 0 again.
+    /// Take the established status away; it counts its days online from 0 again.
     Unestablish {
         /// Why (told to the library's admin).
         #[arg(long)]

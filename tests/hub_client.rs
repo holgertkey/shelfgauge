@@ -242,11 +242,8 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
     let summary = &hub.state.hub().libraries().unwrap()[0];
     assert_eq!(summary.usage.accounts, 1);
 
-    // The owner's name and hub password, set on this computer.
-    let renamed = lib
-        .post("/profile/devices", &[("action", "name"), ("name", "Anna")])
-        .await;
-    assert_eq!(renamed.location(), "/profile/devices?done=renamed");
+    // Its name is chosen for good; the hub password is set on this computer.
+    assert!(!page.body.contains("Change name"), "{}", page.body);
     let password = "Correct horse battery";
     let short = lib
         .post(
@@ -276,7 +273,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             Method::POST,
             "prelogin",
             None,
-            Some(serde_json::json!({ "address": "anna.home" })),
+            Some(serde_json::json!({ "address": "admin.home" })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -290,7 +287,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             "login",
             None,
             Some(serde_json::json!({
-                "address": "anna.home",
+                "address": "admin.home",
                 "login_key": URL_SAFE_NO_PAD.encode(derived.login_key),
             })),
         )
@@ -2143,7 +2140,7 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     assert!(page.body.contains("New on the hub: until"), "{}", page.body);
     assert!(
         page.body
-            .contains("You can still change your handle until it is held"),
+            .contains("The library is in use: its handle can no longer be changed"),
         "{}",
         page.body
     );
@@ -2224,8 +2221,6 @@ async fn a_suspended_librarys_changes_wait_and_are_sent_after_a_resume() {
 async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
     let hub = TestHub::start().await;
     let lib = Lib::registered(&hub).await;
-    let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
-    let olga = hub.redeem(&secret, &one_time, "olga").await;
     let page = lib.get("/settings/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
@@ -2249,9 +2244,21 @@ async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
         .await;
     assert_eq!(changed.location(), "/settings/hub?done=handle");
     assert_eq!(lib.hub_library().handle, "smith-family");
-    // The member's device stays signed in; the new address signs in.
-    let (status, _) = hub.api(Method::GET, "sync", Some(&olga.token), None).await;
-    assert_eq!(status, StatusCode::OK);
+    // A member signs in under the corrected handle; from then on it stays, and the
+    // page offers no change (V3 Phase 54).
+    let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
+    let olga = hub.redeem(&secret, &one_time, "olga").await;
+    let page = lib.get("/settings/hub").await;
+    assert!(page.body.contains("its handle can no longer be changed"));
+    assert!(!page.body.contains("Change handle"), "{}", page.body);
+    let refused = lib
+        .post(
+            "/settings/hub",
+            &[("action", "handle"), ("handle", "smithies")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(lib.hub_library().handle, "smith-family");
     let (status, _) = hub
         .api(
             Method::POST,
@@ -2264,6 +2271,23 @@ async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
+    // Olga leaves: the admin sees her name held.
+    let (status, _) = hub
+        .api(
+            Method::DELETE,
+            "account",
+            Some(&olga.token),
+            Some(serde_json::json!({ "login_key": URL_SAFE_NO_PAD.encode([1u8; 32]) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let page = lib.get("/settings/hub").await;
+    assert!(
+        page.body
+            .contains("Names of deleted members, not given to anyone else: olga until "),
+        "{}",
+        page.body
+    );
 }
 
 #[tokio::test]
@@ -2307,11 +2331,6 @@ async fn typed_names_and_handles_may_keep_a_leading_mark() {
         .await;
     assert_eq!(changed.location(), "/settings/hub?done=handle");
     assert_eq!(lib.hub_library().handle, "smiths");
-    let renamed = lib
-        .post("/profile/devices", &[("action", "name"), ("name", "@Olga")])
-        .await;
-    assert_eq!(renamed.location(), "/profile/devices?done=renamed");
-    assert_eq!(lib.account().unwrap().name.as_deref(), Some("olga"));
 }
 
 // ---------- The library's catalog (Phase 31) ----------
