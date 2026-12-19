@@ -3706,13 +3706,14 @@ struct GroupBody {
 /// ([`super::mail::deliver_by_pass`]); answers `{copies: [{to, delivered_at} |
 /// {to, error, message}]}` in the order given, so one refused copy leaves the others
 /// delivered. The request counts as one letter of the day for the sender and its
-/// library, however many copies it has. A resend writes nothing twice. Logs the
+/// library, however many copies it has, and as one refusal when a limit refused any of
+/// them (the first such code). A resend writes nothing twice. Logs the
 /// sender's library number and the counts only, never a member, a pass or the id.
 async fn mail_group(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     body: Result<Json<GroupBody>, JsonRejection>,
-) -> Result<Json<serde_json::Value>, HubError> {
+) -> Result<Response, HubError> {
     let device = device_only(auth)?;
     let body = json_body(body)?;
     if !shelfgauge_core::mail::valid_letter_id(&body.id) {
@@ -3786,6 +3787,7 @@ async fn mail_group(
         })
         .await?;
     let mut new = 0;
+    let mut refused = None;
     let mut answers = Vec::with_capacity(results.len());
     for (to, result) in results {
         answers.push(match result {
@@ -3804,7 +3806,9 @@ async fn mail_group(
                     }
                     (e, _) => e,
                 };
-                json!({ "to": to.to_string(), "error": e.status_and_code().1, "message": e.to_string() })
+                let code = e.status_and_code().1;
+                refused = refused.or_else(|| operator::Refused::by_limit(code));
+                json!({ "to": to.to_string(), "error": code, "message": e.to_string() })
             }
         });
     }
@@ -3819,7 +3823,12 @@ async fn mail_group(
         delivered = new,
         "group letter delivered"
     );
-    Ok(Json(json!({ "copies": answers })))
+    let mut response = Json(json!({ "copies": answers })).into_response();
+    if let Some(refused) = refused {
+        // The answer is `200`, so the refusal is marked here for the counters.
+        response.extensions_mut().insert(refused);
+    }
+    Ok(response)
 }
 
 /// The body of `POST /api/mail/pass` and `POST /api/mail/pass/revoke`.
@@ -4034,7 +4043,12 @@ async fn deliver_library_letter(
     if delivered.new {
         state.0.library_letters.count(library);
         state.0.held.signal(Topic::Account(delivered.account));
-        state.count_outward(library, OutwardEvent::LetterReplied);
+        let event = if auto {
+            OutwardEvent::LetterAutomatic
+        } else {
+            OutwardEvent::LetterReplied
+        };
+        state.count_outward(library, event);
     }
     tracing::debug!(library, auto, "library reply delivered");
     Ok(Json(json!({ "delivered_at": delivered.at })))

@@ -239,8 +239,9 @@ pub enum HubError {
     /// No library may be registered from the client's network.
     #[error("this hub creates no libraries from this network")]
     RegistrationDenied,
-    /// The operator paused all outward mail (V3 Phase 56); retry after the duration.
-    #[error("the hub's operator paused all mail between libraries for now; try again later")]
+    /// The operator paused all mail (V3 Phase 56): letters, also within one library,
+    /// access and book requests, and libraries' answers; retry after the duration.
+    #[error("the hub's operator paused all mail on this hub for now; try again later")]
     MailPaused(Duration),
     /// The hub is shedding load (Phase A): requests wait too long for the database;
     /// retry after the duration.
@@ -442,8 +443,8 @@ impl IntoResponse for HubError {
             body["devices"] = api::device_list(devices, None);
         }
         let mut response = (status, axum::Json(body)).into_response();
-        if let Some(code) = operator::REFUSAL_CODES.iter().find(|c| **c == code) {
-            response.extensions_mut().insert(operator::Refused(code));
+        if let Some(refused) = operator::Refused::by_limit(code) {
+            response.extensions_mut().insert(refused);
         }
         if let Self::Unauthorized = self {
             response
@@ -1654,7 +1655,7 @@ fn build_report(
     let mail_paused_until = hub.mail_paused_until(now)?;
     if let Some(until) = mail_paused_until {
         warnings.push(format!(
-            "the operator paused all mail between libraries until {} (`shelfgauge hub mail resume` lifts it)",
+            "the operator paused all mail on the hub until {} (`shelfgauge hub mail resume` lifts it)",
             operator::time_text(until)
         ));
     }

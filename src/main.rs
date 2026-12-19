@@ -428,19 +428,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 "  granted        {} people read its catalog",
                 hub.read_token_count(library)?
             );
-            println!(
-                "  today          {} access requests sent, {} records into its mailbox, {} \
-                 answers, {} catalog reads, {} copies shared, {} reads of them, {} letters \
-                 sent, {} replies to letters",
-                today.requests_sent,
-                today.mailbox_received,
-                today.replies,
-                today.audience_reads,
-                today.copies_shared,
-                today.shared_reads,
-                today.letters_sent,
-                today.letters_replied
-            );
+            println!("  today          {}", day_text(&today));
             println!(
                 "  refused today  by the library: {}; by its people's devices: {}",
                 refusals_text(&today.refused),
@@ -535,26 +523,11 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         HubAction::Registration { change } => hub_registration(&hub, data, change, now)?,
         HubAction::Mail { change: None } => {
             match hub.mail_paused_until(now)? {
-                Some(until) => println!(
-                    "Mail between libraries is paused until {}.",
-                    unix_time_text(until)
-                ),
-                None => println!("Mail between libraries is not paused."),
+                Some(until) => println!("Mail is paused until {}.", unix_time_text(until)),
+                None => println!("Mail is not paused."),
             }
             let today = hub.status_today(now)?;
-            println!(
-                "Today: {} access requests sent, {} records into mailboxes, {} answers, {} \
-                 catalog reads, {} copies shared, {} reads of them, {} letters, {} library \
-                 replies.",
-                today.requests_sent,
-                today.mailbox_received,
-                today.replies,
-                today.audience_reads,
-                today.copies_shared,
-                today.shared_reads,
-                today.letters_sent,
-                today.letters_replied
-            );
+            println!("Today: {}.", day_text(&today));
         }
         HubAction::Mail {
             change: Some(MailCommand::Pause { duration, reason }),
@@ -562,8 +535,9 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             let reason = reason_text(&reason)?;
             hub.set_mail_pause(Some(now + duration), &reason, now)?;
             println!(
-                "Mail between libraries pauses until {}: access requests and answers are \
-                 refused with a time to try again; catalogs can still be read.",
+                "Mail pauses until {}: letters (also within a library), access and book \
+                 requests and libraries' answers are refused with a time to try again; \
+                 catalogs and shared books can still be read.",
                 unix_time_text(now + duration)
             );
         }
@@ -572,7 +546,7 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
         } => {
             let reason = reason_text(&reason)?;
             hub.set_mail_pause(None, &reason, now)?;
-            println!("Mail between libraries is no longer paused.");
+            println!("Mail is no longer paused.");
         }
         HubAction::Deny { change: None } => {
             let list = hub.denied_networks()?;
@@ -954,6 +928,24 @@ fn library_line(
     )
 }
 
+/// The day's counts of a library, or of the whole hub, for the operator.
+fn day_text(today: &shelfgauge::hub::operator::LibraryDay) -> String {
+    format!(
+        "{} access requests sent, {} records into mailboxes, {} answers, {} catalog reads, \
+         {} copies shared, {} reads of them, {} letters by people, {} library replies, {} \
+         automatic letters",
+        today.requests_sent,
+        today.mailbox_received,
+        today.replies,
+        today.audience_reads,
+        today.copies_shared,
+        today.shared_reads,
+        today.letters_sent,
+        today.letters_replied,
+        today.letters_automatic
+    )
+}
+
 /// A library's outward counters of today for `hub libraries`, empty when there are
 /// none: `  today: 2 requests, 1 in, 3 answers, 40 reads, 5 refused`.
 fn today_text(today: &shelfgauge::hub::operator::LibraryDay) -> String {
@@ -967,7 +959,7 @@ fn today_text(today: &shelfgauge::hub::operator::LibraryDay) -> String {
         today.replies,
         today.audience_reads + today.shared_reads,
         today.copies_shared,
-        today.letters_sent + today.letters_replied,
+        today.letters_sent + today.letters_replied + today.letters_automatic,
         today.refused_total()
     )
 }
@@ -1094,19 +1086,9 @@ fn print_status(r: &shelfgauge::hub::StatusReport, config: &shelfgauge::hub::con
             refusals_text(&counters.refused_today)
         );
     }
-    let t = &r.today;
     println!(
-        "Between libraries today: {} access requests, {} records into mailboxes, {} \
-         answers, {} catalog reads, {} copies shared, {} reads of them, {} letters, {} \
-         library replies{}",
-        t.requests_sent,
-        t.mailbox_received,
-        t.replies,
-        t.audience_reads,
-        t.copies_shared,
-        t.shared_reads,
-        t.letters_sent,
-        t.letters_replied,
+        "Today: {}{}",
+        day_text(&r.today),
         match r.mail_paused_until {
             Some(until) => format!("  mail paused until {}", unix_time_text(until)),
             None => String::new(),

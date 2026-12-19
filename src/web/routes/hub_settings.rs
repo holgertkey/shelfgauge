@@ -889,10 +889,12 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
 fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
     let mut lines = vec![format!(
         "Today with other libraries: {} requests and letters received, {} answers sent, \
-         {} replies to letters, {} reads of your catalog, {} books shared, {} reads of them",
+         {} replies to letters, {} automatic letters, {} reads of your catalog, {} books \
+         shared, {} reads of them",
         today.mailbox_received,
         today.replies,
         today.letters_replied,
+        today.letters_automatic,
         today.audience_reads,
         today.copies_shared,
         today.shared_reads
@@ -921,6 +923,7 @@ fn refusal_text(code: &str) -> &str {
         "mailbox_full" => "a full mailbox",
         "mail_limit" => "too many letters",
         "library_limit" => "too many libraries",
+        "book_limit" => "too many book requests",
         other => other,
     }
 }
@@ -1385,6 +1388,8 @@ mod tests {
     fn todays_refusals_are_told_in_words() {
         let mut today = crate::hub::operator::LibraryDay {
             mailbox_received: 2,
+            letters_replied: 1,
+            letters_automatic: 4,
             ..Default::default()
         };
         assert_eq!(today_lines(&today).len(), 1, "no refusals, no line");
@@ -1393,6 +1398,10 @@ mod tests {
         let lines = today_lines(&today);
         assert!(
             lines[0].contains("2 requests and letters received"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains("1 replies to letters, 4 automatic letters"),
             "{lines:?}"
         );
         assert_eq!(

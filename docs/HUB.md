@@ -488,7 +488,7 @@ server down or suspended) is noticed by Healthchecks itself.
 The hub's warnings (those of `shelfgauge hub status`: storage above
 `[watch] storage_percent` of `max_total_bytes`, more limit refusals in an hour than
 `refusals_per_hour`, a library's mailbox above `mailbox_percent` of
-`[lending] max_mailbox_bytes`, mail between libraries paused by the operator,
+`[lending] max_mailbox_bytes`, mail paused by the operator,
 `hub.toml` changed but not reloaded) come from the file named by
 `[watch] status_file`, which the hub rewrites every minute
 (`/run/shelfgauge-hub/watch.txt`, the unit's `RuntimeDirectory`; the watch user cannot
@@ -523,11 +523,12 @@ serves (a held `hub.lock` and a status row it writes every minute), its version,
 libraries (suspended, new in the last hour and 24 h, in probation, holding their
 handles, a pause of registration) and accounts, storage against `max_total_bytes`,
 held calls, requests refused by a limit (today by kind, and in the last hour; counted
-in memory, so a restart starts them at 0), the day's traffic between libraries
-(access requests, records into mailboxes, answers, reads of catalogs for other
-libraries), the records and bytes in all mailboxes and the people granted access, and
-warnings: not serving, `hub.toml` changed but not reloaded, storage, refusals or a
-mailbox over `[watch]`, mail paused, no room for libraries.
+in memory, so a restart starts them at 0), the day's traffic (access requests,
+records into mailboxes, answers, reads of catalogs for other libraries, shared copies
+and their reads, letters by people, libraries' replies and automatic letters), the
+records and bytes in all mailboxes and the people granted access, and warnings: not
+serving, `hub.toml` changed but not reloaded, storage, refusals or a mailbox over
+`[watch]`, mail paused, no room for libraries.
 `shelfgauge hub libraries` lists every library with its state, age, last activity,
 accounts of `max_members`, books and bytes against its quota, and its traffic of the
 day when it had some; `shelfgauge hub library <n>` shows one with its mailbox, the
@@ -536,9 +537,11 @@ about it. The day's counters are per library and never per person: the serving h
 keeps them in memory and writes them once a minute into the database (only the
 current UTC day; a new day starts empty, nothing older is kept). Refusals by a limit
 are counted for the library whose token, reply token or catalog was refused, those
-of its people's devices apart. The library's admin sees on **Settings → Hub** only
-what the library itself did (requests received, its answers, reads of its catalog,
-its own refusals), never its people's requests or refusals.
+of its people's devices apart. A group letter counts as one letter, and as one refusal
+when a limit refused any of its copies. The library's admin sees on **Settings → Hub**
+only what the library itself did (requests and letters received, its answers, replies
+and automatic letters, reads of its catalog, its own refusals), never its people's
+requests, letters or refusals.
 
 **Acting on a library** (the order of the concept: reversible first):
 
@@ -713,9 +716,10 @@ each person invited. Each copy counts in its recipient's library quota. From the
 copies and the passes the hub can guess who is in a group together; it never learns
 the name, the list or the text.
 
-- `shelfgauge hub mail` tells whether mail between libraries is paused and shows the
-  day's counts; `hub mail pause --for 2h --reason` refuses every letter and every
-  record written into a mailbox or with a reply token for a while (an emergency, such as a wave of spam:
+- `shelfgauge hub mail` tells whether mail is paused and shows the day's counts;
+  `hub mail pause --for 2h --reason` refuses every letter (also within one library, to
+  a group, and a library's automatic ones) and every record written into a mailbox or
+  with a reply token for a while (an emergency, such as a wave of spam:
   `503 mail_paused` with `Retry-After`; libraries send their answers again by
   themselves after it), and `resume --reason` lifts it. Reading catalogs and taking
   back a request go on. The pause is no limit refusal, but `hub status` warns about

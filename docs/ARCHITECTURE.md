@@ -1772,7 +1772,12 @@ otherwise.
   and `POST /api/reply` answer `503 mail_paused` with `Retry-After` (no limit
   refusal; the library's rounds retry, the reader says it); `[watch]
   mailbox_percent` warns about a library's mailbox by its number, and a pause is a
-  warning while it lasts.
+  warning while it lasts. **For 0.28.0** (Phases 52–55 in the same tools): the day also
+  counts shared copies and their reads, letters by people, the library's replies and,
+  apart from them, its automatic letters (`letters_automatic`); `book_limit` is a limit
+  refusal; `POST /api/mail/group` answers `200` with an error per copy, so it marks its
+  answer with the first limit code itself (`operator::Refused::by_limit`), one refusal
+  per request; the pause stops every letter too, also within one library.
 - **What the hub sees, Phase 56 additions:** nothing new is learned; the day's
   counts per library are kept in the database for the day (before, in memory only
   for the limits). Never per person, no history.

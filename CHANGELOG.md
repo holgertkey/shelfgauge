@@ -112,8 +112,11 @@ Build numbers (`+NNN`) do not get their own sections.
 - Hub operators get a `[mail]` section in `hub.toml`: the largest letter, letters per
   day per person and per library, new correspondents per day, the share of a library's
   quota left for books, how long a library may reply, and the most allowed and blocked
-  people. `shelfgauge hub status` and `hub library <n>` count the day's letters and
-  library replies, and `hub mail pause` stops letters too.
+  people. `shelfgauge hub status` and `hub library <n>` count the day's letters,
+  library replies and automatic letters, and the refusals by a limit include book
+  requests and group letters. `hub mail pause` stops every letter too, also within one
+  library. A library's admin sees its replies and automatic letters of the day in
+  Settings → Hub.
 - Hub operators can set `group_members` (20, the most people of a group) and
   `groups_per_account` (50, the groups one person can be in) in `[mail]`.
 - A hub sheds load when its server is too slow: once requests wait for the database

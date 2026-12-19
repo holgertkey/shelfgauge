@@ -230,8 +230,9 @@ pub enum HubCommand {
         #[command(subcommand)]
         change: Option<RegistrationCommand>,
     },
-    /// Show whether mail between libraries (access requests, answers) is paused;
-    /// `pause` all of it for a while (an emergency), or `resume` it.
+    /// Show whether mail (letters, access and book requests, libraries' answers) is
+    /// paused, and the day's counts; `pause` all of it for a while (an emergency), or
+    /// `resume` it.
     Mail {
         /// What to do; show it when omitted.
         #[command(subcommand)]
@@ -380,8 +381,8 @@ pub enum RegistrationCommand {
 /// `shelfgauge hub mail …`.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum MailCommand {
-    /// Refuse every record written into a library's mailbox or with a reply token
-    /// for a while; reading catalogs goes on.
+    /// Refuse every letter (also within one library) and every record written into a
+    /// library's mailbox or with a reply token for a while; reading goes on.
     Pause {
         /// How long: a number with s, m, h or d (e.g. 2h).
         #[arg(long = "for", value_name = "DURATION", value_parser = parse_duration)]
@@ -794,7 +795,7 @@ pub enum HubAction {
         /// The change, if any.
         change: Option<RegistrationCommand>,
     },
-    /// Show, pause or resume mail between libraries.
+    /// Show, pause or resume mail.
     Mail {
         /// The change, if any.
         change: Option<MailCommand>,

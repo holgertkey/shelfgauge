@@ -438,12 +438,23 @@ pub const REFUSAL_CODES: &[&str] = &[
     "invalid_proof",
     "mailbox_full",
     "mail_limit",
+    "book_limit",
 ];
 
 /// A request refused by a limit, with its error code: set on the response by
 /// [`HubError`]'s answer, counted by the hub's middleware.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) &'static str);
+
+impl Refused {
+    /// The refusal with the error code `code`, if it is one by a limit
+    /// ([`REFUSAL_CODES`]).
+    pub(crate) fn by_limit(code: &str) -> Option<Self> {
+        (REFUSAL_CODES.iter())
+            .find(|c| **c == code)
+            .map(|c| Self(c))
+    }
+}
 
 /// Who of a library made a refused request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,6 +574,8 @@ pub struct LibraryDay {
     pub letters_sent: u64,
     /// Replies it wrote to letters in its mailbox (V3 Phase 53).
     pub letters_replied: u64,
+    /// Automatic letters it wrote (V3 Phase 55).
+    pub letters_automatic: u64,
     /// Refused by a limit, by error code: requests of the library itself (its token,
     /// the reply tokens given to it, reads of its audience catalog).
     pub refused: BTreeMap<String, u64>,
@@ -594,7 +607,8 @@ impl LibraryDay {
     }
 
     /// What the library's admin may see: the counts of the library itself, without
-    /// what its people did (`requests_sent`, `members_refused` left empty).
+    /// what its people did (`requests_sent`, `letters_sent`, `members_refused` left
+    /// empty).
     pub fn library_own(&self) -> Self {
         Self {
             requests_sent: 0,
@@ -614,6 +628,7 @@ impl LibraryDay {
         self.shared_reads += other.shared_reads;
         self.letters_sent += other.letters_sent;
         self.letters_replied += other.letters_replied;
+        self.letters_automatic += other.letters_automatic;
         for (code, n) in &other.refused {
             *self.refused.entry(code.clone()).or_insert(0) += n;
         }
@@ -642,6 +657,8 @@ pub(crate) enum OutwardEvent {
     LetterSent,
     /// It replied to a letter in its mailbox.
     LetterReplied,
+    /// It wrote an automatic letter.
+    LetterAutomatic,
 }
 
 /// The libraries' outward counters of the current UTC day, in memory; the serving hub
@@ -675,6 +692,7 @@ impl Outward {
             OutwardEvent::SharedRead => d.shared_reads += 1,
             OutwardEvent::LetterSent => d.letters_sent += 1,
             OutwardEvent::LetterReplied => d.letters_replied += 1,
+            OutwardEvent::LetterAutomatic => d.letters_automatic += 1,
         });
     }
 

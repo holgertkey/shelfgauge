@@ -1052,6 +1052,16 @@ async fn a_suspended_library_only_reads() {
         hub.delete("/api/library", &lib.token).await,
         "deleting the library",
     );
+    // Everything outward stops, a person's and the library's (concept 3.6).
+    for (path, token) in [
+        ("/api/mailbox", &olga.token),
+        ("/api/mail", &olga.token),
+        ("/api/mail/group", &olga.token),
+        ("/api/library/mail", &lib.token),
+        ("/api/library/mail/auto", &lib.token),
+    ] {
+        refused(hub.post(path, Some(token), json!({})).await, path);
+    }
 
     // Reading, signing in and looking after devices still work.
     let pulled = hub.get("/api/sync", Some(&olga.token)).await;
@@ -1137,6 +1147,10 @@ async fn a_suspended_account_only_reads_and_its_library_goes_on() {
 
     let push = hub.post("/api/sync", Some(&olga.token), records(1)).await;
     assert_eq!(push.error(), "suspended");
+    for path in ["/api/mailbox", "/api/mail", "/api/mail/group"] {
+        let answer = hub.post(path, Some(&olga.token), json!({})).await;
+        assert_eq!(answer.error(), "suspended", "{path}");
+    }
     assert_eq!(
         hub.sync_as(&lib, &olga.account, Some(records(1)))
             .await
@@ -7925,6 +7939,12 @@ mod mailbox {
         let third = write_book(&hub, &olga, &smiths, "b3", 1).await;
         refused(&third, StatusCode::TOO_MANY_REQUESTS, "book_limit");
         assert_eq!(third.headers[header::RETRY_AFTER], (DAY - 60).to_string());
+        // A limit like the others: the operator sees it (V3 Phase 56).
+        assert_eq!(hub.state.counters().refused_today["book_limit"], 1);
+        hub.state.write_status().unwrap();
+        let today = hub.state.hub().status_today(hub.now()).unwrap();
+        assert_eq!(today.members_refused["book_limit"], 1);
+        assert!(today.refused.is_empty(), "{today:?}");
         // Counted per library and per sender.
         assert_eq!(
             write_book(&hub, &olga, &jones, "b4", 4).await.status,
@@ -9722,6 +9742,23 @@ mod mail {
         let written = write_library(&hub, &ivan, &brothers, "q1", &letter).await;
         assert_eq!(written.status, StatusCode::OK, "{}", written.json());
         assert_eq!(auto(&ivan.account, "m3").await.status, StatusCode::OK);
+        // Counted apart from the admin's replies, and the admin sees them (V3 Phase 56).
+        hub.state.write_status().unwrap();
+        let today = hub.state.hub().status_today(hub.now()).unwrap();
+        assert_eq!((today.letters_automatic, today.letters_replied), (2, 0));
+        assert_eq!(today.library_own().letters_automatic, 2);
+        // The operator's pause stops them too.
+        let now = hub.now();
+        let operator = hub.state.hub();
+        operator
+            .set_mail_pause(Some(now + 600), "spam", now)
+            .unwrap();
+        refused(
+            &auto(&ivan.account, "m5").await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mail_paused",
+        );
+        operator.set_mail_pause(None, "over", now).unwrap();
         hub.advance(30 * DAY);
         no(auto(&ivan.account, "m4").await);
         assert_eq!(key().await, StatusCode::NOT_FOUND);
@@ -10226,6 +10263,38 @@ mod mail {
             let again = send_group(&hub, &olga, "g2", vec![copy(&olga, 1, &ivan, 2, "g2")]).await;
             assert_eq!(outcomes(&again), [Some("mail_limit".to_owned())]);
             assert!(answer.json()["copies"][0]["message"].is_string());
+            // The operator sees both refusals, though the answers are `200`; a copy not
+            // allowed or sealed to an old key is no limit (V3 Phase 56).
+            let many = vec![
+                copy(&olga, 1, &ivan, 2, "g4"),
+                copy(&olga, 1, &anna, 5, "g4"),
+            ];
+            let limit = Some("mail_limit".to_owned());
+            assert_eq!(
+                outcomes(&send_group(&hub, &olga, "g4", many).await),
+                [limit.clone(), limit]
+            );
+            let counted = std::collections::BTreeMap::from([("mail_limit".to_owned(), 3)]);
+            assert_eq!(
+                hub.state.counters().refused_today,
+                counted,
+                "once per request, however many copies"
+            );
+            hub.state.write_status().unwrap();
+            let today = hub.state.hub().status_today(hub.now()).unwrap();
+            assert_eq!(today.members_refused, counted);
+            assert_eq!(today.letters_sent, 2);
+            // The operator's pause stops a group letter whole, and is no limit.
+            let now = hub.now();
+            (hub.state.hub())
+                .set_mail_pause(Some(now + 600), "spam", now)
+                .unwrap();
+            refused(
+                &send_group(&hub, &olga, "g5", vec![copy(&olga, 1, &anna, 5, "g5")]).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "mail_paused",
+            );
+            assert_eq!(hub.state.counters().refused_today, counted);
         }
 
         #[tokio::test]
