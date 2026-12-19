@@ -690,8 +690,11 @@ a letter's text to 6000 characters, which fits the default);
 replies per day (`429 mail_limit` past any of them). `quota_percent` (90, 1–100):
 once the recipient's library stores this share of its quota, letters to its people
 are refused (`quota`), so books come first. `library_reply_days` (30, 1–365) is how
-long a library may reply after a person's last letter to it (a library never writes
-first). `max_allowed` (500) and `max_blocks` (200) are the most people one person
+long a library may reply after a person's last letter to it. A library never writes
+first: besides its replies, its program sends automatic letters (a request arrived,
+access granted, a book sent), and the hub takes those only for a person who wrote to
+the library, has a request waiting there, or was granted access. They count in
+`library_letters_per_day`; the library sends what is over the limit on the next days. `max_allowed` (500) and `max_blocks` (200) are the most people one person
 allows and blocks. 0 means no limit for the counts. Everyone takes letters from their
 own library; a person may also take them from the people they write to and allow.
 A library in probation writes to no one outside it; a suspended person writes to no

@@ -20,6 +20,11 @@
 //! - **Remove access:** a message `removed` under the grant key (a `401` is ignored:
 //!   the person may have left), the reply token released, the read token deleted.
 //!
+//! Each step may write an automatic letter beside its answer (V3 Phase 55,
+//! [`super::auto_letters`]): **Request received** for a request waiting undecided,
+//! **Access granted**, and before the reply token is released **Declined** (not for a
+//! block) and **Access removed**.
+//!
 //! A `401` on the answer (the person cancelled, the request expired) drops the
 //! decision and the read token. Requests are handled by their content: a request with
 //! a one-time key answered before (`hub_answered`) is deleted unanswered.
@@ -43,6 +48,8 @@ use shelfgauge_core::access::{
 };
 
 use super::HubClient;
+use super::auto_letters::{self, Event, Recipient};
+use super::letters;
 use super::mailbox;
 use super::store::HubLibrary;
 use super::sync::SyncError;
@@ -316,6 +323,18 @@ struct Kept {
     decision: Option<Decision>,
 }
 
+impl Kept {
+    /// The requester, as a letter reaches them.
+    fn recipient(&self, request: &Request) -> Recipient {
+        Recipient {
+            account: self.account.clone(),
+            library: self.sender_library.clone(),
+            address: self.address.clone(),
+            name: request.name.clone(),
+        }
+    }
+}
+
 /// A kept request's parts: the request, its one-time key, the requester.
 fn readable(plain: &[u8], account: &str) -> Option<(Request, [u8; 32], AccountId)> {
     let request = core::read_plain_request(plain).ok()?;
@@ -441,10 +460,12 @@ fn drop_grant(
 }
 
 /// Carries out an Allow of `kept` (its request read).
+#[allow(clippy::too_many_arguments)]
 fn allow(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
+    says: &auto_letters::Library,
     kept: &Kept,
     (request, one_time, requester): &(Request, [u8; 32], AccountId),
     now: i64,
@@ -555,12 +576,28 @@ fn allow(
     let kept_tokens =
         client.keep_reply_tokens(&library.token, &[token_hash(&grant.reply_token)])?;
     let expires = kept_tokens.first().map(|t| t.expires_at);
-    userdata.lock().execute(
-        "UPDATE hub_grants SET state = 'granted', granted_at = coalesce(granted_at, ?2),
-             reply_expires = ?3, audience_sent = max(audience_sent, ?4)
-         WHERE account = ?1",
-        params![grant.account, now, expires, audience_sent],
-    )?;
+    {
+        let conn = userdata.lock();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE hub_grants SET state = 'granted', granted_at = coalesce(granted_at, ?2),
+                 reply_expires = ?3, audience_sent = max(audience_sent, ?4)
+             WHERE account = ?1",
+            params![grant.account, now, expires, audience_sent],
+        )?;
+        let to = kept.recipient(request);
+        let values = says.values(&to.name);
+        auto_letters::queue(
+            &tx,
+            says,
+            Event::Granted,
+            &kept.record_id,
+            &to,
+            &values,
+            now,
+        )?;
+        tx.commit()?;
+    }
     finish(
         userdata,
         client,
@@ -579,6 +616,7 @@ fn decline(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
+    says: &auto_letters::Library,
     kept: &Kept,
     (request, one_time, requester): &(Request, [u8; 32], AccountId),
     block: bool,
@@ -602,6 +640,19 @@ fn decline(
             Err(e) if e.is_unauthorized() => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    if !block {
+        let to = kept.recipient(request);
+        last_letter(
+            userdata,
+            client,
+            library,
+            says,
+            Event::Declined,
+            &kept.record_id,
+            &to,
+            now,
+        )?;
     }
     client.release_reply_tokens(&library.token, &[token_hash(&request.reply)])?;
     if block {
@@ -630,13 +681,38 @@ fn decline(
     Ok(())
 }
 
+/// Writes `event` to `to` and sends it at once, while the hub still lets the library
+/// write to them (the reply token is released next).
+#[allow(clippy::too_many_arguments)]
+fn last_letter(
+    userdata: &UserData,
+    client: &HubClient,
+    library: &HubLibrary,
+    says: &auto_letters::Library,
+    event: Event,
+    reference: &str,
+    to: &Recipient,
+    now: i64,
+) -> Result<(), SyncError> {
+    {
+        let conn = userdata.lock();
+        let tx = conn.unchecked_transaction()?;
+        let values = says.values(&to.name);
+        auto_letters::queue(&tx, says, event, reference, to, &values, now)?;
+        tx.commit()?;
+    }
+    letters::send_last(userdata, client, library, &to.account, now)?;
+    Ok(())
+}
+
 /// Removes a grant marked `removing`: its read token first (reads stop at once,
 /// even while the message cannot go: the hub down, or mail paused by its operator),
-/// then the message `removed`, then the reply token.
+/// then the automatic letter and the message `removed`, then the reply token.
 fn remove(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
+    says: &auto_letters::Library,
     grant: &GrantSecrets,
     now: i64,
 ) -> Result<(), SyncError> {
@@ -645,6 +721,21 @@ fn remove(
         let Ok(requester) = grant.account.parse::<AccountId>() else {
             return drop_grant(userdata, client, library, grant);
         };
+        // Before the message: a hub lost in between repeats this step, and the message
+        // must not go twice.
+        let to = auto_letters::granted(&userdata.lock(), &grant.account)?;
+        if let Some(to) = to {
+            last_letter(
+                userdata,
+                client,
+                library,
+                says,
+                Event::Removed,
+                &grant.request_id,
+                &to,
+                now,
+            )?;
+        }
         let n = grant.n + 1;
         let message = Message {
             kind: REMOVED.into(),
@@ -675,12 +766,14 @@ fn remove(
 }
 
 /// Carries out what the admin decided and what waits (see the module), then
-/// reconciles when [`RECONCILE_EVERY`] passed or something was done. Runs blocking
-/// HTTP; the database is locked only between the calls.
+/// reconciles when [`RECONCILE_EVERY`] passed or something was done; `says` is what the
+/// automatic letters say about the library. Runs blocking HTTP; the database is locked
+/// only between the calls.
 pub fn carry_out(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
+    says: &auto_letters::Library,
     now: i64,
 ) -> Result<Done, SyncError> {
     let mut done = Done::default();
@@ -688,6 +781,7 @@ pub fn carry_out(
         "DELETE FROM hub_answered WHERE answered_at <= ?1",
         [now - ANSWERED_KEEP_DAYS * DAY],
     )?;
+    auto_letters::sweep(&userdata.lock(), now)?;
     let kept = kept_requests(&userdata.lock(), now)?;
     for k in &kept {
         let Some(request) = &k.request else {
@@ -703,19 +797,34 @@ pub fn carry_out(
             continue;
         }
         match k.decision {
-            None => {}
-            Some(Decision::Allow) => allow(userdata, client, library, k, request, now, &mut done)?,
-            Some(Decision::Decline) => {
-                decline(userdata, client, library, k, request, false, now, &mut done)?
+            None => {
+                let conn = userdata.lock();
+                let tx = conn.unchecked_transaction()?;
+                let to = k.recipient(&request.0);
+                let values = says.values(&to.name);
+                let event = Event::RequestReceived;
+                auto_letters::queue(&tx, says, event, &k.record_id, &to, &values, now)?;
+                tx.commit()?;
             }
-            Some(Decision::Block) => {
-                decline(userdata, client, library, k, request, true, now, &mut done)?
+            Some(Decision::Allow) => {
+                allow(userdata, client, library, says, k, request, now, &mut done)?
             }
+            Some(decision) => decline(
+                userdata,
+                client,
+                library,
+                says,
+                k,
+                request,
+                decision == Decision::Block,
+                now,
+                &mut done,
+            )?,
         }
     }
     let removing = grant_secrets(&userdata.lock(), Some("removing"), None)?;
     for grant in &removing {
-        remove(userdata, client, library, grant, now)?;
+        remove(userdata, client, library, says, grant, now)?;
         done.removed += 1;
     }
     let unblocking: Vec<String> = {

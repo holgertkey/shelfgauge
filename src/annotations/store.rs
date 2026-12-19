@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27,
+    V22, V23, V24, V25, V26, V27, V28,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1076,6 +1076,32 @@ BEGIN
         SELECT 1 FROM hub_outbox
          WHERE profile_id = NEW.profile_id AND kind = 'position' AND key = NEW.book_key);
 END;
+"#;
+
+/// Version 28 (V3 Phase 55): the library's automatic letters
+/// ([`crate::hub_client::auto_letters`]).
+///
+/// - `letter_templates`: the templates the admin changed (`text` `NULL`: the default
+///   one); an event without a row has its defaults.
+/// - `hub_auto`: the events handled, one automatic letter per person, event and its
+///   `ref` (a request's id, a date), also when its template was off.
+/// - `hub_letters.event`: the event of an automatic letter (`NULL`: a person's letter or
+///   the admin's reply); `to_name`: its recipient's name.
+const V28: &str = r#"
+CREATE TABLE letter_templates (
+    event   TEXT    PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    text    TEXT
+);
+CREATE TABLE hub_auto (
+    correspondent TEXT    NOT NULL,
+    event         TEXT    NOT NULL,
+    ref           TEXT    NOT NULL,
+    at            INTEGER NOT NULL,
+    PRIMARY KEY (correspondent, event, ref)
+);
+ALTER TABLE hub_letters ADD COLUMN event TEXT;
+ALTER TABLE hub_letters ADD COLUMN to_name TEXT NOT NULL DEFAULT '';
 "#;
 
 /// The schema version this build creates and understands.

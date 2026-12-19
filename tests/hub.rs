@@ -9660,6 +9660,73 @@ mod mail {
         .await
     }
 
+    /// Automatic letters (V3 Phase 55): a library writes to who asked it (a live reply
+    /// token) or wrote to it (a reply allowance), and its right ends with a withdrawal
+    /// and with the allowance's days.
+    #[tokio::test]
+    async fn a_library_writes_automatic_letters_only_to_who_turned_to_it() {
+        let hub = TestHub::new(|c| c.libraries.probation_days = 0);
+        let (_smiths, olga, ivan) = setup(&hub).await;
+        let brothers = hub.library("brothers").await;
+        library_keys(&hub, &brothers, 7, "on_request").await;
+        // Sealed to generation 1, all the hub can see of a record or a letter.
+        let data = to_library(&ivan, 2, &brothers, 7, "a1");
+        let auto = async |to: &str, id: &str| {
+            let body = json!({ "to": to, "id": id, "generation": 1, "from_generation": 1,
+                               "data": b64(&data) });
+            hub.post("/api/library/mail/auto", Some(&brothers.token), body)
+                .await
+        };
+        let key = async || {
+            let path = format!("/api/library/mail/key/{}", ivan.account);
+            hub.get(&path, Some(&brothers.token)).await.status
+        };
+        let no = |answer| refused(&answer, StatusCode::FORBIDDEN, "no_reply_allowance");
+
+        // Nobody asked: no letter, no key.
+        no(auto(&ivan.account, "m1").await);
+        assert_eq!(key().await, StatusCode::NOT_FOUND);
+
+        // A request waiting: to its writer alone; a resend is the same letter.
+        let asked = hub
+            .post(
+                "/api/mailbox",
+                Some(&ivan.token),
+                json!({ "library": brothers.id, "kind": "access_request", "id": "a1",
+                        "data": b64(&data), "reply": b64(&[1; 32]) }),
+            )
+            .await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.json());
+        assert_eq!(key().await, StatusCode::OK);
+        for _ in 0..2 {
+            let sent = auto(&ivan.account, "m1").await;
+            assert_eq!(sent.status, StatusCode::OK, "{}", sent.json());
+        }
+        assert_eq!(pulled_letters(&hub, &ivan).await.len(), 1);
+        no(auto(&olga.account, "m1").await);
+
+        // Withdrawn: the right is gone.
+        let withdrawn = hub
+            .post(
+                "/api/mailbox/withdraw",
+                Some(&ivan.token),
+                json!({ "library": brothers.id, "id": "a1" }),
+            )
+            .await;
+        assert_eq!(withdrawn.status, StatusCode::OK, "{}", withdrawn.json());
+        no(auto(&ivan.account, "m2").await);
+        assert_eq!(key().await, StatusCode::NOT_FOUND);
+
+        // A letter to the library gives it for `library_reply_days`.
+        let letter = to_library(&ivan, 2, &brothers, 7, "q1");
+        let written = write_library(&hub, &ivan, &brothers, "q1", &letter).await;
+        assert_eq!(written.status, StatusCode::OK, "{}", written.json());
+        assert_eq!(auto(&ivan.account, "m3").await.status, StatusCode::OK);
+        hub.advance(30 * DAY);
+        no(auto(&ivan.account, "m4").await);
+        assert_eq!(key().await, StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn a_library_replies_only_to_a_letter_it_got() {
         let hub = TestHub::open();

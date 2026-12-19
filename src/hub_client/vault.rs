@@ -170,6 +170,12 @@ pub const PARTS: &[Part] = &[
         columns: &[],
         filter: "",
     },
+    // The automatic letters as the admin wrote them (V3 Phase 55).
+    Part {
+        table: "letter_templates",
+        columns: &[],
+        filter: "",
+    },
 ];
 
 /// The two keys of a library's recovery code. `Debug` hides them.

@@ -484,6 +484,12 @@ impl Urls {
         self.path("/settings/letters")
     }
 
+    /// Settings → Automatic letters (V3 Phase 55): the templates of the letters the
+    /// library writes on events (`GET`; `POST` saves, restores, sends to everyone).
+    pub fn settings_auto_letters(&self) -> String {
+        self.path("/settings/auto-letters")
+    }
+
     /// A book's place on the hub shelf (`POST`: publish or remove).
     pub fn book_hub(&self, id: i64) -> String {
         self.path(&format!("/book/{id}/hub"))

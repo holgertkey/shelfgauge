@@ -39,6 +39,8 @@ struct LetterView {
     /// Attachments in words ("A book: Title by Author").
     attachments: Vec<String>,
     written: String,
+    /// For an automatic letter: its event's title.
+    event: Option<&'static str>,
     /// For a reply: "Sent on …", "Waiting for the next sync." or the refusal.
     state: Option<String>,
 }
@@ -50,6 +52,8 @@ struct ConversationView {
     address: String,
     letters: Vec<LetterView>,
     may_reply: bool,
+    /// Whether the person wrote to the library (else only automatic letters).
+    wrote: bool,
 }
 
 #[derive(Template)]
@@ -60,8 +64,12 @@ struct LettersPage {
     error: Option<String>,
     on_hub: bool,
     on_request: bool,
+    /// The conversations with people who wrote.
     conversations: Vec<ConversationView>,
+    /// The people who got automatic letters only.
+    automatic: Vec<ConversationView>,
     action: String,
+    auto_letters_action: String,
     hub_settings_action: String,
     readers_action: String,
     /// How the reply is signed: the library's name, and with the admin's.
@@ -184,9 +192,10 @@ pub(crate) async fn page(
     })
     .await?;
     let library_name = library_name(&state, card.name);
-    let conversations = conversations
+    let (conversations, automatic) = conversations
         .into_iter()
         .map(|c| ConversationView {
+            wrote: c.letters.iter().any(|l| !l.out),
             account: c.correspondent.to_string(),
             name: c.name,
             address: full(c.address),
@@ -197,6 +206,7 @@ pub(crate) async fn page(
                 .map(|l| LetterView {
                     id: l.id,
                     out: l.out,
+                    event: l.event.map(|e| e.title()),
                     name: l.name,
                     text: l.text,
                     quote: l.quote,
@@ -210,7 +220,7 @@ pub(crate) async fn page(
                 })
                 .collect(),
         })
-        .collect();
+        .partition(|c: &ConversationView| c.wrote);
     let urls = state.urls();
     let s = state.clone();
     let current_ = current.clone();
@@ -232,7 +242,9 @@ pub(crate) async fn page(
         on_hub,
         on_request: card.on_request,
         conversations,
+        automatic,
         action: urls.settings_letters(),
+        auto_letters_action: urls.settings_auto_letters(),
         hub_settings_action: urls.settings_hub(),
         readers_action: urls.settings_readers(),
         library_name,

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Letters</h1>
-<p class="muted">People of this hub may write to the library’s address while <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. The hub sees who writes to whom and when, never what is written.</p>
+<p class="muted">People of this hub may write to the library’s address while <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. What it writes by itself when someone asks for the catalog or a book is in <a href="{{ auto_letters_action }}">Automatic letters</a>. The hub sees who writes to whom and when, never what is written.</p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -23,7 +23,7 @@
   <ul class="settings-list letters-list">
     {%- for l in c.letters %}
     <li class="{% if l.out %}letter-out{% else %}letter-in{% endif %}">
-      <p><strong>{% if l.out %}The library{% else %}{{ l.name }}{% endif %}</strong> <span class="muted">· {{ l.written }}{% if l.out %} · signed {{ l.name }}{% endif %}</span></p>
+      <p><strong>{% if l.out %}The library{% else %}{{ l.name }}{% endif %}</strong> <span class="muted">· {{ l.written }}{% if let Some(event) = l.event %} · automatic letter: {{ event }}{% else if l.out %} · signed {{ l.name }}{% endif %}</span></p>
       {%- if !l.quote.is_empty() %}
       {#- The part of an earlier letter the person quotes (V3 Phase 53.2). #}
       <blockquote class="letter-quote"><p class="muted">Quoting an earlier letter:</p><p>{{ l.quote }}</p></blockquote>
@@ -68,6 +68,29 @@
   </form>
 </section>
 {%- endfor %}
+{%- if !automatic.is_empty() %}
+<details class="settings-section" id="letters-automatic">
+  <summary>Automatic letters only ({{ automatic.len() }})</summary>
+  {%- for c in automatic %}
+  <h3>{{ c.name }} <span class="muted">&lt;{{ c.address }}&gt;</span></h3>
+  <ul class="settings-list letters-list">
+    {%- for l in c.letters %}
+    <li class="letter-out">
+      <p><strong>{{ l.event.unwrap_or_default() }}</strong> <span class="muted">· {{ l.written }}</span></p>
+      <p class="hub-request-message">{{ l.text }}</p>
+      {%- if let Some(state) = l.state %}
+      <p class="hint">{{ state }}</p>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+  <form class="inline-form" action="{{ action }}" method="post">
+    <input type="hidden" name="account" value="{{ c.account }}">
+    <button type="submit" name="action" value="delete-all">Delete these letters here</button>
+  </form>
+  {%- endfor %}
+</details>
+{%- endif %}
 <p class="hint">Requests for the catalog are in <a href="{{ readers_action }}">Readers from other libraries</a>.</p>
 {%- endif %}
 {% endblock %}

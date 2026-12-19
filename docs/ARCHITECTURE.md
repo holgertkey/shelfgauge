@@ -1714,6 +1714,38 @@ otherwise.
   in a letter, whether it was read. Never logged: addresses, letter ids, keys, who
   wrote to whom. A library learns nothing of its people's letters (the token never
   gets them); a library's admin reads the letters to the library.
+- **Automatic letters (V3 Phase 55, concept 3.4; `hub_client::auto_letters`):** the
+  library writes on events from templates its admin edits. The state is always a sealed
+  record of its own (the grant, a receipt, `removed`); the letter is text beside it, so
+  a template switched off, or a letter the hub refuses, changes nothing else.
+  - **Events** (`Event`): Request received, Tell us more (a button on the request),
+    Access granted, Declined (not for a block), Access removed (off by default), Book
+    sent, Cannot share; Break and Closing by the admin's button to everyone with access.
+    Invite and Password reset are texts shown with the link, never sent. Not there:
+    *Copy expires soon* (no "fetched" receipt, S32), *Moved* (S16), attachments.
+  - **Templates** (`letter_templates`, `userdata.sqlite` v28; also in the library's
+    vault): plain text, filled in one pass, so a name or title that looks like a
+    placeholder stays text; a line with an empty placeholder is left out. Each event has
+    its own list of placeholders, checked on saving: `{window}` only in letters to people
+    with access (S7). The title of a book no longer shown to other libraries is not
+    named.
+  - **Sending:** `queue` writes a row of `hub_letters` with its `event` in the
+    transaction of the change it tells about, once per person, event and reference
+    (`hub_auto`); `letters::send_pending` seals it (`auto`, not `by_person`, no
+    `reply_to`) after the admin's replies. **Declined** and **Access removed** are sent
+    inside their step, before the reply token is released (`letters::send_last`); a
+    refusal there gives the letter up, an unreachable hub repeats the step.
+  - **The hub's rule** (`mail::may_write_auto`, `POST /api/library/mail/auto`): only to
+    an account with a live reply allowance or a live reply token of that library. A
+    written reply keeps its own rule (S28). The hub cannot tell the two kinds apart,
+    so `letters_replied` counts both.
+  - **No loops:** only events queue a letter; a letter to the library never does.
+  - **Every round** does the library's own work (`hub_sync::library_work`: decisions, the
+    audience key, letters, books asked for), also a tick that does not ask the hub for
+    requests because the watcher holds its call: nothing on the hub moves when the admin
+    decides. Letters that fail (the day's limit, mail paused) back off like a sync.
+  - **Reader:** `mail.js` says *automatic letter* for a library's letter with `auto`,
+    and shows the state from the `access` record under the conversation.
 - **Numbers never given twice (hub schema V11):** the internal numbers of libraries,
   accounts and devices are what the hub keeps in memory by (its limiters, the day's
   counters) and what the operator log and the CLI name. SQLite gives a new row the

@@ -86,8 +86,18 @@ Build numbers (`+NNN`) do not get their own sections.
   contacts and stars.
 - People can write to a library that takes requests from other libraries (*On
   request*). Its admin reads the letters in **Settings → Letters** and replies there,
-  signed with the library's name and optionally their own; a library never writes
+  signed with the library's name and optionally their own; the admin never writes
   first, and replies only for a while after the person's last letter.
+- **Automatic letters.** A library on a hub writes a short letter when something
+  happens to a person of another library: their request arrived, access was granted or
+  declined, a book was sent or cannot be shared. **Settings → Automatic letters** holds
+  the texts, each with a switch, placeholders such as `{name}` and `{book}`, and
+  **Restore default**; Access removed is off until you switch it on. **Tell us more** on a
+  request asks the person who they are while the request waits. **Break** and
+  **Closing** write to everyone with access, after a confirmation. The hub reader marks
+  these letters *automatic letter* and shows the library's answer below them. The
+  answer itself arrives also with a letter switched off. An invite or password reset
+  page now offers a text to send with the link. Needs a hub of this version.
 - **Group conversations.** A letter to several people of the hub, their addresses
   separated by commas in **New letter**, starts a group; the letter's first line is
   its name. Each person gets an invitation with **Join** (with a reply if you like)

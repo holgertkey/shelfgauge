@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Automatic letters</h1>
+<p class="muted">Letters the library writes by itself to people of other libraries, while this computer is on. They are marked automatic, and a reply comes to <a href="{{ letters_action }}">Letters</a>. The answer itself (access, a book, a refusal) always reaches the person, also with the letter switched off. The hub sees who gets a letter and when, never what is written.</p>
+{%- if let Some(notice) = notice %}
+<div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
+{%- endif %}
+{%- if let Some(error) = error %}
+<div class="notice settings-notice error" role="alert"><span>{{ error }}</span></div>
+{%- endif %}
+{%- if !on_hub %}
+<p>The library is not on a hub yet: put it on one in <a href="{{ hub_settings_action }}">Settings → Hub</a>. The texts can be written before.</p>
+{%- endif %}
+<p class="hint">Words in braces are filled in: <code>{name}</code> the person’s name, <code>{library}</code> the library’s name, <code>{address}</code> its address, <code>{admin}</code> the admin’s name, <code>{window}</code> when this computer is usually on, <code>{book}</code> the book, <code>{until}</code> the date, <code>{reason}</code> why a book cannot be shared. A line with nothing to fill in is left out.</p>
+{%- for t in templates %}
+<section class="settings-section" id="letter-{{ t.event }}">
+  <h2>{{ t.title }}</h2>
+  <p class="muted">{{ t.when }}</p>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="event" value="{{ t.event }}">
+    {%- if t.switchable %}
+    <div class="field">
+      <label class="check"><input type="checkbox" name="enabled" value="on"{% if t.enabled %} checked{% endif %}> On</label>
+    </div>
+    {%- endif %}
+    <div class="field{% if t.error.is_some() %} invalid{% endif %}">
+      <label for="text-{{ t.event }}">Text{% if !t.changed %} <span class="muted">(default)</span>{% endif %}</label>
+      <textarea id="text-{{ t.event }}" name="text" rows="9" maxlength="{{ max_chars }}" aria-describedby="hint-{{ t.event }}"{% if t.error.is_some() %} aria-invalid="true"{% endif %}>{{ t.text }}</textarea>
+      {%- if let Some(error) = t.error %}
+      <p class="field-error" role="alert">{{ error }}</p>
+      {%- endif %}
+      <p class="hint" id="hint-{{ t.event }}">Can use {{ t.placeholders }}.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" name="action" value="save" class="primary">Save</button>
+      {%- if t.changed %}
+      <button type="submit" name="action" value="restore">Restore default</button>
+      {%- endif %}
+    </div>
+  </form>
+  {%- if t.broadcast && on_hub %}
+  {%- if recipients == 0 %}
+  <p class="muted">No one from another library has access: there is nobody to write to.</p>
+  {%- else %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="event" value="{{ t.event }}">
+    {%- if t.dated %}
+    <div class="field">
+      <label for="until-{{ t.event }}">The library is back on</label>
+      <input type="date" id="until-{{ t.event }}" name="until" min="{{ today }}" required>
+    </div>
+    {%- endif %}
+    <div class="field">
+      <label class="check"><input type="checkbox" name="confirm" value="on" required> Send the saved text to everyone with access ({{ recipients }})</label>
+      <p class="hint">The letters go out with the library’s next sync, as many a day as the hub takes; the rest follow while this computer is on.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" name="action" value="send">Send {{ t.title }}</button>
+    </div>
+  </form>
+  {%- endif %}
+  {%- endif %}
+</section>
+{%- endfor %}
+{% endblock %}

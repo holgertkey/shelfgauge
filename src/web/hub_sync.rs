@@ -1058,12 +1058,13 @@ pub async fn thumbnails_ahead_once(state: &AppState) -> Option<Ahead> {
 
 /// The cheap check at every tick (`GET /api/library/pending`): pulls the accounts whose
 /// request records moved past their sync cursor (not those waiting after failures),
-/// so a request is seen within a tick. A hub without the endpoint is left alone.
+/// so a request is seen within a tick; then the mailbox. Whether the mailbox brought
+/// something; `None` when the hub did not answer (or has no such endpoint).
 async fn pull_requests(
     state: &AppState,
     library: &HubLibrary,
     skip: &[ProfileId],
-) -> Result<(), super::AppError> {
+) -> Result<Option<bool>, super::AppError> {
     let pending = {
         let library = library.clone();
         let online = state.config().hub.show_online;
@@ -1074,7 +1075,7 @@ async fn pull_requests(
         Ok(pending) => (pending.accounts, pending.mailbox),
         Err(e) => {
             tracing::debug!(error = %e, "the hub's pending requests could not be read");
-            return Ok(());
+            return Ok(None);
         }
     };
     pull_accounts(state, library, skip, pending).await?;
@@ -1103,14 +1104,29 @@ async fn pull_requests(
             Err(e) => tracing::info!(error = %e, "pulling the library's mailbox failed"),
         }
     }
-    // Then the admin's decisions on requests for the catalog (V3 Phase 50); new
+    Ok(Some(opened))
+}
+
+/// Carries out what waits in the library itself: the admin's decisions and the rest of
+/// [`access::has_work`] (always when the mailbox brought something: `opened`), a changed
+/// audience key, the letters and the books asked for. At every round, also a tick
+/// without a check of the hub: nothing on the hub moves when the admin decides, so the
+/// watcher never wakes the worker for it. Without work it makes no call to the hub.
+async fn library_work(
+    state: &AppState,
+    library: &HubLibrary,
+    opened: bool,
+    letters: &mut Schedule,
+) -> Result<(), super::AppError> {
+    // The admin's decisions on requests for the catalog (V3 Phase 50); new
     // requests are screened too (one answered before is not shown again).
     let work = opened || user(state, |conn| Ok(access::has_work(conn, now())?)).await?;
     if work {
+        let says = super::routes::auto_letters::library_says(state, library.clone()).await?;
         let (state2, library) = (state.clone(), library.clone());
         let done = blocking(move || {
             let client = state2.hub_client(&library.hub_url);
-            access::carry_out(state2.userdata(), &client, &library, now())
+            access::carry_out(state2.userdata(), &client, &library, &says, now())
         })
         .await?;
         match &done {
@@ -1152,28 +1168,9 @@ async fn pull_requests(
             Err(e) => tracing::info!(error = %e, "sending the audience key failed"),
         }
     }
-    // Then the admin's replies to letters (V3 Phase 53).
-    if user(state, |conn| {
-        Ok(crate::hub_client::letters::has_work(conn)?)
-    })
-    .await?
-    {
-        let (state2, library) = (state.clone(), library.clone());
-        let sent = blocking(move || {
-            let client = state2.hub_client(&library.hub_url);
-            crate::hub_client::letters::send_pending(state2.userdata(), &client, &library, now())
-        })
-        .await?;
-        match sent {
-            Ok(sent) if sent.sent > 0 || sent.refused > 0 => tracing::info!(
-                sent = sent.sent,
-                refused = sent.refused,
-                "replies to letters sent"
-            ),
-            Ok(_) => {}
-            Err(e) => tracing::info!(error = %e, "sending replies to letters failed"),
-        }
-    }
+    // Then the letters waiting: the admin's replies (V3 Phase 53), the automatic ones of
+    // the steps above (Phase 55).
+    send_letters(state, library, letters).await?;
     // Then the books people with access asked for (V3 Phase 52).
     if user(state, |conn| Ok(sharing::has_work(conn, now())?)).await? {
         match serve_shared(state, library).await {
@@ -1184,6 +1181,48 @@ async fn pull_requests(
             ),
             Ok(_) => {}
             Err(e) => tracing::info!(error = ?e, "handling requests for books failed"),
+        }
+        // The automatic letters about those books.
+        send_letters(state, library, letters).await?;
+    }
+    Ok(())
+}
+
+/// Sends the library's letters waiting ([`crate::hub_client::letters`]); after a failure
+/// (the day's limit, mail paused) again only when `schedule` says.
+async fn send_letters(
+    state: &AppState,
+    library: &HubLibrary,
+    schedule: &mut Schedule,
+) -> Result<(), super::AppError> {
+    use crate::hub_client::letters;
+    if Instant::now() < schedule.next_full {
+        return Ok(());
+    }
+    if !user(state, |conn| Ok(letters::has_work(conn)?)).await? {
+        return Ok(());
+    }
+    let (state2, library) = (state.clone(), library.clone());
+    let sent = blocking(move || {
+        let client = state2.hub_client(&library.hub_url);
+        letters::send_pending(state2.userdata(), &client, &library, now())
+    })
+    .await?;
+    match sent {
+        Ok(sent) => {
+            schedule.failures = 0;
+            if sent.sent > 0 || sent.refused > 0 {
+                tracing::info!(
+                    sent = sent.sent,
+                    refused = sent.refused,
+                    "the library's letters sent"
+                );
+            }
+        }
+        Err(e) => {
+            schedule.failures += 1;
+            schedule.next_full = Instant::now() + backoff(&e, TICK, schedule.failures);
+            tracing::info!(failures = schedule.failures, error = %e, "sending the library's letters failed; retrying later");
         }
     }
     Ok(())
@@ -1210,6 +1249,24 @@ async fn audience_books(
                 catalog_sync::build(index, &marks, &std::collections::HashMap::new(), &any)?;
             Ok(built.books)
         })
+        .await
+}
+
+/// The title of the book `asked` names, only while it is in `books` (those shown to
+/// other libraries now): a letter never tells of a book closed since.
+async fn shown_title(
+    state: &AppState,
+    asked: &sharing::Asked,
+    books: &std::collections::HashMap<shelfgauge_core::catalog::BookId, i64>,
+) -> Result<Option<String>, super::AppError> {
+    let book = (asked.request.as_ref())
+        .and_then(|r| r.book.parse().ok())
+        .and_then(|id| books.get(&id).copied());
+    let Some(book) = book else {
+        return Ok(None);
+    };
+    state
+        .db(move |conn| Ok(crate::storage::books::book_by_id(conn, book)?.map(|b| b.title)))
         .await
 }
 
@@ -1255,13 +1312,28 @@ pub(crate) async fn serve_shared(
             )
         })
     };
-    let finish = |asked: sharing::Asked, outcome: &'static str| {
+    let says = super::routes::auto_letters::library_says(state, library.clone()).await?;
+    let finish = |asked: sharing::Asked, outcome: &'static str, told: &sharing::Told| {
         let (state, library, client) = (state.clone(), library.clone(), client.clone());
+        let told = told.clone();
         blocking(move || {
-            sharing::finish(state.userdata(), &client, &library, &asked, outcome, now())
+            sharing::finish(
+                state.userdata(),
+                &client,
+                &library,
+                &asked,
+                outcome,
+                &told,
+                now(),
+            )
         })
     };
     for asked in asked {
+        let mut told = sharing::Told {
+            says: says.clone(),
+            title: shown_title(state, &asked, &books).await?,
+            until: None,
+        };
         let plan = {
             let (asked, books) = (asked.clone(), std::sync::Arc::clone(&books));
             user(state, move |conn| {
@@ -1271,7 +1343,7 @@ pub(crate) async fn serve_shared(
         };
         let book = match plan {
             Plan::Drop => {
-                finish(asked, "dropped").await?.map_err(sync_error)?;
+                finish(asked, "dropped", &told).await?.map_err(sync_error)?;
                 done.answered += 1;
                 continue;
             }
@@ -1279,7 +1351,7 @@ pub(crate) async fn serve_shared(
                 send(asked.clone(), Outgoing::Refused(reason))
                     .await?
                     .map_err(sync_error)?;
-                finish(asked, reason).await?.map_err(sync_error)?;
+                finish(asked, reason, &told).await?.map_err(sync_error)?;
                 done.answered += 1;
                 continue;
             }
@@ -1289,7 +1361,7 @@ pub(crate) async fn serve_shared(
             send(asked.clone(), Outgoing::Refused("failed"))
                 .await?
                 .map_err(sync_error)?;
-            finish(asked, "failed").await?.map_err(sync_error)?;
+            finish(asked, "failed", &told).await?.map_err(sync_error)?;
             done.answered += 1;
             continue;
         };
@@ -1298,7 +1370,9 @@ pub(crate) async fn serve_shared(
             .map_err(sync_error)?
             == Sent::Unreachable
         {
-            finish(asked, "unreachable").await?.map_err(sync_error)?;
+            finish(asked, "unreachable", &told)
+                .await?
+                .map_err(sync_error)?;
             done.answered += 1;
             continue;
         }
@@ -1370,13 +1444,15 @@ pub(crate) async fn serve_shared(
                         send(asked.clone(), Outgoing::Refused(reason))
                             .await?
                             .map_err(sync_error)?;
-                        finish(asked, reason).await?.map_err(sync_error)?;
+                        finish(asked, reason, &told).await?.map_err(sync_error)?;
                         done.answered += 1;
                         continue;
                     }
                 }
             }
         };
+        told.title = Some(lent.title.clone());
+        told.until = Some(lent.expires_at);
         let sent = send(asked.clone(), Outgoing::Book(Box::new(lent)))
             .await?
             .map_err(sync_error)?;
@@ -1386,7 +1462,7 @@ pub(crate) async fn serve_shared(
         } else {
             "unreachable"
         };
-        finish(asked, outcome).await?.map_err(sync_error)?;
+        finish(asked, outcome, &told).await?.map_err(sync_error)?;
         done.answered += 1;
     }
     Ok(done)
@@ -1638,7 +1714,8 @@ async fn watch_requests(
 /// Whether a round checks the members' requests (`GET /api/library/pending`): always
 /// when the watcher woke it (something moved), at a tick only while the watcher is
 /// not holding calls (a hub before 0.25, or after a failure). With the watcher
-/// holding, the tick's check would only repeat what it watches (Phase A, decision 11).
+/// holding, the tick's check would only repeat what it watches (Phase A, decision 11);
+/// the library's own work ([`library_work`]) is done at every round.
 fn checks_requests(ticked: bool, watcher_holding: bool) -> bool {
     !ticked || !watcher_holding
 }
@@ -1733,6 +1810,10 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
             next_full: Instant::now(),
             failures: 0,
         };
+        let mut letters_schedule = Schedule {
+            next_full: Instant::now(),
+            failures: 0,
+        };
         let mut ahead_schedule = AheadSchedule::default();
         let mut catalog_schedule = CatalogSchedule {
             next_try: Instant::now(),
@@ -1757,6 +1838,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
             if let Err(e) = round(
                 &state,
                 &mut library_schedule,
+                &mut letters_schedule,
                 &mut catalog_schedule,
                 ticked.then_some(&mut ahead_schedule),
                 &mut schedules,
@@ -1775,6 +1857,17 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
 /// an error. For tests.
 #[doc(hidden)]
 pub async fn round_once(state: &AppState) -> bool {
+    one_round(state, true).await
+}
+
+/// A round at a tick while the watcher holds its call, so without a check of the hub
+/// for requests; whether it ran without an error. For tests.
+#[doc(hidden)]
+pub async fn tick_once(state: &AppState) -> bool {
+    one_round(state, false).await
+}
+
+async fn one_round(state: &AppState, check_requests: bool) -> bool {
     let mut library_schedule = Schedule {
         next_full: Instant::now(),
         failures: 0,
@@ -1789,10 +1882,14 @@ pub async fn round_once(state: &AppState) -> bool {
     round(
         state,
         &mut library_schedule,
+        &mut Schedule {
+            next_full: Instant::now(),
+            failures: 0,
+        },
         &mut catalog_schedule,
         None,
         &mut HashMap::new(),
-        true,
+        check_requests,
     )
     .await
     .is_ok()
@@ -1814,9 +1911,11 @@ fn backoff(error: &SyncError, interval: Duration, failures: u32) -> Duration {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn round(
     state: &AppState,
     library_schedule: &mut Schedule,
+    letters_schedule: &mut Schedule,
     catalog_schedule: &mut CatalogSchedule,
     ahead_schedule: Option<&mut AheadSchedule>,
     schedules: &mut HashMap<ProfileId, Schedule>,
@@ -1873,8 +1972,14 @@ async fn round(
         .filter(|(_, s)| s.failures > 0)
         .map(|(p, _)| *p)
         .collect();
-    if check_requests {
-        pull_requests(state, &library, &waiting).await?;
+    let opened = if check_requests {
+        pull_requests(state, &library, &waiting).await?
+    } else {
+        Some(false)
+    };
+    // Not with a hub that just failed to answer: each call would wait for it again.
+    if let Some(opened) = opened {
+        library_work(state, &library, opened, letters_schedule).await?;
     }
     serve_requests(state, &library).await?;
     let userdata = state.userdata_handle();

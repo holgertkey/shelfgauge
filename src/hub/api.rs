@@ -271,6 +271,10 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route(&state.path("/api/mail/unblock"), post(mail_unblock))
         .route(&state.path("/api/library/mail"), post(library_mail_reply))
         .route(
+            &state.path("/api/library/mail/auto"),
+            post(library_mail_auto),
+        )
+        .route(
             &state.path("/api/library/mail/key/{account}"),
             get(library_mail_key),
         )
@@ -3906,31 +3910,100 @@ async fn library_mail_reply(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let body = json_body(body)?;
-    if !shelfgauge_core::mail::valid_letter_id(&body.id)
-        || !shelfgauge_core::mailbox::valid_record_id(&body.in_reply_to)
-    {
+    if !shelfgauge_core::mailbox::valid_record_id(&body.in_reply_to) {
+        return Err(HubError::BadRequest("invalid letter id"));
+    }
+    let letter = LibraryLetter {
+        to: body.to,
+        in_reply_to: Some(body.in_reply_to),
+        id: body.id,
+        generation: body.generation,
+        from_generation: body.from_generation,
+        data: body.data,
+    };
+    deliver_library_letter(state, library, letter).await
+}
+
+/// The body of `POST /api/library/mail/auto`: as [`LibraryReplyBody`], answering no
+/// letter.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryAutoBody {
+    to: String,
+    id: String,
+    generation: u32,
+    from_generation: u32,
+    data: String,
+}
+
+/// `POST /api/library/mail/auto` (the library's token only, V3 Phase 55): an automatic
+/// letter of the library, only to an account that wrote to it or whose reply token it
+/// holds ([`super::mail::may_write_auto`]; `no_reply_allowance` otherwise); counted as
+/// its replies are. Whether a program wrote it the hub cannot see: the mark is inside.
+async fn library_mail_auto(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    body: Result<Json<LibraryAutoBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let library = library_only(auth)?;
+    let body = json_body(body)?;
+    let letter = LibraryLetter {
+        to: body.to,
+        in_reply_to: None,
+        id: body.id,
+        generation: body.generation,
+        from_generation: body.from_generation,
+        data: body.data,
+    };
+    deliver_library_letter(state, library, letter).await
+}
+
+/// A letter from a library's address: its reply to the mailbox letter `in_reply_to`,
+/// or an automatic one (`None`).
+struct LibraryLetter {
+    to: String,
+    in_reply_to: Option<String>,
+    id: String,
+    generation: u32,
+    from_generation: u32,
+    data: String,
+}
+
+/// Delivers `letter` of `library` if it may write to the recipient.
+async fn deliver_library_letter(
+    state: HubState,
+    library: i64,
+    letter: LibraryLetter,
+) -> Result<Json<serde_json::Value>, HubError> {
+    if !shelfgauge_core::mail::valid_letter_id(&letter.id) {
         return Err(HubError::BadRequest("invalid letter id"));
     }
     let config = state.config();
     let data = decode(
-        &body.data,
+        &letter.data,
         config.mail.max_letter_bytes as usize,
         "invalid letter",
     )?;
-    let to: AccountId = body.to.parse().map_err(|_| HubError::NoSuchAddress)?;
+    let to: AccountId = letter.to.parse().map_err(|_| HubError::NoSuchAddress)?;
     let wait = state.0.library_letters.check(library, Instant::now()).err();
     let now = state.now();
     let budget = super::mail::Budget {
         letter: wait.is_none(),
         new_correspondent: true,
     };
-    let (id, in_reply_to, generation) = (body.id, body.in_reply_to, body.generation);
-    let from_generation = body.from_generation;
+    let auto = letter.in_reply_to.is_none();
+    let (id, in_reply_to, generation) = (letter.id, letter.in_reply_to, letter.generation);
+    let from_generation = letter.from_generation;
     let delivered = state
         .db(move |conn| {
             store::check_mail_pause(conn, now)?;
             let recipient = super::mail::person_by_id(conn, &to)?.ok_or(HubError::NoSuchAddress)?;
-            if !super::mail::may_reply(conn, library, recipient.account, &in_reply_to, now)? {
+            let account = recipient.account;
+            let allowed = match &in_reply_to {
+                Some(record) => super::mail::may_reply(conn, library, account, record, now)?,
+                None => super::mail::may_write_auto(conn, library, account, now)?,
+            };
+            if !allowed {
                 return Err(HubError::NoReplyAllowance);
             }
             let (public_id, handle): ([u8; 16], String) = conn.query_row(
@@ -3963,13 +4036,14 @@ async fn library_mail_reply(
         state.0.held.signal(Topic::Account(delivered.account));
         state.count_outward(library, OutwardEvent::LetterReplied);
     }
-    tracing::debug!(library, "library reply delivered");
+    tracing::debug!(library, auto, "library reply delivered");
     Ok(Json(json!({ "delivered_at": delivered.at })))
 }
 
 /// `GET /api/library/mail/key/{account}` (the library's token only, V3 Phase 53): the
-/// current mail key of a person the library may reply to (a reply allowance that has
-/// not expired), after a reply was refused for a changed key; `404` otherwise.
+/// current mail key of a person the library may write to
+/// ([`super::mail::may_write_auto`]): for an automatic letter (V3 Phase 55), or after a
+/// reply was refused for a changed key; `404` otherwise.
 async fn library_mail_key(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -3981,7 +4055,7 @@ async fn library_mail_key(
     let key = state
         .read(move |conn| {
             let person = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NotFound)?;
-            if !super::mail::may_reply_any(conn, library, person.account, now)? {
+            if !super::mail::may_write_auto(conn, library, person.account, now)? {
                 return Err(HubError::NotFound);
             }
             super::mail::key_of(conn, person.account)?.ok_or(HubError::NoMailKey)

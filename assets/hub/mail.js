@@ -18,6 +18,7 @@
 // A letter written here is a personal record `letter` (`out:<recipient>:<id>`) before
 // it goes out; a resend uses the same id (the hub delivers it once). Text from the hub
 // and from letters goes in as text only.
+import * as access from "./access.js";
 import * as account from "./account.js";
 import * as c from "./crypto.js";
 import * as lookup from "./lookup.js";
@@ -1832,6 +1833,7 @@ async function load() {
   page.contacts = known;
   page.stars = starred;
   page.groups = await groups(p);
+  page.access = new Map((await access.all(p).catch(() => [])).map((v) => [v.library, v]));
   regroup();
 }
 
@@ -1902,10 +1904,13 @@ function letterNode(l, contact, words) {
   const mark = el("button", { type: "button", class: "icon-button letter-starred", title: "Starred: press to unstar", "aria-label": "Unstar this letter" });
   mark.append(icon("star", "icon star"));
   mark.addEventListener("click", () => toggleStar(l.id).catch((e) => console.error(e)));
+  // Written by a program on an event (V3 Phase 55): said only of a library's letter,
+  // the only one that may be.
+  const auto = !mine && contact.kind === "library" && l.auto;
   const head = el("header", { class: "mail-letter-head" },
     el("strong", {}, from), " ", el("span", { class: "muted", title: when(l.at) }, `· ${timeOf(l.at)}`));
   if (!mine && contact.kind === "library" && l.name) {
-    head.append(" ", el("span", { class: "muted" }, `· signed ${l.name}`));
+    head.append(" ", el("span", { class: "muted" }, auto ? "· automatic letter" : `· signed ${l.name}`));
   }
   if (!mine && l.group && l.from_address && l.name) {
     head.append(" ", el("span", { class: "muted" }, `<@${l.from_address}>`));
@@ -1915,7 +1920,7 @@ function letterNode(l, contact, words) {
     class: `mail-letter ${mine ? "out" : "in"}${starred ? " starred" : ""}${!mine && !l.read ? " unread" : ""}`,
     "data-id": l.id,
     tabindex: "-1",
-    "aria-label": `${mine ? "Your letter" : `A letter from ${from}`}, ${when(l.at)}`,
+    "aria-label": `${mine ? "Your letter" : `${auto ? "An automatic letter" : "A letter"} from ${from}`}, ${when(l.at)}`,
   }, head);
   // A change of the group (joined, left, invited, removed, renamed): a line of its own.
   if (l.event) {
@@ -2268,6 +2273,17 @@ function conversationNodes(conv) {
   const letters = lettersNode(conv);
   const last = [...conv.letters].reverse().find((l) => l.dir === "in");
   nodes.push(letters);
+  // What the library answered, from its sealed records: the letters only tell of it
+  // (V3 Phase 55).
+  const value = conv.contact.kind === "library" && page.access.get(open);
+  if (value) {
+    const name = value.name || fullOf(conv.contact);
+    const line = el("p", { class: "hint mail-access" }, access.stateText(value, name));
+    if (access.stateOf(value) === "granted") {
+      line.append(" ", el("a", { href: access.otherCatalogUrl(p, value) }, "Open its catalog"));
+    }
+    nodes.push(line);
+  }
   if (conv.contact.kind === "library" && !last) {
     nodes.push(el("p", { class: "hint" }, "The library replies here when it answers."));
   }

@@ -43,6 +43,7 @@ use shelfgauge_core::catalog::BookId;
 use shelfgauge_core::mailbox::BOOK_REQUEST;
 use shelfgauge_core::publication::{AUDIENCE_BOOK_KEY_KIND, AUDIENCE_SCOPE, KeyHeader};
 
+use super::auto_letters::{self, Event, Values};
 use super::keys::{AccountKey, seal_record};
 use super::store::HubLibrary;
 use super::sync::SyncError;
@@ -570,16 +571,53 @@ pub fn send(
     }
 }
 
-/// Deletes the request on the hub and records `outcome` here.
+/// What the automatic letter about a book request says (V3 Phase 55).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Told {
+    /// What every letter says about the library.
+    pub says: auto_letters::Library,
+    /// The book's title, if it is shown to other libraries now.
+    pub title: Option<String>,
+    /// When the shared copy goes.
+    pub until: Option<i64>,
+}
+
+/// Deletes the request on the hub and records `outcome` here, with the automatic
+/// letter **Book sent** (`shared`) or **Cannot share** (one of the refusals' reasons);
+/// a request dropped, or a person gone, gets none.
 pub fn finish(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
     asked: &Asked,
     outcome: &str,
+    told: &Told,
     now: i64,
 ) -> Result<(), SyncError> {
     client.delete_mailbox(&library.token, std::slice::from_ref(&asked.record_id))?;
-    record(&userdata.lock(), asked, outcome, now)?;
+    let event = match outcome {
+        "shared" => Some(Event::BookSent),
+        _ if core::SHARE_REFUSALS.contains(&outcome) => Some(Event::CannotShare),
+        _ => None,
+    };
+    let conn = userdata.lock();
+    let tx = conn.unchecked_transaction().map_err(StorageError::from)?;
+    record(&tx, asked, outcome, now)?;
+    if let Some(event) = event
+        && let Some(to) = auto_letters::granted(&tx, &asked.account.to_string())?
+    {
+        let until = told.until.map(auto_letters::iso_day);
+        let values = Values {
+            book: auto_letters::book_text(told.title.as_deref()),
+            until: until
+                .and_then(|day| auto_letters::date_words(&day))
+                .unwrap_or_default(),
+            reason: auto_letters::reason_text(outcome).to_owned(),
+            ..told.says.values(&to.name)
+        };
+        let reference = &asked.record_id;
+        auto_letters::queue(&tx, &told.says, event, reference, &to, &values, now)?;
+    }
+    tx.commit().map_err(StorageError::from)?;
     Ok(())
 }

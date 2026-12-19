@@ -12,6 +12,13 @@
   {{ qr|safe }}
 </figure>
 <p class="secret-text"><code>{{ link }}</code></p>
+{%- if let Some(message) = message %}
+<div class="field">
+  <label for="invite-message">A text to send with it</label>
+  <textarea id="invite-message" rows="6" readonly>{{ message }}</textarea>
+  <p class="hint">Copy it into the messenger: the link is at its end. Change the text in <a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a>.</p>
+</div>
+{%- endif %}
 <p class="hint">The link is shown only now. If it is lost, make a new one: the old one stops working.</p>
 <div class="form-actions">
   <a class="button primary" href="{{ back }}">Done</a>

@@ -871,6 +871,10 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             get(routes::letters::page).post(routes::letters::save),
         ),
         (
+            urls.settings_auto_letters(),
+            get(routes::auto_letters::page).post(routes::auto_letters::save),
+        ),
+        (
             urls.manage_profiles(),
             get(routes::profiles::page).post(routes::profiles::add),
         ),

@@ -6246,3 +6246,502 @@ async fn records_refused_every_time_end_the_round_and_hold_up_no_others() {
     lib.sync().await;
     assert_eq!(lib.outbox(), 0);
 }
+
+/// Puts the mail key made of `personal` for the device `token`.
+async fn put_mail_key(hub: &TestHub, token: &str, personal: &[u8; 32]) {
+    let public = shelfgauge_core::mail::mail_key(personal).public();
+    let (status, json) = hub
+        .api(
+            Method::PUT,
+            "mail/key",
+            Some(token),
+            Some(serde_json::json!({
+                "generation": 1, "public": URL_SAFE_NO_PAD.encode(public),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{json}");
+}
+
+/// The letters delivered to `asker` from `library`, opened with the key of `personal`.
+async fn letters_to(
+    hub: &TestHub,
+    asker: &Asker,
+    personal: &[u8; 32],
+    library: &shelfgauge::hub::AccountId,
+) -> Vec<shelfgauge_core::mail::Letter> {
+    use shelfgauge_core::mail::{Envelope, mail_key, open};
+    let (_, synced) = hub.api(Method::GET, "sync", Some(&asker.token), None).await;
+    let bytes = |v: &serde_json::Value| URL_SAFE_NO_PAD.decode(v.as_str().unwrap()).unwrap();
+    (synced["records"].as_array().unwrap().iter())
+        .filter(|r| r["kind"] == "mail" && !r["data"].is_null())
+        .map(|r| {
+            let stamp = &r["stamp"];
+            assert_eq!(stamp["kind"], "library");
+            open(
+                &mail_key(personal),
+                &bytes(&stamp["public"]).try_into().unwrap(),
+                &Envelope {
+                    sender: library.as_bytes(),
+                    recipient: asker.account.as_bytes(),
+                },
+                stamp["letter"].as_str().unwrap(),
+                &bytes(&r["data"]),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+/// Automatic letters (V3 Phase 55): each event writes one, from the admin's template,
+/// marked automatic, to a person who never wrote a letter; **Declined** and **Access
+/// removed** arrive although the library's right to write ends with them; a template
+/// switched off sends nothing and the answer still arrives; a person without any tie to
+/// the library gets nothing through the hub.
+#[tokio::test]
+async fn automatic_letters_follow_the_events() {
+    use shelfgauge::hub_client::access::{self, Decision};
+    use shelfgauge::hub_client::letters;
+    use shelfgauge_core::access::{DECLINED, open_answer};
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.lending.outsiders = true;
+        c.lending.book_requests_per_day = 5;
+    })
+    .await;
+    let lib = showcase_library(&hub).await;
+    let library = lib.hub_library().library_id;
+    let round = async || assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let post = async |path: &str, form: &[(&str, &str)]| {
+        let reply = lib.post(path, form).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+        reply.location().to_owned()
+    };
+    round().await;
+    open_folder(&lib, "sf", true).await;
+    post(
+        "/settings/hub",
+        &[("action", "mode"), ("mode", "on_request")],
+    )
+    .await;
+    post(
+        "/showcase",
+        &[("path", "closed"), ("open", "1"), ("scope", "audience")],
+    )
+    .await;
+    round().await;
+    let personal = [9u8; 32];
+    let (olga_token, olga_account) = outsider(&hub, "brothers", "olga").await;
+    put_mail_key(&hub, &olga_token, &personal).await;
+    let olga = Asker::new(&olga_token, olga_account, "o1");
+    let account = olga_account.to_string();
+
+    // Request received: the admin's text; the name is never read as a placeholder.
+    let saved = post(
+        "/settings/auto-letters",
+        &[
+            ("action", "save"),
+            ("event", "request-received"),
+            ("enabled", "on"),
+            ("text", "Hi {name}, {address} got it."),
+        ],
+    )
+    .await;
+    assert!(saved.starts_with("/settings/auto-letters?done=saved"));
+    assert_eq!(olga.ask(&hub, &library, "{admin}").await.0, StatusCode::OK);
+    round().await;
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 1, "once, however many rounds");
+    assert!(
+        got[0].text.starts_with("Hi {admin}, home@"),
+        "{}",
+        got[0].text
+    );
+    assert!(got[0].auto && !got[0].by_person && got[0].reply_to.is_none());
+
+    // Tell us more: the request keeps waiting; asked once.
+    let page = lib.get("/settings/readers").await.body;
+    assert!(page.contains("value=\"tell-more\""), "{page}");
+    let ask = [("action", "tell-more"), ("request", "o1")];
+    assert_eq!(
+        post("/settings/readers", &ask).await,
+        "/settings/readers?done=asked-more"
+    );
+    assert!(
+        !(lib.get("/settings/readers").await.body).contains("value=\"tell-more\""),
+        "asked already"
+    );
+    assert_eq!(
+        lib.post("/settings/readers", &ask).await.status,
+        StatusCode::NOT_FOUND
+    );
+    round().await;
+    let now = shelfgauge::annotations::now;
+    assert_eq!(
+        access::waiting(&lib.userdata.lock(), now()).unwrap().len(),
+        1
+    );
+    assert_eq!(letters_to(&hub, &olga, &personal, &library).await.len(), 2);
+
+    // Access granted.
+    assert!(access::decide(&lib.userdata.lock(), "o1", Decision::Allow).unwrap());
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().any(|l| l.text.contains("Welcome!")));
+
+    // Cannot share with the reason, the title of a book shown now; then Book sent.
+    round().await;
+    let grant = open_answer(
+        &olga.one_time,
+        &olga.binding(&library),
+        &olga.inbox(&hub).await[0],
+    )
+    .unwrap()
+    .grant
+    .unwrap();
+    let (_, _, entries) = read_audience(&hub, &library, &grant.read_token, &grant.audience).await;
+    let alpha = entries[0].id.to_string();
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b1").await.0,
+        StatusCode::OK
+    );
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 4);
+    assert!(
+        (got.iter()).any(|l| l
+            .text
+            .contains("cannot share “Alpha”: it does not share books now")),
+        "{got:?}"
+    );
+    post(
+        "/settings/readers",
+        &[("action", "sharing"), ("enabled", "on")],
+    )
+    .await;
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b2").await.0,
+        StatusCode::OK
+    );
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 5);
+    assert!(got.iter().any(|l| l.text.contains("sent you “Alpha”")));
+    // A book no longer shown is not named.
+    assert_eq!(
+        (olga.ask_book(&hub, &library, &"0".repeat(32), "b3").await).0,
+        StatusCode::OK
+    );
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert!(
+        (got.iter()).any(|l| l.text.contains("cannot share the book you asked for:")),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 6);
+
+    // Break and Closing: only confirmed, with a day to come, once per day named.
+    let send = |event: &'static str, rest: &[(&'static str, &'static str)]| {
+        let mut form = vec![("action", "send"), ("event", event)];
+        form.extend_from_slice(rest);
+        form
+    };
+    let until = ("until", "2999-12-10");
+    for (form, query) in [
+        (send("break", &[until]), "error=confirm"),
+        (send("break", &[("confirm", "on")]), "error=date"),
+        (
+            send("break", &[("confirm", "on"), ("until", "2020-01-01")]),
+            "error=date",
+        ),
+        (
+            send("break", &[("confirm", "on"), until]),
+            "done=sent&sent=1",
+        ),
+        (
+            send("break", &[("confirm", "on"), until]),
+            "done=sent&sent=0",
+        ),
+        // An emptied text writes nothing and does not use the day up.
+        (
+            vec![("action", "save"), ("event", "closing"), ("text", " ")],
+            "done=saved",
+        ),
+        (send("closing", &[("confirm", "on")]), "done=sent&sent=0"),
+        (
+            vec![("action", "restore"), ("event", "closing")],
+            "done=restored",
+        ),
+        (send("closing", &[("confirm", "on")]), "done=sent&sent=1"),
+    ] {
+        let to = post("/settings/auto-letters", &form).await;
+        assert!(
+            to.contains(&format!("?{query}#")),
+            "{to} instead of {query}"
+        );
+    }
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 8);
+    assert!(
+        got.iter()
+            .any(|l| l.text.contains("until 10 December 2999"))
+    );
+    assert!(got.iter().any(|l| l.text.contains("is closing")));
+
+    // The library's Sent shows them apart; they answer no letter, nor allow a reply.
+    let page = lib.get("/settings/letters").await.body;
+    assert!(page.contains("Automatic letters only (1)"), "{page}");
+    let conversations = letters::conversations(&lib.userdata.lock(), 30, now()).unwrap();
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].name, "{admin}");
+    assert!(!conversations[0].may_reply);
+
+    // Access removed: off by default; switched on, it arrives before the token goes.
+    post(
+        "/settings/auto-letters",
+        &[
+            ("action", "save"),
+            ("event", "removed"),
+            ("enabled", "on"),
+            ("text", "Ended."),
+        ],
+    )
+    .await;
+    assert!(access::remove_access(&lib.userdata.lock(), &olga_account).unwrap());
+    round().await;
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 9);
+    assert!(got.iter().any(|l| l.text == "Ended."));
+
+    // Declined arrives too, though the library may write no more after it.
+    let olga2 = Asker::new(&olga_token, olga_account, "o2");
+    assert_eq!(olga2.ask(&hub, &library, "Olga").await.0, StatusCode::OK);
+    round().await;
+    assert!(access::decide(&lib.userdata.lock(), "o2", Decision::Decline).unwrap());
+    round().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 11, "received and declined");
+    assert!(got.iter().any(|l| l.text.contains("cannot give you")));
+    let refused: i64 = lib.value("SELECT count(*) FROM hub_letters WHERE error IS NOT NULL");
+    assert_eq!(refused, 0);
+
+    // Switched off: no letter, the answer still arrives. A block writes none either.
+    for event in ["request-received", "declined"] {
+        post(
+            "/settings/auto-letters",
+            &[("action", "save"), ("event", event), ("text", "Off.")],
+        )
+        .await;
+    }
+    let olga3 = Asker::new(&olga_token, olga_account, "o3");
+    assert_eq!(olga3.ask(&hub, &library, "Olga").await.0, StatusCode::OK);
+    round().await;
+    assert!(access::decide(&lib.userdata.lock(), "o3", Decision::Decline).unwrap());
+    round().await;
+    assert!(olga3.inbox(&hub).await.iter().any(|d| {
+        open_answer(&olga3.one_time, &olga3.binding(&library), d)
+            .is_ok_and(|a| a.answer == DECLINED)
+    }));
+    assert_eq!(letters_to(&hub, &olga, &personal, &library).await.len(), 11);
+    post(
+        "/settings/auto-letters",
+        &[("action", "restore"), ("event", "declined")],
+    )
+    .await;
+    let on = [("action", "save"), ("event", "declined"), ("enabled", "on")];
+    post(
+        "/settings/auto-letters",
+        &[on[0], on[1], on[2], ("text", "No.")],
+    )
+    .await;
+    let olga4 = Asker::new(&olga_token, olga_account, "o4");
+    assert_eq!(olga4.ask(&hub, &library, "Olga").await.0, StatusCode::OK);
+    round().await;
+    assert!(access::decide(&lib.userdata.lock(), "o4", Decision::Block).unwrap());
+    round().await;
+    assert_eq!(letters_to(&hub, &olga, &personal, &library).await.len(), 11);
+
+    // No tie to the library any more: the hub gives no key and takes no letter.
+    let token = lib.hub_library().token.as_str().to_owned();
+    let (status, _) = hub
+        .api(
+            Method::GET,
+            &format!("library/mail/key/{account}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let letter = serde_json::json!({
+        "to": account, "id": "x1", "generation": 1, "from_generation": 1,
+        "data": URL_SAFE_NO_PAD.encode([0u8; 64]),
+    });
+    for (bearer, code) in [(&token, "no_reply_allowance"), (&olga_token, "forbidden")] {
+        let (status, json) = hub
+            .api(
+                Method::POST,
+                "library/mail/auto",
+                Some(bearer),
+                Some(letter.clone()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+        assert_eq!(json["error"], code, "{json}");
+    }
+
+    // The editor refuses a placeholder the letter may not have (S7) and keeps the text.
+    let refused = lib
+        .post(
+            "/settings/auto-letters",
+            &[
+                ("action", "save"),
+                ("event", "tell-more"),
+                ("enabled", "on"),
+                ("text", "We are on {window}."),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused.body.contains("We are on {window}."));
+    assert!(refused.body.contains("cannot be used in this text"));
+}
+
+/// No loops (V3 Phase 55): an automatic letter that reaches a library, from another
+/// library's program or a person posing as one, is kept like any letter and nothing is
+/// ever written back by itself.
+#[tokio::test]
+async fn an_automatic_letter_is_never_answered_automatically() {
+    use shelfgauge::hub_client::letters;
+    use shelfgauge_core::mail::{Envelope, From, Letter, mail_key, seal};
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let personal = [9u8; 32];
+    let (token, account) = outsider(&hub, "brothers", "olga").await;
+    put_mail_key(&hub, &token, &personal).await;
+    let (_, found) = hub
+        .api(
+            Method::POST,
+            "lookup",
+            Some(&token),
+            Some(serde_json::json!({ "address": "home" })),
+        )
+        .await;
+    let keys = serde_json::from_value::<shelfgauge_core::card::Found>(found)
+        .unwrap()
+        .keys
+        .unwrap();
+    let letter = Letter {
+        id: "a1".into(),
+        at: 1,
+        from: From {
+            name: "Brothers".into(),
+            extra: Default::default(),
+        },
+        text: "We are off.".into(),
+        attachments: Vec::new(),
+        auto: true,
+        by_person: false,
+        reply_to: None,
+        quote: None,
+        group: None,
+        extra: Default::default(),
+    };
+    let envelope = Envelope {
+        sender: account.as_bytes(),
+        recipient: library.as_bytes(),
+    };
+    let (key, to) = (mail_key(&personal), keys.mail.0);
+    let sealed = seal(&key, &to, keys.generation, &envelope, &letter, [3; 32]).unwrap();
+    let (status, json) = hub
+        .api(
+            Method::POST,
+            "mail",
+            Some(&token),
+            Some(serde_json::json!({
+                "to": library.to_string(), "library": true, "id": "a1",
+                "generation": keys.generation, "from_generation": 1,
+                "data": URL_SAFE_NO_PAD.encode(sealed),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    for _ in 0..2 {
+        assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    }
+    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+    assert_eq!(
+        lib.value::<i64>("SELECT count(*) FROM hub_letters WHERE direction = 'out'"),
+        0
+    );
+    assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_auto"), 0);
+}
+
+/// The messenger text beside an invite link (V3 Phase 55): the admin's template with
+/// the link at its end; none when it is switched off.
+#[tokio::test]
+async fn an_invite_page_offers_a_text_to_send() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let invite = async |name: &str| {
+        let form = [("hub_invite", "1"), ("name", name)];
+        let page = lib.post("/settings/profiles", &form).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        page.body
+    };
+    let page = invite("Grandma").await;
+    let text = page.split("id=\"invite-message\"").nth(1).expect("a text");
+    let text = text.split("</textarea>").next().unwrap();
+    assert!(text.contains("You are invited to read the books of"));
+    assert!(text.trim_end().lines().last().unwrap().contains("/invite#"));
+    let off = [("action", "save"), ("event", "invite"), ("text", "Come!")];
+    assert_eq!(
+        lib.post("/settings/auto-letters", &off).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert!(!invite("Grandpa").await.contains("invite-message"));
+}
+
+/// What the admin decides goes out at the next tick, also while the watcher holds its
+/// call and the tick does not ask the hub for requests (since V3 Phase A it waited until
+/// someone wrote to the library): a decision, a removal, a letter to everyone.
+#[tokio::test]
+async fn the_admins_decisions_go_out_at_a_tick_without_a_check() {
+    use shelfgauge::hub_client::access::{self, Decision};
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let personal = [9u8; 32];
+    let (token, account) = outsider(&hub, "brothers", "olga").await;
+    put_mail_key(&hub, &token, &personal).await;
+    let olga = Asker::new(&token, account, "o1");
+    assert_eq!(olga.ask(&hub, &library, "Olga").await.0, StatusCode::OK);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+
+    let tick = async || assert!(shelfgauge::web::hub_sync::tick_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "o1", Decision::Allow).unwrap());
+    tick().await;
+    assert_eq!(
+        access::grants(&lib.userdata.lock()).unwrap()[0].state,
+        "granted"
+    );
+    let closing = [("action", "send"), ("event", "closing"), ("confirm", "on")];
+    lib.post("/settings/auto-letters", &closing).await;
+    tick().await;
+    let got = letters_to(&hub, &olga, &personal, &library).await;
+    assert_eq!(got.len(), 3, "received, granted, closing");
+    assert!(access::remove_access(&lib.userdata.lock(), &account).unwrap());
+    tick().await;
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+}

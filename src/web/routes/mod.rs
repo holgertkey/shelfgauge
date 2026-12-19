@@ -16,6 +16,7 @@ use crate::storage::books::{BookStatus, BookSummary};
 use crate::storage::folders::FolderPath;
 
 pub(crate) mod annotations;
+pub(crate) mod auto_letters;
 pub(crate) mod book;
 pub(crate) mod figures;
 pub(crate) mod find;

@@ -14,6 +14,10 @@
 //! automatic) and naming the letter it answers. There is no new letter from the
 //! library's address (S28): only a reply to someone who wrote.
 //!
+//! Automatic letters (V3 Phase 55, [`super::auto_letters`]) wait in the same table with
+//! their `event` and go out by the same rounds, after the admin's replies, marked `auto`
+//! and answering no letter.
+//!
 //! The library's **Sent** is this table, never the admin's personal records. Never
 //! logged: addresses, names, texts, letter ids, keys.
 //!
@@ -25,6 +29,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use shelfgauge_core::mail::{self, Envelope, Letter};
 
+use super::auto_letters::Event;
 use super::store::HubLibrary;
 use super::sync::SyncError;
 use super::{ClientError, HubClient, MailKeyOf, MailboxRecord, library_keys};
@@ -147,6 +152,8 @@ pub struct Row {
     pub sent_at: Option<i64>,
     /// For a reply: the hub's refusal.
     pub error: Option<String>,
+    /// For an automatic letter (V3 Phase 55): its event.
+    pub event: Option<Event>,
 }
 
 /// A person's letters with the library, oldest first.
@@ -174,7 +181,7 @@ pub fn conversations(
 ) -> Result<Vec<Conversation>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, direction, correspondent, address, name, text, attachments, at, sent_at,
-                error, quote
+                error, quote, event, to_name
          FROM hub_letters ORDER BY at, id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -190,6 +197,8 @@ pub fn conversations(
             r.get::<_, Option<i64>>(8)?,
             r.get::<_, Option<String>>(9)?,
             r.get::<_, String>(10)?,
+            r.get::<_, Option<String>>(11)?,
+            r.get::<_, String>(12)?,
         ))
     })?;
     let mut all: Vec<Conversation> = Vec::new();
@@ -207,6 +216,8 @@ pub fn conversations(
             sent_at,
             error,
             quote,
+            event,
+            to_name,
         ) = row?;
         let Ok(correspondent) = correspondent.parse::<AccountId>() else {
             continue;
@@ -222,6 +233,7 @@ pub fn conversations(
             at,
             sent_at,
             error,
+            event: event.as_deref().and_then(Event::from_name),
         };
         let index = match all.iter().position(|c| c.correspondent == correspondent) {
             Some(i) => i,
@@ -229,7 +241,13 @@ pub fn conversations(
                 all.push(Conversation {
                     correspondent,
                     address: address.clone(),
-                    name: name.clone(),
+                    // An automatic letter is signed by the library: the person's name
+                    // is kept beside it.
+                    name: if event.is_some() {
+                        to_name
+                    } else {
+                        name.clone()
+                    },
                     letters: Vec::new(),
                     may_reply: false,
                 });
@@ -248,12 +266,13 @@ pub fn conversations(
     Ok(all)
 }
 
-/// The letters in that have not been answered by a later reply: how many.
+/// The letters in that have not been answered by a later reply (an automatic letter
+/// answers none): how many.
 pub fn unanswered(conn: &Connection) -> Result<usize, StorageError> {
     Ok(conn.query_row(
         "SELECT count(DISTINCT correspondent) FROM hub_letters i
          WHERE direction = 'in' AND NOT EXISTS (
-           SELECT 1 FROM hub_letters o WHERE o.direction = 'out'
+           SELECT 1 FROM hub_letters o WHERE o.direction = 'out' AND o.event IS NULL
              AND o.correspondent = i.correspondent AND o.at >= i.at)",
         [],
         |r| r.get::<_, i64>(0),
@@ -358,7 +377,7 @@ pub fn delete_conversation(
     )?)
 }
 
-/// Whether a reply waits to be sent.
+/// Whether a reply or an automatic letter waits to be sent.
 pub fn has_work(conn: &Connection) -> Result<bool, StorageError> {
     Ok(conn
         .query_row(
@@ -371,7 +390,7 @@ pub fn has_work(conn: &Connection) -> Result<bool, StorageError> {
         .is_some())
 }
 
-/// A reply waiting to be sent.
+/// A reply or an automatic letter waiting to be sent.
 struct Pending {
     id: i64,
     letter: Letter,
@@ -380,14 +399,17 @@ struct Pending {
     key: Option<MailKeyOf>,
 }
 
-fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
+/// The letters waiting, the admin's replies first (automatic letters never use up the
+/// day before them); with `auto_to` only the automatic ones to that account.
+fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, letter_id, record_id, correspondent, name, text, in_reply_to,
-                mail_generation, mail_public, at
+                mail_generation, mail_public, at, event IS NOT NULL
          FROM hub_letters WHERE direction = 'out' AND sent_at IS NULL AND error IS NULL
-         ORDER BY at, id",
+           AND (?1 IS NULL OR (event IS NOT NULL AND correspondent = ?1))
+         ORDER BY event IS NOT NULL, at, id",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([auto_to], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
@@ -399,12 +421,24 @@ fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
             r.get::<_, Option<u32>>(7)?,
             r.get::<_, Option<Vec<u8>>>(8)?,
             r.get::<_, i64>(9)?,
+            r.get::<_, bool>(10)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, letter_id, record_id, correspondent, name, text, reply_to, generation, public, at) =
-            row?;
+        let (
+            id,
+            letter_id,
+            record_id,
+            correspondent,
+            name,
+            text,
+            reply_to,
+            generation,
+            public,
+            at,
+            auto,
+        ) = row?;
         let Ok(correspondent) = correspondent.parse() else {
             continue;
         };
@@ -422,8 +456,8 @@ fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
                 },
                 text,
                 attachments: Vec::new(),
-                auto: false,
-                by_person: true,
+                auto,
+                by_person: !auto,
                 reply_to,
                 quote: None,
                 group: None,
@@ -440,9 +474,9 @@ fn pending(conn: &Connection) -> Result<Vec<Pending>, StorageError> {
 /// What [`send_pending`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sent {
-    /// Replies delivered.
+    /// Letters delivered.
     pub sent: usize,
-    /// Replies the hub refused for good (the refusal kept on the row).
+    /// Letters the hub refused for good (the refusal kept on the row).
     pub refused: usize,
 }
 
@@ -482,8 +516,42 @@ pub fn send_pending(
     library: &HubLibrary,
     now: i64,
 ) -> Result<Sent, SyncError> {
+    let waiting = pending(&userdata.lock(), None)?;
+    send(userdata, client, library, waiting, false, now)
+}
+
+/// Sends the automatic letters waiting for `account` now, before the library gives up
+/// its right to write to them (V3 Phase 55: **Declined**, **Access removed**). What the
+/// hub refuses, also for the day's limit, is given up: the letter never holds the
+/// answer up. An unreachable hub is an error, and the caller's step runs again.
+pub fn send_last(
+    userdata: &UserData,
+    client: &HubClient,
+    library: &HubLibrary,
+    account: &str,
+    now: i64,
+) -> Result<Sent, SyncError> {
+    let waiting = pending(&userdata.lock(), Some(account))?;
+    send(userdata, client, library, waiting, true, now)
+}
+
+/// Sends `waiting`; with `last`, a refusal that passes is one for good.
+fn send(
+    userdata: &UserData,
+    client: &HubClient,
+    library: &HubLibrary,
+    waiting: Vec<Pending>,
+    last: bool,
+    now: i64,
+) -> Result<Sent, SyncError> {
+    let transient = |status: u16, code: &str| {
+        if last {
+            status >= 500
+        } else {
+            transient(status, code)
+        }
+    };
     let mut done = Sent::default();
-    let waiting = pending(&userdata.lock())?;
     for mut reply in waiting {
         let mut tried_key = false;
         loop {
@@ -509,15 +577,27 @@ pub fn send_pending(
                 done.refused += 1;
                 break;
             };
-            match client.library_reply(
-                &library.token,
-                &reply.correspondent,
-                &reply.record_id,
-                &reply.letter.id,
-                key.generation,
-                from_generation,
-                &data,
-            ) {
+            let sent = if reply.letter.auto {
+                client.library_auto_letter(
+                    &library.token,
+                    &reply.correspondent,
+                    &reply.letter.id,
+                    key.generation,
+                    from_generation,
+                    &data,
+                )
+            } else {
+                client.library_reply(
+                    &library.token,
+                    &reply.correspondent,
+                    &reply.record_id,
+                    &reply.letter.id,
+                    key.generation,
+                    from_generation,
+                    &data,
+                )
+            };
+            match sent {
                 Ok(at) => {
                     userdata.lock().execute(
                         "UPDATE hub_letters SET sent_at = ?2, mail_generation = ?3,
@@ -559,10 +639,14 @@ fn refuse(userdata: &UserData, id: i64, code: &str) -> Result<(), StorageError> 
     Ok(())
 }
 
-/// A refusal of a reply in words, for Settings → Letters.
+/// A refusal of a letter in words, for Settings → Letters.
 pub fn refusal_text(code: &str) -> &'static str {
     match code {
         "no_reply_allowance" => "the time to reply to this letter is over",
+        // An automatic letter: the key is given only for who the library may write to.
+        "not_found" => "the library may not write to this person any more",
+        "mail_limit" | "rate_limited" => "the library sent as many letters today as the hub takes",
+        "mail_paused" => "the hub’s operator paused letters",
         "no_such_address" => "this address no longer exists",
         "no_mail_key" => "this person cannot receive letters now",
         "quota_exceeded" => "their library is nearly full",

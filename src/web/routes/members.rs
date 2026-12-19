@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use super::hub::{call, device_name, hub_account, hub_library};
 use super::{date, date_time, render};
 use crate::annotations::now;
+use crate::hub_client::auto_letters;
 use crate::hub_client::keys::{self, AccountKey, InviteLibraryKey, InvitePayload};
 use crate::hub_client::store::{self, HubAccount, HubLibrary, InviteKind, PendingInvite, Removal};
 use crate::profiles::ProfileId;
@@ -126,6 +127,8 @@ struct InvitePage {
     /// Whether it resets a password (else it is an invite).
     reset: bool,
     link: String,
+    /// The text for a messenger with the link at its end (V3 Phase 55), if it is on.
+    message: Option<String>,
     qr: String,
     expires: String,
     back: String,
@@ -226,6 +229,20 @@ pub(crate) async fn invite(
         "hub invite created"
     );
     let link = library.hub_url.invite_link(&created.secret, &one_time);
+    let says = super::auto_letters::library_says(state, library.clone()).await?;
+    let message = {
+        let event = match kind {
+            InviteKind::New => auto_letters::Event::Invite,
+            InviteKind::Reset => auto_letters::Event::PasswordReset,
+        };
+        let (name, link) = (name.clone(), link.clone());
+        super::profiles::user(state, move |_, conn| {
+            Ok(auto_letters::messenger_text(
+                conn, &says, event, &name, &link,
+            )?)
+        })
+        .await?
+    };
     let qr = qr::svg(&link, "QR code of the invite link")
         .ok_or_else(|| AppError::Internal("the link is too long for a QR code".to_owned()))?;
     let s = state.clone();
@@ -247,6 +264,7 @@ pub(crate) async fn invite(
         name,
         reset: kind == InviteKind::Reset,
         link,
+        message,
         qr,
         expires: date_time(created.expires_at),
         back: state.urls().manage_profiles(),

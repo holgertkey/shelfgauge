@@ -27,6 +27,7 @@ use crate::annotations::now;
 use crate::hub::AccountId;
 use crate::hub_client::access::{self, Decision};
 use crate::hub_client::audience;
+use crate::hub_client::auto_letters;
 use crate::hub_client::library_keys;
 use crate::hub_client::sharing;
 use crate::web::layout::{Layout, SidebarMode};
@@ -38,6 +39,8 @@ const TITLE: &str = "Readers from other libraries";
 
 /// A request as the page shows it.
 struct RequestView {
+    /// When **Tell us more** was asked (V3 Phase 55).
+    asked_more: Option<String>,
     id: String,
     name: String,
     address: String,
@@ -100,6 +103,9 @@ struct ReadersPage {
     max_copy_days: u32,
     /// The copies on the hub now: title, authors, until.
     shared_now: Vec<(String, String, String)>,
+    /// Whether **Tell us more** is on.
+    tell_more: bool,
+    auto_letters_action: String,
 }
 
 /// The query of `GET /settings/readers`: what was just done.
@@ -122,6 +128,10 @@ fn done_text(done: Option<&str>) -> Option<String> {
             }
             "unblocked" => "Noted: the hub takes their requests again after the next sync.",
             "sharing" => "Saved.",
+            "asked-more" => {
+                "Noted: the letter goes out with the library's next sync. The request keeps \
+                 waiting; the answer comes to Letters."
+            }
             _ => return None,
         }
         .to_owned(),
@@ -150,7 +160,14 @@ pub(crate) async fn page(
         super::profiles::user(&state, |_, conn| {
             Ok((
                 library_keys::card_text(conn)?.on_request,
-                access::waiting(conn, now())?,
+                access::waiting(conn, now())?
+                    .into_iter()
+                    .map(|r| {
+                        let asked =
+                            auto_letters::asked_more(conn, &r.account, &r.record_id)?.map(date);
+                        Ok((r, asked))
+                    })
+                    .collect::<Result<Vec<_>, crate::storage::StorageError>>()?,
                 access::grants(conn)?,
                 access::blocks(conn)?,
                 audience::change_pending(conn)?,
@@ -159,7 +176,8 @@ pub(crate) async fn page(
         .await?;
     let requests = requests
         .into_iter()
-        .map(|r| RequestView {
+        .map(|(r, asked_more)| RequestView {
+            asked_more,
             id: r.record_id,
             name: r.name,
             address: full(r.address),
@@ -208,8 +226,13 @@ pub(crate) async fn page(
         .as_ref()
         .map(|l| l.as_ref().is_some_and(|l| l.outsiders));
     let lending = lending.flatten();
-    let (settings, shared_now) = super::profiles::user(&state, |_, conn| {
-        Ok((sharing::settings(conn)?, sharing::on_hub(conn, now())?))
+    let (settings, shared_now, tell_more) = super::profiles::user(&state, |_, conn| {
+        let template = auto_letters::template(conn, auto_letters::Event::TellMore)?;
+        Ok((
+            sharing::settings(conn)?,
+            sharing::on_hub(conn, now())?,
+            template.enabled && !template.text.trim().is_empty(),
+        ))
     })
     .await?;
     let max_books_per_day = lending
@@ -270,6 +293,8 @@ pub(crate) async fn page(
         copy_days: effective.copy_days,
         max_copy_days,
         shared_now,
+        tell_more,
+        auto_letters_action: urls.settings_auto_letters(),
     };
     Ok((
         StatusCode::OK,
@@ -300,7 +325,7 @@ pub(crate) struct ReadersForm {
     copy_days: Option<u32>,
 }
 
-/// `POST /settings/readers` (admin): records a decision for the next round.
+/// `POST /settings/readers` (admin; also `tell-more` with `request`, V3 Phase 55): records a decision for the next round.
 pub(crate) async fn save(
     State(state): State<AppState>,
     form: Result<Form<ReadersForm>, FormRejection>,
@@ -318,6 +343,21 @@ pub(crate) async fn save(
                 return Err(AppError::NotFound);
             }
             "decided"
+        }
+        "tell-more" => {
+            let Some(library) = super::hub::hub_library(&state).await? else {
+                return Err(AppError::NotFound);
+            };
+            let says = super::auto_letters::library_says(&state, library).await?;
+            let request = form.request;
+            let written = super::profiles::user(&state, move |_, conn| {
+                Ok(auto_letters::ask_more(conn, &says, &request, now())?)
+            })
+            .await?;
+            if !written {
+                return Err(AppError::NotFound);
+            }
+            "asked-more"
         }
         "remove" | "unblock" => {
             let account: AccountId = form

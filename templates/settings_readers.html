@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>.</p>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Automatic letters</a>.</p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -25,6 +25,9 @@
       <p class="hub-request-message">{{ message }}</p>
       {%- endif %}
       <p class="muted">Asked on {{ r.written }}; without an answer it expires on {{ r.expires }}.{% if r.has_access %} Has access already: Allow gives a new one in its place.{% endif %}</p>
+      {%- if let Some(asked) = r.asked_more %}
+      <p class="muted">You asked them to tell more on {{ asked }}; the answer comes to <a href="{{ letters_action }}">Letters</a>.</p>
+      {%- endif %}
       {%- if let Some(pending) = r.pending %}
       <p role="status">{{ pending }}</p>
       {%- else %}
@@ -33,6 +36,9 @@
         <button type="submit" name="action" value="allow" class="primary">Allow</button>
         <button type="submit" name="action" value="decline">Decline</button>
         <button type="submit" name="action" value="block" title="Decline, and refuse their next requests">Block</button>
+        {%- if tell_more && r.asked_more.is_none() %}
+        <button type="submit" name="action" value="tell-more" title="Write to them and ask who they are; the request keeps waiting">Tell us more</button>
+        {%- endif %}
       </form>
       {%- endif %}
     </li>

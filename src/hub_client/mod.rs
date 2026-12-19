@@ -14,6 +14,7 @@
 
 pub mod access;
 pub mod audience;
+pub mod auto_letters;
 pub mod backup;
 pub mod book_file;
 pub mod catalog;
@@ -2378,8 +2379,36 @@ impl HubClient {
         Ok(answer::<Body>(response)?.delivered_at)
     }
 
+    /// `POST /api/library/mail/auto` (V3 Phase 55): delivers the automatic letter `data`,
+    /// sealed as a [`library_reply`](Self::library_reply), to the person `to`, who wrote
+    /// to the library or whose reply token it holds. When it was delivered.
+    pub fn library_auto_letter(
+        &self,
+        token: &Secret,
+        to: &AccountId,
+        id: &str,
+        generation: u32,
+        from_generation: u32,
+        data: &[u8],
+    ) -> Result<i64, ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            delivered_at: i64,
+        }
+        let response = self
+            .agent()
+            .post(self.url.api("library/mail/auto"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({
+                "to": to.to_string(), "id": id, "generation": generation,
+                "from_generation": from_generation, "data": URL_SAFE_NO_PAD.encode(data),
+            }))
+            .map_err(transport)?;
+        Ok(answer::<Body>(response)?.delivered_at)
+    }
+
     /// `GET /api/library/mail/key/{account}` (V3 Phase 53): the current mail key of a
-    /// person the library may reply to.
+    /// person the library may write to.
     pub fn library_mail_key(
         &self,
         token: &Secret,

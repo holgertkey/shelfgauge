@@ -19,7 +19,9 @@
 //! - **Letters to a library** go to its mailbox (kind `letter`, sealed to its mail
 //!   key, [`super::mailbox`]); each one writes a **reply allowance**
 //!   (`mail_allowances`) and renews the sender's others, and the library replies only
-//!   within one ([`reply`], S28).
+//!   within one ([`may_reply`], S28). Its **automatic letters** (V3 Phase 55) go only to
+//!   who wrote to it or whose reply token it holds ([`may_write_auto`]): a request
+//!   waiting, or access granted.
 //! - **Group conversations** (V3 Phase 53.1, decision 20): the hub keeps no group.
 //!   A member registers a **pass** at **Join** ([`add_pass`]: its SHA-256 in
 //!   `mail_passes`, with no group id) and revokes it at **Leave** ([`revoke_pass`]);
@@ -707,6 +709,30 @@ pub fn may_reply_any(
             "SELECT 1 FROM mail_allowances
              WHERE library_id = ?1 AND sender_account = ?2 AND until > ?3 LIMIT 1",
             params![library, sender, now],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Whether `library` may send an automatic letter to `account` at `now` (V3 Phase 55,
+/// decision 1): the account wrote to it ([`may_reply_any`]), or the library holds a live
+/// reply token of it (its request waits for an answer, or it was granted access; gone
+/// when the person withdraws or leaves, and when the library declines or ends it).
+pub fn may_write_auto(
+    conn: &Connection,
+    library: i64,
+    account: i64,
+    now: i64,
+) -> Result<bool, HubError> {
+    if may_reply_any(conn, library, account, now)? {
+        return Ok(true);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM reply_tokens
+             WHERE library_id = ?1 AND account_id = ?2 AND expires_at > ?3 LIMIT 1",
+            params![library, account, now],
             |_| Ok(()),
         )
         .optional()?
