@@ -914,9 +914,9 @@ person, not authentication.
   second profile starts an owner session in the admin's browser.
 - **Look**: on every page with a profile (since V3 Phase 44.1 also with one profile:
   the way to My profile), an avatar (initials on the profile color) with a
-  `<details>` menu (My profile, Phone and devices, Switch profile with several
-  profiles or on another device Sign out, Profiles and Hub for admins; on narrow
-  screens also Settings and Rescan, which leave the bar). `LayoutProfile::signed_in`
+  `<details>` menu (My profile, Phone and devices, Profiles and Hub for admins, on narrow
+  screens also Settings and Rescan, which leave the bar; last, Switch profile with
+  several profiles or on another device Sign out). `LayoutProfile::signed_in`
   is false only on pages without a profile (the picker, an error without a session). `data-pcolor` on `<html>` sets
   `--accent` and `--on-accent` from a palette of 8 colors defined for each theme;
   color 0 is each theme's own accent, so one user sees no change. Every color has at

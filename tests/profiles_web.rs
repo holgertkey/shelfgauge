@@ -574,6 +574,14 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("profile-menu"));
     assert!(page.body.contains("Anna") && page.body.contains("The profile was added."));
+    // Switch profile is the last entry of the avatar menu, after the admin's.
+    let (_, menu) = page.body.split_once("profile-menu").unwrap();
+    let (menu, _) = menu.split_once("</details>").unwrap();
+    let switch = menu.find("Switch profile").expect("Switch profile");
+    let rescan = menu.find("Rescan the library").expect("Rescan");
+    assert!(rescan < switch, "{menu}");
+    assert_eq!(menu.matches("<button").count(), 2, "{menu}");
+    assert!(!menu[switch..].contains("<a "), "{menu}");
     // Settings lists it among its pages, with the count (V3 Phases 44.2 and 56.2).
     let settings = lib.get("/settings", Some(&owner_token)).await.body;
     assert!(

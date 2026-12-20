@@ -61,6 +61,15 @@
       <p class="menu-name">{{ layout.profile.name }}</p>
       <a href="{{ layout.urls.my_profile() }}">My profile</a>
       <a href="{{ layout.urls.profile_devices() }}">Phone and devices</a>
+      {%- if layout.profile.admin %}
+      <a href="{{ layout.urls.manage_profiles() }}">Profiles</a>
+      <a href="{{ layout.urls.settings_hub() }}">Hub</a>
+      <a class="narrow-only" href="{{ layout.urls.settings() }}">Settings</a>
+      <form class="rescan narrow-only" action="{{ layout.urls.scan() }}" method="post">
+        <button type="submit">Rescan the library</button>
+      </form>
+      {%- endif %}
+      {#- Leaving comes last, also after the admin's entries. #}
       {%- if layout.profile.remote %}
       <form action="{{ layout.urls.logout() }}" method="post">
         <button type="submit">Sign out</button>
@@ -68,14 +77,6 @@
       {%- else if layout.profile.several %}
       <form action="{{ layout.urls.leave_profile() }}" method="post">
         <button type="submit">Switch profile</button>
-      </form>
-      {%- endif %}
-      {%- if layout.profile.admin %}
-      <a href="{{ layout.urls.manage_profiles() }}">Profiles</a>
-      <a href="{{ layout.urls.settings_hub() }}">Hub</a>
-      <a class="narrow-only" href="{{ layout.urls.settings() }}">Settings</a>
-      <form class="rescan narrow-only" action="{{ layout.urls.scan() }}" method="post">
-        <button type="submit">Rescan the library</button>
       </form>
       {%- endif %}
     </div>

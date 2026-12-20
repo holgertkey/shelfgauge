@@ -623,6 +623,13 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     let token = lib.phone_session().await;
     let reply = lib.get(Via::Phone, "/settings", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
+    // Sign out is the last entry of the avatar menu, after the admin's.
+    let (_, menu) = reply.body.split_once("profile-menu").unwrap();
+    let (menu, _) = menu.split_once("</details>").unwrap();
+    let sign_out = menu.find("Sign out").expect("Sign out");
+    let rescan = menu.find("Rescan the library").expect("Rescan");
+    assert!(rescan < sign_out, "{menu}");
+    assert!(!menu[sign_out..].contains("<a "), "{menu}");
     // The Dashboard too, without the way to a copy (made only on this computer).
     let dashboard = lib.get(Via::Phone, "/dashboard", Some(&token)).await;
     assert_eq!(dashboard.status, StatusCode::OK);

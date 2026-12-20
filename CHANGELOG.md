@@ -203,6 +203,8 @@ Build numbers (`+NNN`) do not get their own sections.
   **Read on phone**; your place and notes go with it.
 - The folder checkbox **Show in Explore** is now **Show to members**, beside **Show to
   other libraries**. The folders shown stay as they were.
+- **Switch profile** (on another device **Sign out**) is the last entry of the avatar
+  menu, also for admins.
 
 ### Fixed
 
