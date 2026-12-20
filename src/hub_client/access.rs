@@ -20,6 +20,12 @@
 //! - **Remove access:** a message `removed` under the grant key (a `401` is ignored:
 //!   the person may have left), the reply token released, the read token deleted.
 //!
+//! **Access and books are two rights** (V3 Phase 56.4): a grant says who gave it
+//! ([`Origin`]) and whether the person may ask for books ([`allow_books`], checked by
+//! [`super::sharing::plan`]). A person whose access was removed, or whose request was
+//! declined or blocked, is remembered ([`waits_for_admin`]) until an admin's Allow is
+//! carried out.
+//!
 //! Each step may write an automatic letter beside its answer (V3 Phase 55,
 //! [`super::auto_letters`]): **Request received** for a request waiting undecided,
 //! **Access granted**, and before the reply token is released **Declined** (not for a
@@ -100,6 +106,29 @@ impl Decision {
     }
 }
 
+/// Who gave a person access (V3 Phase 56.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// An admin, on the request.
+    Manual,
+    /// The library: the person's library is trusted.
+    Trusted,
+    /// The library: it gives its catalog to anyone who asks.
+    Automatic,
+}
+
+impl Origin {
+    /// The origin stored as `name` (`manual`, `trusted`, `automatic`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "manual" => Some(Self::Manual),
+            "trusted" => Some(Self::Trusted),
+            "automatic" => Some(Self::Automatic),
+            _ => None,
+        }
+    }
+}
+
 /// A request waiting for the admin, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingRequest {
@@ -136,6 +165,10 @@ pub struct GrantRow {
     pub state: String,
     /// Since when (`None` while allowing).
     pub granted_at: Option<i64>,
+    /// Who gave it.
+    pub origin: Origin,
+    /// Whether they may ask for books too.
+    pub books: bool,
 }
 
 /// An account the library blocks.
@@ -225,7 +258,7 @@ pub fn decide(
 /// The people granted access (and those being granted or losing it), by address.
 pub fn grants(conn: &Connection) -> Result<Vec<GrantRow>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT account, address, name, state, granted_at FROM hub_grants
+        "SELECT account, address, name, state, granted_at, origin, books FROM hub_grants
          ORDER BY address, account",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -235,13 +268,46 @@ pub fn grants(conn: &Connection) -> Result<Vec<GrantRow>, StorageError> {
             name: r.get(2)?,
             state: r.get(3)?,
             granted_at: r.get(4)?,
+            origin: Origin::from_name(&r.get::<_, String>(5)?).unwrap_or(Origin::Manual),
+            books: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Lets `account`, who has access to the catalog only, ask for books too: from now on,
+/// nothing goes to the hub. Their address, `None` when there was nothing to allow.
+pub fn allow_books(conn: &Connection, account: &AccountId) -> Result<Option<String>, StorageError> {
+    Ok(conn
+        .query_row(
+            "UPDATE hub_grants SET books = 1
+             WHERE account = ?1 AND state = 'granted' AND books = 0 RETURNING address",
+            [account.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Whether a request of `account` waits for an admin whatever the library gives by
+/// itself: their access was removed, or a request of theirs declined or blocked, and no
+/// admin allowed one since.
+pub fn waits_for_admin(conn: &Connection, account: &AccountId) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM hub_removed WHERE account = ?1)",
+        [account.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
 /// Marks the access of `account` to be removed at the next round; whether it had one.
+/// Their next request waits for an admin ([`waits_for_admin`]).
 pub fn remove_access(conn: &Connection, account: &AccountId) -> Result<bool, StorageError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO hub_removed (account, address, reason, at)
+         SELECT account, address, 'removed', unixepoch() FROM hub_grants
+         WHERE account = ?1 AND state = 'granted'",
+        [account.to_string()],
+    )?;
     Ok(conn.execute(
         "UPDATE hub_grants SET state = 'removing' WHERE account = ?1 AND state = 'granted'",
         [account.to_string()],
@@ -585,6 +651,10 @@ fn allow(
              WHERE account = ?1",
             params![grant.account, now, expires, audience_sent],
         )?;
+        tx.execute(
+            "DELETE FROM hub_removed WHERE account = ?1",
+            [&kept.account],
+        )?;
         let to = kept.recipient(request);
         let values = says.values(&to.name);
         auto_letters::queue(
@@ -669,6 +739,17 @@ fn decline(
         )?;
         done.blocked += 1;
     }
+    // Their next request waits for an admin, after an Unblock too.
+    userdata.lock().execute(
+        "INSERT OR REPLACE INTO hub_removed (account, address, reason, at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            kept.account,
+            kept.address,
+            if block { "blocked" } else { "declined" },
+            now
+        ],
+    )?;
     finish(
         userdata,
         client,

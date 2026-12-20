@@ -55,17 +55,20 @@
   <ul class="settings-list">
     {%- for g in grants %}
     <li>
-      <p><strong>{{ g.name }}</strong> <span class="muted">&lt;{{ g.address }}&gt; · {{ g.state }}</span></p>
+      <p><strong>{{ g.name }}</strong> <span class="muted">&lt;{{ g.address }}&gt; · {{ g.state }} · {{ g.origin }}{% if g.catalog_only %} · the catalog only, no books{% endif %}</span></p>
       {%- if g.removable %}
       <form class="inline-form" action="{{ action }}" method="post">
         <input type="hidden" name="account" value="{{ g.account }}">
+        {%- if g.catalog_only %}
+        <button type="submit" name="action" value="allow-books" title="They may ask for books too, while the library shares books">Allow books</button>
+        {%- endif %}
         <button type="submit" name="action" value="remove">Remove access</button>
       </form>
       {%- endif %}
     </li>
     {%- endfor %}
   </ul>
-  <p class="hint">Remove access ends it on the hub with the library's next sync, and the person is told; what they already have on their devices stays there. They see the books of the folders you show to other libraries (the second checkbox next to each folder, or the folder's page).</p>
+  <p class="hint">Remove access ends it on the hub with the library's next sync, and the person is told; what they already have on their devices stays there. If they ask again, the request waits for you. They see the books of the folders you show to other libraries (the second checkbox next to each folder, or the folder's page).</p>
   {%- endif %}
   {%- if audience_changing %}
   <p role="status">Changing the audience key: waiting for the next sync to send it to everyone with access.</p>

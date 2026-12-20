@@ -205,14 +205,14 @@ pub fn plan(
         return Ok(Plan::Drop);
     };
     let account = asked.account.to_string();
-    let granted = conn
+    // The right to books, when they have access at all.
+    let books_allowed: Option<bool> = conn
         .query_row(
-            "SELECT 1 FROM hub_grants WHERE account = ?1 AND state = 'granted'",
+            "SELECT books FROM hub_grants WHERE account = ?1 AND state = 'granted'",
             [&account],
-            |_| Ok(()),
+            |r| r.get(0),
         )
-        .optional()?
-        .is_some();
+        .optional()?;
     let answered = conn
         .query_row(
             "SELECT 1 FROM hub_shared WHERE account = ?1 AND request_id = ?2",
@@ -221,11 +221,16 @@ pub fn plan(
         )
         .optional()?
         .is_some();
-    if !granted || answered {
+    let Some(books_allowed) = books_allowed.filter(|_| !answered) else {
         return Ok(Plan::Drop);
-    }
+    };
     if !effective.on {
         return Ok(Plan::Refuse("off"));
+    }
+    // The catalog only (V3 Phase 56.4): no reason of its own, which older readers would
+    // refuse.
+    if !books_allowed {
+        return Ok(Plan::Refuse("closed"));
     }
     let Some(&book) = request
         .book

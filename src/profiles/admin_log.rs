@@ -40,6 +40,8 @@ pub enum Act {
     DeviceHereOn,
     /// A person turned it off (or the hub ended it).
     DeviceHereOff,
+    /// A reader from another library, who had the catalog only, may ask for books too.
+    BooksAllowed,
 }
 
 impl Act {
@@ -54,6 +56,7 @@ impl Act {
             Self::ProfileDeleted => "profile_deleted",
             Self::DeviceHereOn => "device_here_on",
             Self::DeviceHereOff => "device_here_off",
+            Self::BooksAllowed => "books_allowed",
         }
     }
 
@@ -68,6 +71,7 @@ impl Act {
             "profile_deleted" => "deleted a profile",
             "device_here_on" => "made this computer their device",
             "device_here_off" => "stopped using this computer as their device",
+            "books_allowed" => "allowed books to a reader from another library",
             _ => "did something",
         }
     }

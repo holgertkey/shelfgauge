@@ -4813,6 +4813,9 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
         "Ivan's released: {given}"
     );
 
+    assert!(access::waits_for_admin(&lib.userdata.lock(), &ivan_account).unwrap());
+    assert!(!access::waits_for_admin(&lib.userdata.lock(), &olga_account).unwrap());
+
     // Block: answered as declined; the hub refuses Ivan's next request.
     let ivan2 = Asker::new(&ivan_token, ivan_account, "i2");
     let (status, _) = ivan2.ask(&hub, &library, "Ivan").await;
@@ -4843,6 +4846,10 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     let (status, _) = ivan3.ask(&hub, &library, "Ivan").await;
     assert_eq!(status, StatusCode::OK);
     assert!(access::blocks(&lib.userdata.lock()).unwrap().is_empty());
+    assert!(
+        access::waits_for_admin(&lib.userdata.lock(), &ivan_account).unwrap(),
+        "unblocked, but an admin decides"
+    );
 
     // A request answered before, come back under another id, is not answered twice.
     let (_, _) = hub
@@ -4924,6 +4931,21 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
         .api(Method::GET, "library/reply-tokens", Some(&token), None)
         .await;
     assert_eq!(given["tokens"], serde_json::json!([]));
+
+    // Olga asks again: an admin decides, and Allow ends the memory of the removal.
+    assert!(access::waits_for_admin(&lib.userdata.lock(), &olga_account).unwrap());
+    let again = Asker::new(&olga_token, olga_account, "o2");
+    let (status, json) = again.ask(&hub, &library, "Olga").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(access::decide(&lib.userdata.lock(), "o2", Decision::Allow).unwrap());
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert!(!access::waits_for_admin(&lib.userdata.lock(), &olga_account).unwrap());
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        (grants[0].origin, grants[0].books),
+        (access::Origin::Manual, true)
+    );
 }
 
 /// The audience catalog as a person granted access reads it with the read token and
@@ -5122,7 +5144,7 @@ async fn books_are_shared_with_people_granted_access() {
     let hub = TestHub::start_with(|c| {
         c.libraries.probation_days = 0;
         c.lending.outsiders = true;
-        c.lending.book_requests_per_day = 5;
+        c.lending.book_requests_per_day = 6;
     })
     .await;
     let lib = showcase_library(&hub).await;
@@ -5206,6 +5228,44 @@ async fn books_are_shared_with_people_granted_access() {
         )
         .await;
     assert_eq!(saved.location(), "/settings/hub?done=sharing");
+
+    // With the catalog only (V3 Phase 56.4) no book comes, until an admin allows books.
+    let account = olga_account.to_string();
+    let allow_books = [("action", "allow-books"), ("account", account.as_str())];
+    assert_eq!(
+        lib.post("/dashboard/readers", &allow_books).await.status,
+        StatusCode::NOT_FOUND,
+        "nothing to allow: an admin's Allow gives books"
+    );
+    (lib.userdata.lock())
+        .execute("UPDATE hub_grants SET books = 0, origin = 'automatic'", [])
+        .unwrap();
+    assert_eq!(
+        olga.ask_book(&hub, &library, &alpha, "b0").await.0,
+        StatusCode::OK
+    );
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let all = messages(olga.inbox(&hub).await);
+    assert!(all.iter().all(|m| m.kind != LENT_BOOK), "{all:?}");
+    let refused = (all.iter().filter_map(|m| m.as_receipt()))
+        .find(|r| r.request == "b0")
+        .unwrap();
+    assert_eq!(refused.reason.as_deref(), Some("closed"));
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(
+        page.contains("given automatically · the catalog only, no books"),
+        "{page}"
+    );
+    let allowed = lib.post("/dashboard/readers", &allow_books).await;
+    assert_eq!(allowed.location(), "/dashboard/readers?done=books");
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(!page.contains("value=\"allow-books\""), "{page}");
+    let log = lib.get("/dashboard/log").await.body;
+    assert!(
+        log.contains("allowed books to a reader from another library"),
+        "{log}"
+    );
+
     assert_eq!(
         olga.ask_book(&hub, &library, &alpha, "b2").await.0,
         StatusCode::OK

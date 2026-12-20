@@ -1503,7 +1503,13 @@ otherwise.
   stamped, the message as text) with **Allow**, **Decline** and **Block** (Block
   answers `declined` and blocks the account on the hub); people with access with
   **Remove access** (a `removed` message, the read token deleted, the reply token
-  released); blocked accounts with **Unblock**. A click records the decision; the
+  released); blocked accounts with **Unblock**. **Access and books are two rights**
+  (V3 Phase 56.4, v30): `hub_grants.origin` says who gave the access (`manual`,
+  `trusted`, `automatic`; for now always an admin) and `books` whether the person may
+  ask for books; without it `sharing::plan` answers a book request `closed`, until
+  **Allow books**, which is local and works at once. `hub_removed` remembers accounts
+  whose access was removed or whose request was declined or blocked, until an Allow is
+  carried out: their next request waits for an admin. A click records the decision; the
   library's next round carries it out (`access::carry_out`, every tick when there is
   work or a mailbox record opened). A request whose one-time key was answered before
   (`hub_answered`, kept `ANSWERED_KEEP_DAYS`) or that is not a readable request is
@@ -2575,8 +2581,8 @@ This replaces the owner described in the sections above (profiles, Phase 30, Pha
   profiles hold no admin, the first profile stays one. `hub_library.owner_key_missing`
   and `restored_at` are gone with **Bring my notes back** and **Start my notes anew**.
 - **The admin log** (`profiles::admin_log`, table `admin_log`): role changes, deleted
-  profiles, the library's recovery code and restores, and **This computer is my
-  device** on and off, with who did it and a detail that is never a code, a key or a
+  profiles, the library's recovery code and restores, **This computer is my
+  device** on and off, and **Allow books** (V3 Phase 56.4), with who did it and a detail that is never a code, a key or a
   password. It is kept 365 days and shown on Dashboard → Recent actions (the last 5, then the last 50) and by
   `shelfgauge profiles log`.
 - **Export**: every profile's files are in `annotations/profiles/<name> (<id>)/`.

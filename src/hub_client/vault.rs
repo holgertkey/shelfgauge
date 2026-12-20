@@ -115,7 +115,16 @@ pub const PARTS: &[Part] = &[
     // The card's text (it is published again).
     Part {
         table: "hub_card",
-        columns: &["id", "name", "description", "languages", "mode"],
+        columns: &[
+            "id",
+            "name",
+            "description",
+            "languages",
+            "mode",
+            "automatic_since",
+            "trusted_cap",
+            "others_cap",
+        ],
         filter: "",
     },
     // Each account's id and key; never a personal key, this computer's device token,
@@ -151,6 +160,18 @@ pub const PARTS: &[Part] = &[
     // The grants: their keys and tokens (the hub keeps only hashes of the tokens).
     Part {
         table: "hub_grants",
+        columns: &[],
+        filter: "",
+    },
+    // Who waits for an admin when they ask again, and the trusted libraries (V3 Phase
+    // 56.4).
+    Part {
+        table: "hub_removed",
+        columns: &[],
+        filter: "",
+    },
+    Part {
+        table: "hub_trusted",
         columns: &[],
         filter: "",
     },
@@ -1146,5 +1167,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store::accounts(&conn).unwrap().len(), 2);
+    }
+
+    /// A vault made before V3 Phase 56.4 has no origin and no right to books in its
+    /// grants: they come back as an admin's, with books. One made since keeps both, the
+    /// people removed and the trusted libraries.
+    #[test]
+    fn grants_removed_people_and_trusted_libraries_come_back() {
+        let userdata = source();
+        userdata
+            .lock()
+            .execute_batch(
+                "INSERT INTO hub_grants (account, sender_library, address, name, request_id,
+                   one_time, grant_key, read_token, reply_token, state, created_at, origin,
+                   books)
+                 VALUES ('a', 'b', 'olga.smiths', 'Olga', 'r', x'00', x'00', 't', 'u',
+                   'granted', 100, 'automatic', 0);
+                 INSERT INTO hub_removed VALUES ('c', 'ivan.jones', 'removed', 100);
+                 INSERT INTO hub_trusted VALUES ('b', 'smiths', 'catalog', 100);
+                 INSERT INTO hub_card (id, automatic_since, others_cap) VALUES (1, 100, 7);",
+            )
+            .unwrap();
+        let vault = build(&userdata.lock(), 200).unwrap();
+        let mut older = vault.clone();
+        for row in older.tables.get_mut("hub_grants").unwrap() {
+            row.remove("origin");
+            row.remove("books");
+        }
+        older.tables.remove("hub_removed");
+        older.tables.remove("hub_trusted");
+        for (vault, grant, kept) in [
+            (&vault, ("automatic".to_owned(), false), 1),
+            (&older, ("manual".to_owned(), true), 0),
+        ] {
+            let fresh = UserData::open_in_memory().unwrap();
+            let conn = fresh.lock();
+            restore(
+                &conn,
+                vault,
+                &AccountKey::new([3; 32]),
+                &AccountId::new([7; 16]),
+                &url(),
+                &Secret::from_text("t"),
+                300,
+            )
+            .unwrap();
+            let found: (String, bool) = conn
+                .query_row("SELECT origin, books FROM hub_grants", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(found, grant);
+            let counts: (i64, i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT count(*) FROM hub_removed),
+                            (SELECT count(*) FROM hub_trusted),
+                            (SELECT others_cap FROM hub_card)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (kept, kept, 7));
+        }
     }
 }

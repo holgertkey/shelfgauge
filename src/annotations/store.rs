@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1115,6 +1115,43 @@ const V29: &str = r#"
 ALTER TABLE hub_letters ADD COLUMN read_at INTEGER;
 ALTER TABLE hub_letters ADD COLUMN no_reply_at INTEGER;
 UPDATE hub_letters SET read_at = at WHERE direction = 'in';
+"#;
+
+/// Version 30 (V3 Phase 56.4): trusted libraries and the Automatic mode
+/// ([`crate::hub_client::access`]).
+///
+/// - `hub_grants.origin`: who gave the access: `manual` (an admin), `trusted` (the
+///   person's library is trusted) or `automatic`; `books`: whether the person may ask
+///   for books too. Grants made before are an admin's, with books.
+/// - `hub_mailbox.origin`: whose the recorded decision is, as above (`NULL`: an
+///   admin's).
+/// - `hub_removed`: the accounts whose access was removed, or whose request was
+///   declined or blocked: their next request waits for an admin.
+/// - `hub_trusted`: the trusted libraries by public id, the address when trusted, and
+///   what their people get: `catalog`, or `books` (the catalog and books).
+/// - `hub_card.automatic_since`: since when anyone who asks gets the catalog (`NULL`:
+///   off); `trusted_cap`, `others_cap`: the most grants given without an admin per
+///   trusted library, and to everyone else.
+const V30: &str = r#"
+ALTER TABLE hub_grants ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'
+    CHECK (origin IN ('manual', 'trusted', 'automatic'));
+ALTER TABLE hub_grants ADD COLUMN books INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE hub_mailbox ADD COLUMN origin TEXT;
+CREATE TABLE hub_removed (
+    account TEXT    PRIMARY KEY,
+    address TEXT    NOT NULL,
+    reason  TEXT    NOT NULL CHECK (reason IN ('removed', 'declined', 'blocked')),
+    at      INTEGER NOT NULL
+);
+CREATE TABLE hub_trusted (
+    library TEXT    PRIMARY KEY,
+    address TEXT    NOT NULL,
+    level   TEXT    NOT NULL CHECK (level IN ('catalog', 'books')),
+    since   INTEGER NOT NULL
+);
+ALTER TABLE hub_card ADD COLUMN automatic_since INTEGER;
+ALTER TABLE hub_card ADD COLUMN trusted_cap INTEGER NOT NULL DEFAULT 50;
+ALTER TABLE hub_card ADD COLUMN others_cap INTEGER NOT NULL DEFAULT 200;
 "#;
 
 /// The schema version this build creates and understands.
@@ -2671,6 +2708,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(marks, (Some(100), None));
+    }
+
+    /// Access given before v30 is an admin's, with books.
+    #[test]
+    fn access_given_before_trusted_libraries_keeps_its_books() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..29]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO hub_grants (account, sender_library, address, name, request_id,
+               one_time, grant_key, read_token, reply_token, state, created_at)
+             VALUES ('a', 'b', 'olga.smiths', 'Olga', 'r', x'00', x'00', 't', 'u',
+               'granted', 100);",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let grant: (String, bool) = conn
+            .query_row("SELECT origin, books FROM hub_grants", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(grant, ("manual".to_owned(), true));
     }
 
     #[test]

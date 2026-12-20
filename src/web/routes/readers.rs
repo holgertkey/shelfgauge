@@ -6,6 +6,9 @@
 //! ([`crate::hub_client::access`]). The requester's address is always shown next to
 //! the name they gave (S18); their message is shown as text.
 //!
+//! Each access says who gave it, and whether books go with it; **Allow books** (V3 Phase
+//! 56.4) gives a person with the catalog only the right to ask for them, at once.
+//!
 //! **Change audience key** (V3 Phase 51, [`crate::hub_client::audience`]) is offered
 //! with the people with access, and suggested after **Remove access**; it too is
 //! carried out in the next round.
@@ -23,11 +26,12 @@ use serde::Deserialize;
 use super::{date, render};
 use crate::annotations::now;
 use crate::hub::AccountId;
-use crate::hub_client::access::{self, Decision};
+use crate::hub_client::access::{self, Decision, Origin};
 use crate::hub_client::audience;
 use crate::hub_client::auto_letters;
 use crate::hub_client::library_keys;
 use crate::hub_client::sharing;
+use crate::profiles::admin_log;
 use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -57,8 +61,12 @@ struct GrantView {
     address: String,
     /// "since 3 Dec 2026", or what waits.
     state: String,
+    /// Who gave it.
+    origin: &'static str,
     /// Remove access is offered.
     removable: bool,
+    /// They have the catalog only: Allow books is offered.
+    catalog_only: bool,
 }
 
 /// A blocked account.
@@ -110,6 +118,7 @@ fn done_text(done: Option<&str>) -> Option<String> {
                  so)."
             }
             "removed" => "Noted: the access ends with the library's next sync; the person is told.",
+            "books" => "They may ask for books too, from now on.",
             "audience" => {
                 "Noted: the new audience key goes to everyone with access with the library's \
                  next sync; their catalog of this library is then sealed again under it."
@@ -194,6 +203,12 @@ pub(crate) async fn page(
         .map(|g| GrantView {
             account: g.account.to_string(),
             removable: g.state == "granted",
+            catalog_only: g.state == "granted" && !g.books,
+            origin: match g.origin {
+                Origin::Manual => "allowed by an admin",
+                Origin::Trusted => "from a trusted library",
+                Origin::Automatic => "given automatically",
+            },
             state: match (g.state.as_str(), g.granted_at) {
                 ("granted", Some(at)) => format!("since {}", date(at)),
                 ("removing", _) => "Removing: waiting for the next sync.".to_owned(),
@@ -267,7 +282,7 @@ pub(crate) async fn page(
 }
 
 /// The form of `POST /dashboard/readers`: `action` is `allow`, `decline` or `block`
-/// (with `request`), `remove` or `unblock` (with `account`). Never logged.
+/// (with `request`), `remove`, `unblock` or `allow-books` (with `account`). Never logged.
 #[derive(Default, Deserialize)]
 pub(crate) struct ReadersForm {
     #[serde(default)]
@@ -281,6 +296,7 @@ pub(crate) struct ReadersForm {
 /// `POST /dashboard/readers` (admin; also `tell-more` with `request`, V3 Phase 55): records a decision for the next round.
 pub(crate) async fn save(
     State(state): State<AppState>,
+    current: CurrentProfile,
     form: Result<Form<ReadersForm>, FormRejection>,
 ) -> Result<Response, AppError> {
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
@@ -332,6 +348,26 @@ pub(crate) async fn save(
                 return Err(AppError::NotFound);
             }
             if remove { "removed" } else { "unblocked" }
+        }
+        "allow-books" => {
+            let account: AccountId = form
+                .account
+                .parse()
+                .map_err(|_| AppError::BadRequest("not an account".to_owned()))?;
+            let by = current.id();
+            let found = super::profiles::user(&state, move |_, conn| {
+                let Some(address) = access::allow_books(conn, &account)? else {
+                    return Ok(false);
+                };
+                let act = admin_log::Act::BooksAllowed;
+                admin_log::record(conn, Some(by), act, &address, now())?;
+                Ok(true)
+            })
+            .await?;
+            if !found {
+                return Err(AppError::NotFound);
+            }
+            "books"
         }
         "change-audience-key" => {
             super::profiles::user(&state, |_, conn| Ok(audience::request_change(conn)?)).await?;
