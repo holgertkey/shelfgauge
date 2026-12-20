@@ -277,8 +277,9 @@ Key design points to keep in mind when implementing:
     (asks the hub live). `GET /settings/readers` (0.27.0) redirects.
     The number on the tab (`AppState::waiting`, an atomic: the layout reads it on every
     page and must not lock `userdata.sqlite`) counts requests without a decision and
-    conversations without a reply that can still be answered; counted at the start,
-    after each round, and after a decision, a reply or a deletion.
+    conversations without a reply that can still be answered and are not marked **No reply
+    needed**; counted at the start, after each round, and after a decision, a reply, a
+    mark or a deletion.
     The page never waits for the hub: `web::hub_state` keeps the last state in memory
     with its time, asked again in the background when an admin opens the page and it is
     older than 5 minutes (one question at a time), and when the watcher sees another
@@ -1723,9 +1724,20 @@ otherwise.
   library replies (`POST /api/library/mail`) only within it, never first. The library
   opens letters in its round, keeps them in `hub_letters` (`userdata.sqlite` v23; v24 adds
   `quote`, shown above a letter's text) and
-  deletes them from the mailbox; **Dashboard → Letters** lists them by person with
-  **Reply** (signed with the library's name, and the admin's after it when chosen),
-  Delete and Delete the whole conversation; replies go out with the next round, sealed
+  deletes them from the mailbox. **Dashboard → Letters** (V3 Phase 56.3;
+  `routes::letters`) is the library's mailbox, laid out as Mail in the hub reader but
+  rendered by the server and without JavaScript: the conversations in the sidebar, in
+  place of the library's tree (Waiting, All, Automatic, or a search in the letters,
+  folded as the library's search), the open one beside it, newest letter first, and the
+  reply docked under it, signed with the library's name and the admin's after it when
+  chosen. A reply may quote the start of a letter: the sealed letter names that one, the
+  hub is told the person's newest, as without a quote. A refused reply is shown again
+  with its text. The marks are on each letter in (v29: `read_at`, `no_reply_at`) and
+  shared by all admins: opening a conversation marks what it shows read; **No reply
+  needed** takes it out of Waiting until the person writes again. Waiting and the number
+  on the Dashboard's tab use one condition (`letters::unanswered`), with the days to
+  reply as the hub last said them: the page does not wait for the hub. An admin's
+  personal mail is not here, only in the hub reader. Replies go out with the next round, sealed
   again once to the key `GET /api/library/mail/key/{account}` gives after
   `stale_keys`. Counters `letters_sent` and `letters_replied` per library and day;
   `hub mail pause` stops letters too. Interop vector `tests/fixtures/mail/mail.json`;

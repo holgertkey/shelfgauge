@@ -75,6 +75,12 @@ impl AppState {
         self.keep_hub(library, |kept| kept.clone())
     }
 
+    /// Days `library` may reply to a letter, as its hub last said (else the default).
+    pub(crate) fn reply_days(&self, library: &HubLibrary) -> u32 {
+        self.keep_hub(library, |kept| kept.reply_days)
+            .unwrap_or(letters::DEFAULT_REPLY_DAYS)
+    }
+
     /// Keeps what `GET /api/info` of the library's hub said.
     pub(crate) fn note_hub_info(&self, library: &HubLibrary, info: &HubInfo) {
         self.keep_hub(library, |kept| {
@@ -121,9 +127,7 @@ impl AppState {
         let Some(library) = store::library(conn)? else {
             return Ok(Waiting::default());
         };
-        let reply_days = self
-            .keep_hub(&library, |kept| kept.reply_days)
-            .unwrap_or(letters::DEFAULT_REPLY_DAYS);
+        let reply_days = self.reply_days(&library);
         Ok(Waiting {
             requests: access::waiting(conn, now())?
                 .iter()

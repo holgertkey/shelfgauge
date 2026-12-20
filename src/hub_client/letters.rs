@@ -18,10 +18,17 @@
 //! their `event` and go out by the same rounds, after the admin's replies, marked `auto`
 //! and answering no letter.
 //!
+//! The mailbox is shared by the library's admins, and so are its marks (V3 Phase 56.3):
+//! a letter in is read once one of them opened its conversation ([`mark_read`]), and
+//! waits for a reply until one is written or an admin marks that none is needed
+//! ([`set_no_reply`]).
+//!
 //! The library's **Sent** is this table, never the admin's personal records. Never
 //! logged: addresses, names, texts, letter ids, keys.
 //!
 //! [`mailbox::pull`]: super::mailbox::pull
+
+use std::collections::HashSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -44,6 +51,10 @@ pub const MAX_REPLY_CHARS: usize = 6000;
 /// `[mail] max_letter_bytes` (16 KiB) whatever the script (Cyrillic takes two bytes a
 /// letter; the reader app keeps the same bound).
 pub const MAX_REPLY_BYTES: usize = 12_000;
+
+/// The longest start of a letter a reply quotes, in characters (the reader app quotes
+/// as much when nothing is selected).
+const QUOTE_START_CHARS: usize = 300;
 
 /// A letter the library opened from its mailbox.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,7 +153,7 @@ pub struct Row {
     pub name: String,
     /// The text.
     pub text: String,
-    /// A letter in: the part of an earlier letter it quotes (empty: none).
+    /// The part of an earlier letter it quotes (empty: none).
     pub quote: String,
     /// Its attachments (JSON objects with a `type`).
     pub attachments: Vec<Value>,
@@ -154,6 +165,8 @@ pub struct Row {
     pub error: Option<String>,
     /// For an automatic letter (V3 Phase 55): its event.
     pub event: Option<Event>,
+    /// A letter in no admin has opened yet.
+    pub unread: bool,
 }
 
 /// A person's letters with the library, oldest first.
@@ -170,6 +183,11 @@ pub struct Conversation {
     /// Whether the library may still reply (a letter of theirs younger than
     /// `reply_days`).
     pub may_reply: bool,
+    /// Whether it waits for the admin's reply ([`unanswered`] counts these).
+    pub waiting: bool,
+    /// Whether a letter that could still be answered, and was not, is marked as needing
+    /// no reply.
+    pub no_reply: bool,
 }
 
 /// Every conversation, the one with the newest letter first; `may_reply` against
@@ -181,7 +199,7 @@ pub fn conversations(
 ) -> Result<Vec<Conversation>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, direction, correspondent, address, name, text, attachments, at, sent_at,
-                error, quote, event, to_name
+                error, quote, event, to_name, direction = 'in' AND read_at IS NULL
          FROM hub_letters ORDER BY at, id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -199,8 +217,11 @@ pub fn conversations(
             r.get::<_, String>(10)?,
             r.get::<_, Option<String>>(11)?,
             r.get::<_, String>(12)?,
+            r.get::<_, bool>(13)?,
         ))
     })?;
+    let waiting = open_letters(conn, reply_days, now, false)?;
+    let no_reply = open_letters(conn, reply_days, now, true)?;
     let mut all: Vec<Conversation> = Vec::new();
     let since = now - i64::from(reply_days) * 86_400;
     for row in rows {
@@ -218,6 +239,7 @@ pub fn conversations(
             quote,
             event,
             to_name,
+            unread,
         ) = row?;
         let Ok(correspondent) = correspondent.parse::<AccountId>() else {
             continue;
@@ -234,11 +256,15 @@ pub fn conversations(
             sent_at,
             error,
             event: event.as_deref().and_then(Event::from_name),
+            unread,
         };
         let index = match all.iter().position(|c| c.correspondent == correspondent) {
             Some(i) => i,
             None => {
+                let account = correspondent.to_string();
                 all.push(Conversation {
+                    waiting: waiting.contains(&account),
+                    no_reply: no_reply.contains(&account),
                     correspondent,
                     address: address.clone(),
                     // An automatic letter is signed by the library: the person's name
@@ -269,18 +295,109 @@ pub fn conversations(
 /// The days a library may reply when its hub did not say (the hub's default).
 pub const DEFAULT_REPLY_DAYS: u32 = 30;
 
-/// How many people wrote a letter that no later reply answered (an automatic letter
-/// answers none) and that the library may still answer: not older than `reply_days`
-/// (the hub's `[mail] library_reply_days`) at `now`.
+/// The people with a letter that no later reply answered (an automatic letter answers
+/// none) and that the library may still answer: not older than `reply_days` (the hub's
+/// `[mail] library_reply_days`) at `now`. With `marked` those letters marked as needing
+/// no reply, else those that are not.
+fn open_letters(
+    conn: &Connection,
+    reply_days: u32,
+    now: i64,
+    marked: bool,
+) -> Result<HashSet<String>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT correspondent FROM hub_letters i
+         WHERE direction = 'in' AND at > ?1 AND (no_reply_at IS NOT NULL) = ?2
+           AND NOT EXISTS (
+             SELECT 1 FROM hub_letters o WHERE o.direction = 'out' AND o.event IS NULL
+               AND o.correspondent = i.correspondent AND o.at >= i.at)",
+    )?;
+    let rows = stmt.query_map(params![now - i64::from(reply_days) * 86_400, marked], |r| {
+        r.get(0)
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// How many people wait for the admin's reply: they wrote a letter that no later reply
+/// answered (an automatic letter answers none), that is not marked as needing none
+/// ([`set_no_reply`]), and that the library may still answer: not older than
+/// `reply_days` (the hub's `[mail] library_reply_days`) at `now`.
 pub fn unanswered(conn: &Connection, reply_days: u32, now: i64) -> Result<usize, StorageError> {
-    Ok(conn.query_row(
-        "SELECT count(DISTINCT correspondent) FROM hub_letters i
-         WHERE direction = 'in' AND at > ?1 AND NOT EXISTS (
-           SELECT 1 FROM hub_letters o WHERE o.direction = 'out' AND o.event IS NULL
-             AND o.correspondent = i.correspondent AND o.at >= i.at)",
-        [now - i64::from(reply_days) * 86_400],
-        |r| r.get::<_, i64>(0),
-    )? as usize)
+    Ok(open_letters(conn, reply_days, now, false)?.len())
+}
+
+/// Marks the letters from `correspondent` up to the row `upto` as read: what the admin
+/// was shown, not a letter that came meanwhile.
+pub fn mark_read(
+    conn: &Connection,
+    correspondent: &AccountId,
+    upto: i64,
+    now: i64,
+) -> Result<usize, StorageError> {
+    Ok(conn.execute(
+        "UPDATE hub_letters SET read_at = ?3
+         WHERE direction = 'in' AND correspondent = ?1 AND id <= ?2 AND read_at IS NULL",
+        params![correspondent.to_string(), upto, now],
+    )?)
+}
+
+/// Marks the letters from `correspondent` up to the row `upto` as needing no reply; a
+/// letter that comes later waits again. Without `upto` the marks are taken off.
+pub fn set_no_reply(
+    conn: &Connection,
+    correspondent: &AccountId,
+    upto: Option<i64>,
+    now: i64,
+) -> Result<usize, StorageError> {
+    let account = correspondent.to_string();
+    Ok(match upto {
+        Some(upto) => conn.execute(
+            "UPDATE hub_letters SET no_reply_at = ?3
+             WHERE direction = 'in' AND correspondent = ?1 AND id <= ?2 AND no_reply_at IS NULL",
+            params![account, upto, now],
+        )?,
+        None => conn.execute(
+            "UPDATE hub_letters SET no_reply_at = NULL WHERE correspondent = ?1",
+            [account],
+        )?,
+    })
+}
+
+/// What a reply to a letter with `text` quotes of it: its first paragraph on one line,
+/// cut at a word.
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge::hub_client::letters::quote_start;
+///
+/// assert_eq!(quote_start("Do you have\nMoby-Dick?\n\nThanks!"), "Do you have Moby-Dick?");
+/// ```
+pub fn quote_start(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = 0;
+    let first = text
+        .trim()
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .flat_map(str::split_whitespace);
+    for word in first {
+        let space = usize::from(!out.is_empty());
+        let len = word.chars().count();
+        if chars + space + len > QUOTE_START_CHARS {
+            if out.is_empty() {
+                out.extend(word.chars().take(QUOTE_START_CHARS));
+            }
+            out.push('…');
+            break;
+        }
+        if space == 1 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        chars += space + len;
+    }
+    out
 }
 
 /// Why a reply cannot be recorded.
@@ -295,6 +412,9 @@ pub enum ReplyError {
     /// The person wrote nothing the library could answer.
     #[error("The library replies only to a letter it got.")]
     NoLetter,
+    /// The letter to quote is not in the conversation (any more).
+    #[error("The letter you quoted is no longer here.")]
+    NoQuoted,
     /// The database failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
@@ -302,12 +422,14 @@ pub enum ReplyError {
 
 /// Records the library's reply `text` to `correspondent`, signed `name` (the library's
 /// name, the admin's after it if they chose to), answering the person's newest letter;
-/// the library's next round sends it. The row's id.
+/// the library's next round sends it. With `quoted`, a row of the conversation, the reply
+/// names that letter and quotes its start ([`quote_start`]). The row's id.
 pub fn reply(
     conn: &Connection,
     correspondent: &AccountId,
     name: &str,
     text: &str,
+    quoted: Option<i64>,
     now: i64,
 ) -> Result<i64, ReplyError> {
     let text = text.trim();
@@ -340,13 +462,27 @@ pub fn reply(
     let Some((letter_id, record_id, library, address, generation, public)) = last else {
         return Err(ReplyError::NoLetter);
     };
+    // The hub is told the newest letter's record in any case (its reply allowance); only
+    // the sealed letter names the quoted one.
+    let (answers, quote) = match quoted {
+        None => (letter_id, String::new()),
+        Some(row) => conn
+            .query_row(
+                "SELECT letter_id, text FROM hub_letters WHERE id = ?1 AND correspondent = ?2",
+                params![row, correspondent.to_string()],
+                |r| Ok((r.get(0)?, quote_start(&r.get::<_, String>(1)?))),
+            )
+            .optional()
+            .map_err(StorageError::from)?
+            .ok_or(ReplyError::NoQuoted)?,
+    };
     let mut id = [0u8; 16];
     getrandom::fill(&mut id).map_err(|e| StorageError::Random(e.to_string()))?;
     let name: String = name.chars().take(mail::MAX_NAME_CHARS).collect();
     conn.execute(
         "INSERT INTO hub_letters (direction, letter_id, record_id, correspondent, library,
-           address, name, text, in_reply_to, mail_generation, mail_public, at)
-         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+           address, name, text, in_reply_to, mail_generation, mail_public, at, quote)
+         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             URL_SAFE_NO_PAD.encode(id),
             record_id,
@@ -355,10 +491,11 @@ pub fn reply(
             address,
             name,
             text,
-            letter_id,
+            answers,
             generation,
             public,
             now,
+            quote,
         ],
     )
     .map_err(StorageError::from)?;
@@ -408,7 +545,7 @@ struct Pending {
 fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, letter_id, record_id, correspondent, name, text, in_reply_to,
-                mail_generation, mail_public, at, event IS NOT NULL
+                mail_generation, mail_public, at, event IS NOT NULL, quote
          FROM hub_letters WHERE direction = 'out' AND sent_at IS NULL AND error IS NULL
            AND (?1 IS NULL OR (event IS NOT NULL AND correspondent = ?1))
          ORDER BY event IS NOT NULL, at, id",
@@ -426,6 +563,7 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             r.get::<_, Option<Vec<u8>>>(8)?,
             r.get::<_, i64>(9)?,
             r.get::<_, bool>(10)?,
+            r.get::<_, String>(11)?,
         ))
     })?;
     let mut out = Vec::new();
@@ -442,6 +580,7 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             public,
             at,
             auto,
+            quote,
         ) = row?;
         let Ok(correspondent) = correspondent.parse() else {
             continue;
@@ -462,8 +601,9 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
                 attachments: Vec::new(),
                 auto,
                 by_person: !auto,
+                // The format takes a quote only of a letter it answers.
+                quote: (!quote.is_empty() && reply_to.is_some()).then_some(quote),
                 reply_to,
-                quote: None,
                 group: None,
                 extra: Default::default(),
             },
@@ -668,18 +808,17 @@ mod tests {
     use super::*;
     use shelfgauge_core::crypto::MailKey;
 
-    /// A letter in that quotes an earlier one (V3 Phase 53.2): kept with its quote and
-    /// shown with it; one without has none.
-    #[test]
-    fn a_letter_in_keeps_its_quote() {
-        let data = crate::annotations::store::UserData::open_in_memory().unwrap();
-        let conn = data.lock();
-        let person: AccountId = "0123456789abcdef0123456789abcdef".parse().unwrap();
-        let library: AccountId = "fedcba9876543210fedcba9876543210".parse().unwrap();
-        let letter = |id: &str, quote: Option<&str>| Opened {
+    const DAY: i64 = 86_400;
+
+    fn person() -> AccountId {
+        "0123456789abcdef0123456789abcdef".parse().unwrap()
+    }
+
+    fn letter(id: &str, quote: Option<&str>) -> Opened {
+        Opened {
             record_id: format!("r-{id}"),
-            correspondent: person,
-            library,
+            correspondent: person(),
+            library: "fedcba9876543210fedcba9876543210".parse().unwrap(),
             address: "olga.smiths".into(),
             key: MailKeyOf {
                 generation: 1,
@@ -702,16 +841,119 @@ mod tests {
                 group: None,
                 extra: Default::default(),
             },
+        }
+    }
+
+    /// Reading and **No reply needed** count for the letters shown only: one that comes
+    /// later is unread and waits again; a written reply ends the waiting too.
+    #[test]
+    fn marks_hold_until_the_next_letter() {
+        let data = UserData::open_in_memory().unwrap();
+        let conn = data.lock();
+        let at = |at| {
+            let all = conversations(&conn, 30, at).unwrap();
+            let c = &all[0];
+            assert_eq!(
+                unanswered(&conn, 30, at).unwrap(),
+                usize::from(c.waiting),
+                "the number and the list agree"
+            );
+            let unread = c.letters.iter().filter(|l| l.unread).count();
+            (c.waiting, c.no_reply, unread)
         };
+        keep(&conn, &letter("l1", None)).unwrap();
+        assert_eq!(at(100), (true, false, 1));
+        let first: i64 = conn
+            .query_row("SELECT id FROM hub_letters", [], |r| r.get(0))
+            .unwrap();
+        let second = Opened {
+            at: 200,
+            ..letter("l2", None)
+        };
+        keep(&conn, &second).unwrap();
+        // The second came after the page was shown.
+        mark_read(&conn, &person(), first, 210).unwrap();
+        set_no_reply(&conn, &person(), Some(first), 210).unwrap();
+        assert_eq!(at(220), (true, true, 1));
+        mark_read(&conn, &person(), first + 1, 230).unwrap();
+        set_no_reply(&conn, &person(), Some(first + 1), 230).unwrap();
+        assert_eq!(at(240), (false, true, 0));
+        set_no_reply(&conn, &person(), None, 250).unwrap();
+        assert_eq!(at(260), (true, false, 0));
+        // Past the time to reply nothing waits, marked or not.
+        assert_eq!(at(200 + 30 * DAY), (false, false, 0));
+        reply(&conn, &person(), "Smiths", "Yes.", None, 270).unwrap();
+        assert_eq!(at(280), (false, false, 0));
+    }
+
+    /// A reply that quotes names the quoted letter inside and the newest one to the hub;
+    /// a letter of another conversation, or a deleted one, is not quoted.
+    #[test]
+    fn a_reply_quotes_a_letter_of_its_conversation() {
+        let data = UserData::open_in_memory().unwrap();
+        let conn = data.lock();
+        keep(&conn, &letter("l1", None)).unwrap();
+        let first: i64 = conn
+            .query_row("SELECT id FROM hub_letters", [], |r| r.get(0))
+            .unwrap();
+        let newest = Opened {
+            at: 200,
+            ..letter("l2", None)
+        };
+        keep(&conn, &newest).unwrap();
+        let say = |quoted| reply(&conn, &person(), "Smiths", "Yes.", quoted, 300);
+        say(Some(first)).unwrap();
+        say(None).unwrap();
+        assert!(matches!(say(Some(99)), Err(ReplyError::NoQuoted)));
+        let sent = pending(&conn, None).unwrap();
+        let told: Vec<_> = sent
+            .iter()
+            .map(|p| {
+                p.letter.check().unwrap();
+                (
+                    p.record_id.as_str(),
+                    p.letter.reply_to.as_deref(),
+                    p.letter.quote.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("r-l2", Some("l1"), Some("P.S. Any edition.")),
+                ("r-l2", Some("l2"), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_quote_is_cut_at_a_word() {
+        assert_eq!(quote_start("  One\ntwo \n \nthree"), "One two");
+        assert_eq!(quote_start(""), "");
+        let long = quote_start(&"word ".repeat(100));
+        assert!(long.ends_with("word…"), "{long}");
+        assert!(long.chars().count() <= QUOTE_START_CHARS + 1);
+        let one = quote_start(&"ж".repeat(1000));
+        assert_eq!(one.chars().count(), QUOTE_START_CHARS + 1);
+        assert!(one.chars().count() <= mail::MAX_QUOTE_CHARS);
+    }
+
+    /// A letter in that quotes an earlier one (V3 Phase 53.2): kept with its quote and
+    /// shown with it; one without has none.
+    #[test]
+    fn a_letter_in_keeps_its_quote() {
+        let data = crate::annotations::store::UserData::open_in_memory().unwrap();
+        let conn = data.lock();
         keep(&conn, &letter("l1", Some("Do you have Moby-Dick?"))).unwrap();
         keep(&conn, &letter("l2", None)).unwrap();
         let all = conversations(&conn, 30, 100).unwrap();
+        assert!(all[0].letters.iter().all(|l| l.unread));
         let quotes: Vec<&str> = all[0].letters.iter().map(|l| l.quote.as_str()).collect();
         assert_eq!(quotes, ["Do you have Moby-Dick?", ""]);
     }
 
     /// A reply as long as allowed fits the hub's default letter size, in Latin and in
-    /// Cyrillic, with the longest name and reply id.
+    /// Cyrillic, with the longest name, reply id and quote.
     #[test]
     fn the_longest_reply_fits_the_hubs_default_letter() {
         let max = crate::hub::config::MailConfig::default().max_letter_bytes as usize;
@@ -731,7 +973,7 @@ mod tests {
                 auto: false,
                 by_person: true,
                 reply_to: Some("y".repeat(mail::MAX_LETTER_ID)),
-                quote: None,
+                quote: Some(quote_start(&ch.to_string().repeat(MAX_REPLY_CHARS))),
                 group: None,
                 extra: Default::default(),
             };

@@ -510,9 +510,27 @@ impl Urls {
     }
 
     /// Dashboard → Letters (V3 Phase 53): letters to the library from people of the hub
-    /// and its replies (`GET`; `POST` replies, deletes).
+    /// and its replies (`GET`; `POST` replies, marks, deletes).
     pub fn dashboard_letters(&self) -> String {
         self.path("/dashboard/letters")
+    }
+
+    /// Dashboard → Letters with `params` (the open conversation, the filter, the
+    /// search); empty values are left out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::web::Urls;
+    ///
+    /// let urls = Urls::new("/");
+    /// assert_eq!(
+    ///     urls.dashboard_letters_at(&[("show", "all"), ("with", ""), ("q", "a b")]),
+    ///     "/dashboard/letters?show=all&q=a%20b"
+    /// );
+    /// ```
+    pub fn dashboard_letters_at(&self, params: &[(&str, &str)]) -> String {
+        self.with_query("/dashboard/letters", params, 1)
     }
 
     /// Settings → Automatic letters (V3 Phase 55): the templates of the letters the

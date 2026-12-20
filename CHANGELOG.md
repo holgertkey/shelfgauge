@@ -95,6 +95,11 @@ Build numbers (`+NNN`) do not get their own sections.
   request*). Its admin reads the letters in **Dashboard → Letters** and replies there,
   signed with the library's name and optionally their own; the admin never writes
   first, and replies only for a while after the person's last letter.
+  The page is laid out as Mail in the hub reader: the conversations in a list (waiting
+  for a reply, all, automatic letters only) with a search, the open one beside it, and
+  the reply under it, which may quote a letter. **No reply needed** takes a conversation
+  off the list of those waiting until the person writes again. All admins share the
+  mailbox, with what is read and marked.
 - **Automatic letters.** A library on a hub writes a short letter when something
   happens to a person of another library: their request arrived, access was granted or
   declined, a book was sent or cannot be shared. **Settings → Automatic letters** holds

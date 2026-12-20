@@ -5498,7 +5498,13 @@ async fn the_library_reads_letters_and_replies_to_them() {
 
     // The page shows it with the writer's full address, and the attachment in words.
     assert_eq!(tab_count(&lib).await, Some(1));
-    let page = lib.get("/dashboard/letters").await;
+    let at = format!("/dashboard/letters?show=waiting&with={account}");
+    let list = lib.get("/dashboard/letters").await.body;
+    assert!(
+        list.contains(&at.replace('&', "&#38;")) && list.contains("class=\"letters-unread\""),
+        "{list}"
+    );
+    let page = lib.get(&at).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body.contains("Do you have Moby-Dick?"),
@@ -5507,6 +5513,64 @@ async fn the_library_reads_letters_and_replies_to_them() {
     );
     assert!(page.body.contains("olga.brothers@"), "{}", page.body);
     assert!(page.body.contains("A book: Moby-Dick by Melville"));
+    // Opened: read, for every admin.
+    let list = lib.get("/dashboard/letters").await.body;
+    assert!(!list.contains("class=\"letters-unread\""), "{list}");
+    // The search looks in all letters and at what came with them.
+    let found = lib.get("/dashboard/letters?q=MELVILLE+have").await.body;
+    assert!(
+        found.contains("Found in 1 conversation.") && found.contains("#letter-"),
+        "{found}"
+    );
+    let nothing = lib.get("/dashboard/letters?q=dracula").await.body;
+    assert!(nothing.contains("Nothing found."), "{nothing}");
+    // No reply needed: out of Waiting and of the number, and back.
+    let row: i64 = lib.value("SELECT id FROM hub_letters");
+    let mark = |action: &'static str| {
+        let (account, row) = (account.to_string(), row.to_string());
+        let lib = &lib;
+        async move {
+            lib.post(
+                "/dashboard/letters",
+                &[
+                    ("action", action),
+                    ("account", &account),
+                    ("upto", &row),
+                    ("show", "waiting"),
+                ],
+            )
+            .await
+        }
+    };
+    let marked = mark("no-reply").await;
+    assert_eq!(marked.location(), format!("{at}&done=no-reply"));
+    assert_eq!(tab_count(&lib).await, None);
+    let list = lib.get("/dashboard/letters?show=waiting").await.body;
+    assert!(list.contains("No one waits for a reply."), "{list}");
+    let back = mark("waiting").await;
+    assert_eq!(back.location(), format!("{at}&done=waiting"));
+    assert_eq!(tab_count(&lib).await, Some(1));
+    // A refused reply is shown again with its text: here for a letter to quote that is
+    // not in the conversation.
+    let gone = lib
+        .post(
+            "/dashboard/letters",
+            &[
+                ("action", "reply"),
+                ("account", &account.to_string()),
+                ("text", "Yes, <we> have it."),
+                ("quote", "999"),
+            ],
+        )
+        .await;
+    assert_eq!(gone.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        gone.body
+            .contains("The letter you quoted is no longer here.")
+            && gone.body.contains("Yes, &#60;we&#62; have it.</textarea>"),
+        "{}",
+        gone.body
+    );
     // An empty reply is refused.
     let empty = lib
         .post(
@@ -5518,10 +5582,11 @@ async fn the_library_reads_letters_and_replies_to_them() {
             ],
         )
         .await;
+    assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        empty.location().contains("error=empty"),
+        empty.body.contains("Write something first."),
         "{}",
-        empty.location()
+        empty.body
     );
     // Olga's key changes before the reply goes out: refused as stale, the library asks
     // the hub for her key now (it may: she wrote) and seals the reply again.
@@ -5544,10 +5609,12 @@ async fn the_library_reads_letters_and_replies_to_them() {
                 ("action", "reply"),
                 ("account", &account.to_string()),
                 ("text", "Yes, we have it."),
+                ("quote", &row.to_string()),
+                ("show", "waiting"),
             ],
         )
         .await;
-    assert_eq!(replied.location(), "/dashboard/letters?done=replied");
+    assert_eq!(replied.location(), format!("{at}&done=replied"));
     assert_eq!(tab_count(&lib).await, None);
     assert!(letters::has_work(&lib.userdata.lock()).unwrap());
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
@@ -5586,6 +5653,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
     assert_eq!(opened.text, "Yes, we have it.");
     assert!(opened.by_person && !opened.auto);
     assert_eq!(opened.reply_to.as_deref(), Some("q1"));
+    assert_eq!(opened.quote.as_deref(), Some("Do you have Moby-Dick?"));
     assert_eq!(opened.from.name, lib.state.config().hub.instance_name);
 
     // Delete one letter here (the library's copy only), then the whole conversation.
@@ -5596,7 +5664,11 @@ async fn the_library_reads_letters_and_replies_to_them() {
             &[("action", "delete"), ("letter", &reply_row.to_string())],
         )
         .await;
-    assert_eq!(deleted.location(), "/dashboard/letters?done=deleted");
+    assert!(
+        deleted.location().ends_with("?done=deleted"),
+        "{}",
+        deleted.location()
+    );
     assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 1);
     // Without the reply the letter counts as unanswered again.
     assert_eq!(tab_count(&lib).await, Some(1));
@@ -5616,7 +5688,11 @@ async fn the_library_reads_letters_and_replies_to_them() {
             &[("action", "delete-all"), ("account", &account.to_string())],
         )
         .await;
-    assert_eq!(deleted.location(), "/dashboard/letters?done=deleted");
+    assert!(
+        deleted.location().ends_with("?done=deleted"),
+        "{}",
+        deleted.location()
+    );
     assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 0);
     assert_eq!(tab_count(&lib).await, None);
     // No letter, no reply.
@@ -5630,7 +5706,12 @@ async fn the_library_reads_letters_and_replies_to_them() {
             ],
         )
         .await;
-    assert!(none.location().contains("error=none"));
+    assert!(
+        none.body
+            .contains("The library replies only to a letter it got."),
+        "{}",
+        none.body
+    );
 }
 
 /// The admin log's newest entries as `act: detail`.
@@ -6576,8 +6657,19 @@ async fn automatic_letters_follow_the_events() {
     assert!(got.iter().any(|l| l.text.contains("is closing")));
 
     // The library's Sent shows them apart; they answer no letter, nor allow a reply.
-    let page = lib.get("/dashboard/letters").await.body;
-    assert!(page.contains("Automatic letters only (1)"), "{page}");
+    let page = lib.get("/dashboard/letters?show=automatic").await.body;
+    assert!(
+        page.contains("Automatic <span class=\"count\">1</span>"),
+        "{page}"
+    );
+    let page = lib
+        .get(&format!("/dashboard/letters?with={olga_account}"))
+        .await
+        .body;
+    assert!(
+        page.contains("automatic letter: ") && !page.contains("id=\"reply\""),
+        "{page}"
+    );
     let conversations = letters::conversations(&lib.userdata.lock(), 30, now()).unwrap();
     assert_eq!(conversations.len(), 1);
     assert_eq!(conversations[0].name, "{admin}");

@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28,
+    V22, V23, V24, V25, V26, V27, V28, V29,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1102,6 +1102,19 @@ CREATE TABLE hub_auto (
 );
 ALTER TABLE hub_letters ADD COLUMN event TEXT;
 ALTER TABLE hub_letters ADD COLUMN to_name TEXT NOT NULL DEFAULT '';
+"#;
+
+/// Version 29 (V3 Phase 56.3): the marks of the library's mailbox, on each letter in and
+/// shared by all admins.
+///
+/// - `hub_letters.read_at`: when an admin opened the conversation with the letter in it
+///   (`NULL`: not read). The letters kept before count as read.
+/// - `hub_letters.no_reply_at`: when an admin marked it **No reply needed** (`NULL`: it
+///   waits for a reply, as long as none was written).
+const V29: &str = r#"
+ALTER TABLE hub_letters ADD COLUMN read_at INTEGER;
+ALTER TABLE hub_letters ADD COLUMN no_reply_at INTEGER;
+UPDATE hub_letters SET read_at = at WHERE direction = 'in';
 "#;
 
 /// The schema version this build creates and understands.
@@ -2637,6 +2650,27 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "wal");
         assert!(get(&conn, P, &id).unwrap().is_some());
+    }
+
+    /// Letters kept before the read marks (v29) count as read, and none is marked as
+    /// needing no reply.
+    #[test]
+    fn letters_kept_before_the_marks_count_as_read() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..28]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO hub_letters (direction, letter_id, correspondent, library, address,
+               name, text, at) VALUES ('in', 'l1', 'a', 'b', 'olga.smiths', 'Olga', 'Hi', 100);",
+        )
+        .unwrap();
+        migrations::apply(&mut conn, MIGRATIONS).unwrap();
+        let marks: (Option<i64>, Option<i64>) = conn
+            .query_row("SELECT read_at, no_reply_at FROM hub_letters", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(marks, (Some(100), None));
     }
 
     #[test]

@@ -104,6 +104,24 @@ function setupSaveNotice() {
 
 // ---------- Profile menu ----------
 
+// The menus of Dashboard → Letters are <details> too: a click elsewhere or Escape
+// closes the open ones.
+function setupLetterMenus() {
+  const close = (except) => {
+    for (const menu of document.querySelectorAll(".letters-menu[open]")) {
+      if (!except || !menu.contains(except)) {
+        menu.open = false;
+      }
+    }
+  };
+  document.addEventListener("click", (event) => close(event.target));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      close(null);
+    }
+  });
+}
+
 // The avatar menu is a <details>: it works without JS; here Escape and a click
 // elsewhere close it.
 function setupProfileMenu() {
@@ -851,6 +869,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupUploadProgress();
   setupSaveNotice();
   setupProfileMenu();
+  setupLetterMenus();
   setupSidebarToggle();
   setupResizer();
   const sidebar = document.getElementById("sidebar");
