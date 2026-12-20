@@ -162,7 +162,7 @@
     <fieldset class="field">
       <legend class="visually-hidden">Who may ask for the catalog</legend>
       <label class="check"><input type="radio" name="mode" value="closed"{% if !library.on_request %} checked{% endif %}> Closed: only the library's own members</label>
-      <label class="check"><input type="radio" name="mode" value="on_request"{% if library.on_request && !library.automatic %} checked{% endif %}> On request: people of other libraries may ask; you allow or decline each one</label>
+      <label class="check"><input type="radio" name="mode" value="on_request"{% if library.on_request && !library.automatic %} checked{% endif %}> On request: people of other libraries may ask; you decide on each one, except people of libraries you trust</label>
       <label class="check"><input type="radio" name="mode" value="automatic"{% if library.automatic %} checked{% endif %}> Automatic: anyone on this hub who asks gets the catalog without you; books only after you allow them to a person</label>
     </fieldset>
     <div class="field">

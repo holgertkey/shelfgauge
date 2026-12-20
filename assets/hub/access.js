@@ -572,7 +572,7 @@ export async function panel(p, ui, library, keys, redraw) {
   const who = el("input", { type: "text", id: "hub-access-name", maxlength: String(limits.name), value: await ownName(), autocomplete: "nickname", required: "" });
   const message = el("textarea", { id: "hub-access-message", maxlength: String(limits.message), rows: "3", "aria-describedby": "hub-access-hint" });
   const form = el("form", { class: "hub-access-form" },
-    el("p", {}, `${name} takes requests for its catalog; its admin allows or declines each one.`),
+    el("p", {}, `${name} takes requests for its catalog and answers each one.`),
     el("label", { for: "hub-access-name" }, "Your name, as the library sees it"), who,
     el("label", { for: "hub-access-message" }, "Who you are (optional)"), message,
     el("p", { class: "hint", id: "hub-access-hint" },

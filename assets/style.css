@@ -2536,6 +2536,17 @@ svg.qr {
 .field .check {
   display: block;
   margin: 0.15rem 0;
+  padding-left: 1.3rem;
+}
+
+/* A long choice goes on under its text, not under its box. */
+.field .check input[type="radio"],
+.field .check input[type="checkbox"] {
+  margin: 0 0.25rem 0 -1.3rem;
+}
+
+.settings-form > .hint {
+  margin-bottom: 1rem;
 }
 
 .field > .check {
