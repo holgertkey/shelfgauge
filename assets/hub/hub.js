@@ -627,7 +627,7 @@ async function accountNotices(p) {
     for (const d of await account.newDevices(p)) {
       nodes.push(notice(`New device added to your account at ${libraryName(p)}: ${d.name || "an unnamed device"} — not you? Remove it in My account.`, {
         error: true,
-        action: el("a", { href: `${base}/device` }, "My account"),
+        action: el("a", { href: `${base}/device#devices-${p.account}` }, "My account"),
         dismiss: () => account.seeDevices(p),
       }));
     }
@@ -640,7 +640,7 @@ async function accountNotices(p) {
   if (info && Number.isFinite(info.delete_at)) {
     nodes.push(notice(`${libraryName(p)} will delete your account on ${deviceDate(info.delete_at)}: export your data before then.`, {
       error: true,
-      action: el("a", { href: `${base}/device` }, "My account"),
+      action: el("a", { href: `${base}/device#keys-${p.account}` }, "My account"),
     }));
   }
   // Without a password (the library's own account) there is no bundle to ask about.
@@ -650,17 +650,17 @@ async function accountNotices(p) {
   // After a reset, setting a new password here seals the generations too.
   if (!afterReset && keys && store.hasPersonal(p) && store.generations(p).some((g) => !(keys.generations || []).includes(g))) {
     nodes.push(notice("This device holds notes your password does not open yet: keep them in My account (Keep older notes), or they stay on this device only.", {
-      action: el("a", { href: `${base}/device` }, "My account"),
+      action: el("a", { href: `${base}/device#keys-${p.account}` }, "My account"),
     }));
   } else if (!afterReset && keys && (keys.generations || []).some((g) => !store.generations(p).includes(g))) {
     nodes.push(notice("Your password opens notes this device does not hold yet: get them in My account (Get my notes here).", {
-      action: el("a", { href: `${base}/device` }, "My account"),
+      action: el("a", { href: `${base}/device#keys-${p.account}` }, "My account"),
     }));
   }
   if (afterReset) {
     nodes.push(notice(`Your password at ${libraryName(p)} was reset. Set a new password on this device, so that your notes are sealed under a password only you know.`, {
       error: true,
-      action: el("a", { href: `${base}/device` }, "Set a new password"),
+      action: el("a", { href: `${base}/device#keys-${p.account}` }, "Set a new password"),
     }));
   } else if (changed) {
     const how = changed.via === "reset" ? `with a link from ${libraryName(p)}` : changed.via === "library" ? "on the library's computer" : changed.via === "recovery" ? "with your recovery code" : "on another device";
@@ -915,6 +915,38 @@ async function suspension(p) {
   return body.suspended === "library" || body.suspended === "account" ? body.suspended : null;
 }
 
+/**
+ * A folded section of My account (V3 Phase 56.5), as the program's settings pages have
+ * them: `heading` is `h2` or `h3`, `nodes` what it holds. Returns the section with
+ * `state(text, warn)`, which says on its line how things stand.
+ */
+function foldSection(id, heading, title, nodes, cls = "") {
+  const state = el("span", { class: "fold-state", hidden: "" });
+  const section = el("details", { class: `settings-section fold ${cls}`.trim(), id },
+    el("summary", {}, el(heading, {}, title), " ", state), ...nodes);
+  return {
+    section,
+    state: (text, warn = false) => {
+      state.textContent = text;
+      state.hidden = !text;
+      state.classList.toggle("warn", warn);
+    },
+  };
+}
+
+/**
+ * Opens the section a link to this page names, once it is drawn: `/device#keys-3`, or
+ * `/device#mail` for the first account's.
+ */
+function openNamedSection() {
+  const name = location.hash.slice(1);
+  const section = name && (document.getElementById(name) || document.querySelector(`details[id^="${CSS.escape(name)}-"]`));
+  if (section && section.matches("details.fold")) {
+    section.open = true;
+    section.scrollIntoView();
+  }
+}
+
 /** The hub's address, version, operator and terms (shown paired or not). */
 function hubSection(info) {
   const operator = info && typeof info.operator === "object" && info.operator ? info.operator : {};
@@ -936,7 +968,9 @@ function hubSection(info) {
   if (message) {
     pairs.push(["From the operator", `${message.text} (${new Date(message.at * 1000).toLocaleDateString()})`]);
   }
-  return el("section", { class: "hub-device-hub" }, el("h2", {}, "Hub"), facts(pairs));
+  const fold = foldSection("hub", "h2", "Hub", [facts(pairs)], "hub-device-hub");
+  fold.state(message ? "a message from the operator" : location.host, Boolean(message));
+  return fold.section;
 }
 
 /** A password field with its label. */
@@ -1231,10 +1265,11 @@ function recoveryCodeBox(p, code) {
 
 /**
  * Your keys and data in My account (V3 Phase 43): a new password after a reset, the
- * recovery code, older notes, starting anew, Export and Import.
+ * recovery code, older notes, starting anew, Export and Import. `tell(text, warn,
+ * urgent)` gets how things stand; urgent: there is something to do here now.
  */
-async function keysSection(p, refresh) {
-  const box = el("div", { class: "hub-keys" }, el("h3", {}, "Your notes and keys"));
+async function keysSection(p, refresh, tell) {
+  const box = el("div", { class: "hub-keys" });
   const owner = p.role === "owner";
   const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const hasPassword = !info || info.has_password !== false;
@@ -1306,6 +1341,27 @@ async function keysSection(p, refresh) {
       return "Kept: your password opens them on every device now.";
     }, { username }),
     el("p", { class: "hint" }, "This device holds notes made before your password was reset or your notes started anew. Keep them, and every device you sign in on reads them; this one moves them to your current key."));
+  }
+  const recovery = state && state.recovery;
+  if (info && Number.isFinite(info.delete_at)) {
+    tell(`your account goes on ${deviceDate(info.delete_at)}`, true, true);
+  } else if (afterReset) {
+    tell("set a new password", true, true);
+  } else if (!store.hasPersonal(p)) {
+    tell("not on this device", true, true);
+  } else if (extraHere) {
+    tell("older notes to keep", true, true);
+  } else if (missing.length) {
+    tell("notes to get", true, true);
+  } else if (!state) {
+    // Offline, or an account without a password: the hub does not say.
+    tell("");
+  } else if (!recovery) {
+    tell("no recovery code", true);
+  } else if (!(recovery.generations || []).includes(store.generations(p)[0])) {
+    tell("an old recovery code", true);
+  } else {
+    tell("a recovery code made");
   }
   const older = await store.olderData(p);
   if (older.count) {
@@ -1399,20 +1455,30 @@ async function accountSection(p) {
   }
   const owner = p.role === "owner";
   const keysBox = el("div");
+  const keys = foldSection(`keys-${p.account}`, "h3", "Your notes and keys", [keysBox]);
   const refreshKeys = async () => {
     p = (await store.account(p.account)) || p;
-    keysBox.replaceChildren(await keysSection(p, refreshKeys));
+    keysBox.replaceChildren(await keysSection(p, refreshKeys, (text, warn = false, urgent = false) => {
+      keys.state(text, warn);
+      if (urgent) {
+        keys.section.open = true;
+      }
+    }));
   };
   await refreshKeys();
-  section.append(keysBox);
+  section.append(keys.section);
   const others = await access.listSection(p, { el }).catch(() => null);
   if (others) {
-    section.append(others);
+    const fold = foldSection(`others-${p.account}`, "h3", "Other libraries", [others]);
+    fold.state(String(others.querySelectorAll("li").length));
+    section.append(fold.section);
   }
-  section.append(await mail.settingsSection(p, { el }).catch(() => el("p", { class: "muted" }, "Mail settings could not be read.")));
+  const letters = foldSection(`mail-${p.account}`, "h3", "Mail settings", []);
+  letters.section.append(await mail.settingsSection(p, { el, state: letters.state }).catch(() => el("p", { class: "muted" }, "Mail settings could not be read.")));
+  section.append(letters.section);
   const devicesBox = el("div", { class: "hub-devices" }, el("p", { class: "muted" }, "Asking the hub…"));
-  section.append(el("h3", {}, "Your devices"), devicesBox);
-  section.append(await addDeviceForm(p));
+  const devicesFold = foldSection(`devices-${p.account}`, "h3", "Your devices", [devicesBox, await addDeviceForm(p)]);
+  section.append(devicesFold.section);
   const fill = async () => {
     try {
       const devices = await account.devices(p);
@@ -1427,6 +1493,12 @@ async function accountSection(p) {
       if (fact) {
         fact.nextElementSibling.textContent = thisDeviceName(p);
       }
+      // A device this one has not shown yet: the list is open, as its notice says.
+      const fresh = p.devices_seen ? devices.filter((d) => !d.current && !p.devices_seen.includes(d.id)).length : 0;
+      devicesFold.state(fresh ? (fresh === 1 ? "a new device" : `${fresh} new devices`) : String(devices.length), fresh > 0);
+      if (fresh) {
+        devicesFold.section.open = true;
+      }
       await account.seeDevices(p);
     } catch (e) {
       if (e instanceof store.Unpaired) {
@@ -1437,12 +1509,12 @@ async function accountSection(p) {
     }
   };
   if (owner) {
-    section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and devices), its devices there too; Add a device above adds one from here."));
+    section.append(el("p", { class: "muted" }, "This is the library's own account: its name and password are managed on the library's computer (My profile → Phone and devices), its devices there too; Add a device, under Your devices, adds one from here."));
   } else {
     const oldPw = passwordField("Current password");
     const newPw = passwordField("New password", "new-password");
     const leavePw = passwordField("Your password");
-    section.append(
+    const own = foldSection(`account-${p.account}`, "h3", "Name, password, leaving", [
       await appearanceForm(p),
       smallForm("Change your password", [oldPw, newPw], "Change password", async () => {
         const min = (await account.rules()).min_chars;
@@ -1453,14 +1525,15 @@ async function accountSection(p) {
         return "Your password is changed; your other devices stay signed in and are told.";
       }, { username: `${fullAddress(p.name, p.handle)}` }),
       smallForm("Leave the library", [leavePw], "Leave library", async () => {
-        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Your address there is then not given to anyone for a long time, not to you either. Export your personal data first (above) to keep it.`)) {
+        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Your address there is then not given to anyone for a long time, not to you either. Export your personal data first (Your notes and keys) to keep it.`)) {
           return "Not left.";
         }
         await account.leave(p, leavePw.input.value);
         location.assign(`${base}/device`);
         return "Left.";
       }, { danger: true, username: `${fullAddress(p.name, p.handle)}` }),
-    );
+    ]);
+    section.append(own.section);
   }
   const signOut = el("button", { type: "button" }, "Sign out of this library");
   signOut.addEventListener("click", async () => {
@@ -1513,6 +1586,7 @@ async function devicePage() {
     offlineBooks.textContent = String(offline);
     fileBooks.textContent = String(files);
     const storage = await store.storageInfo();
+    local.state([`${offline + files} ${offline + files === 1 ? "book" : "books"}`, ...(storage.usage === null ? [] : [formatBytes(storage.usage)])].join(", "));
     used.textContent = storage.usage === null ? "unknown"
       : storage.quota ? `${formatBytes(storage.usage)} of ${formatBytes(storage.quota)} the browser allows` : formatBytes(storage.usage);
     kept.textContent = storage.persisted === null ? "unknown"
@@ -1521,6 +1595,20 @@ async function devicePage() {
   };
   const removeDownloads = el("button", { type: "button", class: "hub-device-remove" }, "Remove downloaded books");
   const localStatus = el("p", { class: "muted hub-device-local-status", role: "status" });
+  const local = foldSection("local", "h2", "On this device", [
+    facts([
+      ["Books readable offline", offlineBooks],
+      ["Opened from book files", fileBooks],
+      ["Download books ahead", aheadSelect],
+      ["Space used", used],
+      ["Kept by the browser", kept],
+    ]),
+    el("p", { class: "hint" }, `New books of the shelf come to this device before you open them, while the reader is open; up to ${formatBytes(AHEAD_MAX_USAGE)} in all, a book over ${formatBytes(AHEAD_MAX_BOOK)} only when you open it, none with Data Saver on.`),
+    aheadStatus,
+    unsent,
+    el("div", { class: "hub-device-actions" }, removeDownloads),
+    localStatus,
+  ], "hub-device-local");
   ahead.onChange = () => {
     aheadStatus.textContent = aheadLine();
     aheadStatus.hidden = !aheadStatus.textContent;
@@ -1561,28 +1649,16 @@ async function devicePage() {
   show(
     el("h1", {}, "My account"),
     ...(all.length ? sections : signedOutHelp()),
-    el("section", { class: "hub-add-library" },
-      el("h2", {}, "Another library"),
+    foldSection("another", "h2", "Another library", [
       el("p", { class: "muted" }, "In another library too? Sign in with that library's address; this device then holds both. One browser is one person: sign out of all before handing it over."),
       el("div", { class: "hub-device-actions" },
         el("a", { class: "button", href: `${base}/signin` }, "Add a library"),
-        ...(all.length ? [signOutAll] : []))),
-    el("section", { class: "hub-device-local" },
-      el("h2", {}, "On this device"),
-      facts([
-        ["Books readable offline", offlineBooks],
-        ["Opened from book files", fileBooks],
-        ["Download books ahead", aheadSelect],
-        ["Space used", used],
-        ["Kept by the browser", kept],
-      ]),
-      el("p", { class: "hint" }, `New books of the shelf come to this device before you open them, while the reader is open; up to ${formatBytes(AHEAD_MAX_USAGE)} in all, a book over ${formatBytes(AHEAD_MAX_BOOK)} only when you open it, none with Data Saver on.`),
-      aheadStatus,
-      unsent,
-      el("div", { class: "hub-device-actions" }, removeDownloads),
-      localStatus),
+        ...(all.length ? [signOutAll] : [])),
+    ], "hub-add-library").section,
+    local.section,
     hubSection(info),
   );
+  openNamedSection();
   await refreshLocal();
   if (all.length && aheadSetting() !== "off") {
     startAhead();

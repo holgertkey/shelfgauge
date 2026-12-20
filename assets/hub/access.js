@@ -620,5 +620,5 @@ export async function listSection(p, ui) {
     }
     list.append(item);
   }
-  return el("section", { class: "hub-access-section" }, el("h3", {}, "Other libraries"), list);
+  return el("section", { class: "hub-access-section" }, list);
 }

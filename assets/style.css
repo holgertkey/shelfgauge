@@ -2153,7 +2153,8 @@ button.small.primary {
   margin-bottom: 0;
 }
 
-.fold > summary h2 {
+.fold > summary h2,
+.fold > summary h3 {
   display: inline;
   margin: 0;
   font-size: inherit;

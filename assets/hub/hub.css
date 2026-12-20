@@ -286,6 +286,7 @@
 .hub-account {
   border-top: 1px solid var(--border);
   padding-top: 0.75rem;
+  margin-bottom: 2rem;
 }
 
 /* The page tabs Bookshelf | Showcase (hub.js, pageTabs): the library's Authors |

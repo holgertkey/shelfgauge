@@ -3636,7 +3636,7 @@ function setupSettings() {
   const order = el("fieldset", { class: "setting mail-order" }, el("legend", {}, "Letters"),
     el("label", {}, el("input", { type: "radio", name: "order", value: "old" }), el("span", {}, "Oldest first")),
     el("label", {}, el("input", { type: "radio", name: "order", value: "new" }), el("span", {}, "Newest first")),
-    el("p", { class: "setting-note" }, "Who may write to you: ", el("a", { href: `${store.base}/device` }, "My account → Mail settings"), "."));
+    el("p", { class: "setting-note" }, "Who may write to you: ", el("a", { href: `${store.base}/device#mail` }, "My account → Mail settings"), "."));
   form.querySelector(".settings-foot").before(order);
   button.hidden = false;
   form.addEventListener("submit", (event) => event.preventDefault());
@@ -3821,12 +3821,13 @@ export async function refreshTab() {
 
 /**
  * My account's Mail settings for account `p` (`ui.el`): who may write, the people
- * allowed, the people blocked.
+ * allowed, the people blocked. `ui.state(text)` is told who may write, for the line of
+ * the folded section it is in.
  */
 export async function settingsSection(p, helpers) {
   ui = helpers;
   const el = ui.el;
-  const section = el("section", { class: "hub-mail-settings" }, el("h3", {}, "Mail settings"));
+  const section = el("section", { class: "hub-mail-settings" });
   const status = el("p", { class: "muted", role: "status" });
   let s;
   try {
@@ -3836,12 +3837,15 @@ export async function settingsSection(p, helpers) {
     return section;
   }
   const host = account.hubName();
+  const tell = (value) => helpers.state?.(value === "library" ? "from your library" : "also from people you allow");
+  tell(s.mail_from);
   const choice = (value, text) => {
     const input = el("input", { type: "radio", name: `mail-from-${p.account}`, value });
     input.checked = s.mail_from === value;
     input.addEventListener("change", async () => {
       try {
         await setMailFrom(p, value);
+        tell(value);
         status.textContent = "Saved.";
       } catch (e) {
         status.textContent = e.message;

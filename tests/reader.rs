@@ -859,6 +859,23 @@ async fn reader_settings_panel_is_on_read_pages_only() {
     assert!(!csp.contains("unsafe-inline"), "{csp}");
 }
 
+/// My account in the hub reader folds its sections (V3 Phase 56.5): a notice that sends the
+/// person there names the section, which is then opened.
+#[test]
+fn notices_lead_to_a_section_of_my_account() {
+    let hub = include_str!("../assets/hub/hub.js");
+    for section in ["keys", "devices"] {
+        let link = format!("/device#{section}-${{p.account}}`");
+        let id = format!("foldSection(`{section}-${{p.account}}`");
+        assert!(hub.contains(&link) && hub.contains(&id), "{section}");
+    }
+    assert!(hub.contains("openNamedSection();"));
+    let plain = "action: el(\"a\", { href: `${base}/device` }";
+    assert!(!hub.contains(plain), "a notice without its section");
+    let mail = include_str!("../assets/hub/mail.js");
+    assert!(mail.contains("/device#mail`") && hub.contains("foldSection(`mail-${p.account}`"));
+}
+
 /// The program and the hub reader keep the folded lists of the Bookshelf under one key:
 /// app.js writes it on both, hub.js reads it when it draws the shelf.
 #[test]

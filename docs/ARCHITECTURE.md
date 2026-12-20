@@ -778,7 +778,10 @@ password (`[server] auth = "password"`, 0.16.0):
   above the form. My profile folds its sections but the first and Phone and devices.
   The lists of the Bookshelf (`details.shelf-fold`, the program's and the hub reader's)
   are open unless folded on this device: `app.js` keeps the folded ones in
-  `localStorage` (`shelfgauge-folded`) and restores them, `hub.js` reads the same key.
+  `localStorage` (`shelfgauge-folded`) and restores them, `hub.js` reads the same key. My account in
+  the hub reader folds like the settings pages (`foldSection` in `hub.js`): its lines say
+  how things stand, a section with something to do now (a reset password, older notes, a
+  new device) is open, and a notice links to its section (`/device#keys-<account>`).
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.
