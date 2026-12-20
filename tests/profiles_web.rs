@@ -922,7 +922,35 @@ async fn pins_lock_out_and_changes_renew_sessions() {
         let reply = lib.form("/profile", Some(&renewed), form).await;
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{form}");
         assert!(reply.body.contains(text), "{form}: {}", reply.body);
+        assert_eq!(open_sections(&reply.body), ["pin"], "{form}");
     }
+    // My profile is folded but for the first section; the one just used is open.
+    let page = lib.get("/profile", Some(&renewed)).await.body;
+    assert_eq!(open_sections(&page), Vec::<&str>::new(), "{page}");
+    for line in [
+        "<h2>Password</h2> <span class=\"fold-state\">none</span>",
+        "<h2>PIN</h2> <span class=\"fold-state\">set</span>",
+    ] {
+        assert!(page.contains(line), "{line}: {page}");
+    }
+    for (done, section) in [
+        ("pin-set", "pin"),
+        ("password-removed", "password"),
+        ("reading", "reading"),
+        ("signed-out", "browsers"),
+    ] {
+        let uri = format!("/profile?done={done}");
+        let page = lib.get(&uri, Some(&renewed)).await.body;
+        assert_eq!(open_sections(&page), [section], "{done}");
+    }
+    let reply = lib
+        .form(
+            "/profile",
+            Some(&renewed),
+            "action=set-password&new_password=short&confirm_password=short",
+        )
+        .await;
+    assert_eq!(open_sections(&reply.body), ["password"]);
     // Removing it needs the current PIN.
     let reply = lib
         .form(
@@ -1208,6 +1236,15 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
         )
         .await;
     assert_eq!(reply.location(), "/profile?done=password-removed");
+}
+
+/// The ids of the folded sections of a page that are open.
+fn open_sections(body: &str) -> Vec<&str> {
+    (body
+        .split("<details class=\"settings-section fold\" id=\"")
+        .skip(1))
+    .filter_map(|s| s.split_once('>')?.0.strip_suffix("\" open"))
+    .collect()
 }
 
 #[tokio::test]

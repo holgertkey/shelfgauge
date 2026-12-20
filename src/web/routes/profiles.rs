@@ -645,6 +645,8 @@ struct MyProfilePage {
     notice: Option<String>,
     /// Field errors: `(field, message)`.
     errors: Vec<(&'static str, String)>,
+    /// The folded section just used: it is open (V3 Phase 56.5).
+    section: Option<&'static str>,
     /// The submitted name (after an error) or the profile's.
     name: String,
     action: String,
@@ -660,6 +662,28 @@ impl MyProfilePage {
             .find(|(f, _)| *f == field)
             .map(|(_, m)| m.as_str())
     }
+
+    /// Whether the folded section `id` is open when the page is shown: the one just used,
+    /// and one with an error.
+    fn is_open(&self, id: &str) -> bool {
+        self.section == Some(id)
+            || (self.errors.iter()).any(|(field, _)| match id {
+                "password" => field.ends_with("_password"),
+                "pin" => field.ends_with("_pin"),
+                _ => false,
+            })
+    }
+}
+
+/// The folded section of My profile a `?done=` value belongs to.
+fn section_of_done(done: &str) -> Option<&'static str> {
+    Some(match done {
+        "reading" => "reading",
+        "password-set" | "password-removed" => "password",
+        "pin-set" | "pin-removed" => "pin",
+        "signed-out" => "browsers",
+        _ => return None,
+    })
 }
 
 /// The query of `GET /profile`: what was just done.
@@ -736,6 +760,7 @@ fn my_profile_page(
         auth: state.auth().is_configured(),
         notice,
         errors,
+        section: None,
         name: name.unwrap_or_else(|| profile.name.clone()),
         action: urls.my_profile(),
         leave_action: urls.leave_profile(),
@@ -757,7 +782,9 @@ pub(crate) async fn my_profile(
     let page = state
         .db(move |conn| {
             let notice = done_text(done.done.as_deref());
-            my_profile_page(&s, &current, conn, mode, notice, Vec::new(), None)
+            let mut page = my_profile_page(&s, &current, conn, mode, notice, Vec::new(), None)?;
+            page.section = done.done.as_deref().and_then(section_of_done);
+            Ok(page)
         })
         .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response())

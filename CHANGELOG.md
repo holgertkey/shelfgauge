@@ -158,7 +158,8 @@ Build numbers (`+NNN`) do not get their own sections.
   and each line says how things stand (whether there is a recovery code, who may ask for
   the catalog, whether books are shared). On Settings they are folded too; a section with
   a value not saved yet says **changed**, and the links to the other settings pages are at
-  the top.
+  the top. On My profile the password, the PIN, the reading settings and the other
+  browsers fold the same way.
 - **Addresses on a hub are permanent.** A person's name in their library
   (`olga.smiths`) is chosen for good: **Change name** and **Change your address** are
   gone. How a person appears to the library can still be changed at any time. A

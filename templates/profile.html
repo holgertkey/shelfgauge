@@ -72,18 +72,18 @@
   </form>
 </section>
 
-<section class="settings-section" id="reading">
-  <h2>Reading settings</h2>
+<details class="settings-section fold" id="reading"{% if self.is_open("reading") %} open{% endif %}>
+  <summary><h2>Reading settings</h2> <span class="fold-state">{% if reader_default %}the defaults{% else %}your own{% endif %}</span></summary>
   <p><strong>Now</strong>: {{ reader_summary }}</p>
   <p class="hint">Font, size, width and spacing of the text, set with the Aa button in reading mode. Saved in your profile.</p>
   <form action="{{ action }}" method="post">
     <input type="hidden" name="action" value="reset-reading">
     <button type="submit"{% if reader_default %} disabled{% endif %}>Reset reading settings</button>
   </form>
-</section>
+</details>
 
-<section class="settings-section" id="password">
-  <h2>Password</h2>
+<details class="settings-section fold" id="password"{% if self.is_open("password") %} open{% endif %}>
+  <summary><h2>Password</h2> <span class="fold-state">{% if profile.has_password %}set{% else %}none{% endif %}</span></summary>
   <p class="muted">The password is for other devices: with it you log into this profile from a phone or another computer{% if !auth %}, once remote access is turned on (<code>auth = "password"</code> in config.toml){% endif %}. On the computer with the library it is not asked; the PIN is.{% if !profile.has_password %} Without a password this profile can be used only on this computer.{% endif %}</p>
   <form class="settings-form" action="{{ action }}" method="post">
     {#- A username field for password managers: the profile name. #}
@@ -127,7 +127,7 @@
     <p class="hint">This is the only admin password, and logins with passwords are on: it can be changed but not removed, or shelfgauge would not start. To remove it, give another admin a password first, or turn logins with passwords off (Settings → Server).</p>
     {%- endif %}
   </form>
-</section>
+</details>
 
 <section class="settings-section" id="hub">
   <h2>Phone and devices</h2>
@@ -136,8 +136,8 @@
 </section>
 
 {%- if several && !remote %}
-<section class="settings-section" id="pin">
-  <h2>PIN</h2>
+<details class="settings-section fold" id="pin"{% if self.is_open("pin") %} open{% endif %}>
+  <summary><h2>PIN</h2> <span class="fold-state">{% if profile.has_pin %}set{% else %}none{% endif %}</span></summary>
   <p class="muted">A PIN keeps the other people at this computer out of your profile. It is asked only here, never on other devices (they use the password). It is not a password protection: anyone with access to the computer can read the library’s files.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     {%- if profile.has_pin %}
@@ -176,12 +176,12 @@
       {%- endif %}
     </div>
   </form>
-</section>
+</details>
 {%- endif %}
 
 {%- if several || remote %}
-<section class="settings-section" id="browsers">
-  <h2>Other browsers</h2>
+<details class="settings-section fold" id="browsers"{% if self.is_open("browsers") %} open{% endif %}>
+  <summary><h2>Other browsers</h2> <span class="fold-state">sign out{% if !remote %}, switch profile{% endif %}</span></summary>
   <div class="actions">
     <div class="action">
       <form action="{{ action }}" method="post">
@@ -204,6 +204,6 @@
       {%- endif %}
     </div>
   </div>
-</section>
+</details>
 {%- endif %}
 {%- endblock %}

@@ -775,7 +775,7 @@ password (`[server] auth = "password"`, 0.16.0):
   are open (`?sections=`), a refused form opens those with an error, and since one Save
   serves them all, `app.js` marks a section with unsaved values `changed` and opens one
   the browser refuses to send (`invalid`); the links to the other settings pages are
-  above the form.
+  above the form. My profile folds its sections but the first and Phone and devices.
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.
