@@ -1033,6 +1033,12 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
         "{page}"
     );
     assert!(!page.contains("shelf-note"), "on the hub: no note");
+    // The list folds (V3 Phase 56.5): open, its number for the folded line.
+    assert!(
+        page.contains(r#"data-fold="shelf" open>"#)
+            && page.contains(r#"<h2>On the shelf</h2> <span class="fold-count">1</span>"#),
+        "{page}"
+    );
 
     let set = |sql: &str| lib.userdata.lock().execute_batch(sql).unwrap();
     for (state, note) in [

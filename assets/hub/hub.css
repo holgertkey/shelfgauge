@@ -17,6 +17,10 @@
   margin: 1.75rem 0 0.5rem;
 }
 
+.hub-page .shelf-fold {
+  margin: 1.75rem 0 0.5rem;
+}
+
 .hub-page .error {
   color: var(--error);
 }

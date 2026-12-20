@@ -153,6 +153,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **The lists of the Bookshelf fold.** Currently reading, On the shelf and Family is
+  reading, here and in the hub reader: they are open until you fold one, the device
+  remembers it, and the folded line says how many books there are.
 - **Headings that stand out.** The sections of the settings pages, My profile and the
   Dashboard begin with a band in the theme's color. On Settings → Hub they are folded,
   and each line says how things stand (whether there is a recovery code, who may ask for

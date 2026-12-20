@@ -141,6 +141,33 @@ function setupFolds() {
   });
 }
 
+// Which lists of the Bookshelf are folded, remembered in this browser (the names of
+// `data-fold`, separated by commas). The hub reader draws its lists itself and reads the
+// same key (hub.js, `shelfList`); what is pressed is kept here for both.
+const FOLDED_KEY = "shelfgauge-folded";
+
+function setupShelfFolds() {
+  const folded = () => new Set((storageGet(localStorage, FOLDED_KEY) || "").split(",").filter(Boolean));
+  const kept = folded();
+  for (const list of document.querySelectorAll("details.shelf-fold")) {
+    list.open = !kept.has(list.dataset.fold);
+  }
+  // `toggle` does not bubble.
+  document.addEventListener("toggle", (event) => {
+    const list = event.target;
+    if (!(list instanceof HTMLDetailsElement) || !list.matches(".shelf-fold")) {
+      return;
+    }
+    const names = folded();
+    if (list.open) {
+      names.delete(list.dataset.fold);
+    } else {
+      names.add(list.dataset.fold);
+    }
+    storageSet(localStorage, FOLDED_KEY, names.size ? [...names].join(",") : null);
+  }, true);
+}
+
 // The main form of Settings has one Save for all its sections: a section with a value not
 // saved says so on its line, also folded, and one the browser refuses to send is opened,
 // since it cannot point at a field in a folded one.
@@ -921,6 +948,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupProfileMenu();
   setupLetterMenus();
   setupFolds();
+  setupShelfFolds();
   setupUnsaved();
   setupSidebarToggle();
   setupResizer();

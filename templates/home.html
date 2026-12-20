@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {#- The Bookshelf (V3 Phase 53.7): what this person reads. What the library has is on
-    Explore (explore.html). #}
+    Explore (explore.html). Its lists fold; app.js remembers which (V3 Phase 56.5). #}
 {% block title %}Bookshelf · shelfgauge{% endblock %}
 {% block main %}
 <h1 class="visually-hidden">Bookshelf</h1>
@@ -11,13 +11,11 @@
 <p class="empty">No books on your Bookshelf yet. A book you open to read appears here: find one in <a href="{{ layout.urls.explore() }}">Explore</a>.</p>
 {%- endif %}
 {%- if !reading.is_empty() %}
-<section class="home-section">
-  <div class="section-head">
-    <h2>Currently reading</h2>
-    <form method="post" action="{{ layout.urls.clear_reading() }}">
-      <button type="submit" class="text-button" title="Remove all books from this list (where you stopped is kept)">Clear list</button>
-    </form>
-  </div>
+<details class="home-section shelf-fold" data-fold="reading" open>
+  <summary><h2>Currently reading</h2> <span class="fold-count">{{ reading.len() }}</span></summary>
+  <form class="clear-list" method="post" action="{{ layout.urls.clear_reading() }}">
+    <button type="submit" class="text-button" title="Remove all books from this list (where you stopped is kept)">Clear list</button>
+  </form>
   <ul class="reading-cards">
     {%- for item in reading %}
     <li class="reading-card">
@@ -55,11 +53,11 @@
     </li>
     {%- endfor %}
   </ul>
-</section>
+</details>
 {%- endif %}
 {%- if !shelf.is_empty() %}
-<section class="home-section" id="on-the-shelf">
-  <h2>On the shelf</h2>
+<details class="home-section shelf-fold" id="on-the-shelf" data-fold="shelf" open>
+  <summary><h2>On the shelf</h2> <span class="fold-count">{{ shelf.len() }}</span></summary>
   <ul class="recent-books">
     {%- for book in shelf %}
     <li>
@@ -83,11 +81,11 @@
     </li>
     {%- endfor %}
   </ul>
-</section>
+</details>
 {%- endif %}
 {%- if !family.is_empty() %}
-<section class="home-section">
-  <h2>Family is reading</h2>
+<details class="home-section shelf-fold" data-fold="family" open>
+  <summary><h2>Family is reading</h2> <span class="fold-count">{{ family.len() }}</span></summary>
   <ul class="reading-cards">
     {%- for item in family %}
     <li class="reading-card">
@@ -105,7 +103,7 @@
     </li>
     {%- endfor %}
   </ul>
-</section>
+</details>
 {%- endif %}
 {%- endif %}
 {% include "partials/keys.html" %}

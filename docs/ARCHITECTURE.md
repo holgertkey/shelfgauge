@@ -776,6 +776,9 @@ password (`[server] auth = "password"`, 0.16.0):
   serves them all, `app.js` marks a section with unsaved values `changed` and opens one
   the browser refuses to send (`invalid`); the links to the other settings pages are
   above the form. My profile folds its sections but the first and Phone and devices.
+  The lists of the Bookshelf (`details.shelf-fold`, the program's and the hub reader's)
+  are open unless folded on this device: `app.js` keeps the folded ones in
+  `localStorage` (`shelfgauge-folded`) and restores them, `hub.js` reads the same key.
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.

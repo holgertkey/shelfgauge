@@ -431,6 +431,17 @@ function pageTabs(current, { showcase = true, title = current === "shelf" ? "Boo
 }
 
 /**
+ * A list of the shelf under its heading, which folds it (V3 Phase 56.5): open unless it
+ * was folded on this device. app.js keeps what is pressed (`shelfgauge-folded`).
+ */
+function shelfList(name, title, books) {
+  const folded = (localValue("shelfgauge-folded") || "").split(",").includes(name);
+  return el("details", { class: "shelf-fold", "data-fold": name, ...(folded ? {} : { open: "" }) },
+    el("summary", {}, el("h2", {}, title), " ", el("span", { class: "fold-count" }, String(books.length))),
+    el("ul", { class: "hub-books" }, ...books));
+}
+
+/**
  * Draws the shelf: "Currently reading" (a position and no finished mark), the rest
  * "On the shelf". `changed(p)` runs after a book's finished mark or removal changed
  * account `p` here.
@@ -476,13 +487,12 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
     return li;
   };
   if (reading.length) {
-    nodes.push(el("h2", {}, "Currently reading"), el("ul", { class: "hub-books" }, ...reading.map(item)));
+    nodes.push(shelfList("reading", "Currently reading", reading.map(item)));
   }
   if (rest.length) {
-    if (reading.length) {
-      nodes.push(el("h2", {}, "On the shelf"));
-    }
-    nodes.push(el("ul", { class: "hub-books" }, ...rest.map(item)));
+    const books = rest.map(item);
+    // Alone, the list has no heading, so nothing to fold it with.
+    nodes.push(reading.length ? shelfList("shelf", "On the shelf", books) : el("ul", { class: "hub-books" }, ...books));
   }
   show(...nodes);
   linkCatalogBooks(fromLabels);

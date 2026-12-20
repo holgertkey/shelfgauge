@@ -859,6 +859,24 @@ async fn reader_settings_panel_is_on_read_pages_only() {
     assert!(!csp.contains("unsafe-inline"), "{csp}");
 }
 
+/// The program and the hub reader keep the folded lists of the Bookshelf under one key:
+/// app.js writes it on both, hub.js reads it when it draws the shelf.
+#[test]
+fn the_bookshelf_remembers_its_folded_lists() {
+    let app = include_str!("../assets/app.js");
+    let hub = include_str!("../assets/hub/hub.js");
+    assert!(app.contains(r#"const FOLDED_KEY = "shelfgauge-folded";"#));
+    assert!(hub.contains(r#"localValue("shelfgauge-folded")"#));
+    let home = include_str!("../templates/home.html");
+    for name in ["reading", "shelf"] {
+        assert!(
+            home.contains(&format!(r#"data-fold="{name}" open"#)),
+            "{name}"
+        );
+        assert!(hub.contains(&format!(r#"shelfList("{name}", "#)), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn reader_settings_assets_agree_on_the_values() {
     let lib = TestLibrary::new();
