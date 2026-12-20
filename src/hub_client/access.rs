@@ -28,9 +28,9 @@
 //!
 //! **Trusted libraries** (`hub_trusted`, by the library's id): a round looks at each
 //! request once, when it first has it ([`screen`]), and decides by itself for people of a
-//! trusted library, at its [`Level`], up to the cap ([`trusted_cap`]); every other
-//! request is left to an admin (`hub_mailbox.origin`), also when its library is trusted
-//! later.
+//! trusted library, at its [`Level`], and in the **Automatic** mode ([`automatic`]) for
+//! everyone else, the catalog only, up to the [`Caps`]; every other request is left to an
+//! admin (`hub_mailbox.origin`), also when a rule for it comes later.
 //!
 //! An Allow the hub has no room for (its `max_grants`) goes back to the admin undecided,
 //! and the round goes on: removals make room.
@@ -74,10 +74,6 @@ use crate::storage::StorageError;
 
 /// Days before its expiry a granted reply token is kept again.
 pub const RENEW_DAYS: i64 = 30;
-
-/// The most people of one trusted library given access without an admin, unless the
-/// library sets another number.
-pub const DEFAULT_TRUSTED_CAP: usize = 50;
 
 /// Days an answered request's one-time key is remembered: the longest a request can
 /// wait on any hub (`[lending] access_request_days` is at most 365).
@@ -491,22 +487,105 @@ pub fn end_trust(
     Ok(handle)
 }
 
-/// The most people of one trusted library given access without an admin.
-pub fn trusted_cap(conn: &Connection) -> Result<usize, StorageError> {
-    Ok(conn
-        .query_row("SELECT trusted_cap FROM hub_card WHERE id = 1", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .optional()?
-        .map_or(DEFAULT_TRUSTED_CAP, |cap| cap.max(0) as usize))
+/// How many people get access without an admin (V3 Phase 56.4), counted over the access
+/// given that way and still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// Of each trusted library.
+    pub trusted: u32,
+    /// Of everyone else, in the Automatic mode.
+    pub others: u32,
 }
 
-/// Looks at the requests no round has seen yet, oldest first: allows those of people of
-/// trusted libraries, within the cap and unless [`waits_for_admin`]; leaves the rest to an
-/// admin. How many it allowed.
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            trusted: 50,
+            others: 200,
+        }
+    }
+}
+
+/// The caps of the library.
+pub fn caps(conn: &Connection) -> Result<Caps, StorageError> {
+    Ok(conn
+        .query_row(
+            "SELECT trusted_cap, others_cap FROM hub_card WHERE id = 1",
+            [],
+            |r| {
+                Ok(Caps {
+                    trusted: r.get(0)?,
+                    others: r.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// Sets the caps. Access given already stays, also above a lower cap.
+pub fn set_caps(conn: &Connection, caps: &Caps) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO hub_card (id, trusted_cap, others_cap) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET trusted_cap = excluded.trusted_cap,
+             others_cap = excluded.others_cap",
+        params![caps.trusted, caps.others],
+    )?;
+    Ok(())
+}
+
+/// Whether the library gives its catalog, never its books, to anyone who asks: the
+/// Automatic mode. Its card says `on_request` all the same.
+pub fn automatic(conn: &Connection) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM hub_card
+                        WHERE mode = ?1 AND automatic_since IS NOT NULL)",
+        [shelfgauge_core::card::ON_REQUEST],
+        |r| r.get(0),
+    )?)
+}
+
+/// Turns the Automatic mode on, from `now`, with the card's mode `on_request`;
+/// [`super::library_keys::set_card_mode`] ends it. Requests a round has seen before stay
+/// with the admin.
+pub fn set_automatic(conn: &Connection, now: i64) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO hub_card (id, mode, automatic_since) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode,
+             automatic_since = coalesce(automatic_since, excluded.automatic_since)",
+        params![shelfgauge_core::card::ON_REQUEST, now],
+    )?;
+    Ok(())
+}
+
+/// How many people but `account` have access given by `origin`, or are about to get it;
+/// with `library` only its people.
+fn given(
+    conn: &Connection,
+    origin: Origin,
+    library: Option<&str>,
+    account: &str,
+) -> Result<i64, StorageError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM (
+           SELECT account FROM hub_grants
+           WHERE origin = ?1 AND (?2 IS NULL OR sender_library = ?2) AND account <> ?3
+           UNION
+           SELECT sender_account FROM hub_mailbox
+           WHERE origin = ?1 AND decision = 'allow'
+             AND (?2 IS NULL OR sender_library = ?2) AND sender_account <> ?3)",
+        params![origin.as_str(), library, account],
+        |r| r.get(0),
+    )?)
+}
+
+/// Looks at the requests no round has seen yet, oldest first, and allows, unless
+/// [`waits_for_admin`] and within the [`Caps`], those of people of trusted libraries and,
+/// in the Automatic mode, of everyone else; leaves the rest to an admin. How many it
+/// allowed.
 pub fn screen(conn: &Connection, now: i64) -> Result<usize, StorageError> {
     let tx = conn.unchecked_transaction()?;
-    let cap = trusted_cap(&tx)? as i64;
+    let (caps, automatic) = (caps(&tx)?, automatic(&tx)?);
     let new: Vec<(String, String, String)> = {
         let mut stmt = tx.prepare(
             "SELECT record_id, sender_account, sender_library FROM hub_mailbox
@@ -521,30 +600,36 @@ pub fn screen(conn: &Connection, now: i64) -> Result<usize, StorageError> {
     };
     let mut allowed = 0;
     for (record_id, account, library) in new {
-        // The people of the library with access because of it, or about to get it, without
-        // this one (a new request replaces their access).
-        let by_trust: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM hub_trusted WHERE library = ?1)
-                AND NOT EXISTS (SELECT 1 FROM hub_removed WHERE account = ?2)
-                AND (SELECT count(*) FROM (
-                       SELECT account FROM hub_grants
-                       WHERE sender_library = ?1 AND origin = 'trusted' AND account <> ?2
-                       UNION
-                       SELECT sender_account FROM hub_mailbox
-                       WHERE sender_library = ?1 AND origin = 'trusted'
-                         AND decision = 'allow' AND sender_account <> ?2)) < ?3",
-            params![library, account, cap],
-            |r| r.get(0),
+        let (turned_away, trusted): (bool, bool) = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM hub_removed WHERE account = ?1),
+                    EXISTS (SELECT 1 FROM hub_trusted WHERE library = ?2)",
+            [&account, &library],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let (decision, origin) = if by_trust {
-            allowed += 1;
-            (Some(Decision::Allow.as_str()), Origin::Trusted)
+        // The rule for this person, the people it counts and its cap.
+        let rule = if turned_away {
+            None
+        } else if trusted {
+            Some((Origin::Trusted, Some(library.as_str()), caps.trusted))
+        } else if automatic {
+            Some((Origin::Automatic, None, caps.others))
         } else {
-            (None, Origin::Manual)
+            None
+        };
+        let by_rule = match rule {
+            Some((origin, of, cap)) if given(&tx, origin, of, &account)? < i64::from(cap) => {
+                allowed += 1;
+                Some(origin)
+            }
+            _ => None,
         };
         tx.execute(
             "UPDATE hub_mailbox SET decision = ?2, origin = ?3 WHERE record_id = ?1",
-            params![record_id, decision, origin.as_str()],
+            params![
+                record_id,
+                by_rule.map(|_| Decision::Allow.as_str()),
+                by_rule.unwrap_or(Origin::Manual).as_str()
+            ],
         )?;
     }
     tx.commit()?;

@@ -516,6 +516,9 @@ pub struct HubLending {
     /// The most days a shared copy stays (absent before 0.28).
     #[serde(default)]
     pub max_lent_copy_days: Option<u32>,
+    /// The most people a library may give access to, 0 = no limit (absent before 0.28).
+    #[serde(default)]
+    pub max_grants: Option<u32>,
 }
 
 /// The operator's message in [`HubInfo`].

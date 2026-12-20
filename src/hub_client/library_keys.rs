@@ -283,7 +283,8 @@ pub fn set_card_text(conn: &Connection, text: &CardText) -> Result<(), StorageEr
 }
 
 /// Sets whether the library takes requests for its catalog (V3 Phase 50); the card
-/// is published again at the library's next round.
+/// is published again at the library's next round. It ends the Automatic mode
+/// ([`super::access::set_automatic`]).
 pub fn set_card_mode(conn: &Connection, on_request: bool) -> Result<(), StorageError> {
     let mode = if on_request {
         shelfgauge_core::card::ON_REQUEST
@@ -292,7 +293,7 @@ pub fn set_card_mode(conn: &Connection, on_request: bool) -> Result<(), StorageE
     };
     conn.execute(
         "INSERT INTO hub_card (id, mode) VALUES (1, ?1)
-         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode",
+         ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, automatic_since = NULL",
         [mode],
     )?;
     Ok(())

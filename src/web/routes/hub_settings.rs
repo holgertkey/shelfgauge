@@ -34,6 +34,7 @@ use crate::annotations::now;
 use crate::config::Config;
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
 use crate::hub::address::read_label;
+use crate::hub_client::access;
 use crate::hub_client::keys::AccountKey;
 use crate::hub_client::library_keys;
 use crate::hub_client::sharing;
@@ -41,6 +42,7 @@ use crate::hub_client::store::{self, HubAccount, HubLibrary};
 use crate::hub_client::{ClientError, HubLending, HubUrl};
 use crate::profiles::ProfileId;
 use crate::profiles::admin_log;
+use crate::storage::StorageError;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -65,6 +67,11 @@ struct LibraryView {
     card_languages: String,
     /// Whether the library takes requests for its catalog (V3 Phase 50).
     on_request: bool,
+    /// Whether it answers them by itself with the catalog (V3 Phase 56.4).
+    automatic: bool,
+    /// How many people get in without an admin, and the hub's most.
+    caps: access::Caps,
+    max_cap: u32,
     /// The library's name, the card's name when none is written.
     default_name: String,
     /// The current key generation (none yet: published at the next round).
@@ -379,7 +386,10 @@ async fn page_response(
         images: config.hub.images.as_str(),
         handle_held: on_hub.as_ref().is_some_and(|v| v.handle_held),
         library: match library {
-            Some(l) => Some(library_view(state, l).await?),
+            Some(l) => {
+                let max = (on_hub.as_ref()).and_then(|v| v.lending.as_ref()?.as_ref()?.max_grants);
+                Some(library_view(state, l, max).await?)
+            }
             None => None,
         },
         create,
@@ -429,6 +439,7 @@ async fn sharing_view(
             outsiders: true,
             book_requests_per_day: Some(max_books_per_day),
             max_lent_copy_days: Some(max_copy_days),
+            max_grants: None,
         }),
     );
     Ok(SharingView {
@@ -441,13 +452,23 @@ async fn sharing_view(
     })
 }
 
-/// The library as the page shows it, with its card and keys.
-async fn library_view(state: &AppState, l: HubLibrary) -> Result<LibraryView, AppError> {
-    let (text, generation, differ) = super::profiles::user(state, |_, conn| {
+/// The most the caps may be when the hub sets no limit of its own.
+const MAX_CAP: u32 = 10_000;
+
+/// The library as the page shows it, with its card and keys; `max_grants` is the hub's
+/// (0: no limit), if it said it.
+async fn library_view(
+    state: &AppState,
+    l: HubLibrary,
+    max_grants: Option<u32>,
+) -> Result<LibraryView, AppError> {
+    let (text, generation, differ, automatic, caps) = super::profiles::user(state, |_, conn| {
         Ok((
             library_keys::card_text(conn)?,
             library_keys::current(conn)?.map(|k| k.generation),
             library_keys::keys_differ(conn)?,
+            access::automatic(conn)?,
+            access::caps(conn)?,
         ))
     })
     .await?;
@@ -463,6 +484,13 @@ async fn library_view(state: &AppState, l: HubLibrary) -> Result<LibraryView, Ap
         card_description: text.description,
         card_languages: text.languages.join(", "),
         on_request: text.on_request,
+        automatic,
+        // A cap set before may be above the hub's number: the form must still save.
+        max_cap: match max_grants {
+            None | Some(0) => MAX_CAP,
+            Some(max) => max.max(caps.trusted).max(caps.others),
+        },
+        caps,
         default_name: super::hub::device_name(state),
         key_generation: generation,
         keys_differ: differ,
@@ -519,9 +547,15 @@ pub(crate) struct HubSettingsForm {
     confirm: String,
     #[serde(default)]
     card_name: String,
-    /// `closed` or `on_request` (V3 Phase 50).
+    /// `closed`, `on_request` (V3 Phase 50) or `automatic` (Phase 56.4).
     #[serde(default)]
     mode: String,
+    /// `mode`: the most people of each trusted library let in without an admin, and of
+    /// everyone else; absent, they stay.
+    #[serde(default)]
+    trusted_cap: Option<String>,
+    #[serde(default)]
+    others_cap: Option<String>,
     #[serde(default)]
     card_description: String,
     #[serde(default)]
@@ -663,18 +697,56 @@ pub(crate) async fn save(
             Err(e) => Outcome::Refused(e.to_string()),
         },
         ("mode", Some(_)) => {
-            let on_request = match form.mode.as_str() {
-                "on_request" => true,
-                "closed" => false,
-                _ => return Err(AppError::BadRequest("unknown mode".to_owned())),
+            let mode = form.mode.clone();
+            if !["closed", "on_request", "automatic"].contains(&mode.as_str()) {
+                return Err(AppError::BadRequest("unknown mode".to_owned()));
+            }
+            let cap = |text: &Option<String>| match text.as_deref().map(str::trim) {
+                None => Ok(None),
+                Some(text) => (text.parse::<u32>().ok())
+                    .filter(|n| (1..=MAX_CAP).contains(n))
+                    .map(Some)
+                    .ok_or(()),
             };
-            super::profiles::user(&state, move |_, conn| {
-                Ok(library_keys::set_card_mode(conn, on_request)?)
-            })
-            .await?;
-            tracing::info!(on_request, "the library's mode changed");
-            state.ask_library_refresh();
-            Outcome::Done("mode")
+            match (cap(&form.trusted_cap), cap(&form.others_cap)) {
+                (Ok(trusted), Ok(others)) => {
+                    let by = current.id();
+                    tracing::info!(mode, "the library's mode changed");
+                    super::profiles::user(&state, move |_, conn| {
+                        let tx = conn.unchecked_transaction().map_err(StorageError::from)?;
+                        let before = access::automatic(&tx)?;
+                        let automatic = mode == "automatic";
+                        if automatic {
+                            access::set_automatic(&tx, now())?;
+                        } else {
+                            library_keys::set_card_mode(&tx, mode == "on_request")?;
+                        }
+                        let caps = access::caps(&tx)?;
+                        access::set_caps(
+                            &tx,
+                            &access::Caps {
+                                trusted: trusted.unwrap_or(caps.trusted),
+                                others: others.unwrap_or(caps.others),
+                            },
+                        )?;
+                        if before != automatic {
+                            let act = match automatic {
+                                true => admin_log::Act::AutomaticOn,
+                                false => admin_log::Act::AutomaticOff,
+                            };
+                            admin_log::record(&tx, Some(by), act, "", now())?;
+                        }
+                        tx.commit().map_err(StorageError::from)?;
+                        Ok(())
+                    })
+                    .await?;
+                    state.ask_library_refresh();
+                    Outcome::Done("mode")
+                }
+                _ => Outcome::Refused(format!(
+                    "How many people get in without you: a number from 1 to {MAX_CAP}."
+                )),
+            }
         }
         ("sharing", Some(_)) => {
             let settings = sharing::Settings {

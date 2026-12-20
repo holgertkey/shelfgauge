@@ -56,7 +56,7 @@
   <section class="dash-card" id="others">
     <h2>Other libraries</h2>
     <p>{{ access }}</p>
-    <p class="muted">{% if on_request %}Takes requests for the catalog{% else %}Closed to requests and letters{% endif %}</p>
+    <p class="muted">{% if automatic %}Gives the catalog to anyone who asks{% else if on_request %}Takes requests for the catalog{% else %}Closed to requests and letters{% endif %}</p>
     <div class="dash-links">
       <a href="{{ layout.urls.dashboard_readers() }}">Readers ›</a>
       <a href="{{ layout.urls.dashboard_letters() }}">Letters ›</a>

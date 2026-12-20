@@ -146,7 +146,7 @@
 {%- else if !items.is_empty() %}
 <p>Choose a conversation in the list on the left.</p>
 {%- endif %}
-<p class="muted">People of this hub may write to the library’s address while <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. All admins share this mailbox and its marks.</p>
+<p class="muted">People of this hub may write to the library’s address unless <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says Closed. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. All admins share this mailbox and its marks.</p>
 <p class="muted">What the library writes by itself is in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>; requests for the catalog are in <a href="{{ readers_action }}">Readers from other libraries</a>. The hub sees who writes to whom and when, never what is written.</p>
 {%- endif %}
 {%- endif %}

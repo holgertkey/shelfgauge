@@ -20,10 +20,15 @@ Build numbers (`+NNN`) do not get their own sections.
 - **Trusted libraries.** On Dashboard → Readers from other libraries, **Trust their
   library** beside a request or a person with access lets the people of that library in
   without an admin from then on: to the catalog, or to the catalog and books. They still
-  ask for themselves, at most 50 people of one library get in this way, and someone whose
+  ask for themselves, only so many people of one library get in this way, and someone whose
   access was removed, or whose request was declined or blocked, waits for an admin.
   Someone with the catalog only gets books after **Allow books**. The page shows who gave
   each access. The admin log lists these changes.
+- **The catalog for anyone who asks.** **Who may ask for the catalog** on Settings → Hub
+  has a third choice, **Automatic**: anyone on the hub who asks gets the catalog without
+  an admin, but books only after **Allow books**. The default stays **Closed**. How many
+  people get in without an admin, of each trusted library (50) and of everyone else
+  (200), is set there too; further requests wait.
 - **A copy of the library.** **Make a copy of the library** on Settings → Server and
   `shelfgauge copy [PATH] [--to FILE]` make one `.zip` of the library's `.shelfgauge`
   folder: profiles, notes, reading places, settings and the hub's data, without the

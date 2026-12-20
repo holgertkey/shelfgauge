@@ -5041,9 +5041,11 @@ async fn people_of_trusted_libraries_are_let_in_without_an_admin() {
     )
     .await;
     // A new one, above the cap of its library: another of its people has access.
-    (lib.userdata.lock())
-        .execute("UPDATE hub_card SET trusted_cap = 1", [])
-        .unwrap();
+    let one = access::Caps {
+        trusted: 1,
+        others: 200,
+    };
+    access::set_caps(&lib.userdata.lock(), &one).unwrap();
     (lib.userdata.lock())
         .execute(
             "INSERT INTO hub_grants (account, sender_library, address, name, request_id,
@@ -5115,6 +5117,152 @@ async fn people_of_trusted_libraries_are_let_in_without_an_admin() {
     ] {
         assert!(log.contains(entry), "{entry}: {log}");
     }
+}
+
+/// The Automatic mode (V3 Phase 56.4): anyone who asks gets the catalog, never books,
+/// without an admin, up to a cap set on Settings → Hub; a request seen before, people
+/// turned away before and those above the cap wait; the card still says `on_request`.
+#[tokio::test]
+async fn the_automatic_mode_gives_the_catalog_to_anyone_who_asks() {
+    use shelfgauge::hub_client::access::{self, Caps, Origin};
+    use shelfgauge::web::hub_sync::round_once;
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.lending.max_grants = 77;
+    })
+    .await;
+    let lib = Lib::registered(&hub).await;
+    let library = lib.hub_library().library_id;
+    let now = shelfgauge::annotations::now;
+    let mode = async |mode: &str, trusted: &str, others: &str| {
+        let form = [
+            ("action", "mode"),
+            ("mode", mode),
+            ("trusted_cap", trusted),
+            ("others_cap", others),
+        ];
+        lib.post("/settings/hub", &form).await
+    };
+    let caps = || access::caps(&lib.userdata.lock()).unwrap();
+    assert_eq!(caps(), Caps::default());
+    assert_eq!(
+        mode("on_request", "50", "200").await.location(),
+        "/settings/hub?done=mode"
+    );
+    assert!(round_once(&lib.state).await);
+    let page = lib.get("/settings/hub").await.body;
+    assert!(
+        page.contains("name=\"others_cap\" min=\"1\" max=\"200\" value=\"200\""),
+        "the hub's 77, but no less than what is set: {page}"
+    );
+    let ask = async |who: &(String, shelfgauge::hub::AccountId), id: &str| {
+        let asker = Asker::new(&who.0, who.1, id);
+        let (status, json) = asker.ask(&hub, &library, "Ann").await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert!(round_once(&lib.state).await);
+    };
+    let grants = || {
+        (access::grants(&lib.userdata.lock()).unwrap().into_iter())
+            .map(|g| (g.account, g.origin, g.books))
+            .collect::<Vec<_>>()
+    };
+    let waits = || access::waiting(&lib.userdata.lock(), now()).unwrap().len();
+
+    // Olga asked before: her request stays with the admin.
+    let olga = outsider(&hub, "brothers", "olga").await;
+    ask(&olga, "o1").await;
+    // A number out of range changes nothing.
+    let refused = mode("automatic", "50", "0").await;
+    assert!(
+        refused.body.contains("a number from 1 to"),
+        "{}",
+        refused.body
+    );
+    assert!(!access::automatic(&lib.userdata.lock()).unwrap());
+    assert_eq!(
+        mode("automatic", "5", "1").await.location(),
+        "/settings/hub?done=mode"
+    );
+    assert_eq!(
+        caps(),
+        Caps {
+            trusted: 5,
+            others: 1
+        }
+    );
+    assert!(round_once(&lib.state).await);
+    assert_eq!((waits(), grants()), (1, vec![]));
+
+    // Ivan asks now: the catalog only, at once.
+    let ivan = outsider(&hub, "jones", "ivan").await;
+    ask(&ivan, "i1").await;
+    assert_eq!(grants(), [(ivan.1, Origin::Automatic, false)]);
+    assert_eq!(tab_count(&lib).await, Some(1), "Olga's alone");
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(
+        page.contains("given automatically · the catalog only"),
+        "{page}"
+    );
+    assert!(page.contains("but this request waits for you"), "{page}");
+    let dashboard = lib.get("/dashboard").await.body;
+    assert!(dashboard.contains("Gives the catalog to anyone who asks"));
+    // The card tells no one.
+    let body = serde_json::json!({ "address": "home" });
+    let (_, found) = hub
+        .api(Method::POST, "lookup", Some(&ivan.0), Some(body))
+        .await;
+    assert!(!found.to_string().contains("automatic"), "{found}");
+
+    // Eve is above the cap; a trusted library has a cap of its own.
+    let eve = outsider(&hub, "others", "eve").await;
+    ask(&eve, "e1").await;
+    assert_eq!((waits(), grants().len()), (2, 1));
+    let kim = outsider(&hub, "cousins", "kim").await;
+    let cousins: String = {
+        let asker = Asker::new(&kim.0, kim.1, "k1");
+        asker.ask(&hub, &library, "Kim").await;
+        assert!(round_once(&lib.state).await);
+        let conn = lib.userdata.lock();
+        let waiting = access::waiting(&conn, now()).unwrap();
+        let kims = waiting.iter().find(|r| r.account == kim.1).unwrap();
+        access::trust(&conn, &kims.library, "cousins", access::Level::Books, now()).unwrap();
+        kims.library.to_string()
+    };
+    let body = serde_json::json!({ "library": library.to_string(), "id": "k1" });
+    hub.api(Method::POST, "mailbox/withdraw", Some(&kim.0), Some(body))
+        .await;
+    ask(&kim, "k2").await;
+    assert!(
+        grants().contains(&(kim.1, Origin::Trusted, true)),
+        "{cousins}"
+    );
+
+    // Removed, Ivan waits when he asks again, with room under the cap.
+    assert!(access::remove_access(&lib.userdata.lock(), &ivan.1).unwrap());
+    assert!(round_once(&lib.state).await);
+    ask(&ivan, "i2").await;
+    assert!(!grants().iter().any(|g| g.0 == ivan.1));
+
+    // Back to On request (the numbers not sent stay): a new person waits.
+    let back = [("action", "mode"), ("mode", "on_request")];
+    lib.post("/settings/hub", &back).await;
+    assert_eq!(
+        caps(),
+        Caps {
+            trusted: 5,
+            others: 1
+        }
+    );
+    let ann = outsider(&hub, "uncles", "ann").await;
+    ask(&ann, "a1").await;
+    assert!(!grants().iter().any(|g| g.0 == ann.1));
+    let log = lib.get("/dashboard/log").await.body;
+    assert!(
+        log.contains("opened the catalog to anyone who asks"),
+        "{log}"
+    );
+    assert!(log.contains("stopped giving the catalog to anyone who asks"));
 }
 
 /// An Allow above the hub's `max_grants` goes back to the admin, and the round goes on:

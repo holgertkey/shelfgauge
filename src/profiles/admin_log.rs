@@ -48,6 +48,10 @@ pub enum Act {
     TrustLevel,
     /// The trust in a library ended.
     TrustOff,
+    /// The library gives its catalog to anyone who asks.
+    AutomaticOn,
+    /// It does not any more.
+    AutomaticOff,
 }
 
 impl Act {
@@ -66,6 +70,8 @@ impl Act {
             Self::TrustOn => "trust_on",
             Self::TrustLevel => "trust_level",
             Self::TrustOff => "trust_off",
+            Self::AutomaticOn => "automatic_on",
+            Self::AutomaticOff => "automatic_off",
         }
     }
 
@@ -84,6 +90,8 @@ impl Act {
             "trust_on" => "trusted another library",
             "trust_level" => "changed what a trusted library gets",
             "trust_off" => "ended the trust in a library",
+            "automatic_on" => "opened the catalog to anyone who asks",
+            "automatic_off" => "stopped giving the catalog to anyone who asks",
             _ => "did something",
         }
     }

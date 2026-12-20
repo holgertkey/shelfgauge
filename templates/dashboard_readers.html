@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request, except those from people of a <a href="#readers-trusted">library you trust</a>; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog unless <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says Closed. You decide each request, except those from people of a <a href="#readers-trusted">library you trust</a>; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -10,6 +10,8 @@
 {%- else %}
 {%- if !on_request %}
 <div class="notice settings-notice" role="note"><span>The library is closed: the hub takes no new requests. Requests received before and the people with access stay below.</span></div>
+{%- else if automatic %}
+<div class="notice settings-notice" role="note"><span>Automatic: anyone who asks gets the catalog without you. Only the requests below wait for you; books need Allow books.</span></div>
 {%- endif %}
 
 <section class="settings-section" id="readers-requests">
@@ -166,7 +168,7 @@
     </li>
     {%- endfor %}
   </ul>
-  <p class="hint">People of a trusted library still ask for themselves, and you can remove one person's access. At most {{ trusted_cap }} people of each library get in without you; further requests wait for you.</p>
+  <p class="hint">People of a trusted library still ask for themselves, and you can remove one person's access. At most {{ trusted_cap }} people of each library get in without you (<a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a>); further requests wait for you.</p>
   {%- endif %}
 </section>
 

@@ -679,6 +679,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "book_requests_per_day": config.lending.book_requests_per_day,
             "book_request_days": config.lending.book_request_days,
             "max_lent_copy_days": config.lending.max_lent_copy_days,
+            "max_grants": config.lending.max_grants,
         },
         "mail": {
             "max_letter_bytes": config.mail.max_letter_bytes,

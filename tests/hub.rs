@@ -390,6 +390,7 @@ async fn info_is_public_and_tells_the_limits() {
             "book_requests_per_day": 3,
             "book_request_days": 7,
             "max_lent_copy_days": 3,
+            "max_grants": 500,
         })
     );
     assert_eq!(json["operator"]["terms_version"], "");

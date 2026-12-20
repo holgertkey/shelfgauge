@@ -162,9 +162,19 @@
     <fieldset class="field">
       <legend class="visually-hidden">Who may ask for the catalog</legend>
       <label class="check"><input type="radio" name="mode" value="closed"{% if !library.on_request %} checked{% endif %}> Closed: only the library's own members</label>
-      <label class="check"><input type="radio" name="mode" value="on_request"{% if library.on_request %} checked{% endif %}> On request: people of other libraries may ask; you allow or decline each one</label>
+      <label class="check"><input type="radio" name="mode" value="on_request"{% if library.on_request && !library.automatic %} checked{% endif %}> On request: people of other libraries may ask; you allow or decline each one</label>
+      <label class="check"><input type="radio" name="mode" value="automatic"{% if library.automatic %} checked{% endif %}> Automatic: anyone on this hub who asks gets the catalog without you; books only after you allow them to a person</label>
     </fieldset>
-    <p class="hint">The card shows it. Requests and the people with access are on <a href="{{ readers_link }}">Readers from other libraries</a>; closing the library keeps both as they are.</p>
+    <div class="field">
+      <label for="trusted-cap">People of each trusted library let in without you</label>
+      <input type="number" id="trusted-cap" name="trusted_cap" min="1" max="{{ library.max_cap }}" value="{{ library.caps.trusted }}" required>
+    </div>
+    <div class="field">
+      <label for="others-cap">Other people let in without you (Automatic)</label>
+      <input type="number" id="others-cap" name="others_cap" min="1" max="{{ library.max_cap }}" value="{{ library.caps.others }}" required aria-describedby="caps-hint">
+      <p class="hint" id="caps-hint">Further requests wait for you. A lower number takes no one's access away. <a href="{{ readers_link }}#readers-trusted">Trusted libraries</a> are let in with On request and with Automatic.</p>
+    </div>
+    <p class="hint">With Automatic, the list of books in the folders you show to other libraries is open to everyone on the hub; someone whose access you removed, or whose request you declined, still waits for you. The card says only whether people may ask. Requests and the people with access are on <a href="{{ readers_link }}">Readers from other libraries</a>; changing this keeps both as they are.</p>
     <div class="form-actions">
       <button type="submit" class="primary">Save</button>
     </div>
@@ -184,7 +194,7 @@
     <input type="hidden" name="action" value="sharing">
     <div class="field">
       <label class="check"><input type="checkbox" name="enabled" value="on"{% if sharing.on %} checked{% endif %} aria-describedby="sharing-hint"> Share books with people who have access</label>
-      <p class="hint" id="sharing-hint">A person with access asks for a book of a folder you show to other libraries; this library sends a copy while this computer is on. The copy stays on the hub for a few days, and on their devices for good: it cannot be taken back. You answer for what you share: share only books you have the right to share (in the public domain, under an open licence, your own work, or with the rights holder’s permission).</p>
+      <p class="hint" id="sharing-hint">A person with access to books (not to the catalog only) asks for a book of a folder you show to other libraries; this library sends a copy while this computer is on. The copy stays on the hub for a few days, and on their devices for good: it cannot be taken back. You answer for what you share: share only books you have the right to share (in the public domain, under an open licence, your own work, or with the rights holder’s permission).</p>
     </div>
     <div class="field">
       <label for="sharing-books">Books per person and day</label>

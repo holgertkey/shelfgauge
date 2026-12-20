@@ -107,12 +107,14 @@ struct ReadersPage {
     /// The library is on a hub.
     on_hub: bool,
     on_request: bool,
+    /// It gives the catalog to anyone who asks.
+    automatic: bool,
     requests: Vec<RequestView>,
     grants: Vec<GrantView>,
     blocks: Vec<BlockView>,
     trusted: Vec<TrustedView>,
     /// The most people of one trusted library let in without an admin.
-    trusted_cap: usize,
+    trusted_cap: u32,
     action: String,
     hub_settings_action: String,
     letters_action: String,
@@ -217,8 +219,12 @@ pub(crate) async fn page(
             ))
         })
         .await?;
-    let (trusted, trusted_cap) = super::profiles::user(&state, |_, conn| {
-        Ok((access::trusted(conn)?, access::trusted_cap(conn)?))
+    let (trusted, trusted_cap, automatic) = super::profiles::user(&state, |_, conn| {
+        Ok((
+            access::trusted(conn)?,
+            access::caps(conn)?.trusted,
+            access::automatic(conn)?,
+        ))
     })
     .await?;
     let is_trusted = |library: &AccountId| trusted.iter().any(|t| t.library == *library);
@@ -241,6 +247,11 @@ pub(crate) async fn page(
                     "Their library is trusted, but this request waits for you: it came before \
                      that, or the library has as many readers as it gets without you, or the \
                      hub had no room.",
+                ),
+                (None, false, false) if automatic => Some(
+                    "The library gives its catalog to anyone who asks, but this request waits \
+                     for you: it came before that, or as many people got in as may without \
+                     you, or the hub had no room.",
                 ),
                 _ => None,
             },
@@ -334,6 +345,7 @@ pub(crate) async fn page(
         notice: done_text(query.done.as_deref()),
         on_hub,
         on_request,
+        automatic,
         requests,
         grants,
         blocks,

@@ -1477,7 +1477,8 @@ otherwise.
   `assets/hub/access.js`):** a person asks another library for its catalog and its
   admin decides. **The card's mode** is `closed` (the default) or `on_request`
   (Settings → Hub, *Who may ask for the catalog*; signed in the card, the hub keeps it
-  in `library_cards.mode`, schema V8); there is no automatic mode (S9). The hub takes
+  in `library_cards.mode`, schema V8); *Automatic* (V3 Phase 56.4, S9 relaxed) is
+  the library's own and not in the card. The hub takes
   an `access_request` only for a library `on_request` and not in probation, else
   `403 closed` (after the key checks, so a library without keys still answers
   `no_keys`). **The request** (`[1]` + JSON, padded to the publication buckets,
@@ -1514,7 +1515,11 @@ otherwise.
   `catalog` or `books`): `access::screen`, at the start of `carry_out`, looks at each
   request once (`hub_mailbox.origin` is empty until then) and records an `allow` with
   the origin `trusted`, unless the person is in `hub_removed` or the library has
-  `hub_card.trusted_cap` (50) such grants; the rest are left to an admin, also when
+  `hub_card.trusted_cap` (50) such grants. **The Automatic mode** (`access::automatic`:
+  `hub_card.automatic_since` with the mode `on_request`, so the card and the hub see no
+  difference) does the same for everyone else with the origin `automatic`, the catalog
+  only, up to `others_cap` (200) in all. Both caps are set with the mode on Settings →
+  Hub, up to the hub's `max_grants` (in `/api/info`); the rest are left to an admin, also when
   their library is trusted later. A new request never lowers what a person has.
   **Trust** stands beside a request (which it allows too) and beside a person with
   access; the list changes the level and ends the trust, for the access already given
@@ -2593,7 +2598,7 @@ This replaces the owner described in the sections above (profiles, Phase 30, Pha
 - **The admin log** (`profiles::admin_log`, table `admin_log`): role changes, deleted
   profiles, the library's recovery code and restores, **This computer is my
   device** on and off, **Allow books** and changes of the trusted
-  libraries (V3 Phase 56.4), with who did it and a detail that is never a code, a key or a
+  libraries and of the Automatic mode (V3 Phase 56.4), with who did it and a detail that is never a code, a key or a
   password. It is kept 365 days and shown on Dashboard → Recent actions (the last 5, then the last 50) and by
   `shelfgauge profiles log`.
 - **Export**: every profile's files are in `annotations/profiles/<name> (<id>)/`.

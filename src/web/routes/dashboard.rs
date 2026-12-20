@@ -65,6 +65,8 @@ struct DashboardPage {
     /// "5 people have access".
     access: String,
     on_request: bool,
+    /// It gives the catalog to anyone who asks.
+    automatic: bool,
     log: Vec<LogView>,
 }
 
@@ -118,6 +120,7 @@ struct People {
     profiles: String,
     with_access: usize,
     on_request: bool,
+    automatic: bool,
     waiting: Waiting,
     log: Vec<LogView>,
 }
@@ -130,6 +133,7 @@ fn people(state: &AppState, conn: &rusqlite::Connection) -> Result<People, AppEr
             .filter(|g| g.state == "granted")
             .count(),
         on_request: library_keys::card_text(conn)?.on_request,
+        automatic: access::automatic(conn)?,
         waiting: state.count_waiting(conn)?,
         log: log_views(conn, admin_log::SHOWN_SHORT)?,
     })
@@ -288,6 +292,7 @@ pub(crate) async fn page(
             n => format!("{} access", count(n as u64, "person has", "people have")),
         },
         on_request: people.on_request,
+        automatic: people.automatic,
         log: people.log,
     };
     Ok(([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response())
