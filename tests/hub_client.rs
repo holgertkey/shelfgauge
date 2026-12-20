@@ -4200,6 +4200,77 @@ async fn a_library_back_after_days_serves_requests_before_the_catalog() {
     );
 }
 
+/// Settings → Hub (V3 Phase 56.5): the sections are folded and their lines say how
+/// things stand; the one just saved, or refused, is open.
+#[tokio::test]
+async fn the_sections_of_the_hub_settings_fold() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let open = |body: &str| -> Vec<String> {
+        body.split("<details class=\"settings-section fold\" id=\"")
+            .skip(1)
+            .filter_map(|s| s.split_once('>')?.0.strip_suffix("\" open"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let none = Vec::<String>::new();
+
+    let page = lib.get("/settings/hub").await;
+    assert_eq!(
+        page.body
+            .matches("<details class=\"settings-section fold\"")
+            .count(),
+        9
+    );
+    assert_eq!(open(&page.body), none, "{}", page.body);
+    for line in [
+        "recovery code</h2> <span class=\"fold-state warn\">none yet</span>",
+        "Who may ask for the catalog</h2> <span class=\"fold-state\">Closed</span>",
+        "Sharing books</h2> <span class=\"fold-state\">",
+    ] {
+        assert!(page.body.contains(line), "{line}: {}", page.body);
+    }
+
+    let saved = lib
+        .post(
+            "/settings/hub",
+            &[("action", "mode"), ("mode", "automatic")],
+        )
+        .await;
+    let page = lib.get(saved.location()).await;
+    assert_eq!(open(&page.body), ["hub-mode"]);
+    assert!(
+        page.body
+            .contains("<span class=\"fold-state\">Automatic</span>"),
+        "{}",
+        page.body
+    );
+
+    let refused = lib
+        .post(
+            "/settings/hub",
+            &[("action", "card"), ("card_languages", "en_US")],
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(open(&refused.body), ["hub-card"]);
+    let refused = lib
+        .post("/settings/hub", &[("action", "delete"), ("confirm", "no")])
+        .await;
+    assert_eq!(open(&refused.body), ["hub-delete"]);
+
+    // The code just made is shown at once, and the line has its date from then on.
+    let made = lib.post("/settings/hub", &[("action", "make_code")]).await;
+    assert_eq!(open(&made.body), ["hub-recovery"]);
+    let page = lib.get("/settings/hub").await;
+    assert_eq!(open(&page.body), none);
+    assert!(!page.body.contains(">none yet</span>"), "{}", page.body);
+
+    // An unknown value opens nothing.
+    let page = lib.get("/settings/hub?done=nothing").await;
+    assert_eq!(open(&page.body), none);
+}
+
 /// V3 Phase 48: the library makes its key pairs, publishes them and its card with its
 /// round, announces a change signed by the old keys, starts again above the floor
 /// after the operator's reset, and refuses to overwrite keys it does not hold.

@@ -766,7 +766,11 @@ password (`[server] auth = "password"`, 0.16.0):
   V3 Phase 56.2), **Change handle**, **Change library key** and **Delete the library on this hub**. The `[hub]`
   keys and the handle change only on this computer (a remote admin sees them
   disabled); the registration, the key and the deletion wherever an admin page opens.
-  An admin's Phone and devices before the library is on a hub points here.
+  An admin's Phone and devices before the library is on a hub points here. Its sections
+  but the address and the library on the hub fold (V3 Phase 56.5, `<details class="fold">`):
+  the folded line says how things stand, a warning included; the section just used
+  (`section_of_action`, `section_of_done`) or with something to act on at once is open,
+  and `app.js` opens the one a link's `#id` names.
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.

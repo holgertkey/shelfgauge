@@ -60,8 +60,8 @@
 </section>
 
 {%- if let Some(recovery) = recovery %}
-<section class="settings-section" id="hub-recovery">
-  <h2>The library's recovery code</h2>
+<details class="settings-section fold" id="hub-recovery"{% if self.is_open("hub-recovery") %} open{% endif %}>
+  <summary><h2>The library's recovery code</h2> {% if recovery.pending.is_some() %}<span class="fold-state warn">a restore was started</span>{% else if let Some(made) = recovery.made %}{% if recovery.behind.is_some() %}<span class="fold-state warn">behind this library</span>{% else %}<span class="fold-state">made {{ made }}</span>{% endif %}{% else %}<span class="fold-state warn">none yet</span>{% endif %}</summary>
   {%- if let Some(pending) = recovery.pending %}
   <div class="notice settings-notice error" role="alert"><span>{{ pending }}</span></div>
   <form class="settings-form" action="{{ action }}" method="post">
@@ -97,12 +97,12 @@
   </form>
   {%- endif %}
   <p class="hint">Keep a copy of the library's folder as well (<code>.shelfgauge</code>, above all <code>userdata.sqlite</code> and <code>backup.sqlite</code>): the code restores the library's place on the hub, not what lives only here (PINs and passwords, settings, letters, notes of profiles that are not on the hub).</p>
-</section>
+</details>
 
 {%- endif %}
 
-<section class="settings-section" id="handle">
-  <h2>The library's handle</h2>
+<details class="settings-section fold" id="handle"{% if self.is_open("handle") %} open{% endif %}>
+  <summary><h2>The library's handle</h2> <span class="fold-state">@{{ library.handle }}</span></summary>
   <p>Every member's address ends in <code>{{ library.address_end }}</code>. Handles and names are chosen for good, so that letters never reach someone else.</p>
   {%- if let Some(on_hub) = on_hub %}
   {%- if !on_hub.held_names.is_empty() %}
@@ -128,10 +128,10 @@
   </form>
   {%- endif %}
   {%- endif %}
-</section>
+</details>
 
-<section class="settings-section" id="hub-card">
-  <h2>The library's card</h2>
+<details class="settings-section fold" id="hub-card"{% if self.is_open("hub-card") %} open{% endif %}>
+  <summary><h2>The library's card</h2> <span class="fold-state">{% if !library.card_name.is_empty() %}{{ library.card_name }}{% else if !library.default_name.is_empty() %}{{ library.default_name }}{% else %}no name{% endif %}</span></summary>
   <p class="muted">What anyone who knows the library's address <code>{{ library.address }}</code> sees, also while this computer is off: people of this hub who look it up, or open the link <a href="{{ library.to_link }}" rel="noopener"><code>{{ library.to_link }}</code></a>. It is public: the hub reads it too.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="card">
@@ -153,10 +153,10 @@
       <button type="submit" class="primary">Save the card</button>
     </div>
   </form>
-</section>
+</details>
 
-<section class="settings-section" id="hub-mode">
-  <h2>Who may ask for the catalog</h2>
+<details class="settings-section fold" id="hub-mode"{% if self.is_open("hub-mode") %} open{% endif %}>
+  <summary><h2>Who may ask for the catalog</h2> <span class="fold-state">{% if library.automatic %}Automatic{% else if library.on_request %}On request{% else %}Closed{% endif %}</span></summary>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="mode">
     <fieldset class="field">
@@ -179,11 +179,11 @@
       <button type="submit" class="primary">Save</button>
     </div>
   </form>
-</section>
+</details>
 
 {%- if let Some(sharing) = sharing %}
-<section class="settings-section" id="hub-sharing">
-  <h2>Sharing books</h2>
+<details class="settings-section fold" id="hub-sharing"{% if self.is_open("hub-sharing") %} open{% endif %}>
+  <summary><h2>Sharing books</h2> <span class="fold-state">{% if sharing.hub_shares == Some(false) %}not on this hub{% else if sharing.on %}on, {{ sharing.books_per_day }} a day{% else %}off{% endif %}</span></summary>
   {%- if sharing.hub_shares == Some(false) %}
   <p class="muted">This hub does not share books between libraries: its operator decides. People with access see the catalog only.</p>
   {%- else %}
@@ -210,7 +210,7 @@
     </div>
   </form>
   {%- endif %}
-</section>
+</details>
 {%- endif %}
 
 {%- else %}
@@ -273,8 +273,8 @@
 {%- endif %}
 
 {%- if let Some(restore) = restore %}
-<section class="settings-section" id="hub-restore">
-  <h2>Restore a library from its recovery code</h2>
+<details class="settings-section fold" id="hub-restore"{% if self.is_open("hub-restore") %} open{% endif %}>
+  <summary><h2>Restore a library from its recovery code</h2> {% if restore.pending.is_some() %}<span class="fold-state warn">started</span>{% endif %}</summary>
   <p class="muted">If the computer or the folder of a library on a hub was lost without a copy, its recovery code brings it back here: its members, their accounts, its keys and what it sent to the hub, as they were. Put the books in this library's folder first. The hub hands the library out only after a delay, which the old library, if it still runs, can cancel.</p>
   {%- if let Some(pending) = restore.pending %}
   <p>Restoring <code>@{{ pending.handle }}</code> on <code>{{ pending.hub_url }}</code>, started {{ pending.started }}. {% if pending.ready_now %}Ready: enter the code again to finish.{% else %}The hub hands it out on {{ pending.ready }}: come back then and enter the code again.{% endif %}</p>
@@ -321,11 +321,11 @@
     </div>
   </form>
   {%- endif %}
-</section>
+</details>
 {%- endif %}
 
-<section class="settings-section" id="hub-settings">
-  <h2>On the devices</h2>
+<details class="settings-section fold" id="hub-settings"{% if self.is_open("hub-settings") %} open{% endif %}>
+  <summary><h2>On the devices</h2> <span class="fold-state">a sync every {{ sync_interval }} min</span></summary>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="save">
     <input type="hidden" name="rev" value="{{ rev }}">
@@ -360,20 +360,20 @@
   {%- if remote %}
   <p class="muted">Changed only on the computer with the library.</p>
   {%- endif %}
-</section>
+</details>
 
 {%- if let Some(library) = library %}
-<section class="settings-section" id="hub-key">
-  <h2>Change the library key</h2>
+<details class="settings-section fold" id="hub-key"{% if self.is_open("hub-key") %} open{% endif %}>
+  <summary><h2>Change the library key</h2></summary>
   <p class="muted">Every member’s devices hold the library’s key, which opens every book link and book file of this library. A removed member’s devices forget it at their next connection; if someone may have kept a copy (a lost phone, an invite in the wrong hands), give the library a new key. Books sent from then on use it; books sent before still open for the members, and for whoever kept the old key.</p>
   <form action="{{ action }}" method="post">
     <input type="hidden" name="action" value="rotate">
     <button type="submit">Change library key</button>
   </form>
-</section>
+</details>
 
-<section class="settings-section" id="hub-keys">
-  <h2>The library's public keys</h2>
+<details class="settings-section fold" id="hub-keys"{% if self.is_open("hub-keys") %} open{% endif %}>
+  <summary><h2>The library's public keys</h2> {% if library.keys_differ %}<span class="fold-state warn">the hub holds others</span>{% else if let Some(generation) = library.key_generation %}<span class="fold-state">generation {{ generation }}</span>{% endif %}</summary>
   {%- if library.keys_differ %}
   <div class="notice settings-notice error" role="alert"><span>The hub holds other keys of this library than this computer has (lost with an old computer, or this is an older copy of the library's folder). The library cannot change them by itself: ask the hub's operator to reset its keys (<code>shelfgauge hub library &lt;number&gt; reset-keys</code>); people who looked it up are then warned that its keys changed.</span></div>
   {%- endif %}
@@ -382,10 +382,10 @@
     <input type="hidden" name="action" value="change_keys">
     <button type="submit">Change library keys</button>
   </form>
-</section>
+</details>
 
-<section class="settings-section" id="hub-delete">
-  <h2>Delete the library on the hub</h2>
+<details class="settings-section fold" id="hub-delete"{% if self.is_open("hub-delete") %} open{% endif %}>
+  <summary><h2>Delete the library on the hub</h2></summary>
   <p class="muted">Syncs every account a last time, then deletes the library on the hub with every member’s account, their devices and the books there. Marks not yet synced on their devices are lost, and everyone must be invited again. Your marks and positions here stay.</p>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="delete">
@@ -397,6 +397,6 @@
       <button type="submit" class="danger">Delete the library on this hub</button>
     </div>
   </form>
-</section>
+</details>
 {%- endif %}
 {%- endblock %}

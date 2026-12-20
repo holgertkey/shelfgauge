@@ -8,7 +8,9 @@
 //! **Delete the library on the hub**. Each setting keeps its place before and after
 //! the registration. The library's state on the hub (usage, probation, the operator's
 //! notices) is on Dashboard → Hub ([`super::dashboard_hub`], V3 Phase 56.2); here only
-//! a suspension.
+//! a suspension. All but the address and the library's place on the hub are folded
+//! (V3 Phase 56.5): the folded line says how things stand, and the section just used, or
+//! with something to act on at once, is open.
 //!
 //! Rights as before the move: the `[hub]` keys and the handle change only on this
 //! computer (they were on Settings → Server and hub); the registration, the key and
@@ -157,6 +159,59 @@ struct HubSettingsPage {
     new_code: Option<super::hub_recovery::NewCode>,
     /// Restoring a lost library into this one, when it is on no hub.
     restore: Option<super::hub_recovery::RestoreView>,
+    /// The folded section the last action belongs to: it is open (V3 Phase 56.5).
+    section: Option<&'static str>,
+}
+
+impl HubSettingsPage {
+    /// Whether the folded section `id` is open when the page is shown: the one just
+    /// used, and one with something to act on at once. The others say how things stand
+    /// on their folded line.
+    fn is_open(&self, id: &str) -> bool {
+        self.section == Some(id)
+            || match id {
+                "hub-recovery" => {
+                    self.new_code.is_some()
+                        || (self.recovery.as_ref()).is_some_and(|r| r.pending.is_some())
+                }
+                "hub-keys" => self.library.as_ref().is_some_and(|l| l.keys_differ),
+                "hub-restore" => self.restore.as_ref().is_some_and(|r| r.pending.is_some()),
+                _ => false,
+            }
+    }
+}
+
+/// The folded section a form's `action` belongs to.
+fn section_of_action(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "save" => "hub-settings",
+        "make_code" | "cancel_restore" => "hub-recovery",
+        "handle" => "handle",
+        "card" => "hub-card",
+        "mode" => "hub-mode",
+        "sharing" => "hub-sharing",
+        "rotate" => "hub-key",
+        "change_keys" => "hub-keys",
+        "delete" => "hub-delete",
+        "restore_start" | "restore_finish" | "restore_forget" => "hub-restore",
+        _ => return None,
+    })
+}
+
+/// The folded section a `?done=` value belongs to.
+fn section_of_done(done: &str) -> Option<&'static str> {
+    Some(match done {
+        "saved" | "unchanged" => "hub-settings",
+        "restore_cancelled" => "hub-recovery",
+        "handle" => "handle",
+        "card" => "hub-card",
+        "mode" => "hub-mode",
+        "sharing" => "hub-sharing",
+        "rotated" => "hub-key",
+        "keys" => "hub-keys",
+        "restore_started" | "restore_forgotten" => "hub-restore",
+        _ => return None,
+    })
 }
 
 /// The query of `GET /settings/hub`: what was just done.
@@ -169,8 +224,8 @@ fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
             "address" => "The hub's address is saved: put the library on it below.",
-            "saved" => "Saved: shelfgauge uses it now.",
-            "unchanged" => "Nothing changed.",
+            "saved" | "address_removed" => "Saved: shelfgauge uses it now.",
+            "unchanged" | "address_unchanged" => "Nothing changed.",
             "registering" => REGISTERING_TEXT,
             "created" => {
                 "The library is on the hub. Pair your phone on My profile → Phone and \
@@ -297,7 +352,9 @@ async fn create_view(
     }))
 }
 
-/// The page with `notice` or `error`, answered with `status`.
+/// The page with `notice` or `error`, answered with `status`; `section` is the folded
+/// section they belong to.
+#[allow(clippy::too_many_arguments)]
 async fn page_response(
     state: &AppState,
     current: &CurrentProfile,
@@ -306,6 +363,7 @@ async fn page_response(
     error: Option<String>,
     status: StatusCode,
     new_code: Option<super::hub_recovery::NewCode>,
+    section: Option<&'static str>,
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
     let mut library = super::hub::hub_library(state).await?;
@@ -404,6 +462,7 @@ async fn page_response(
         recovery,
         new_code,
         restore,
+        section,
     };
     Ok((
         status,
@@ -513,6 +572,7 @@ pub(crate) async fn page(
         None,
         StatusCode::OK,
         None,
+        query.done.as_deref().and_then(section_of_done),
     )
     .await
 }
@@ -623,6 +683,7 @@ pub(crate) async fn save(
                     None,
                     StatusCode::OK,
                     Some(code),
+                    section_of_action(&form.action),
                 )
                 .await
             }
@@ -635,6 +696,7 @@ pub(crate) async fn save(
                     Some(error),
                     StatusCode::UNPROCESSABLE_ENTITY,
                     None,
+                    section_of_action(&form.action),
                 )
                 .await
             }
@@ -654,6 +716,8 @@ pub(crate) async fn save(
                 Ok(true) if part == Part::Address && configured_hub(&state).is_some() => {
                     Outcome::Done("address")
                 }
+                Ok(true) if part == Part::Address => Outcome::Done("address_removed"),
+                Ok(false) if part == Part::Address => Outcome::Done("address_unchanged"),
                 Ok(true) => Outcome::Done("saved"),
                 Ok(false) => Outcome::Done("unchanged"),
                 Err(error) => Outcome::Refused(error),
@@ -827,6 +891,7 @@ pub(crate) async fn save(
                 Some(error),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 None,
+                section_of_action(&form.action),
             )
             .await
         }

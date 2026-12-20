@@ -122,6 +122,25 @@ function setupLetterMenus() {
   });
 }
 
+// A link to a folded section (Settings → Hub) opens it, also when the address has its
+// #id already.
+function setupFolds() {
+  const open = (hash) => {
+    const target = hash.length > 1 ? document.getElementById(hash.slice(1)) : null;
+    if (target && target.matches("details.fold")) {
+      target.open = true;
+    }
+  };
+  open(location.hash);
+  window.addEventListener("hashchange", () => open(location.hash));
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null;
+    if (link) {
+      open(link.hash);
+    }
+  });
+}
+
 // The avatar menu is a <details>: it works without JS; here Escape and a click
 // elsewhere close it.
 function setupProfileMenu() {
@@ -870,6 +889,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupSaveNotice();
   setupProfileMenu();
   setupLetterMenus();
+  setupFolds();
   setupSidebarToggle();
   setupResizer();
   const sidebar = document.getElementById("sidebar");

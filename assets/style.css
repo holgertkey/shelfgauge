@@ -2029,8 +2029,7 @@ button.small.primary {
   margin: -0.75rem -0.9rem 0.5rem;
   padding: 0.35rem 0.9rem;
   font-size: 1rem;
-  background: var(--sidebar-bg);
-  border-bottom: 1px solid var(--border);
+  background: var(--hover);
   border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
 }
 
@@ -2094,14 +2093,49 @@ button.small.primary {
 }
 
 /* A heading of a section: a band in the theme's own color, over the whole width. Not the
-   accent, which is for links. */
+   accent, which is for links, and without a border, which is for buttons. */
 .settings-section > h2,
+.settings-section > summary,
 .dash-section > h2 {
   margin: 0 0 0.75rem;
   padding: 0.4rem 0.75rem;
   font-size: 1.2rem;
-  background: var(--sidebar-bg);
-  border: 1px solid var(--border);
+  background: var(--hover);
+  border-radius: var(--radius);
+}
+
+/* A section that folds: a <details> with the heading and, after it, how things stand. */
+.settings-section.fold {
+  margin-bottom: 0.5rem;
+}
+
+.settings-section.fold[open] {
+  margin-bottom: 2rem;
+}
+
+.fold > summary {
+  cursor: pointer;
+}
+
+.fold:not([open]) > summary {
+  margin-bottom: 0;
+}
+
+.fold > summary h2 {
+  display: inline;
+  margin: 0;
+  font-size: inherit;
+}
+
+.fold-state {
+  margin-left: 0.5rem;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.fold-state.warn {
+  padding: 0.1rem 0.5rem;
+  background: var(--warning-bg);
   border-radius: var(--radius);
 }
 

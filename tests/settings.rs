@@ -1085,7 +1085,7 @@ async fn hub_settings_are_saved_and_used_at_once() {
     assert!(!h.state.restart().requested());
     // Saving the same again changes nothing.
     let same = save_hub(&h, &[("hub_url", "https://hub.example.org")]).await;
-    assert_eq!(same.location(), "/settings/hub?done=unchanged");
+    assert_eq!(same.location(), "/settings/hub?done=address_unchanged");
     let same = save_hub(&h, &[("instance_name", "Den"), ("sync_interval", "10")]).await;
     assert_eq!(same.location(), "/settings/hub?done=unchanged");
     assert_eq!(
