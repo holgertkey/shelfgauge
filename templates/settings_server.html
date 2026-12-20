@@ -50,7 +50,13 @@
 </form>
 
 <section class="settings-section" id="restart">
-  <h2>Restart</h2>
+  <h2>Running now</h2>
+  <dl class="facts settings-facts">
+    {%- for row in running %}
+    <dt>{{ row.label }}</dt>
+    <dd>{{ row.value }}{% if !row.note.is_empty() %} <span class="muted">({{ row.note }})</span>{% endif %}</dd>
+    {%- endfor %}
+  </dl>
   <p class="muted">Starts shelfgauge again with what is saved in config.toml (e.g. after editing the file). Open pages reconnect after a few seconds.</p>
   <form action="{{ restart_action }}" method="post">
     <button type="submit">Restart shelfgauge</button>

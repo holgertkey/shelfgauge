@@ -60,6 +60,8 @@ pub(crate) enum Section {
     Bookshelf,
     /// What the library has.
     Explore,
+    /// What waits and what happens, for admins (V3 Phase 56.2).
+    Dashboard,
 }
 
 impl Section {
@@ -76,6 +78,11 @@ impl Section {
     /// Whether this is Explore (for templates).
     pub(crate) fn is_explore(self) -> bool {
         self == Self::Explore
+    }
+
+    /// Whether this is the Dashboard or a page of it (for templates).
+    pub(crate) fn is_dashboard(self) -> bool {
+        self == Self::Dashboard
     }
 }
 
@@ -272,6 +279,9 @@ pub(crate) struct Layout {
     /// For an admin: someone started to restore this library from its recovery code
     /// on the hub (V3 Phase 48.1), and when it would be handed out.
     pub(crate) recovery_alert: Option<String>,
+    /// For an admin: the people waiting for an answer (the number on the Dashboard's
+    /// tab), as last counted.
+    pub(crate) waiting: usize,
 }
 
 impl Layout {
@@ -296,6 +306,7 @@ impl Layout {
             .library_recovery()
             .filter(|_| profile.admin)
             .map(|p| recovery_alert(p.ready_at));
+        let waiting = if profile.admin { state.waiting() } else { 0 };
         Self {
             urls: state.urls().clone(),
             title: title.into(),
@@ -306,6 +317,7 @@ impl Layout {
             lang: "en".to_owned(),
             profile,
             recovery_alert,
+            waiting,
         }
     }
 

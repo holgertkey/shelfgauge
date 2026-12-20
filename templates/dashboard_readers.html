@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Automatic letters</a>.</p>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -80,43 +80,16 @@
   {%- endif %}
 </section>
 
-<section class="settings-section" id="readers-sharing">
-  <h2>Sharing books</h2>
-  {%- if hub_shares == Some(false) %}
-  <p class="muted">This hub does not share books between libraries: its operator decides. People with access see the catalog only.</p>
-  {%- else %}
-  {%- if hub_shares.is_none() %}
-  <p class="muted">The hub could not be reached; what is saved here takes effect once it shares books between libraries.</p>
-  {%- endif %}
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="sharing">
-    <div class="field">
-      <label class="check"><input type="checkbox" name="enabled" value="on"{% if sharing_on %} checked{% endif %} aria-describedby="sharing-hint"> Share books with people who have access</label>
-      <p class="hint" id="sharing-hint">A person with access asks for a book of a folder you show to other libraries; this library sends a copy while this computer is on. The copy stays on the hub for a few days, and on their devices for good: it cannot be taken back. You answer for what you share: share only books you have the right to share (in the public domain, under an open licence, your own work, or with the rights holder’s permission).</p>
-    </div>
-    <div class="field">
-      <label for="sharing-books">Books per person and day</label>
-      <input type="number" id="sharing-books" name="books_per_day" min="1" max="{{ max_books_per_day }}" value="{{ books_per_day }}" required>
-    </div>
-    <div class="field">
-      <label for="sharing-days">Days a copy stays on the hub</label>
-      <input type="number" id="sharing-days" name="copy_days" min="1" max="{{ max_copy_days }}" value="{{ copy_days }}" required>
-      <p class="hint">This hub allows at most {{ max_books_per_day }} books a day and {{ max_copy_days }} days.</p>
-    </div>
-    <div class="form-actions">
-      <button type="submit" class="primary">Save</button>
-    </div>
-  </form>
-  {%- endif %}
-  {%- if !shared_now.is_empty() %}
-  <h3>Shared copies on the hub now</h3>
+{%- if !shared_now.is_empty() %}
+<section class="settings-section" id="readers-shared">
+  <h2>Shared copies on the hub now</h2>
   <ul class="settings-list">
     {%- for (title, authors, until) in shared_now %}
     <li><p><strong>{{ title }}</strong>{% if !authors.is_empty() %} <span class="muted">· {{ authors }}</span>{% endif %} <span class="muted">· until {{ until }}</span></p></li>
     {%- endfor %}
   </ul>
-  {%- endif %}
 </section>
+{%- endif %}
 
 <section class="settings-section" id="readers-blocked">
   <h2>Blocked</h2>

@@ -3125,9 +3125,13 @@ fn pending_mark(pending: &[(AccountId, i64)], mailbox: i64) -> String {
 /// `GET /api/library/pending?online=1&wait=25&seen=<mark>`: per account of the
 /// library holding request records (`book_request`, `cover_request`), the highest
 /// sequence number among them, and the mailbox's sequence number, as `{"accounts":
-/// [{"id", "seq"}], "mailbox", "mark"}`: the library's check, after which it syncs the
+/// [{"id", "seq"}], "mailbox", "mark", "state"}`: the library's check, after which it syncs the
 /// accounts whose number grew (see [`store::pending_requests`]) and pulls its mailbox
-/// when its number grew. With `wait` and `seen` the hub holds the answer
+/// when its number grew. `state` is the mark of what `GET /api/library/state` says of
+/// the operator's acts ([`operator::state_mark`], V3 Phase 56.2): the library asks for
+/// the state when it moves. It neither ends a held call nor is part of `mark` (the
+/// operator's commands run in another process); it is read when the call ends. With
+/// `wait` and `seen` the hub holds the answer
 /// while its `mark` is still `seen`, until a device of the library pushes a request
 /// record or `wait` seconds pass; without them it answers at once.
 /// With `online=1` the hub notes the time (in memory, to the minute) for the
@@ -3157,11 +3161,12 @@ async fn pending(
     // read waits without reading first.
     let read = || async {
         let generation = state.0.held.generation(topic);
-        let (pending, mailbox) = state
+        let (pending, mailbox, library_state) = state
             .read(move |conn| {
                 Ok((
                     store::pending_requests(conn, library)?,
                     super::mailbox::current_seq(conn, library)?,
+                    operator::state_mark(conn, library)?,
                 ))
             })
             .await?;
@@ -3170,7 +3175,7 @@ async fn pending(
             .0
             .held
             .learn(topic, generation, Known::Mark(mark.clone()));
-        Ok::<_, HubError>((pending, mailbox, mark))
+        Ok::<_, HubError>((pending, mailbox, mark, library_state))
     };
     let unchanged = slot.is_some()
         && (query.seen.as_ref())
@@ -3178,7 +3183,7 @@ async fn pending(
     let mut answer = if unchanged { None } else { Some(read().await?) };
     let mut held = Duration::ZERO;
     if let Some(slot) = slot.as_mut()
-        && (answer.as_ref()).is_none_or(|(_, _, mark)| query.seen.as_deref() == Some(mark))
+        && (answer.as_ref()).is_none_or(|(_, _, mark, _)| query.seen.as_deref() == Some(mark))
     {
         let started = Instant::now();
         slot.wait(Duration::from_secs(wait.into())).await;
@@ -3187,7 +3192,7 @@ async fn pending(
         state.set_online(library, online);
     }
     drop(slot);
-    let (pending, mailbox, mark) = match answer {
+    let (pending, mailbox, mark, library_state) = match answer {
         Some(answer) => answer,
         None => read().await?,
     };
@@ -3196,7 +3201,12 @@ async fn pending(
         .map(|(id, seq)| json!({ "id": id.to_string(), "seq": seq }))
         .collect();
     Ok(held_response(
-        json!({ "accounts": accounts, "mailbox": mailbox, "mark": mark }),
+        json!({
+            "accounts": accounts,
+            "mailbox": mailbox,
+            "mark": mark,
+            "state": library_state,
+        }),
         held,
     ))
 }

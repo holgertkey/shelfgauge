@@ -311,6 +311,16 @@ impl Lib {
         }
     }
 
+    /// The same library after a restart of the program: nothing kept in memory.
+    pub fn restart(&mut self) {
+        let exporter = Exporter::new(self.library.annotations_dir(), "http://127.0.0.1:8742/");
+        let pool = open_read_pool(&self.library.db_path(), 2).unwrap();
+        let config = self.state.config();
+        self.state = AppState::new(self.library.clone(), &config, pool, Arc::clone(&self.scan))
+            .with_annotations(Arc::clone(&self.userdata), exporter);
+        self.router = super::local(web::router(self.state.clone()));
+    }
+
     /// Scans the library folder again (after files were added, moved or removed).
     pub fn rescan(&self) {
         scan(&self.library);

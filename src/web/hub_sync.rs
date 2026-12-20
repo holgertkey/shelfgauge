@@ -37,7 +37,7 @@ const PROTOCOL_RETRY: Duration = Duration::from_secs(600);
 
 /// Whether the library uses a hub: `[hub] url` is set (read each time: Settings → Hub
 /// changes it without a restart). Without it the worker makes no call (V3 S38).
-fn hub_on(state: &AppState) -> bool {
+pub(crate) fn hub_on(state: &AppState) -> bool {
     !state.config().hub.url.is_empty()
 }
 
@@ -108,7 +108,7 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     // While nobody used the library, the hub may delete it: learn when (or that it is
     // used now).
     if library.unused_delete_at.is_some() {
-        let hub_state = client.library_state(&library.token)?;
+        let hub_state = super::hub_state::ask(state, library)?;
         store::set_unused_delete_at(&state.userdata().lock(), hub_state.unused_delete_at)?;
     }
     // Read first: the lock is taken again for each removal done.
@@ -136,7 +136,10 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     let name = super::routes::hub::device_name(state);
     // Retired keys are kept as long as a request sealed to them may wait on the hub.
     let keep_days = match client.info_recent(crate::hub_client::ROUND_INFO_AGE) {
-        Ok(info) => info.lending.map(|l| l.access_request_days),
+        Ok(info) => {
+            state.note_hub_info(library, &info);
+            info.lending.map(|l| l.access_request_days)
+        }
         Err(_) => None,
     }
     .unwrap_or(library_keys::RETIRED_KEEP_DAYS as u32);
@@ -1583,6 +1586,9 @@ async fn watch_requests(
     let mut seen: Option<String> = None;
     let mut failures = 0u32;
     let mut noted: Option<i64> = None;
+    // The mark of the library's state seen last, kept through failures: only another
+    // one is a reason to ask (V3 Phase 56.2).
+    let mut state_seen: Option<(crate::hub::AccountId, String)> = None;
     loop {
         let userdata = state.userdata_handle();
         let library = match blocking(move || store::library(&userdata.lock())).await {
@@ -1657,6 +1663,12 @@ async fn watch_requests(
                     .await
                     .unwrap_or(noted);
                 }
+                if let Some(mark) = answer.state {
+                    let mark = Some((library.library_id, mark));
+                    if mark != state_seen && ask_state(&state, &library).await {
+                        state_seen = mark;
+                    }
+                }
                 let Some(mark) = answer.mark else {
                     // A hub that names `wait_max` but marks nothing: no holding.
                     holding.store(false, Ordering::Relaxed);
@@ -1709,6 +1721,15 @@ async fn watch_requests(
             }
         }
     }
+}
+
+/// Asks the hub for the library's state after its mark moved (a suspension, its end, a
+/// notice of the operator); whether it answered.
+async fn ask_state(state: &AppState, library: &HubLibrary) -> bool {
+    let (state, library) = (state.clone(), library.clone());
+    blocking(move || super::hub_state::ask(&state, &library).is_ok())
+        .await
+        .unwrap_or(false)
 }
 
 /// Whether a round checks the members' requests (`GET /api/library/pending`): always
@@ -1911,8 +1932,35 @@ fn backoff(error: &SyncError, interval: Duration, failures: u32) -> Duration {
     }
 }
 
+/// One round ([`round_steps`]), then who waits for the admin is counted again, also
+/// after a failed round: requests expire here.
 #[allow(clippy::too_many_arguments)]
 async fn round(
+    state: &AppState,
+    library_schedule: &mut Schedule,
+    letters_schedule: &mut Schedule,
+    catalog_schedule: &mut CatalogSchedule,
+    ahead_schedule: Option<&mut AheadSchedule>,
+    schedules: &mut HashMap<ProfileId, Schedule>,
+    check_requests: bool,
+) -> Result<(), super::AppError> {
+    let done = round_steps(
+        state,
+        library_schedule,
+        letters_schedule,
+        catalog_schedule,
+        ahead_schedule,
+        schedules,
+        check_requests,
+    )
+    .await;
+    let counted = state.clone();
+    blocking(move || counted.count_waiting(&counted.userdata().lock()).map(drop)).await??;
+    done
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn round_steps(
     state: &AppState,
     library_schedule: &mut Schedule,
     letters_schedule: &mut Schedule,

@@ -10,6 +10,13 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Added
 
+- **Dashboard.** Admins get a third tab beside Bookshelf and Explore, with what needs
+  attention (requests for the catalog, letters without a reply, notices of the hub's
+  operator, books that could not be read, identical copies), the state of the library,
+  its hub, its people and the other libraries, maintenance, and the last entries of the
+  admin log. The number on the tab counts the requests and the conversations that wait
+  for an answer. A library that is online learns within half a minute that the hub's
+  operator suspended it, ended that or left a notice (needs a hub of this version).
 - **A copy of the library.** **Make a copy of the library** on Settings → Server and
   `shelfgauge copy [PATH] [--to FILE]` make one `.zip` of the library's `.shelfgauge`
   folder: profiles, notes, reading places, settings and the hub's data, without the
@@ -31,7 +38,7 @@ Build numbers (`+NNN`) do not get their own sections.
   and makes their own recovery code. Putting the library on a hub asks the
   admin who does it whether the computer is their device (ticked by default); left
   unticked, nobody gets an account until they are invited.
-- **The admin log.** Settings → Profiles lists, for a year, what admins did that
+- **The admin log.** The Dashboard lists, for a year, what admins did that
   touches everyone: role changes, deleted profiles, the library's recovery code and
   restores, and who made the library's computer their device or stopped. `shelfgauge
   profiles log` prints the same. `shelfgauge profiles set-role NAME admin|reader`
@@ -56,13 +63,13 @@ Build numbers (`+NNN`) do not get their own sections.
   `[lending] outsiders = true` in `hub.toml` (with `book_requests_per_day`,
   `book_request_days`, `max_lent_copy_days` and `book_reads_per_minute`), and a
   library's admin with **Share books with people who have access** in Settings →
-  Readers from other libraries, with the books per person and day and the days a copy
+  Hub, with the books per person and day and the days a copy
   stays on the hub. A person with access asks with **Ask for this book** on a book's
   card in the other library's catalog; the library answers while its computer is on,
   with a copy kept on the hub for a few days that only the people it gave access can
   read, or with why it cannot share. The book goes on the person's Bookshelf and stays
-  readable on their devices; it makes no book file. Settings → Readers lists the
-  copies on the hub; Settings → Hub and `shelfgauge hub status` count them and their
+  readable on their devices; it makes no book file. Dashboard → Readers lists the
+  copies on the hub; Dashboard → Hub and `shelfgauge hub status` count them and their
   reads. The hub's terms of use get a section on sharing while it is on.
 - People of one hub can write letters to each other. The hub reader gets a **Mail**
   tab with the number of unread letters, and Mail is laid out like the book reader:
@@ -85,7 +92,7 @@ Build numbers (`+NNN`) do not get their own sections.
   and the ones you allow by address, and block anyone. Export and Import carry letters,
   contacts and stars.
 - People can write to a library that takes requests from other libraries (*On
-  request*). Its admin reads the letters in **Settings → Letters** and replies there,
+  request*). Its admin reads the letters in **Dashboard → Letters** and replies there,
   signed with the library's name and optionally their own; the admin never writes
   first, and replies only for a while after the person's last letter.
 - **Automatic letters.** A library on a hub writes a short letter when something
@@ -116,7 +123,7 @@ Build numbers (`+NNN`) do not get their own sections.
   library replies and automatic letters, and the refusals by a limit include book
   requests and group letters. `hub mail pause` stops every letter too, also within one
   library. A library's admin sees its replies and automatic letters of the day in
-  Settings → Hub.
+  Dashboard → Hub.
 - Hub operators can set `group_members` (20, the most people of a group) and
   `groups_per_account` (50, the groups one person can be in) in `[mail]`.
 - A hub sheds load when its server is too slow: once requests wait for the database
@@ -183,8 +190,14 @@ Build numbers (`+NNN`) do not get their own sections.
 - The library's pages are divided as the hub reader's are, with or without a hub.
   **Bookshelf**, the first page, has what you read: Currently reading, the new **On the
   shelf** (the books sent to your phone) and Family is reading. **Explore** has what the
-  library has: the books added last, the figures and what needs attention. The sidebar
+  library has: the books added last and the figures. The sidebar
   with the authors and folders is the same on both.
+- What is not a setting moved from Settings to the new **Dashboard**: **Readers from
+  other libraries** (the old address leads to the new one), Rescan, **Re-read all
+  books**, **Clear the content cache** and **Export annotations**, and from Settings →
+  Hub the usage, the day's counts and the operator's notices. What needs attention is
+  shown there instead of on Explore; those without the Dashboard still see it on
+  Explore. **Clear "Currently reading"** is only on the Bookshelf (**Clear list**).
 - On the Bookshelf of a library on a hub, a book under Currently reading that is not on
   your phone says **Only on this computer**, and an admin can send it from there with
   **Read on phone**; your place and notes go with it.

@@ -1336,35 +1336,6 @@ struct ProfilesPage {
     layout: Layout,
     profiles: ProfilesSection,
     settings_action: String,
-    /// The newest entries of the admin log (V3 Phase 53.4).
-    log: Vec<LogView>,
-}
-
-/// An entry of the admin log as the page shows it.
-struct LogView {
-    at: String,
-    who: String,
-    text: String,
-}
-
-impl LogView {
-    fn of(e: admin_log::Entry) -> Self {
-        let who = match (e.name, e.profile) {
-            (Some(name), _) => name,
-            (None, Some(id)) => format!("Profile {} (deleted)", id.0),
-            (None, None) => "The command line".to_owned(),
-        };
-        let text = admin_log::Act::text(&e.act).to_owned();
-        Self {
-            at: super::date_time(e.at),
-            who,
-            text: if e.detail.is_empty() {
-                text
-            } else {
-                format!("{text}: {}", e.detail)
-            },
-        }
-    }
 }
 
 /// The query of `GET /settings/profiles`: what was just done.
@@ -1395,10 +1366,6 @@ pub(crate) async fn page(
                 ),
                 profiles: ProfilesSection::load(&s, done.profile.as_deref())?,
                 settings_action: s.urls().settings(),
-                log: admin_log::recent(&s.userdata().lock(), admin_log::SHOWN)?
-                    .into_iter()
-                    .map(LogView::of)
-                    .collect(),
             })
         })
         .await?;

@@ -383,8 +383,39 @@ impl Urls {
         self.path("/settings")
     }
 
-    /// The settings page's maintenance action `action` (`POST`): `reread`,
+    /// The Dashboard (V3 Phase 56.2, admins): what waits, the state of the library and
+    /// its hub, and maintenance.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::web::Urls;
+    ///
+    /// assert_eq!(Urls::new("/books").dashboard(), "/books/dashboard");
+    /// ```
+    pub fn dashboard(&self) -> String {
+        self.path("/dashboard")
+    }
+
+    /// The Dashboard's maintenance action `action` (`POST`): `reread`,
     /// `content-cache` or `export`.
+    pub fn dashboard_action(&self, action: &str) -> String {
+        self.path(&format!("/dashboard/{action}"))
+    }
+
+    /// Dashboard → Hub: the library as its hub sees it (usage, probation, the day's
+    /// counts, the operator's notices).
+    pub fn dashboard_hub(&self) -> String {
+        self.path("/dashboard/hub")
+    }
+
+    /// Dashboard → Admin log.
+    pub fn dashboard_log(&self) -> String {
+        self.path("/dashboard/log")
+    }
+
+    /// The page `action` of the settings (`server`), or its action (`POST`):
+    /// `restart` or `copy`.
     pub fn settings_action(&self, action: &str) -> String {
         self.path(&format!("/settings/{action}"))
     }
@@ -472,16 +503,16 @@ impl Urls {
         self.path("/settings/hub")
     }
 
-    /// Settings → Readers from other libraries (V3 Phase 50): requests for the catalog,
+    /// Dashboard → Readers from other libraries (V3 Phase 50): requests for the catalog,
     /// the people with access, the blocked (`GET`; `POST` decides, removes, unblocks).
-    pub fn settings_readers(&self) -> String {
-        self.path("/settings/readers")
+    pub fn dashboard_readers(&self) -> String {
+        self.path("/dashboard/readers")
     }
 
-    /// Settings → Letters (V3 Phase 53): letters to the library from people of the hub
+    /// Dashboard → Letters (V3 Phase 53): letters to the library from people of the hub
     /// and its replies (`GET`; `POST` replies, deletes).
-    pub fn settings_letters(&self) -> String {
-        self.path("/settings/letters")
+    pub fn dashboard_letters(&self) -> String {
+        self.path("/dashboard/letters")
     }
 
     /// Settings → Automatic letters (V3 Phase 55): the templates of the letters the

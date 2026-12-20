@@ -624,11 +624,10 @@ pub(crate) async fn finished(
 }
 
 /// `POST /reading/clear` (form): empties the "Currently reading" list (the positions
-/// are kept); back to the Bookshelf (the settings page with `back=settings`).
+/// are kept); back to the Bookshelf.
 pub(crate) async fn clear_reading(
     State(state): State<AppState>,
     current: CurrentProfile,
-    form: Result<axum::Form<super::Back>, axum::extract::rejection::FormRejection>,
 ) -> Result<Redirect, AppError> {
     state
         .user_db(move |state, _| {
@@ -636,11 +635,7 @@ pub(crate) async fn clear_reading(
             Ok(())
         })
         .await?;
-    Ok(Redirect::to(&super::Back::url(
-        form,
-        state.urls(),
-        state.urls().home(),
-    )))
+    Ok(Redirect::to(&state.urls().home()))
 }
 
 /// A book on the "Currently reading" list.

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Letters</h1>
-<p class="muted">People of this hub may write to the library’s address while <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. What it writes by itself when someone asks for the catalog or a book is in <a href="{{ auto_letters_action }}">Automatic letters</a>. The hub sees who writes to whom and when, never what is written.</p>
+<p class="muted">People of this hub may write to the library’s address while <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. The library does not start letters: it replies to someone who wrote, within {{ reply_days }} days of their letter. Replies go out with the library’s next sync. What it writes by itself when someone asks for the catalog or a book is in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. The hub sees who writes to whom and when, never what is written. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}

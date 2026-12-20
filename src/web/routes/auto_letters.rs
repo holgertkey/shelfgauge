@@ -179,7 +179,7 @@ async fn show(
         today: auto_letters::iso_day(now()),
         templates,
         action: urls.settings_auto_letters(),
-        letters_action: urls.settings_letters(),
+        letters_action: urls.dashboard_letters(),
         hub_settings_action: urls.settings_hub(),
         max_chars: auto_letters::MAX_TEMPLATE_CHARS,
     };

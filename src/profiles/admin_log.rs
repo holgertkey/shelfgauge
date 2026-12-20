@@ -5,7 +5,7 @@
 //!
 //! `detail` names what the act was about (a profile's name, a role); it never holds a
 //! code, a key or a password. Entries older than [`KEEP_DAYS`] go when a new one is
-//! written. Shown on Settings → Profiles and by `shelfgauge profiles log`.
+//! written. Shown on Dashboard → Admin log and by `shelfgauge profiles log`.
 
 use rusqlite::{Connection, params};
 
@@ -17,6 +17,9 @@ pub const KEEP_DAYS: i64 = 365;
 
 /// How many entries the page shows.
 pub const SHOWN: usize = 50;
+
+/// How many of them the Dashboard shows.
+pub const SHOWN_SHORT: usize = 5;
 
 /// A privileged act.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

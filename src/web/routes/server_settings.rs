@@ -1,7 +1,8 @@
 //! Settings → Server (Phase 30, decision 12; V3 Phase 44.1): `[server]` of
 //! `config.toml`, editable on this computer only (other devices still cannot change
 //! them: a remote change of `bind` or `auth` could lock the library out), applied by
-//! **Save and restart** (decision 4: said before the button), **Restart**, and **Make
+//! **Save and restart** (decision 4: said before the button), **Restart** with what
+//! runs now, and **Make
 //! a copy of the library** (V3 Phase 53.4, [`crate::copy`]). The `[hub]` keys are on
 //! Settings → Hub ([`super::hub_settings`]).
 //!
@@ -20,13 +21,21 @@ use serde::Deserialize;
 
 use super::render;
 use crate::config::edit::{edit_restart_keys, file_hash, read, write};
-use crate::config::{AuthMode, Config};
+use crate::config::{AuthMode, Config, ServerConfig};
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
 
 const TITLE: &str = "Server";
+
+/// A value of `[server]` as shelfgauge runs with it.
+struct RunningRow {
+    label: &'static str,
+    value: String,
+    /// What overrides it, or what the file says now.
+    note: String,
+}
 
 #[derive(Template)]
 #[template(path = "settings_server.html")]
@@ -52,6 +61,8 @@ struct ServerPage {
     copy_to: String,
     settings_action: String,
     hub_settings_action: String,
+    /// What shelfgauge runs with now.
+    running: Vec<RunningRow>,
 }
 
 /// The query of `GET /settings/server`: what was just done.
@@ -133,6 +144,87 @@ pub(crate) const LAST_ADMIN_PASSWORD: &str = "That would leave no admin with a p
     while logins with passwords are on, and shelfgauge would not start. Give another admin \
     a password first, or turn logins with passwords off (Settings → Server).";
 
+/// The `[server]` values shelfgauge runs with, with what overrides them or differs in
+/// the file (`file`: its valid values).
+fn running_rows(state: &AppState, file: Option<&ServerConfig>) -> Vec<RunningRow> {
+    let running = state.server();
+    let overrides = state.overrides();
+    let restart = |file_value: Option<String>, running_value: &str| match file_value {
+        Some(v) if v != running_value => {
+            format!("config.toml now says {v}; restart shelfgauge to apply it")
+        }
+        _ => String::new(),
+    };
+    let bind = running.bind.to_string();
+    let port = running.port.to_string();
+    let hosts = if running.allowed_hosts.is_empty() {
+        "none".to_owned()
+    } else {
+        running.allowed_hosts.join(", ")
+    };
+    let file_hosts = file.map(|f| {
+        if f.allowed_hosts.is_empty() {
+            "none".to_owned()
+        } else {
+            f.allowed_hosts.join(", ")
+        }
+    });
+    vec![
+        RunningRow {
+            label: "Address",
+            note: match overrides.bind {
+                Some(_) => format!(
+                    "--bind overrides {} from config.toml",
+                    file.map_or_else(|| "the value".to_owned(), |f| f.bind.to_string())
+                ),
+                None => restart(file.map(|f| f.bind.to_string()), &bind),
+            },
+            value: bind,
+        },
+        RunningRow {
+            label: "Port",
+            note: match overrides.port {
+                Some(_) => format!(
+                    "--port overrides {} from config.toml",
+                    file.map_or_else(|| "the value".to_owned(), |f| f.port.to_string())
+                ),
+                None => restart(file.map(|f| f.port.to_string()), &port),
+            },
+            value: port,
+        },
+        RunningRow {
+            label: "Allowed hosts",
+            note: restart(file_hosts, &hosts),
+            value: hosts,
+        },
+        RunningRow {
+            label: "URL prefix",
+            note: restart(file.map(|f| f.base_path.clone()), &running.base_path),
+            value: running.base_path.clone(),
+        },
+        RunningRow {
+            label: "Login from other devices",
+            note: restart(
+                file.map(|f| f.auth.as_str().to_owned()),
+                running.auth.as_str(),
+            ),
+            value: running.auth.as_str().to_owned(),
+        },
+        RunningRow {
+            label: "Admin pages from other devices",
+            note: restart(
+                file.map(|f| yes_no(f.remote_admin)),
+                &yes_no(running.remote_admin),
+            ),
+            value: yes_no(running.remote_admin),
+        },
+    ]
+}
+
+fn yes_no(value: bool) -> String {
+    if value { "yes" } else { "no" }.to_owned()
+}
+
 async fn page_response(
     state: &AppState,
     current: &CurrentProfile,
@@ -142,6 +234,9 @@ async fn page_response(
     status: StatusCode,
 ) -> Result<Response, AppError> {
     let (config, rev, file_error) = file_config(state);
+    let mut valid = config.clone();
+    let file = (file_error.is_none() && valid.validate().is_ok()).then_some(&valid.server);
+    let running = running_rows(state, file);
     let bind = config.server.bind.to_string();
     let urls = state.urls();
     let page = ServerPage {
@@ -165,6 +260,7 @@ async fn page_response(
             .unwrap_or_default(),
         settings_action: urls.settings(),
         hub_settings_action: urls.settings_hub(),
+        running,
     };
     Ok((
         status,

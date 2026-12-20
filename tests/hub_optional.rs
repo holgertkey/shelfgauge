@@ -62,7 +62,12 @@ async fn a_library_without_a_hub_works_and_makes_no_network_call() {
         "/settings/server".to_owned(),
         "/settings/hub".to_owned(),
         "/settings/readers".to_owned(),
-        "/settings/letters".to_owned(),
+        "/settings/auto-letters".to_owned(),
+        "/dashboard".to_owned(),
+        "/dashboard/hub".to_owned(),
+        "/dashboard/readers".to_owned(),
+        "/dashboard/letters".to_owned(),
+        "/dashboard/log".to_owned(),
         "/settings/profiles".to_owned(),
     ];
     for page in &pages {
@@ -74,7 +79,7 @@ async fn a_library_without_a_hub_works_and_makes_no_network_call() {
             reply.body
         );
     }
-    let export = lib.post("/settings/export", &[]).await;
+    let export = lib.post("/dashboard/export", &[]).await;
     assert!(
         export.status.is_success() || export.status.is_redirection(),
         "{} {}",

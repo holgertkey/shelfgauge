@@ -305,7 +305,7 @@ async fn other_devices_need_a_login_on_every_route() {
     let writes = [
         "/scan".to_owned(),
         "/settings".to_owned(),
-        "/settings/reread".to_owned(),
+        "/dashboard/reread".to_owned(),
         "/settings/profiles".to_owned(),
         "/settings/profiles/1/remove-password".to_owned(),
         format!("/book/{book}/annotations"),
@@ -601,11 +601,16 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     let reply = lib.post(Via::Phone, "/scan", Some(&token), "").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(!lib.scan.is_running());
-    // The gear and Rescan are not offered there.
+    // The gear, Rescan and the Dashboard are not offered there.
     let home = lib.get(Via::Phone, "/", Some(&token)).await;
     assert!(!home.body.contains("settings-link"), "{}", home.body);
+    assert!(!home.body.contains("/dashboard"), "{}", home.body);
+    for page in ["/dashboard", "/dashboard/hub", "/dashboard/log"] {
+        let reply = lib.get(Via::Phone, page, Some(&token)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{page}");
+    }
     // On this computer the same session is an admin's.
-    let reply = lib.get(Via::Local, "/settings", Some(&token)).await;
+    let reply = lib.get(Via::Local, "/settings/server", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(
         reply.body.contains("Login from other devices"),
@@ -618,6 +623,11 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     let token = lib.phone_session().await;
     let reply = lib.get(Via::Phone, "/settings", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
+    // The Dashboard too, without the way to a copy (made only on this computer).
+    let dashboard = lib.get(Via::Phone, "/dashboard", Some(&token)).await;
+    assert_eq!(dashboard.status, StatusCode::OK);
+    assert!(dashboard.body.contains("Re-read all books"));
+    assert!(!dashboard.body.contains("Make a copy"));
     // `[server]` and `[hub]` change only on this computer, also for a remote admin.
     assert!(!reply.body.contains("/settings/server\""), "{}", reply.body);
     for (path, post) in [

@@ -238,8 +238,9 @@ Key design points to keep in mind when implementing:
   - The pages are divided as the hub reader's are (V3 Phase 53.7), by the tabs above
     them (`Section` in `web/layout.rs`, `.page-tabs`): the **Bookshelf** (`/`) is what
     the person reads (Currently reading, On the shelf, Family is reading); **Explore** (`/explore`) is what the library has (recently added, the
-    figures, what needs attention), with the lists, book cards, search and statistics
-    under it. Both are there with or without a hub account. The settings and My profile
+    figures), with the lists, book cards, search and statistics
+    under it. Both are there with or without a hub account. The **Dashboard**
+    (`/dashboard`, V3 Phase 56.2, below) is for admins. The settings and My profile
     show the tabs with none current; the reading view has none. The frame (the sidebar,
     its button, the column) is the same under every tab, so nothing moves between them. **On the shelf** comes
     from the profile's own `hub_shelf` (`routes::shelf::cards`), without the books
@@ -260,10 +261,28 @@ Key design points to keep in mind when implementing:
   - *Library page* (0.12.0): "Currently reading" as cards (cover, progress bar),
     the 8 books added last (status `ok`, by id: rows are never deleted and
     `added_at` is set only on insert, so ids follow it without sorting the table), one
-    line of figures (books, authors, size on disk) and a notice only when something
-    needs attention (failures and DRM link to `/errors`, identical copies to
+    line of figures (books, authors, size on disk) and, for those without the
+    Dashboard, a notice only when something needs attention (failures and DRM link to `/errors`, identical copies to
     `/duplicates`). Only cheap queries; the identical copies come from the statistics
     cache.
+  - *The Dashboard* (V3 Phase 56.2; `routes::dashboard`, `routes::dashboard_hub`): what
+    waits, the state of the library and its hub, and maintenance; the settings keep what
+    is set once. **Needs attention**: requests for the catalog, conversations without a
+    reply, a suspension, the deletion as unused, the operator's notices of the last 7
+    days and the hub's message to everyone, unreadable and protected books, identical
+    copies. Then the cards Library, Hub, People and Other libraries, **Maintenance**
+    (Rescan, Re-read all books, Clear the content cache, Export annotations) and the
+    last 5 entries of the admin log (all on `/dashboard/log`). Lists and forms are on
+    pages of their own: `/dashboard/readers`, `/dashboard/letters`, `/dashboard/hub`
+    (asks the hub live). `GET /settings/readers` (0.27.0) redirects.
+    The number on the tab (`AppState::waiting`, an atomic: the layout reads it on every
+    page and must not lock `userdata.sqlite`) counts requests without a decision and
+    conversations without a reply that can still be answered; counted at the start,
+    after each round, and after a decision, a reply or a deletion.
+    The page never waits for the hub: `web::hub_state` keeps the last state in memory
+    with its time, asked again in the background when an admin opens the page and it is
+    older than 5 minutes (one question at a time), and when the watcher sees another
+    `state` mark (see Held calls). Without a hub no call is made.
   - *Library statistics* (0.12.0, `/stats`, `src/storage/stats.rs`): counts, sizes,
     bars for formats, languages, genres, top series and authors, index health
     (last scan, failures, DRM, duplicates, no cover, no author) and reading and quotes
@@ -704,8 +723,9 @@ password (`[server] auth = "password"`, 0.16.0):
   (WireGuard) keeps working. "Remember this device" gives 400 days, else a browser
   session cookie.
 - Routes are split into a *read* group, an *admin* group (`POST /scan`, `GET`/
-  `POST /settings`, the maintenance actions `POST /settings/reread`, `/settings/content-cache`
-  and `/settings/export`, profile management under `/settings/profiles`: its own page
+  `POST /settings`, the Dashboard and its pages with the maintenance actions
+  `POST /dashboard/reread`, `/dashboard/content-cache` and `/dashboard/export`, profile
+  management under `/settings/profiles`: its own page
   since V3 Phase 44.2, every action answering there with `?profile=<code>`), a *user
   writes* group (annotations, reading position, `POST /reading/clear`, the own
   profile, `POST /logout`), the profile *picker* (`/profiles`, which needs no profile)
@@ -729,7 +749,7 @@ password (`[server] auth = "password"`, 0.16.0):
 - **Settings → Hub** (`/settings/hub`, V3 Phase 44.1, `web::routes::hub_settings`):
   everything about the library on its hub, for admins, in the order it is needed, each
   setting at the same place before and after the registration: the hub's address,
-  putting the library on the hub (or, once there, its state and the handle), the
+  putting the library on the hub (or, once there, the handle), the
   settings on the devices, the library key, the deletion. The address (`url`, form
   `action=address`) and the other `[hub]` keys (`instance_name`,
   `sync_interval_minutes`, `show_online`, `images`, form `action=save`) are written
@@ -737,9 +757,10 @@ password (`[server] auth = "password"`, 0.16.0):
   `configured_hub` reads the URL at each call, `AppState::hub_client` makes a new
   client for a new URL, the sync worker reads the library and its interval each
   round); a new URL forgets a refusal of the previous hub. Then the registration
-  (Phase 44, in the background, the page refreshing itself), the library's state on
-  the hub (usage, probation, the unused date, the operator's notices), **Change
-  handle**, **Change library key** and **Delete the library on this hub**. The `[hub]`
+  (Phase 44, in the background, the page refreshing itself), **Sharing books** (V3
+  Phase 52), a notice while the library is suspended (its state on the hub, the usage,
+  probation, the unused date and the operator's notices, is on Dashboard → Hub since
+  V3 Phase 56.2), **Change handle**, **Change library key** and **Delete the library on this hub**. The `[hub]`
   keys and the handle change only on this computer (a remote admin sees them
   disabled); the registration, the key and the deletion wherever an admin page opens.
   An admin's Phone and devices before the library is on a hub points here.
@@ -886,7 +907,7 @@ person, not authentication.
   Settings → Profiles (`last-admin-password`) and in the CLI (`remove-password`,
   `remove`), since the next start would fail without it. The plan's `POST /profile/password` became the actions `set-password`
   and `remove-password` of `POST /profile`, like the PIN's.
-- **Roles**: `admin` sees Settings, Rescan, maintenance and Settings → Profiles (add,
+- **Roles**: `admin` sees the Dashboard, Settings, Rescan and Settings → Profiles (add,
   rename, recolor, role, remove PIN, delete with typed-name confirmation and "Export
   first"); `reader` sees neither the gear nor Rescan. Everyone edits their own name,
   color, PIN, activity sharing and settings on My profile (`/profile`). Adding the
@@ -1475,7 +1496,7 @@ otherwise.
   with no key held here (a later shelfgauge's letter). **The library**
   (`userdata.sqlite` v20: `hub_card.mode`, `hub_mailbox.decision`, `hub_grants`,
   `hub_blocks`, `hub_answered`, `hub_library.reconciled_at`) lists the requests on
-  **Settings → Readers from other libraries** (the name next to the address the hub
+  **Dashboard → Readers from other libraries** (`/dashboard/readers`; the name next to the address the hub
   stamped, the message as text) with **Allow**, **Decline** and **Block** (Block
   answers `declined` and blocks the account on the hub); people with access with
   **Remove access** (a `removed` message, the read token deleted, the reply token
@@ -1529,7 +1550,7 @@ otherwise.
   are uploaded ahead (at most 100 per round), never asked for by outsiders. Its own
   tables (`hub_audience_catalog`, `hub_audience_chunks`, `hub_audience_covers`;
   `userdata.sqlite` v21, with `hub_grants.audience_sent` and
-  `hub_library.audience_change`). **Change audience key** (Settings → Readers from
+  `hub_library.audience_change`). **Change audience key** (Dashboard → Readers from
   other libraries, suggested after Remove access): a new generation in `sending`
   goes to every grant as a message `audience_key` under the grant key (its counter
   written before it is sent), then becomes `current`, the old one `retired`, and the
@@ -1559,7 +1580,7 @@ otherwise.
   `web::hub_sync::serve_shared`, `routes::shelf::share_copy`,
   `assets/hub/access.js`):** off twice by default: the hub's `[lending] outsiders`
   (`/api/info` says it) and the library's **Share books with people who have access**
-  on Settings → Readers from other libraries (`sharing`, `userdata.sqlite` v22, with
+  on Settings → Hub (`sharing`, `userdata.sqlite` v22, with
   books per person and day and the days a copy stays, each within the hub's most).
   **The request**: the reader looks the library up again (`lookup.currentKeys`, judged
   against the pin) and writes a `book_request` (`{book, at}`, the audience catalog's
@@ -1700,7 +1721,7 @@ otherwise.
   library replies (`POST /api/library/mail`) only within it, never first. The library
   opens letters in its round, keeps them in `hub_letters` (`userdata.sqlite` v23; v24 adds
   `quote`, shown above a letter's text) and
-  deletes them from the mailbox; **Settings → Letters** lists them by person with
+  deletes them from the mailbox; **Dashboard → Letters** lists them by person with
   **Reply** (signed with the library's name, and the admin's after it when chosen),
   Delete and Delete the whole conversation; replies go out with the next round, sealed
   again once to the key `GET /api/library/mail/key/{account}` gives after
@@ -1768,7 +1789,7 @@ otherwise.
   `GET /api/library/state` gives the library what it did itself (`today`,
   `LibraryDay::library_own`: not its people's requests sent nor the refusals of
   their devices, `RefusedBy::Member`, which only the operator sees), shown on
-  Settings → Hub. `hub mail pause|resume` (`mail_pause`, V9) makes `POST /api/mailbox`
+  Dashboard → Hub. `hub mail pause|resume` (`mail_pause`, V9) makes `POST /api/mailbox`
   and `POST /api/reply` answer `503 mail_paused` with `Retry-After` (no limit
   refusal; the library's rounds retry, the reader says it); `[watch]
   mailbox_percent` warns about a library's mailbox by its number, and a pause is a
@@ -2542,7 +2563,7 @@ This replaces the owner described in the sections above (profiles, Phase 30, Pha
 - **The admin log** (`profiles::admin_log`, table `admin_log`): role changes, deleted
   profiles, the library's recovery code and restores, and **This computer is my
   device** on and off, with who did it and a detail that is never a code, a key or a
-  password. It is kept 365 days and shown on Settings → Profiles (the last 50) and by
+  password. It is kept 365 days and shown on Dashboard → Recent actions (the last 5, then the last 50) and by
   `shelfgauge profiles log`.
 - **Export**: every profile's files are in `annotations/profiles/<name> (<id>)/`.
   `export_moves` moves the first profile's generated root files there once
@@ -2675,7 +2696,10 @@ and away, and the circles of libraries later.
   library token (at most 4 MiB, a catalog envelope of a supported version), `GET` by
   it and its accounts' devices, `GET /api/catalog` (the library's listing),
   `GET /api/library/pending` (per account the highest `seq` of its request records,
-  and a `mark` of that list), record kinds `book_request` and `cover_request`,
+  a `mark` of that list, and since V3 Phase 56.2 `state`, a mark of what the operator
+  did to the library: its suspension and newest notice; it ends no held call, is told
+  when the call ends, and another one makes the library ask `GET /api/library/state`
+  once; absent before 0.28.0), record kinds `book_request` and `cover_request`,
   `catalog_formats` in `/api/info`.
 - **Held calls** (0.25.0, Phase 31.7; `hub::held`): `GET /api/library/pending?wait=25&seen=<mark>`
   holds the answer while its `mark` (the first 16 bytes of the SHA-256 of the

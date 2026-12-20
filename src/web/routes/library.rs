@@ -93,28 +93,15 @@ pub(crate) async fn home(
     })
 }
 
-/// `GET /explore`: the library overview.
-pub(crate) async fn explore(
-    State(state): State<AppState>,
-    current: CurrentProfile,
-    headers: HeaderMap,
-) -> Result<Html<String>, AppError> {
-    let mode = SidebarMode::from_headers(&headers);
-    let s = state.clone();
-    let (books, authors, size, (errors, protected), identical, recent, sidebar) = state
-        .db(move |conn| {
-            Ok((
-                count_books(conn)?,
-                count_authors(conn, "")?,
-                library_size(conn)?,
-                count_unreadable(conn)?,
-                s.identical_copies(conn)?.identical_groups,
-                recent_books(conn, RECENT_BOOKS)?,
-                sidebar::build(conn, &s, mode, &Focus::None)?,
-            ))
-        })
-        .await?;
+/// The books that need attention (unreadable, protected, identical copies): text and
+/// link.
+pub(super) fn books_attention(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+) -> Result<Vec<(String, String)>, AppError> {
     let urls = state.urls();
+    let (errors, protected) = count_unreadable(conn)?;
+    let identical = state.identical_copies(conn)?.identical_groups;
     let mut attention = Vec::new();
     if errors > 0 {
         attention.push((
@@ -142,6 +129,38 @@ pub(crate) async fn explore(
             urls.duplicates(false, 1),
         ));
     }
+    Ok(attention)
+}
+
+/// `GET /explore`: the library overview; what needs attention only for those without the
+/// Dashboard (V3 Phase 56.2).
+pub(crate) async fn explore(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+    headers: HeaderMap,
+) -> Result<Html<String>, AppError> {
+    let mode = SidebarMode::from_headers(&headers);
+    let s = state.clone();
+    // Those with the Dashboard have it there.
+    let dashboard = current.admin_here(&state);
+    let (books, authors, size, attention, recent, sidebar) = state
+        .db(move |conn| {
+            let attention = if dashboard {
+                Vec::new()
+            } else {
+                books_attention(&s, conn)?
+            };
+            Ok((
+                count_books(conn)?,
+                count_authors(conn, "")?,
+                library_size(conn)?,
+                attention,
+                recent_books(conn, RECENT_BOOKS)?,
+                sidebar::build(conn, &s, mode, &Focus::None)?,
+            ))
+        })
+        .await?;
+    let urls = state.urls();
     render(&ExplorePage {
         layout: Layout::new(&state, &current, "Explore", sidebar).in_section(Section::Explore),
         root: (!current.remote).then(|| state.library().root().display().to_string()),

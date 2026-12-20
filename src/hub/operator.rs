@@ -207,6 +207,17 @@ pub fn add_notice(
     Ok(())
 }
 
+/// The mark of the state of `library` that the operator changes: whether it is
+/// suspended and the number of its newest notice (`GET /api/library/pending`, V3 Phase
+/// 56.2). Not its usage, which changes all the time.
+pub fn state_mark(conn: &Connection, library: i64) -> Result<String, HubError> {
+    let newest: i64 = conn
+        .prepare_cached("SELECT coalesce(max(id), 0) FROM library_notices WHERE library_id = ?1")?
+        .query_row([library], |r| r.get(0))?;
+    let suspended = u8::from(super::store::library_suspended(conn, library)?);
+    Ok(format!("{suspended}-{newest}"))
+}
+
 /// The notices of `library`, oldest first.
 pub fn notices(conn: &Connection, library: i64) -> Result<Vec<Notice>, HubError> {
     let mut stmt = conn.prepare_cached(

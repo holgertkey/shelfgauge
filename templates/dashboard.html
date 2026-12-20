@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{#- The admins' tab (V3 Phase 56.2), from what needs an act to what is seldom used. Forms
+    and lists are on pages of their own. #}
+{% block main %}
+<h1 class="visually-hidden">Dashboard</h1>
+{%- for (kind, text) in notices %}
+<div class="notice settings-notice {{ kind }}" role="status"><span>{{ text }}</span></div>
+{%- endfor %}
+<section class="dash-section" id="attention">
+  <h2>Needs attention</h2>
+  {%- if attention.is_empty() %}
+  <p class="muted">Nothing needs attention.</p>
+  {%- else %}
+  <ul class="dash-attention">
+    {%- for item in attention %}
+    <li><span>{{ item.text }}</span> <a href="{{ item.href }}">{{ item.link }} ›</a></li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+</section>
+
+<div class="dash-cards">
+  <section class="dash-card" id="library">
+    <h2>Library</h2>
+    <p>{{ library }}</p>
+    <p class="muted">Last scan: {{ last_scan }}</p>
+    <div class="dash-links">
+      <form class="rescan" action="{{ layout.urls.scan() }}" method="post">
+        <input type="hidden" name="back" value="dashboard">
+        <button type="submit" title="Find new, changed, moved and removed books"{% if scan_running %} disabled{% endif %}>Rescan</button>
+      </form>
+      <a href="{{ layout.urls.stats() }}">Statistics ›</a>
+    </div>
+  </section>
+  <section class="dash-card" id="hub">
+    <h2>Hub</h2>
+    {%- if let Some(hub) = hub %}
+    <p><strong>{{ hub.handle }}</strong></p>
+    {%- for fact in hub.facts %}
+    <p class="muted">{{ fact }}</p>
+    {%- endfor %}
+    <div class="dash-links">
+      <a href="{{ layout.urls.dashboard_hub() }}">Details ›</a>
+      <a href="{{ layout.urls.settings_hub() }}">Settings ›</a>
+    </div>
+    {%- else %}
+    <div class="dash-links"><a href="{{ layout.urls.settings_hub() }}">Put the library on a hub ›</a></div>
+    {%- endif %}
+  </section>
+  <section class="dash-card" id="people">
+    <h2>People</h2>
+    <p>{{ people }}</p>
+    <div class="dash-links"><a href="{{ layout.urls.manage_profiles() }}">Profiles ›</a></div>
+  </section>
+  {%- if hub.is_some() %}
+  <section class="dash-card" id="others">
+    <h2>Other libraries</h2>
+    <p>{{ access }}</p>
+    <p class="muted">{% if on_request %}Takes requests for the catalog{% else %}Closed to requests and letters{% endif %}</p>
+    <div class="dash-links">
+      <a href="{{ layout.urls.dashboard_readers() }}">Readers ›</a>
+      <a href="{{ layout.urls.dashboard_letters() }}">Letters ›</a>
+    </div>
+  </section>
+  {%- endif %}
+</div>
+
+<section class="dash-section" id="maintenance">
+  <h2>Maintenance</h2>
+  {%- if scan_running %}
+  <p class="notice">A scan is running; the actions that use the index are available when it has finished.</p>
+  {%- endif %}
+  <div class="actions">
+    <div class="action">
+      <form action="{{ layout.urls.dashboard_action("reread") }}" method="post">
+        <button type="submit"{% if scan_running %} disabled{% endif %}>Re-read all books</button>
+      </form>
+      <p class="hint">A scan that parses every book again, also unchanged ones: after an update of shelfgauge that reads some books better, or a damaged cache. Takes long on big libraries.</p>
+    </div>
+    <div class="action">
+      <form action="{{ layout.urls.dashboard_action("content-cache") }}" method="post">
+        <button type="submit"{% if scan_running %} disabled{% endif %}>Clear the content cache</button>
+      </form>
+      <p class="hint">Books are parsed again when they are opened. Covers are kept; they are made again only by re-reading.</p>
+    </div>
+    <div class="action">
+      <form action="{{ layout.urls.dashboard_action("export") }}" method="post">
+        <button type="submit"{% if scan_running %} disabled{% endif %}>Export annotations</button>
+      </form>
+      <p class="hint">Writes Markdown files with all bookmarks, quotes and notes to .shelfgauge/annotations/, as <code>shelfgauge annotations export</code> does.</p>
+    </div>
+  </div>
+  {%- if !layout.profile.remote %}
+  <p><a href="{{ layout.urls.settings_action("server") }}#copy">Make a copy of the library ›</a></p>
+  {%- endif %}
+</section>
+
+<section class="dash-section" id="recent">
+  <h2>Recent actions</h2>
+  {%- if log.is_empty() %}
+  <p class="muted">Nothing yet: role changes, deleted profiles, recovery codes and restores are listed here.</p>
+  {%- else %}
+  <ul class="plain-list admin-log">
+    {%- for entry in log %}
+    <li><span class="muted">{{ entry.at }}</span> {{ entry.who }} {{ entry.text }}</li>
+    {%- endfor %}
+  </ul>
+  <p><a href="{{ layout.urls.dashboard_log() }}">All ›</a></p>
+  {%- endif %}
+</section>
+{% endblock %}

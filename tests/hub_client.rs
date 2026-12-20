@@ -2106,7 +2106,7 @@ async fn the_owners_phone_gets_the_library_key_and_opens_a_book_with_it() {
     assert_eq!(key_id, 1);
 }
 
-/// Phase 41: Settings → Hub shows the hub operator's message, the
+/// Phase 41 (V3 Phase 56.2): Dashboard → Hub shows the hub operator's message, the
 /// suspension, the quotas in use and what the operator did, with the reasons.
 #[tokio::test]
 async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
@@ -2120,12 +2120,18 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     let (_, secret, one_time) = lib.invite_someone(&hub, "Olga").await;
     hub.redeem(&secret, &one_time, "olga").await;
     lib.sync().await;
-    let page = lib.get("/settings/hub").await;
+    let settings = lib.get("/settings/hub").await;
     assert!(
-        page.body.contains("The library on the hub"),
+        settings
+            .body
+            .contains("The library is in use: its handle can no longer be changed"),
         "{}",
-        page.body
+        settings.body
     );
+    // The state is on Dashboard → Hub since V3 Phase 56.2; the settings link to it.
+    assert!(settings.body.contains("href=\"/dashboard/hub\""));
+    assert!(!settings.body.contains("Accounts: 2 of 6"));
+    let page = lib.get("/dashboard/hub").await;
     // A new library is in probation: six accounts (Phase 44).
     assert!(page.body.contains("Accounts: 2 of 6"), "{}", page.body);
     // Today's traffic with other libraries (V3 Phase 56): nothing yet, no refusals.
@@ -2139,12 +2145,6 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     assert!(!page.body.contains("Refused by the hub"), "{}", page.body);
     assert!(page.body.contains("New on the hub: until"), "{}", page.body);
     assert!(
-        page.body
-            .contains("The library is in use: its handle can no longer be changed"),
-        "{}",
-        page.body
-    );
-    assert!(
         page.body.contains("has not acted on this library"),
         "{}",
         page.body
@@ -2157,7 +2157,9 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     h.set_library_suspended(id, true, "unpaid & late", now)
         .unwrap();
 
-    let page = lib.get("/settings/hub").await;
+    let settings = lib.get("/settings/hub").await;
+    assert!(settings.body.contains("suspended this library"));
+    let page = lib.get("/dashboard/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     let body = &page.body;
     assert!(body.contains("Maintenance on Sunday"), "{body}");
@@ -2168,6 +2170,16 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
         body.contains("Reason: unpaid &#38; late"),
         "escaped: {body}"
     );
+    // The Dashboard has it too, from what that page just heard.
+    let dashboard = lib.get("/dashboard").await.body;
+    for part in [
+        "suspended this library: nothing new reaches the hub",
+        "Maintenance on Sunday",
+        "(1 notice in the last 7 days)",
+        "As of ",
+    ] {
+        assert!(dashboard.contains(part), "{part} missing in {dashboard}");
+    }
     // Reading goes on: a sync with nothing to send still works.
     lib.sync().await;
     assert_eq!(lib.account().unwrap().sync_error, None);
@@ -3889,7 +3901,7 @@ async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background
     assert!(lib.account().unwrap().device.is_some());
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     assert!(lib.hub_library().unused_delete_at.is_some());
-    let page = lib.get("/settings/hub").await;
+    let page = lib.get("/dashboard/hub").await;
     assert!(
         page.body
             .contains("Nobody has used the library on the hub yet"),
@@ -3898,7 +3910,7 @@ async fn an_open_hub_takes_the_library_after_its_proof_of_work_in_the_background
     );
     // A sign-in on a device is the first use: the date goes at the next look.
     lib.phone(&hub).await;
-    let page = lib.get("/settings/hub").await;
+    let page = lib.get("/dashboard/hub").await;
     assert!(
         !page.body.contains("Nobody has used the library"),
         "{}",
@@ -4655,6 +4667,14 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
 
     // The library pulls it and shows it; nothing is answered before a decision.
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    // The Dashboard's tab counts it on every page of an admin.
+    assert_eq!(tab_count(&lib).await, Some(1));
+    let dashboard = lib.get("/dashboard").await.body;
+    assert!(
+        dashboard
+            .contains("1 request for the catalog</span> <a href=\"/dashboard/readers\">Review"),
+        "{dashboard}"
+    );
     let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
     assert_eq!(waiting.len(), 1);
     assert_eq!(
@@ -4669,7 +4689,7 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     assert!(olga.inbox(&hub).await.is_empty());
 
     // The admin's page shows it with the address beside the name (S18).
-    let page = lib.get("/settings/readers").await;
+    let page = lib.get("/dashboard/readers").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body
@@ -4682,12 +4702,17 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     // Allow, on the page: the grant reaches Olga through her reply token.
     let decided = lib
         .post(
-            "/settings/readers",
+            "/dashboard/readers",
             &[("action", "allow"), ("request", "o1")],
         )
         .await;
-    assert_eq!(decided.location(), "/settings/readers?done=decided");
-    let page = lib.get("/settings/readers").await;
+    assert_eq!(decided.location(), "/dashboard/readers?done=decided");
+    assert_eq!(
+        tab_count(&lib).await,
+        None,
+        "decided, before the next round"
+    );
+    let page = lib.get("/dashboard/readers").await;
     assert!(page.body.contains("Allowing: waiting for the next sync."));
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     let inbox = olga.inbox(&hub).await;
@@ -4997,12 +5022,12 @@ async fn the_audience_catalog_follows_the_grants_and_the_audience_key() {
 
     // Change audience key: the person gets the new generation under the grant key,
     // then the catalog is sealed again under it.
-    let page = lib.get("/settings/readers").await;
+    let page = lib.get("/dashboard/readers").await;
     assert!(page.body.contains("Change audience key"), "{}", page.body);
     let changed = lib
-        .post("/settings/readers", &[("action", "change-audience-key")])
+        .post("/dashboard/readers", &[("action", "change-audience-key")])
         .await;
-    assert_eq!(changed.location(), "/settings/readers?done=audience");
+    assert_eq!(changed.location(), "/dashboard/readers?done=audience");
     assert!(audience::change_pending(&lib.userdata.lock()).unwrap());
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
@@ -5105,7 +5130,7 @@ async fn books_are_shared_with_people_granted_access() {
     };
 
     // The library does not share yet: Cannot share, off.
-    let page = lib.get("/settings/readers").await;
+    let page = lib.get("/settings/hub").await;
     assert!(
         page.body
             .contains("Share books with people who have access"),
@@ -5128,7 +5153,7 @@ async fn books_are_shared_with_people_granted_access() {
     // Switched on, two books a day.
     let saved = lib
         .post(
-            "/settings/readers",
+            "/settings/hub",
             &[
                 ("action", "sharing"),
                 ("enabled", "on"),
@@ -5137,7 +5162,7 @@ async fn books_are_shared_with_people_granted_access() {
             ],
         )
         .await;
-    assert_eq!(saved.location(), "/settings/readers?done=sharing");
+    assert_eq!(saved.location(), "/settings/hub?done=sharing");
     assert_eq!(
         olga.ask_book(&hub, &library, &alpha, "b2").await.0,
         StatusCode::OK
@@ -5265,7 +5290,7 @@ async fn books_are_shared_with_people_granted_access() {
 }
 
 /// Letters to the library (V3 Phase 53): taken out of its mailbox in its session and
-/// kept in `hub_letters`, shown on Settings → Letters, answered there with **Reply**;
+/// kept in `hub_letters`, shown on Dashboard → Letters, answered there with **Reply**;
 /// the reply goes out in the next round, sealed to the writer's mail key, and opens
 /// on their side as the library's, by a person.
 #[tokio::test]
@@ -5423,10 +5448,14 @@ async fn the_library_reads_letters_and_replies_to_them() {
         (pulled["records"].as_array().unwrap().iter()).all(|r| r["data"].is_null()),
         "{pulled}"
     );
-    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+    assert_eq!(
+        letters::unanswered(&lib.userdata.lock(), 30, shelfgauge::annotations::now()).unwrap(),
+        1
+    );
 
     // The page shows it with the writer's full address, and the attachment in words.
-    let page = lib.get("/settings/letters").await;
+    assert_eq!(tab_count(&lib).await, Some(1));
+    let page = lib.get("/dashboard/letters").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
         page.body.contains("Do you have Moby-Dick?"),
@@ -5438,7 +5467,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
     // An empty reply is refused.
     let empty = lib
         .post(
-            "/settings/letters",
+            "/dashboard/letters",
             &[
                 ("action", "reply"),
                 ("account", &account.to_string()),
@@ -5467,7 +5496,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let replied = lib
         .post(
-            "/settings/letters",
+            "/dashboard/letters",
             &[
                 ("action", "reply"),
                 ("account", &account.to_string()),
@@ -5475,11 +5504,15 @@ async fn the_library_reads_letters_and_replies_to_them() {
             ],
         )
         .await;
-    assert_eq!(replied.location(), "/settings/letters?done=replied");
+    assert_eq!(replied.location(), "/dashboard/letters?done=replied");
+    assert_eq!(tab_count(&lib).await, None);
     assert!(letters::has_work(&lib.userdata.lock()).unwrap());
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     assert!(!letters::has_work(&lib.userdata.lock()).unwrap());
-    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 0);
+    assert_eq!(
+        letters::unanswered(&lib.userdata.lock(), 30, shelfgauge::annotations::now()).unwrap(),
+        0
+    );
     let sent: Option<i64> = lib.value("SELECT sent_at FROM hub_letters WHERE direction = 'out'");
     assert!(sent.is_some());
 
@@ -5516,26 +5549,37 @@ async fn the_library_reads_letters_and_replies_to_them() {
     let reply_row: i64 = lib.value("SELECT id FROM hub_letters WHERE direction = 'out'");
     let deleted = lib
         .post(
-            "/settings/letters",
+            "/dashboard/letters",
             &[("action", "delete"), ("letter", &reply_row.to_string())],
         )
         .await;
-    assert_eq!(deleted.location(), "/settings/letters?done=deleted");
+    assert_eq!(deleted.location(), "/dashboard/letters?done=deleted");
     assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 1);
     // Without the reply the letter counts as unanswered again.
-    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+    assert_eq!(tab_count(&lib).await, Some(1));
+    // Past the time to reply nobody can answer it: it no longer counts.
+    let later = shelfgauge::annotations::now() + 31 * 86_400;
+    assert_eq!(
+        letters::unanswered(&lib.userdata.lock(), 30, later).unwrap(),
+        0
+    );
+    assert_eq!(
+        letters::unanswered(&lib.userdata.lock(), 30, shelfgauge::annotations::now()).unwrap(),
+        1
+    );
     let deleted = lib
         .post(
-            "/settings/letters",
+            "/dashboard/letters",
             &[("action", "delete-all"), ("account", &account.to_string())],
         )
         .await;
-    assert_eq!(deleted.location(), "/settings/letters?done=deleted");
+    assert_eq!(deleted.location(), "/dashboard/letters?done=deleted");
     assert_eq!(lib.value::<i64>("SELECT count(*) FROM hub_letters"), 0);
+    assert_eq!(tab_count(&lib).await, None);
     // No letter, no reply.
     let none = lib
         .post(
-            "/settings/letters",
+            "/dashboard/letters",
             &[
                 ("action", "reply"),
                 ("account", &account.to_string()),
@@ -6362,19 +6406,19 @@ async fn automatic_letters_follow_the_events() {
     assert!(got[0].auto && !got[0].by_person && got[0].reply_to.is_none());
 
     // Tell us more: the request keeps waiting; asked once.
-    let page = lib.get("/settings/readers").await.body;
+    let page = lib.get("/dashboard/readers").await.body;
     assert!(page.contains("value=\"tell-more\""), "{page}");
     let ask = [("action", "tell-more"), ("request", "o1")];
     assert_eq!(
-        post("/settings/readers", &ask).await,
-        "/settings/readers?done=asked-more"
+        post("/dashboard/readers", &ask).await,
+        "/dashboard/readers?done=asked-more"
     );
     assert!(
-        !(lib.get("/settings/readers").await.body).contains("value=\"tell-more\""),
+        !(lib.get("/dashboard/readers").await.body).contains("value=\"tell-more\""),
         "asked already"
     );
     assert_eq!(
-        lib.post("/settings/readers", &ask).await.status,
+        lib.post("/dashboard/readers", &ask).await.status,
         StatusCode::NOT_FOUND
     );
     round().await;
@@ -6417,11 +6461,7 @@ async fn automatic_letters_follow_the_events() {
             .contains("cannot share “Alpha”: it does not share books now")),
         "{got:?}"
     );
-    post(
-        "/settings/readers",
-        &[("action", "sharing"), ("enabled", "on")],
-    )
-    .await;
+    post("/settings/hub", &[("action", "sharing"), ("enabled", "on")]).await;
     assert_eq!(
         olga.ask_book(&hub, &library, &alpha, "b2").await.0,
         StatusCode::OK
@@ -6493,7 +6533,7 @@ async fn automatic_letters_follow_the_events() {
     assert!(got.iter().any(|l| l.text.contains("is closing")));
 
     // The library's Sent shows them apart; they answer no letter, nor allow a reply.
-    let page = lib.get("/settings/letters").await.body;
+    let page = lib.get("/dashboard/letters").await.body;
     assert!(page.contains("Automatic letters only (1)"), "{page}");
     let conversations = letters::conversations(&lib.userdata.lock(), 30, now()).unwrap();
     assert_eq!(conversations.len(), 1);
@@ -6677,7 +6717,10 @@ async fn an_automatic_letter_is_never_answered_automatically() {
     for _ in 0..2 {
         assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     }
-    assert_eq!(letters::unanswered(&lib.userdata.lock()).unwrap(), 1);
+    assert_eq!(
+        letters::unanswered(&lib.userdata.lock(), 30, shelfgauge::annotations::now()).unwrap(),
+        1
+    );
     assert_eq!(
         lib.value::<i64>("SELECT count(*) FROM hub_letters WHERE direction = 'out'"),
         0
@@ -6744,4 +6787,215 @@ async fn the_admins_decisions_go_out_at_a_tick_without_a_check() {
     assert!(access::remove_access(&lib.userdata.lock(), &account).unwrap());
     tick().await;
     assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+}
+
+/// The number on the Dashboard's tab, as the Bookshelf shows it.
+async fn tab_count(lib: &Lib) -> Option<usize> {
+    let body = lib.get("/").await.body;
+    assert!(body.contains("<a href=\"/dashboard\">Dashboard"), "{body}");
+    let (_, rest) = body.split_once("class=\"tab-count\"")?;
+    let (_, rest) = rest.split_once(">(")?;
+    Some(rest.split(')').next().unwrap().parse().unwrap())
+}
+
+/// A request that expired no longer counts after the next round, also one without a
+/// check of the hub; the old address of Readers leads to the new one, that of Letters
+/// (never released) is gone.
+#[tokio::test]
+async fn an_expired_request_leaves_the_dashboards_tab() {
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let (token, account) = outsider(&hub, "brothers", "olga").await;
+    let olga = Asker::new(&token, account, "o1");
+    assert_eq!(olga.ask(&hub, &library, "Olga").await.0, StatusCode::OK);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(tab_count(&lib).await, Some(1));
+    lib.sql("UPDATE hub_mailbox SET expires_at = 1");
+    assert!(shelfgauge::web::hub_sync::tick_once(&lib.state).await);
+    assert_eq!(tab_count(&lib).await, None);
+
+    let moved = lib.get("/settings/readers?done=decided").await;
+    assert_eq!(moved.status, StatusCode::SEE_OTHER);
+    assert_eq!(moved.location(), "/dashboard/readers?done=decided");
+    let gone = lib.get("/settings/letters").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+/// The Dashboard never waits for the hub: served at once, the figures come from a
+/// question in the background, and stay with their time when the hub goes away.
+#[tokio::test]
+async fn the_dashboard_shows_what_the_hub_said_last() {
+    let hub = TestHub::start().await;
+    let mut lib = Lib::registered(&hub).await;
+    lib.restart();
+    let first = lib.get("/dashboard").await.body;
+    assert!(first.contains("The hub is being asked"), "{first}");
+    assert!(first.contains("<strong>@home</strong>"), "{first}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let page = loop {
+        let page = lib.get("/dashboard").await.body;
+        if page.contains("Stored: ") {
+            break page;
+        }
+        assert!(std::time::Instant::now() < deadline, "{page}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert!(page.contains("As of "), "{page}");
+    hub.stop().await;
+    let away = lib.get("/dashboard/hub").await;
+    assert_eq!(away.status, StatusCode::OK);
+    assert!(
+        away.body.contains("The hub cannot tell now"),
+        "{}",
+        away.body
+    );
+    let page = lib.get("/dashboard").await.body;
+    assert!(page.contains("Stored: "), "{page}");
+    assert!(
+        page.contains("; the hub could not be reached since"),
+        "{page}"
+    );
+}
+
+/// What needs attention is on Explore only for those without the Dashboard.
+#[tokio::test]
+async fn explore_tells_a_reader_of_unreadable_books() {
+    let lib = Lib::new("", "Home");
+    let notice = "1 book is protected by DRM";
+    assert!(!lib.get("/explore").await.body.contains(notice));
+    assert!(lib.get("/dashboard").await.body.contains(notice));
+    let added = lib
+        .post("/settings/profiles", &[("name", "Ann"), ("role", "reader")])
+        .await;
+    assert_eq!(added.status, StatusCode::SEE_OTHER, "{}", added.body);
+    let ann: i64 = lib.value("SELECT id FROM profiles WHERE name = 'Ann'");
+    let selected = lib
+        .post(&format!("/profiles/{ann}/select"), &[("next", "/")])
+        .await;
+    let cookie = selected.headers[header::SET_COOKIE].to_str().unwrap();
+    let token = cookie
+        .split_once('=')
+        .and_then(|(_, v)| v.split(';').next())
+        .unwrap();
+    lib.act_as(Some(token));
+    assert!(lib.get("/explore").await.body.contains(notice));
+    assert_eq!(lib.get("/dashboard").await.status, StatusCode::FORBIDDEN);
+}
+
+/// V3 Phase 56.2, decision 5: the library learns of a notice, a suspension and its end
+/// from its held call, with one question for its state each and none while nothing
+/// changed.
+#[tokio::test]
+async fn the_held_call_tells_of_the_operators_acts() {
+    let capture = common::Capture::default();
+    let _log = tracing::dispatcher::set_default(&capture.dispatch(
+        "shelfgauge=debug",
+        shelfgauge::logging::LogFormat::Text,
+        false,
+    ));
+    let hub = TestHub::start().await;
+    let lib = showcase_library(&hub).await;
+    let (token, key) = member_device(&hub, &lib, "Olga").await;
+    lib.invite_someone(&hub, "Ivan").await;
+    lib.sync().await;
+    // The worker's rounds ask by themselves while the hub may delete the library as
+    // unused; with a signed-in member it is in use.
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(lib.hub_library().unused_delete_at, None);
+    let asked = || {
+        (capture.text())
+            .matches("asked the hub for the library's state")
+            .count()
+    };
+    let before = asked();
+    // Until `n` questions more were asked; a held call ends after at most 25 s.
+    let until = async |n: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while asked() < before + n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{n}: {}",
+                capture.text()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(asked(), before + n);
+    };
+    // A member's request ends the held call at once and is answered by the worker.
+    let book = "0".repeat(64);
+    let mut at = shelfgauge::annotations::now();
+    let mut wake = async || {
+        at += 1;
+        ask(&hub, &token, &key, &book, at).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while request_answer(&hub, &token, &key, &book)
+            .await
+            .is_some_and(|a| a["state"] == "pending")
+        {
+            assert!(std::time::Instant::now() < deadline, "not answered");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    let worker = shelfgauge::web::hub_sync::start(lib.state.clone());
+    until(1).await;
+    wake().await;
+    until(1).await;
+
+    let h = hub.state.hub();
+    let id = h.libraries().unwrap()[0].id;
+    let now = shelfgauge::annotations::now();
+    let quotas = shelfgauge::hub::LibraryQuotas {
+        max_publications: Some(7),
+        ..Default::default()
+    };
+    h.set_library_quotas_by_operator(id, &quotas, "on request", now)
+        .unwrap();
+    wake().await;
+    until(2).await;
+    let page = lib.get("/dashboard").await.body;
+    assert!(page.contains("(1 notice in the last 7 days)"), "{page}");
+
+    // A suspended library's members push nothing: the call ends by itself.
+    h.set_library_suspended(id, true, "a complaint", now)
+        .unwrap();
+    until(3).await;
+    let page = lib.get("/dashboard").await.body;
+    assert!(page.contains("suspended this library"), "{page}");
+    h.set_library_suspended(id, false, "cleared", now).unwrap();
+    wake().await;
+    until(4).await;
+    let page = lib.get("/dashboard").await.body;
+    assert!(!page.contains("suspended this library"), "{page}");
+    wake().await;
+    until(4).await;
+    worker.abort();
+}
+
+/// A hub before 0.28 sends no mark of the library's state: its answer is read as
+/// before.
+#[tokio::test]
+async fn a_pending_answer_without_the_state_mark_is_read() {
+    use shelfgauge::hub_client::{HubClient, HubUrl};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/api/library/pending",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({ "accounts": [], "mailbox": 3, "mark": "ab" }))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = HubClient::new(HubUrl::parse(&url).unwrap());
+    let token = shelfgauge::hub::Secret::from_text("t");
+    let answer = tokio::task::spawn_blocking(move || client.pending_held(&token, false, None, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer.mark.as_deref(), Some("ab"));
+    assert_eq!((answer.mailbox, answer.state), (Some(3), None));
+    server.abort();
 }

@@ -116,6 +116,9 @@
   <nav class="page-tabs" aria-label="Pages">
     <a href="{{ layout.urls.home() }}"{% if layout.section.is_bookshelf() %} class="active" aria-current="true"{% endif %}>Bookshelf</a>
     <a href="{{ layout.urls.explore() }}"{% if layout.section.is_explore() %} class="active" aria-current="true"{% endif %}>Explore</a>
+    {%- if layout.profile.admin %}
+    <a href="{{ layout.urls.dashboard() }}"{% if layout.section.is_dashboard() %} class="active" aria-current="true"{% endif %}>Dashboard{% if layout.waiting > 0 %} <span class="tab-count" title="Waiting for an answer">({{ layout.waiting }})</span>{% endif %}</a>
+    {%- endif %}
   </nav>
   {%- endif %}
   {%- endblock %}

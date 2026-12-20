@@ -15,11 +15,8 @@
 {%- endif %}
 
 {%- if let Some(on_hub) = on_hub %}
-{%- if let Some((text, when)) = on_hub.hub_notice %}
-<div class="notice settings-notice" role="note"><span>From the hub's operator ({{ when }}): {{ text }}</span></div>
-{%- endif %}
 {%- if on_hub.suspended %}
-<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). <a href="#on-hub">Why</a></span></div>
+<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). <a href="{{ dashboard_hub }}">Why</a></span></div>
 {%- endif %}
 {%- endif %}
 
@@ -54,28 +51,10 @@
 <section class="settings-section" id="on-hub">
   <h2>The library on the hub</h2>
   <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>{{ library.address_end }}</code>. Pair your phone on My profile → <a href="{{ devices_action }}">Phone and devices</a>; invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
+  <p>What it stores there and what the hub's operator did: <a href="{{ dashboard_hub }}">Dashboard → Hub</a>.</p>
   {%- if let Some(on_hub) = on_hub %}
   {%- if let Some(error) = on_hub.error %}
   <p class="muted">The hub cannot tell more now: {{ error }}</p>
-  {%- else %}
-  <ul class="plain-list">
-    {%- for line in on_hub.usage %}
-    <li>{{ line }}</li>
-    {%- endfor %}
-  </ul>
-  {%- for line in on_hub.standing %}
-  <p>{{ line }}</p>
-  {%- endfor %}
-  {%- if on_hub.notices.is_empty() %}
-  <p class="muted">The hub's operator has not acted on this library.</p>
-  {%- else %}
-  <h3>From the hub's operator</h3>
-  <ul class="plain-list">
-    {%- for n in on_hub.notices %}
-    <li><span class="muted">{{ n.when }}</span> {{ n.text }}{% if !n.reason.is_empty() %} Reason: {{ n.reason }}{% endif %}</li>
-    {%- endfor %}
-  </ul>
-  {%- endif %}
   {%- endif %}
   {%- endif %}
 </section>
@@ -191,6 +170,38 @@
     </div>
   </form>
 </section>
+
+{%- if let Some(sharing) = sharing %}
+<section class="settings-section" id="hub-sharing">
+  <h2>Sharing books</h2>
+  {%- if sharing.hub_shares == Some(false) %}
+  <p class="muted">This hub does not share books between libraries: its operator decides. People with access see the catalog only.</p>
+  {%- else %}
+  {%- if sharing.hub_shares.is_none() %}
+  <p class="muted">The hub could not be reached; what is saved here takes effect once it shares books between libraries.</p>
+  {%- endif %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="sharing">
+    <div class="field">
+      <label class="check"><input type="checkbox" name="enabled" value="on"{% if sharing.on %} checked{% endif %} aria-describedby="sharing-hint"> Share books with people who have access</label>
+      <p class="hint" id="sharing-hint">A person with access asks for a book of a folder you show to other libraries; this library sends a copy while this computer is on. The copy stays on the hub for a few days, and on their devices for good: it cannot be taken back. You answer for what you share: share only books you have the right to share (in the public domain, under an open licence, your own work, or with the rights holder’s permission).</p>
+    </div>
+    <div class="field">
+      <label for="sharing-books">Books per person and day</label>
+      <input type="number" id="sharing-books" name="books_per_day" min="1" max="{{ sharing.max_books_per_day }}" value="{{ sharing.books_per_day }}" required>
+    </div>
+    <div class="field">
+      <label for="sharing-days">Days a copy stays on the hub</label>
+      <input type="number" id="sharing-days" name="copy_days" min="1" max="{{ sharing.max_copy_days }}" value="{{ sharing.copy_days }}" required>
+      <p class="hint">This hub allows at most {{ sharing.max_books_per_day }} books a day and {{ sharing.max_copy_days }} days.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+  {%- endif %}
+</section>
+{%- endif %}
 
 {%- else %}
 {%- if let Some(registering) = registering %}

@@ -591,7 +591,7 @@ function setupScroll(sidebar) {
 
 function setupScan() {
   const banner = document.getElementById("scan-banner");
-  // The top bar's button and those of the settings page.
+  // The top bar's button, the Dashboard's and the settings page's (Rescan now).
   const forms = document.querySelectorAll("form.rescan");
   if (!banner) {
     return;

@@ -7,7 +7,7 @@
 //! deletes it on the hub: the hub keeps the *reply allowance* apart, so the library may
 //! still reply within `[mail] library_reply_days`.
 //!
-//! The admin replies on Settings → Letters ([`reply`]): the reply is recorded here
+//! The admin replies on Dashboard → Letters ([`reply`]): the reply is recorded here
 //! (direction `out`, `sent_at` `NULL`) and the library's next round sends it
 //! ([`send_pending`]) from the library's address, sealed with its mail key to the key
 //! the person's last letter came with, marked `by_person` (written by a person, not
@@ -130,7 +130,7 @@ pub fn keep(conn: &Connection, opened: &Opened) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// A letter as Settings → Letters shows it; `at` is when the hub took a letter in, and
+/// A letter as Dashboard → Letters shows it; `at` is when the hub took a letter in, and
 /// when the admin wrote a reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -266,15 +266,19 @@ pub fn conversations(
     Ok(all)
 }
 
-/// The letters in that have not been answered by a later reply (an automatic letter
-/// answers none): how many.
-pub fn unanswered(conn: &Connection) -> Result<usize, StorageError> {
+/// The days a library may reply when its hub did not say (the hub's default).
+pub const DEFAULT_REPLY_DAYS: u32 = 30;
+
+/// How many people wrote a letter that no later reply answered (an automatic letter
+/// answers none) and that the library may still answer: not older than `reply_days`
+/// (the hub's `[mail] library_reply_days`) at `now`.
+pub fn unanswered(conn: &Connection, reply_days: u32, now: i64) -> Result<usize, StorageError> {
     Ok(conn.query_row(
         "SELECT count(DISTINCT correspondent) FROM hub_letters i
-         WHERE direction = 'in' AND NOT EXISTS (
+         WHERE direction = 'in' AND at > ?1 AND NOT EXISTS (
            SELECT 1 FROM hub_letters o WHERE o.direction = 'out' AND o.event IS NULL
              AND o.correspondent = i.correspondent AND o.at >= i.at)",
-        [],
+        [now - i64::from(reply_days) * 86_400],
         |r| r.get::<_, i64>(0),
     )? as usize)
 }
@@ -639,7 +643,7 @@ fn refuse(userdata: &UserData, id: i64, code: &str) -> Result<(), StorageError> 
     Ok(())
 }
 
-/// A refusal of a letter in words, for Settings → Letters.
+/// A refusal of a letter in words, for Dashboard → Letters.
 pub fn refusal_text(code: &str) -> &'static str {
     match code {
         "no_reply_allowance" => "the time to reply to this letter is over",

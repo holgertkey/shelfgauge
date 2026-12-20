@@ -574,10 +574,10 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("profile-menu"));
     assert!(page.body.contains("Anna") && page.body.contains("The profile was added."));
-    // Settings keeps a short section: the count and the way to the page (V3 Phase 44.2).
+    // Settings lists it among its pages, with the count (V3 Phases 44.2 and 56.2).
     let settings = lib.get("/settings", Some(&owner_token)).await.body;
     assert!(
-        settings.contains("id=\"profiles\"") && settings.contains("2 profiles"),
+        settings.contains("id=\"pages\"") && settings.contains("2 profiles"),
         "{settings}"
     );
     assert!(
@@ -954,6 +954,10 @@ async fn the_first_profile_goes_when_another_admin_stays() {
         "/settings/profiles",
         "/settings/server",
         "/settings/hub",
+        "/dashboard",
+        "/dashboard/hub",
+        "/dashboard/readers",
+        "/dashboard/letters",
         "/profile",
         "/profile/devices",
         "/stats",
@@ -961,9 +965,14 @@ async fn the_first_profile_goes_when_another_admin_stays() {
         let page = lib.get(uri, Some(&token)).await;
         assert_eq!(page.status, StatusCode::OK, "{uri}: {}", page.body);
     }
+    // The admin log, with its last entries on the Dashboard.
+    for uri in ["/dashboard/log", "/dashboard"] {
+        let page = lib.get(uri, Some(&token)).await.body;
+        assert!(page.contains("class=\"plain-list admin-log\""), "{page}");
+        assert!(page.contains("Anna deleted a profile: Me"), "{page}");
+    }
     let page = lib.get("/settings/profiles", Some(&token)).await.body;
-    assert!(page.contains("id=\"admin-log\""), "{page}");
-    assert!(page.contains("Anna deleted a profile: Me"), "{page}");
+    assert!(page.contains("/dashboard/log") && !page.contains("Anna deleted a profile"));
     // Anna is the last admin now.
     let reply = lib
         .form(
@@ -984,12 +993,25 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
     let home = lib.get("/", Some(&token)).await.body;
     assert!(!home.contains("settings-link") && !home.contains("Rescan the library"));
     assert!(home.contains("My profile") && !home.contains("/settings/profiles\""));
+    assert!(home.contains(">Explore</a>") && !home.contains("/dashboard"));
+    let owner_home = lib.get("/", Some(&owner_token)).await.body;
+    assert!(owner_home.contains("<a href=\"/dashboard\">Dashboard</a>"));
     for (method, uri) in [
         ("GET", "/settings"),
         ("POST", "/settings"),
         ("GET", "/settings/profiles"),
         ("POST", "/scan"),
-        ("POST", "/settings/export"),
+        ("GET", "/dashboard"),
+        ("GET", "/dashboard/hub"),
+        ("GET", "/dashboard/readers"),
+        ("POST", "/dashboard/readers"),
+        ("GET", "/settings/readers"),
+        ("GET", "/dashboard/letters"),
+        ("POST", "/dashboard/letters"),
+        ("GET", "/dashboard/log"),
+        ("POST", "/dashboard/reread"),
+        ("POST", "/dashboard/content-cache"),
+        ("POST", "/dashboard/export"),
         ("POST", "/settings/profiles"),
         ("POST", "/settings/profiles/1/delete"),
         ("GET", "/settings/profiles/1/delete"),

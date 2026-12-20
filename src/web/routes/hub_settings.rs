@@ -1,12 +1,14 @@
 //! Settings → Hub (V3 Phase 44.1, decision 2): everything about the library on its
 //! hub in one place, for admins, in the order it is needed: the hub's address (its
 //! own form, applied at once); putting the library on the hub (the registration in
-//! the background, Phase 44), right below it; once it is there, its state (usage,
-//! probation, the unused date, the operator's notices) and **Change handle**; the
+//! the background, Phase 44), right below it; once it is there, its recovery code and
+//! **Change handle**, its card, who may ask for the catalog, **Sharing books**; the
 //! other `[hub]` keys (the library's name on the devices, minutes between syncs, the
 //! online mark, images; their own form, applied at once); **Change library key**;
 //! **Delete the library on the hub**. Each setting keeps its place before and after
-//! the registration.
+//! the registration. The library's state on the hub (usage, probation, the operator's
+//! notices) is on Dashboard → Hub ([`super::dashboard_hub`], V3 Phase 56.2); here only
+//! a suspension.
 //!
 //! Rights as before the move: the `[hub]` keys and the handle change only on this
 //! computer (they were on Settings → Server and hub); the registration, the key and
@@ -21,6 +23,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
+use super::dashboard_hub::{OnHubView, on_hub_view};
 use super::hub::{
     NAME_RULES, Outcome, call, configured_hub, device_name, random_error, suggest_label,
     version_refusal,
@@ -33,8 +36,9 @@ use crate::config::edit::{edit_restart_keys, file_hash, read, write};
 use crate::hub::address::read_label;
 use crate::hub_client::keys::AccountKey;
 use crate::hub_client::library_keys;
+use crate::hub_client::sharing;
 use crate::hub_client::store::{self, HubAccount, HubLibrary};
-use crate::hub_client::{ClientError, HubUrl};
+use crate::hub_client::{ClientError, HubLending, HubUrl};
 use crate::profiles::ProfileId;
 use crate::profiles::admin_log;
 use crate::web::layout::{Layout, SidebarMode};
@@ -67,6 +71,23 @@ struct LibraryView {
     key_generation: Option<u32>,
     /// The hub holds other keys of the library than this computer.
     keys_differ: bool,
+}
+
+/// **Share books with people who have access** (V3 Phase 52,
+/// [`crate::hub_client::sharing`]): off by default, offered only while the hub shares
+/// books between libraries, with the books per person and day and the days a copy
+/// stays, each within the hub's most.
+struct SharingView {
+    /// Whether the hub shares books between libraries (`None`: not reached).
+    hub_shares: Option<bool>,
+    /// The switch.
+    on: bool,
+    /// Books per person and day, and the hub's most.
+    books_per_day: u32,
+    max_books_per_day: u32,
+    /// Days a copy stays, and the hub's most.
+    copy_days: u32,
+    max_copy_days: u32,
 }
 
 /// What the form that creates the library needs.
@@ -117,8 +138,12 @@ struct HubSettingsPage {
     settings_action: String,
     profiles_action: String,
     devices_action: String,
-    /// Settings → Readers from other libraries (V3 Phase 50).
+    /// Dashboard → Readers from other libraries (V3 Phase 50).
     readers_link: String,
+    /// Dashboard → Hub.
+    dashboard_hub: String,
+    /// Sharing books, when the library is on its hub.
+    sharing: Option<SharingView>,
     /// The library's recovery code (V3 Phase 48.1), when it is on its hub.
     recovery: Option<super::hub_recovery::RecoveryView>,
     /// A code just made, shown once.
@@ -167,6 +192,7 @@ fn done_text(done: Option<&str>) -> Option<String> {
                  by the old ones, so everyone who looked the library up sees a signed \
                  change. Requests sealed to the old keys still open for 30 days."
             }
+            "sharing" => "Saved.",
             "restore_cancelled" => {
                 "The restore was cancelled. Whoever started it knows the library's recovery \
                  code: make a new one now (below)."
@@ -325,6 +351,10 @@ async fn page_response(
         }
         None => None,
     };
+    let sharing = match &on_hub {
+        Some(on_hub) => Some(sharing_view(state, on_hub.lending.clone()).await?),
+        None => None,
+    };
     let restore = match &library {
         None if registering.is_none() => {
             Some(super::hub_recovery::restore_view(state, &config.hub.url).await?)
@@ -358,7 +388,9 @@ async fn page_response(
         settings_action: urls.settings(),
         profiles_action: urls.manage_profiles(),
         devices_action: urls.profile_devices(),
-        readers_link: urls.settings_readers(),
+        readers_link: urls.dashboard_readers(),
+        dashboard_hub: urls.dashboard_hub(),
+        sharing,
         recovery,
         new_code,
         restore,
@@ -369,6 +401,44 @@ async fn page_response(
         render(&page)?,
     )
         .into_response())
+}
+
+/// The sharing form, within what the hub allows (`lending`, as in [`OnHubView`]).
+async fn sharing_view(
+    state: &AppState,
+    lending: Option<Option<HubLending>>,
+) -> Result<SharingView, AppError> {
+    let hub_shares = lending
+        .as_ref()
+        .map(|l| l.as_ref().is_some_and(|l| l.outsiders));
+    let lending = lending.flatten();
+    let settings = super::profiles::user(state, |_, conn| Ok(sharing::settings(conn)?)).await?;
+    let max_books_per_day = lending
+        .as_ref()
+        .and_then(|l| l.book_requests_per_day)
+        .unwrap_or(3);
+    let max_copy_days = lending
+        .as_ref()
+        .and_then(|l| l.max_lent_copy_days)
+        .unwrap_or(3);
+    let effective = sharing::Effective::of(
+        &settings,
+        Some(&HubLending {
+            access_request_days: 0,
+            max_record_bytes: 0,
+            outsiders: true,
+            book_requests_per_day: Some(max_books_per_day),
+            max_lent_copy_days: Some(max_copy_days),
+        }),
+    );
+    Ok(SharingView {
+        hub_shares,
+        on: settings.enabled,
+        books_per_day: effective.books_per_day,
+        max_books_per_day,
+        copy_days: effective.copy_days,
+        max_copy_days,
+    })
 }
 
 /// The library as the page shows it, with its card and keys.
@@ -456,6 +526,15 @@ pub(crate) struct HubSettingsForm {
     card_description: String,
     #[serde(default)]
     card_languages: String,
+    /// `sharing`: the switch (`on` when checked).
+    #[serde(default)]
+    enabled: Option<String>,
+    /// `sharing`: books per person and day.
+    #[serde(default)]
+    books_per_day: Option<u32>,
+    /// `sharing`: days a copy stays.
+    #[serde(default)]
+    copy_days: Option<u32>,
     /// A recovery code typed in (the library's, or the owner's own; V3 Phase 48.1).
     #[serde(default)]
     code: String,
@@ -597,6 +676,19 @@ pub(crate) async fn save(
             state.ask_library_refresh();
             Outcome::Done("mode")
         }
+        ("sharing", Some(_)) => {
+            let settings = sharing::Settings {
+                enabled: form.enabled.as_deref() == Some("on"),
+                books_per_day: form.books_per_day.filter(|n| (1..=100).contains(n)),
+                copy_days: form.copy_days.filter(|n| (1..=30).contains(n)),
+            };
+            tracing::info!(enabled = settings.enabled, "sharing books changed");
+            super::profiles::user(&state, move |_, conn| {
+                Ok(sharing::set_settings(conn, &settings)?)
+            })
+            .await?;
+            Outcome::Done("sharing")
+        }
         ("change_keys", Some(_)) => {
             let generation = super::profiles::user(&state, |_, conn| {
                 Ok(library_keys::change_keys(conn, now())?)
@@ -626,8 +718,8 @@ pub(crate) async fn save(
             Outcome::Refused("The library is on the hub already.".to_owned())
         }
         (
-            "handle" | "rotate" | "delete" | "card" | "mode" | "change_keys" | "make_code"
-            | "cancel_restore",
+            "handle" | "rotate" | "delete" | "card" | "mode" | "sharing" | "change_keys"
+            | "make_code" | "cancel_restore",
             None,
         ) => Outcome::Refused("The library is not on the hub yet.".to_owned()),
         _ => return Err(AppError::BadRequest("unknown action".to_owned())),
@@ -773,268 +865,6 @@ async fn save_config(
     }
     tracing::info!("hub settings saved and applied");
     Ok(Ok(true))
-}
-
-/// The library on its hub as the page shows it: the operator's message, the
-/// suspension, the quotas and what the operator did, with the reasons.
-#[derive(Debug, Default)]
-struct OnHubView {
-    /// Why the hub could not tell.
-    error: Option<String>,
-    /// The operator's message to everyone, with its date.
-    hub_notice: Option<(String, String)>,
-    suspended: bool,
-    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`, then
-    /// today's traffic with other libraries.
-    usage: Vec<String>,
-    /// Newest first.
-    notices: Vec<OperatorNoticeView>,
-    /// Probation and the deletion as unused, one sentence each (V3 Phase 44).
-    standing: Vec<String>,
-    /// Whether the library can no longer change its handle (it was used).
-    handle_held: bool,
-    /// The names of deleted members nobody gets yet: `olga until 3 Jun 2027`.
-    held_names: Vec<String>,
-    /// The hub deleted the library as unused: its hub data here was just cleared.
-    removed: bool,
-}
-
-/// One action of the operator.
-#[derive(Debug)]
-struct OperatorNoticeView {
-    when: String,
-    text: String,
-    reason: String,
-}
-
-/// A byte count as `12.0 MiB`.
-fn size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// `used of max` (`max` 0: no limit).
-fn of(used: String, max: u64, max_text: impl Fn(u64) -> String) -> String {
-    match max {
-        0 => format!("{used} (no limit)"),
-        max => format!("{used} of {}", max_text(max)),
-    }
-}
-
-/// What an operator notice says, with the account's profile name when it is known.
-fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, String)]) -> String {
-    let who = || {
-        let name = (notice.account.as_deref())
-            .and_then(|id| names.iter().find(|(account, _)| account == id))
-            .map(|(_, name)| name.clone());
-        match name {
-            Some(name) => format!("The account of {name}"),
-            None => "An account of the library".to_owned(),
-        }
-    };
-    match notice.kind.as_str() {
-        "suspended" => "The hub's operator suspended the library: it and its members can only \
-                        read and export for now."
-            .to_owned(),
-        "resumed" => "The hub's operator lifted the library's suspension.".to_owned(),
-        "takedown" => format!(
-            "The hub's operator took a book down ({}); it cannot be sent to the hub again.",
-            notice.detail.trim_start_matches("publication=")
-        ),
-        "quota" => format!(
-            "The hub's operator changed the library's quotas ({}).",
-            notice.detail
-        ),
-        "account_suspended" => format!("{} was suspended: it can only read and export.", who()),
-        "account_resumed" => format!("{} is no longer suspended.", who()),
-        "account_deleted" => format!("{} was deleted by the hub's operator.", who()),
-        "probation_ended" => "The hub's operator ended the library's probation.".to_owned(),
-        "probation_extended" => format!(
-            "The hub's operator extended the library's probation{}.",
-            (notice.detail.strip_prefix("until="))
-                .and_then(|at| at.parse::<i64>().ok())
-                .map(|at| format!(" until {}", date(at)))
-                .unwrap_or_default()
-        ),
-        "established" => {
-            "The library is established on the hub: should it ever be deleted there, its \
-             handle is not given to another library soon."
-                .to_owned()
-        }
-        "unestablished" => "The hub's operator took the library's established status away: it is \
-             established again after another month online."
-            .to_owned(),
-        "keys_reset" => "The hub's operator removed the library's keys and card, as asked: the \
-                         library published new ones; people who looked the library up before \
-                         are warned that its keys changed."
-            .to_owned(),
-        other => format!("The hub's operator: {other}."),
-    }
-}
-
-/// The lines about today's traffic with other libraries for "The library on the
-/// hub" (V3 Phase 56): what the library received and sent, and its requests the hub
-/// refused by a limit, by reason. Never what its people did: the hub does not send
-/// it.
-fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
-    let mut lines = vec![format!(
-        "Today with other libraries: {} requests and letters received, {} answers sent, \
-         {} replies to letters, {} automatic letters, {} reads of your catalog, {} books \
-         shared, {} reads of them",
-        today.mailbox_received,
-        today.replies,
-        today.letters_replied,
-        today.letters_automatic,
-        today.audience_reads,
-        today.copies_shared,
-        today.shared_reads
-    )];
-    if !today.refused.is_empty() {
-        let reasons: Vec<String> = (today.refused.iter())
-            .map(|(code, n)| format!("{} {n}", refusal_text(code)))
-            .collect();
-        lines.push(format!(
-            "Refused by the hub's limits today: {}",
-            reasons.join(", ")
-        ));
-    }
-    lines
-}
-
-/// A limit refusal's error code in words.
-fn refusal_text(code: &str) -> &str {
-    match code {
-        "rate_limited" => "too many requests",
-        "quota_exceeded" => "over the quota",
-        "hub_full" => "the hub full",
-        "too_large" => "too large",
-        "device_limit" => "too many devices",
-        "invite_limit" => "too many invites",
-        "mailbox_full" => "a full mailbox",
-        "mail_limit" => "too many letters",
-        "library_limit" => "too many libraries",
-        "book_limit" => "too many book requests",
-        other => other,
-    }
-}
-
-/// The library as its hub sees it (one call each to `/api/info` and
-/// `/api/library/state`).
-async fn on_hub_view(state: &AppState, library: &store::HubLibrary) -> Result<OnHubView, AppError> {
-    let (url, token) = (library.hub_url.clone(), library.token.clone());
-    let fetched = call(state, url, move |c| {
-        Ok((c.info()?, c.library_state(&token)?))
-    })
-    .await?;
-    let (info, hub_state) = match fetched {
-        Ok(fetched) => fetched,
-        Err(e) => {
-            let removed = {
-                let (state, library, e) = (state.clone(), library.clone(), e.clone());
-                crate::web::blocking(move || {
-                    crate::web::hub_sync::removed_as_unused(&state, &library, &e)
-                })
-                .await??
-            };
-            if removed {
-                return Ok(OnHubView {
-                    removed: true,
-                    ..OnHubView::default()
-                });
-            }
-            return Ok(OnHubView {
-                error: Some(e.user_text()),
-                ..OnHubView::default()
-            });
-        }
-    };
-    if library.unused_delete_at != hub_state.unused_delete_at {
-        let at = hub_state.unused_delete_at;
-        super::profiles::user(state, move |_, conn| {
-            Ok(store::set_unused_delete_at(conn, at)?)
-        })
-        .await?;
-    }
-    let mut standing = Vec::new();
-    if let Some(at) = hub_state.unused_delete_at {
-        standing.push(format!(
-            "Nobody has used the library on the hub yet: it will be deleted on {} unless \
-             someone signs in on a device or a book is sent to a phone.",
-            date(at)
-        ));
-    }
-    if let Some(until) = hub_state.probation_until {
-        standing.push(format!(
-            "New on the hub: until {} it may store less and invite fewer people (shown \
-             above).",
-            date(until)
-        ));
-    }
-    let held_names = (hub_state.held_names.iter())
-        .map(|h| match h.until {
-            Some(until) => format!("{} until {}", h.name, date(until)),
-            None => format!("{} for good", h.name),
-        })
-        .collect();
-    let names: Vec<(String, String)> = super::profiles::user(state, |_, conn| {
-        let mut names = Vec::new();
-        for account in store::accounts(conn)? {
-            if let (Some(id), Some(profile)) = (
-                account.account,
-                crate::profiles::store::get(conn, account.profile)?,
-            ) {
-                names.push((id.to_string(), profile.name));
-            }
-        }
-        Ok(names)
-    })
-    .await?;
-    let usage = &hub_state.usage;
-    let quotas = &hub_state.quotas;
-    let mut usage_lines = vec![
-        format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
-        format!(
-            "Books: {}",
-            of(
-                usage.publications.to_string(),
-                quotas.max_publications,
-                |n| n.to_string()
-            )
-        ),
-        format!(
-            "Accounts: {}",
-            of(usage.accounts.to_string(), quotas.max_accounts, |n| n
-                .to_string())
-        ),
-    ];
-    usage_lines.extend(today_lines(&hub_state.today));
-    Ok(OnHubView {
-        error: None,
-        hub_notice: info.notice.map(|n| (n.text, date(n.at))),
-        suspended: hub_state.suspended,
-        usage: usage_lines,
-        notices: (hub_state.notices.iter().rev())
-            .map(|n| OperatorNoticeView {
-                when: date_time(n.at),
-                text: notice_text(n, &names),
-                reason: n.reason.clone(),
-            })
-            .collect(),
-        standing,
-        handle_held: hub_state.handle_held,
-        held_names,
-        removed: false,
-    })
 }
 
 /// Puts the library on `[hub] url` with its handle, the owner profile's account and
@@ -1361,7 +1191,12 @@ async fn delete_library(state: &AppState, library: HubLibrary) -> Result<Outcome
         Ok(()) | Err(ClientError::Hub { status: 401, .. }) => {}
         Err(e) => return Ok(Outcome::Refused(e.user_text())),
     }
-    super::profiles::user(state, |_, conn| Ok(store::forget_library(conn)?)).await?;
+    super::profiles::user(state, |state, conn| {
+        store::forget_library(conn)?;
+        state.count_waiting(conn)?;
+        Ok(())
+    })
+    .await?;
     tracing::info!("library deleted on the hub");
     Ok(Outcome::Done("deleted"))
 }
@@ -1378,35 +1213,4 @@ pub(crate) async fn log_act(
         Ok(admin_log::record(conn, Some(by), act, &detail, now())?)
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn todays_refusals_are_told_in_words() {
-        let mut today = crate::hub::operator::LibraryDay {
-            mailbox_received: 2,
-            letters_replied: 1,
-            letters_automatic: 4,
-            ..Default::default()
-        };
-        assert_eq!(today_lines(&today).len(), 1, "no refusals, no line");
-        today.refused.insert("rate_limited".into(), 3);
-        today.refused.insert("mailbox_full".into(), 1);
-        let lines = today_lines(&today);
-        assert!(
-            lines[0].contains("2 requests and letters received"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[0].contains("1 replies to letters, 4 automatic letters"),
-            "{lines:?}"
-        );
-        assert_eq!(
-            lines[1],
-            "Refused by the hub's limits today: a full mailbox 1, too many requests 3"
-        );
-    }
 }

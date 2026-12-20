@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Automatic letters</h1>
-<p class="muted">Letters the library writes by itself to people of other libraries, while this computer is on. They are marked automatic, and a reply comes to <a href="{{ letters_action }}">Letters</a>. The answer itself (access, a book, a refusal) always reaches the person, also with the letter switched off. The hub sees who gets a letter and when, never what is written.</p>
+<p class="muted">Letters the library writes by itself to people of other libraries, while this computer is on. They are marked automatic, and a reply comes to <a href="{{ letters_action }}">Dashboard → Letters</a>. The answer itself (access, a book, a refusal) always reaches the person, also with the letter switched off. The hub sees who gets a letter and when, never what is written.</p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}

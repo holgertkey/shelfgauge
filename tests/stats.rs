@@ -358,12 +358,16 @@ async fn duplicates_are_listed_never_merged() {
     for path in ["war.fb2", "pack.zip/war.fb2", "copies/b.zip/same.fb2"] {
         lib.id_of(path);
     }
-    // The notice on Explore.
-    let home = server.main("/explore").await;
+    // The notice, on the Dashboard for an admin.
+    let dashboard = server.main("/dashboard").await;
     assert!(
-        home.contains("<a href=\"/duplicates\">2 books have identical copies</a>"),
-        "{home}"
+        dashboard.contains(
+            "<span>2 books have identical copies</span> <a href=\"/duplicates\">Show ›</a>"
+        ),
+        "{dashboard}"
     );
+    let home = server.main("/explore").await;
+    assert!(!home.contains("identical copies"), "{home}");
     assert!(home.contains("<a class=\"stats-link\" href=\"/stats\">Library statistics ›</a>"));
 }
 

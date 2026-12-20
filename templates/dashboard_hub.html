@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>The library on the hub</h1>
+{%- if let Some((handle, hub_url)) = library %}
+<p class="muted"><code>{{ handle }}</code> on <code>{{ hub_url }}</code>, as the hub sees it now. What is set is in <a href="{{ layout.urls.settings_hub() }}">Settings → Hub</a>. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+{%- if let Some((text, when)) = on_hub.hub_notice %}
+<div class="notice settings-notice" role="note"><span>From the hub's operator ({{ when }}): {{ text }}</span></div>
+{%- endif %}
+{%- if on_hub.suspended %}
+<div class="notice settings-notice error" role="alert"><span>The hub's operator suspended this library: it and its members can read and export their data, but nothing new reaches the hub (books, marks, invites). The reason is below.</span></div>
+{%- endif %}
+{%- if let Some(error) = on_hub.error %}
+<p>The hub cannot tell now: {{ error }}</p>
+{%- else %}
+<section class="settings-section" id="usage">
+  <h2>In use</h2>
+  <ul class="plain-list">
+    {%- for line in on_hub.usage %}
+    <li>{{ line }}</li>
+    {%- endfor %}
+  </ul>
+  {%- for line in on_hub.standing %}
+  <p>{{ line }}</p>
+  {%- endfor %}
+</section>
+
+<section class="settings-section" id="notices">
+  <h2>From the hub's operator</h2>
+  {%- if on_hub.notices.is_empty() %}
+  <p class="muted">The hub's operator has not acted on this library.</p>
+  {%- else %}
+  <ul class="plain-list">
+    {%- for n in on_hub.notices %}
+    <li><span class="muted">{{ n.when }}</span> {{ n.text }}{% if !n.reason.is_empty() %} Reason: {{ n.reason }}{% endif %}</li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
+</section>
+{%- endif %}
+{%- else %}
+<p>The library is not on a hub: put it on one in <a href="{{ layout.urls.settings_hub() }}">Settings → Hub</a>. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+{%- endif %}
+{% endblock %}

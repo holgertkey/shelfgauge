@@ -5,11 +5,8 @@
   {%- for section in sections %}
   <a href="#{{ section.id }}">{{ section.title }}</a>
   {%- endfor %}
-  <a href="#hub">Hub</a>
-  <a href="#server">Server</a>
-  <a href="#profiles">Profiles</a>
+  <a href="#pages">More settings</a>
   <a href="#browser">This browser</a>
-  <a href="#maintenance">Maintenance</a>
   <a href="#about">About</a>
 </nav>
 {%- for notice in notices %}
@@ -61,29 +58,15 @@
   </div>
 </form>
 
-<section class="settings-section" id="hub">
-  <h2>Hub</h2>
-  <p class="muted">Reading on phones and anywhere else: the hub’s address, putting the library on it, its handle and key, in <a href="{{ layout.urls.settings_hub() }}">Settings → Hub</a>; requests for the catalog from people of other libraries in <a href="{{ layout.urls.settings_readers() }}">Readers from other libraries</a>; letters to the library and its replies in <a href="{{ layout.urls.settings_letters() }}">Letters</a>, and what it writes by itself in <a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a>. Each person pairs their own phone on My profile → <a href="{{ layout.urls.profile_devices() }}">Phone and devices</a>.</p>
-</section>
-
-<section class="settings-section" id="server">
-  <h2>Server</h2>
-  {%- if layout.profile.remote %}
-  <p class="muted">These change only on the computer with the library: changing them from another device could cut off access to this page.</p>
-  {%- else %}
-  <p class="muted">Change them in <a href="{{ layout.urls.settings_action("server") }}">Settings → Server</a> (applied by a restart), or in config.toml.</p>
-  {%- endif %}
-  <dl class="facts settings-facts">
-    {%- for row in server %}
-    <dt>{{ row.label }}</dt>
-    <dd>{% if row.label == "Allowed hosts" && !allowed_hosts.is_empty() %}<ul class="plain-list">{% for host in allowed_hosts %}<li>{{ host }}</li>{% endfor %}</ul>{% else %}{{ row.value }}{% endif %}{% if !row.note.is_empty() %} <span class="muted">({{ row.note }})</span>{% endif %}</dd>
-    {%- endfor %}
-  </dl>
-</section>
-
-<section class="settings-section" id="profiles">
-  <h2>Profiles</h2>
-  <p class="muted">{% if profile_count == 1 %}One profile{% else %}{{ profile_count }} profiles{% endif %}: who reads here, their roles, PINs and passwords, invites to the hub, in <a href="{{ layout.urls.manage_profiles() }}">Settings → Profiles</a>.</p>
+<section class="settings-section" id="pages">
+  <h2>More settings</h2>
+  <ul class="settings-list settings-pages">
+    <li><a href="{{ layout.urls.settings_hub() }}">Hub</a> <span class="muted">the hub’s address, the library on it, its handle, card and keys, sharing books</span></li>
+    <li><a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a> <span class="muted">what the library writes by itself to people of other libraries</span></li>
+    <li>{% if layout.profile.remote %}Server{% else %}<a href="{{ layout.urls.settings_action("server") }}">Server</a>{% endif %} <span class="muted">the address, other devices, a restart, a copy of the library{% if layout.profile.remote %} (only on the computer with the library){% endif %}</span></li>
+    <li><a href="{{ layout.urls.manage_profiles() }}">Profiles</a> <span class="muted">{% if profile_count == 1 %}one profile{% else %}{{ profile_count }} profiles{% endif %}: who reads here, their roles, PINs and passwords, invites to the hub</span></li>
+  </ul>
+  <p class="hint">What waits for you, the state of the library and its maintenance are on the <a href="{{ layout.urls.dashboard() }}">Dashboard</a>.</p>
 </section>
 
 <section class="settings-section" id="browser">
@@ -100,47 +83,6 @@
       <p class="hint">Focus mode hides everything but the text in reading mode (the <kbd>f</kbd> key).</p>
     </div>
     <p class="browser-done muted" role="status"></p>
-  </div>
-</section>
-
-<section class="settings-section" id="maintenance">
-  <h2>Maintenance</h2>
-  {%- if scan_running %}
-  <p class="notice">A scan is running; the actions that use the index are available when it has finished.</p>
-  {%- endif %}
-  <div class="actions">
-    <div class="action">
-      <form class="rescan" action="{{ layout.urls.scan() }}" method="post">
-        <input type="hidden" name="back" value="settings">
-        <button type="submit"{% if scan_running %} disabled{% endif %}>Rescan</button>
-      </form>
-      <p class="hint">Finds new, changed, moved and removed books.</p>
-    </div>
-    <div class="action">
-      <form action="{{ reread_action }}" method="post">
-        <button type="submit"{% if scan_running %} disabled{% endif %}>Re-read all books</button>
-      </form>
-      <p class="hint">A scan that parses every book again, also unchanged ones: after an update of shelfgauge that reads some books better, or a damaged cache. Takes long on big libraries.</p>
-    </div>
-    <div class="action">
-      <form action="{{ cache_action }}" method="post">
-        <button type="submit"{% if scan_running %} disabled{% endif %}>Clear the content cache</button>
-      </form>
-      <p class="hint">Books are parsed again when they are opened. Covers are kept; they are made again only by re-reading.</p>
-    </div>
-    <div class="action">
-      <form action="{{ export_action }}" method="post">
-        <button type="submit"{% if scan_running %} disabled{% endif %}>Export annotations</button>
-      </form>
-      <p class="hint">Writes Markdown files with all bookmarks, quotes and notes to .shelfgauge/annotations/, as <code>shelfgauge annotations export</code> does.</p>
-    </div>
-    <div class="action">
-      <form action="{{ clear_reading_action }}" method="post">
-        <input type="hidden" name="back" value="settings">
-        <button type="submit">Clear “Currently reading”</button>
-      </form>
-      <p class="hint">Empties the list on the library page; where you stopped in each book is kept.</p>
-    </div>
   </div>
 </section>
 

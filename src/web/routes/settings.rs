@@ -1,5 +1,7 @@
-//! The settings page: the `config.toml` form, the read-only server settings, this
-//! browser's settings, maintenance actions and facts about the library.
+//! The settings page: the `config.toml` form, the list of the settings' own pages (Hub,
+//! Automatic letters, Server, Profiles), this browser's settings and facts about the
+//! library. What waits, the maintenance and the state of things are on the Dashboard
+//! ([`super::dashboard`], V3 Phase 56.2).
 //!
 //! Saving edits the file (see [`crate::config::edit`]) and swaps the
 //! [`LiveConfig`](crate::config::LiveConfig): `[library]`, `[reader]` and
@@ -20,9 +22,8 @@ use serde::Deserialize;
 
 use super::date_time;
 use super::figures::{count, duration, file_size, group_digits};
-use crate::annotations::attach;
+use crate::config::Config;
 use crate::config::edit::{self, FIELDS, FieldKind, FieldValue, field, file_hash};
-use crate::config::{Config, ServerConfig};
 use crate::storage::scans::last_scan;
 use crate::storage::stats::{LeavingBooks, leaving_books};
 use crate::web::layout::{Layout, SidebarMode};
@@ -116,11 +117,10 @@ struct SectionView {
     fields: Vec<FieldView>,
 }
 
-/// A read-only value (server settings, facts about the library).
+/// A fact about the library.
 struct Row {
     label: &'static str,
     value: String,
-    note: String,
     /// A link after the value (to measure the cache sizes).
     link: Option<(String, &'static str)>,
 }
@@ -134,16 +134,10 @@ struct SettingsPage {
     rev: String,
     can_save: bool,
     sections: Vec<SectionView>,
-    server: Vec<Row>,
-    allowed_hosts: Vec<String>,
     scan_running: bool,
-    reread_action: String,
-    cache_action: String,
-    export_action: String,
-    clear_reading_action: String,
     about: Vec<Row>,
     unknown_keys: Vec<String>,
-    /// The number of profiles (the short Profiles section).
+    /// The number of profiles.
     profile_count: usize,
 }
 
@@ -215,13 +209,6 @@ impl Loaded {
     fn can_save(&self) -> bool {
         self.text.is_some() && self.file.is_some() && self.error.is_none()
     }
-
-    /// The file's `[server]` settings, normalized, if the file is valid.
-    fn server(&self) -> Option<ServerConfig> {
-        let mut config = self.file.clone()?;
-        config.validate().ok()?;
-        Some(config.server)
-    }
 }
 
 /// What the form shows: the values of a config or what was submitted.
@@ -247,12 +234,6 @@ pub(crate) struct Done {
     saved: Option<String>,
     /// The save may add books at the next scan.
     more: Option<String>,
-    /// A maintenance action: `reread`, `busy`, `cache` or `export`.
-    done: Option<String>,
-    /// Its count (files removed, annotations exported).
-    n: Option<u64>,
-    /// Its second count (export files).
-    books: Option<u64>,
     /// Measure the cache sizes (a directory walk: slow on big libraries).
     sizes: Option<String>,
 }
@@ -414,34 +395,6 @@ fn done_notices(done: &Done) -> Vec<Notice> {
             });
         }
     }
-    let n = done.n.unwrap_or(0);
-    match done.done.as_deref() {
-        Some("reread") => notices.push(Notice::new(
-            "ok",
-            "Re-reading all books: the progress is shown above.",
-        )),
-        Some("busy") => notices.push(Notice::new(
-            "info",
-            "A scan is already running; try again when it has finished.",
-        )),
-        Some("cache") => notices.push(Notice::new(
-            "ok",
-            format!(
-                "The content cache was cleared ({} removed). Books are parsed again when \
-                 they are opened.",
-                count(n, "file", "files")
-            ),
-        )),
-        Some("export") => notices.push(Notice::new(
-            "ok",
-            format!(
-                "Exported {} of {} to .shelfgauge/annotations/.",
-                count(n, "annotation", "annotations"),
-                count(done.books.unwrap_or(0), "book", "books")
-            ),
-        )),
-        _ => {}
-    }
     notices
 }
 
@@ -519,7 +472,6 @@ fn build(
         (None, Some(file)) => Values::Config(file),
         (None, None) => Values::Config(&running),
     };
-    let urls = state.urls();
     Ok(SettingsPage {
         layout: Layout::new(
             state,
@@ -531,13 +483,7 @@ fn build(
         rev: loaded.rev.clone(),
         can_save: loaded.can_save(),
         sections: sections(&values, &errors),
-        server: server_rows(state, loaded.server().as_ref()),
-        allowed_hosts: state.server().allowed_hosts.clone(),
         scan_running: state.scan().is_running(),
-        reread_action: urls.settings_action("reread"),
-        cache_action: urls.settings_action("content-cache"),
-        export_action: urls.settings_action("export"),
-        clear_reading_action: urls.clear_reading(),
         about: about(state, conn, false)?,
         unknown_keys: loaded.unknown_keys.clone(),
         profile_count: crate::profiles::store::count(&state.userdata().lock())?,
@@ -562,93 +508,6 @@ fn leaving(state: &AppState, conn: &Connection, config: &Config) -> Result<Leavi
     )?)
 }
 
-/// The `[server]` rows: the running values, with what overrides them or differs in
-/// the file.
-fn server_rows(state: &AppState, file: Option<&ServerConfig>) -> Vec<Row> {
-    let running = state.server();
-    let overrides = state.overrides();
-    let restart = |file_value: Option<String>, running_value: &str| match file_value {
-        Some(v) if v != running_value => {
-            format!("config.toml now says {v}; restart shelfgauge to apply it")
-        }
-        _ => String::new(),
-    };
-    let bind = running.bind.to_string();
-    let port = running.port.to_string();
-    let hosts = if running.allowed_hosts.is_empty() {
-        "none".to_owned()
-    } else {
-        running.allowed_hosts.join(", ")
-    };
-    let file_hosts = file.map(|f| {
-        if f.allowed_hosts.is_empty() {
-            "none".to_owned()
-        } else {
-            f.allowed_hosts.join(", ")
-        }
-    });
-    vec![
-        Row {
-            link: None,
-            label: "Address",
-            note: match overrides.bind {
-                Some(_) => format!(
-                    "--bind overrides {} from config.toml",
-                    file.map_or_else(|| "the value".to_owned(), |f| f.bind.to_string())
-                ),
-                None => restart(file.map(|f| f.bind.to_string()), &bind),
-            },
-            value: bind,
-        },
-        Row {
-            link: None,
-            label: "Port",
-            note: match overrides.port {
-                Some(_) => format!(
-                    "--port overrides {} from config.toml",
-                    file.map_or_else(|| "the value".to_owned(), |f| f.port.to_string())
-                ),
-                None => restart(file.map(|f| f.port.to_string()), &port),
-            },
-            value: port,
-        },
-        Row {
-            link: None,
-            label: "Allowed hosts",
-            note: restart(file_hosts, &hosts),
-            value: hosts,
-        },
-        Row {
-            link: None,
-            label: "URL prefix",
-            note: restart(file.map(|f| f.base_path.clone()), &running.base_path),
-            value: running.base_path.clone(),
-        },
-        Row {
-            link: None,
-            label: "Login from other devices",
-            note: restart(
-                file.map(|f| f.auth.as_str().to_owned()),
-                running.auth.as_str(),
-            ),
-            value: running.auth.as_str().to_owned(),
-        },
-        Row {
-            link: None,
-            label: "Admin pages from other devices",
-            note: restart(
-                file.map(|f| yes_no(f.remote_admin)),
-                &yes_no(running.remote_admin),
-            ),
-            value: yes_no(running.remote_admin),
-        },
-    ]
-}
-
-fn yes_no(value: bool) -> String {
-    if value { "yes" } else { "no" }.to_owned()
-}
-
 /// Facts about the library: version, paths, sizes and the last scan. The cache sizes
 /// need a walk of their directories (about 0.1 s per 100 000 files, more on a cold
 /// disk), so they are measured only with `cache_sizes`.
@@ -657,7 +516,6 @@ fn about(state: &AppState, conn: &Connection, cache_sizes: bool) -> Result<Vec<R
     let row = |label, value: String| Row {
         label,
         value,
-        note: String::new(),
         link: None,
     };
     let measure = format!("{}?sizes=1#about", state.urls().settings());
@@ -885,79 +743,4 @@ fn save_form(
     state.live_config().set(config);
     tracing::info!("settings saved");
     Ok(Saved::Done { more })
-}
-
-/// `POST /settings/reread` (admin): starts a scan that parses every book again.
-pub(crate) async fn reread(State(state): State<AppState>) -> Redirect {
-    let done = if state.scan().start_reread() {
-        tracing::info!("re-reading all books");
-        "reread"
-    } else {
-        "busy"
-    };
-    Redirect::to(&format!("{}?done={done}", state.urls().settings()))
-}
-
-/// `POST /settings/content-cache` (admin): removes the cached book content (covers
-/// are kept); books are parsed again when they are opened.
-pub(crate) async fn clear_content_cache(
-    State(state): State<AppState>,
-) -> Result<Redirect, AppError> {
-    let dir = state.library().content_dir();
-    let removed = crate::web::blocking(move || clear_dir(&dir)).await?;
-    state.forget_loaded_books();
-    tracing::info!(removed, "content cache cleared");
-    Ok(Redirect::to(&format!(
-        "{}?done=cache&n={removed}",
-        state.urls().settings()
-    )))
-}
-
-/// Removes the files below `dir`, leaving the directories (a book opened meanwhile may
-/// be storing its content); returns the number removed.
-fn clear_dir(dir: &Path) -> u64 {
-    let mut removed = 0;
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file() {
-            match std::fs::remove_file(entry.path()) {
-                Ok(()) => removed += 1,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => tracing::warn!(
-                    file = ?entry.file_name(),
-                    error = %e,
-                    "cannot remove a content cache file"
-                ),
-            }
-        }
-    }
-    removed
-}
-
-/// `POST /settings/export` (admin): writes the Markdown export of all annotations
-/// (`shelfgauge annotations export`).
-pub(crate) async fn export(State(state): State<AppState>) -> Result<Redirect, AppError> {
-    let summary = state
-        .user_db(|state, index| {
-            Ok(attach::export_all(
-                index,
-                &state.userdata().lock(),
-                state.exporter(),
-                None,
-            )?)
-        })
-        .await?;
-    tracing::info!(
-        annotations = summary.annotations,
-        books = summary.files,
-        "exported the annotations"
-    );
-    Ok(Redirect::to(&format!(
-        "{}?done=export&n={}&books={}",
-        state.urls().settings(),
-        summary.annotations,
-        summary.files
-    )))
 }

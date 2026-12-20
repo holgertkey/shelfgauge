@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Admin log</h1>
+<p class="muted">What the admins did that touches everyone: roles, deleted profiles, the library's recovery code and restores, and who made this computer their device. Kept for a year. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+{%- if log.is_empty() %}
+<p class="hint">Nothing yet.</p>
+{%- else %}
+<ul class="plain-list admin-log">
+  {%- for entry in log %}
+  <li><span class="muted">{{ entry.at }}</span> {{ entry.who }} {{ entry.text }}</li>
+  {%- endfor %}
+</ul>
+{%- endif %}
+{% endblock %}

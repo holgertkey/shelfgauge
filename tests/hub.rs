@@ -4258,6 +4258,53 @@ async fn info_names_the_longest_hold() {
     assert_eq!(hub.get("/api/info", None).await.json()["wait_max"], 25);
 }
 
+/// V3 Phase 56.2: the pending answer carries a mark of what the operator did to the
+/// library; another one only after such an act, never after the library's own traffic,
+/// and it is no part of `mark` (the watcher's reason to wake).
+#[tokio::test]
+async fn the_pending_check_marks_what_the_operator_did() {
+    let hub = TestHub::open();
+    let lib = hub.library("smiths").await;
+    let other = hub.library("others").await;
+    let olga = hub.member(&lib, "olga", 1).await;
+    let pending = |token: String| {
+        let hub = &hub;
+        async move {
+            let json = hub.get("/api/library/pending", Some(&token)).await.json();
+            let text = |key: &str| json[key].as_str().unwrap().to_owned();
+            (text("state"), text("mark"))
+        }
+    };
+    let (first, _) = pending(lib.token.clone()).await;
+    let (other_first, _) = pending(other.token.clone()).await;
+    push_one(&hub, &olga.token, "book_request", "r1").await;
+    let (state, mark) = pending(lib.token.clone()).await;
+    assert_eq!(state, first, "a request is no act of the operator");
+
+    let h = hub.state.hub();
+    // The summaries name no library; `smiths` was created first.
+    let id = (h.libraries().unwrap().iter()).map(|l| l.id).min().unwrap();
+    let mut seen = vec![first];
+    for (suspend, reason) in [(true, "a complaint"), (false, "cleared")] {
+        h.set_library_suspended(id, suspend, reason, hub.now())
+            .unwrap();
+        let (state, same) = pending(lib.token.clone()).await;
+        assert_eq!(same, mark);
+        assert!(!seen.contains(&state), "{state} in {seen:?}");
+        seen.push(state);
+    }
+    h.set_account_suspended(
+        &h.account("olga", "smiths").unwrap().unwrap(),
+        true,
+        "spam",
+        hub.now(),
+    )
+    .unwrap();
+    let (state, _) = pending(lib.token.clone()).await;
+    assert!(!seen.contains(&state), "a notice: {state} in {seen:?}");
+    assert_eq!(pending(other.token.clone()).await.0, other_first);
+}
+
 #[tokio::test]
 async fn a_held_pending_check_answers_when_a_member_asks_and_not_before() {
     let hub = TestHub::open();

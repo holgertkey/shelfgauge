@@ -5,7 +5,7 @@
 //! builds the app, and [`serve`] runs it until a shutdown signal.
 //!
 //! Routes come in four groups: *public* (assets), *read* (browsing), *admin* (rescan,
-//! settings and maintenance)
+//! the Dashboard, settings)
 //! and *user writes* (annotations, reading position); all but public pass through the
 //! authentication slot
 //! ([`security::Auth`]). The picker and the login pages sit outside it: they are where
@@ -50,6 +50,7 @@ use crate::storage::stats::{DuplicateSummary, LibraryStats, identical_summary, l
 
 pub(crate) mod assets;
 mod error;
+mod hub_state;
 pub mod hub_sync;
 mod layout;
 mod profile;
@@ -169,6 +170,10 @@ struct Inner {
     /// A restore of the library from its recovery code that someone started on the
     /// hub, as the last round saw it (V3 Phase 48.1): every admin page shows it.
     library_recovery: Mutex<Option<crate::hub_client::PendingRecovery>>,
+    /// The library as its hub last described it, for the Dashboard (V3 Phase 56.2).
+    kept_hub: Mutex<hub_state::KeptHub>,
+    /// The people waiting for the admin: the number on the Dashboard's tab.
+    waiting: std::sync::atomic::AtomicUsize,
     /// A restart asked for on the settings page (the server stops, the program starts
     /// again with the same arguments).
     restart: Arc<Restart>,
@@ -342,6 +347,8 @@ impl AppState {
             hub_client: Mutex::new(None),
             registering: Mutex::default(),
             library_recovery: Mutex::new(None),
+            kept_hub: Mutex::default(),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
             restart: Arc::default(),
         }))
     }
@@ -357,6 +364,9 @@ impl AppState {
         let inner = Arc::get_mut(&mut self.0).expect("the state is not shared yet");
         inner.userdata = userdata;
         inner.exporter = exporter;
+        if let Err(e) = self.count_waiting(&self.userdata().lock()) {
+            tracing::error!(error = %e, "cannot count who waits for an answer");
+        }
         self
     }
 
@@ -821,7 +831,7 @@ pub fn bind(server: &ServerConfig, auth: Auth) -> Result<std::net::TcpListener, 
     Ok(listener)
 }
 
-/// The admin routes (rescan, settings, maintenance, profiles): `(path, handlers)`.
+/// The admin routes (rescan, the Dashboard with the maintenance, settings, profiles): `(path, handlers)`.
 /// [`router`] builds the admin group from it, and the role tests try every path.
 fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
     vec![
@@ -834,18 +844,21 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             urls.settings(),
             get(routes::settings::page).post(routes::settings::save),
         ),
+        (urls.dashboard(), get(routes::dashboard::page)),
         (
-            urls.settings_action("reread"),
-            post(routes::settings::reread),
+            urls.dashboard_action("reread"),
+            post(routes::dashboard::reread),
         ),
         (
-            urls.settings_action("content-cache"),
-            post(routes::settings::clear_content_cache),
+            urls.dashboard_action("content-cache"),
+            post(routes::dashboard::clear_content_cache),
         ),
         (
-            urls.settings_action("export"),
-            post(routes::settings::export),
+            urls.dashboard_action("export"),
+            post(routes::dashboard::export),
         ),
+        (urls.dashboard_log(), get(routes::dashboard::log)),
+        (urls.dashboard_hub(), get(routes::dashboard_hub::page)),
         (
             urls.settings_action("server"),
             get(routes::server_settings::page).post(routes::server_settings::save),
@@ -863,11 +876,15 @@ fn admin_routes(urls: &Urls) -> Vec<(String, MethodRouter<AppState>)> {
             get(routes::hub_settings::page).post(routes::hub_settings::save),
         ),
         (
-            urls.settings_readers(),
+            urls.dashboard_readers(),
             get(routes::readers::page).post(routes::readers::save),
         ),
         (
-            urls.settings_letters(),
+            urls.path("/settings/readers"),
+            get(routes::readers::old_page),
+        ),
+        (
+            urls.dashboard_letters(),
             get(routes::letters::page).post(routes::letters::save),
         ),
         (

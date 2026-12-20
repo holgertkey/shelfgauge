@@ -312,8 +312,6 @@ async fn page_shows_the_file_values_and_the_running_server() {
         "Default: 100",
         r#"value="section" checked"#,
         "most HTML files are not books",
-        "--port overrides 8742 from config.toml",
-        "<li>&#60;b&#62;&#38;x.example</li>",
         "&#60;i&#62;&#34;q&#34;&#38;</textarea>",
         "<code>scan.typo</code>",
         shelfgauge::VERSION,
@@ -322,7 +320,17 @@ async fn page_shows_the_file_values_and_the_running_server() {
     ] {
         assert!(main.contains(text), "{text}\n{main}");
     }
-    assert!(!main.contains("<b>&x"), "{main}");
+    // What runs now, with what overrides the file, is on Settings → Server.
+    let server = h.ok("/settings/server").await;
+    let server = server.main();
+    for text in [
+        "--port overrides 8742 from config.toml",
+        "&#60;b&#62;&#38;x.example</dd>",
+        "Running now",
+    ] {
+        assert!(server.contains(text), "{text}\n{server}");
+    }
+    assert!(!server.contains("<b>&x"), "{server}");
     assert!(!main.contains("config.toml was changed outside"), "{main}");
     // The gear in the top bar, in library and reading mode.
     assert!(
@@ -746,8 +754,8 @@ async fn retention_zero_says_deleted_at_once() {
 async fn maintenance_actions() {
     let h = harness("", ConfigOverrides::default());
     // Re-read: every book is parsed again, also unchanged ones.
-    let reply = h.form("/settings/reread", &[]).await;
-    assert_eq!(reply.location(), "/settings?done=reread");
+    let reply = h.form("/dashboard/reread", &[]).await;
+    assert_eq!(reply.location(), "/dashboard?done=reread");
     h.wait_for_scan().await;
     {
         let conn = open_writer(&h.library.db_path()).unwrap();
@@ -776,8 +784,8 @@ async fn maintenance_actions() {
             .count()
     };
     assert!(cached() > 0);
-    let reply = h.form("/settings/content-cache", &[]).await;
-    assert_eq!(reply.location(), "/settings?done=cache&n=1");
+    let reply = h.form("/dashboard/content-cache", &[]).await;
+    assert_eq!(reply.location(), "/dashboard?done=cache&n=1");
     assert_eq!(cached(), 0);
     let page = h.ok(reply.location()).await;
     assert!(
@@ -801,8 +809,8 @@ async fn maintenance_actions() {
         .unwrap();
     assert_eq!(h.send(request).await.status, StatusCode::CREATED);
     std::fs::remove_dir_all(h.library.annotations_dir()).unwrap();
-    let reply = h.form("/settings/export", &[]).await;
-    assert_eq!(reply.location(), "/settings?done=export&n=1&books=1");
+    let reply = h.form("/dashboard/export", &[]).await;
+    assert_eq!(reply.location(), "/dashboard?done=export&n=1&books=1");
     assert_eq!(
         std::fs::read_dir(h.library.annotations_dir())
             .unwrap()
@@ -812,9 +820,21 @@ async fn maintenance_actions() {
     let page = h.ok(reply.location()).await;
     assert!(page.main().contains("Exported 1 annotation of 1 book"));
 
-    // Clearing the reading list comes back to the settings page.
-    let reply = h.form("/reading/clear", &[("back", "settings")]).await;
-    assert_eq!(reply.location(), "/settings");
+    // Rescan comes back to the Dashboard; the old addresses are gone.
+    let reply = h.form("/scan", &[("back", "dashboard")]).await;
+    assert_eq!(reply.location(), "/dashboard");
+    h.wait_for_scan().await;
+    for old in [
+        "/settings/reread",
+        "/settings/content-cache",
+        "/settings/export",
+    ] {
+        let reply = h.form(old, &[]).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{old}");
+    }
+    let settings = h.ok("/settings").await;
+    assert!(!settings.main().contains("Maintenance"));
+    // The Bookshelf's Clear list.
     let reply = h.form("/reading/clear", &[]).await;
     assert_eq!(reply.location(), "/");
 }
@@ -827,12 +847,12 @@ async fn actions_are_disabled_while_a_scan_runs() {
         std::fs::write(h.path(&format!("n{i}.fb2")), fb2(&format!("N{i}"), "Nash")).unwrap();
     }
     assert!(h.scan.start_reread());
-    let page = h.ok("/settings").await;
+    let page = h.ok("/dashboard").await;
     if h.scan.is_running() {
         assert!(page.main().contains("A scan is running"), "{}", page.main());
         assert!(page.main().contains("disabled>Re-read all books</button>"));
-        let reply = h.form("/settings/reread", &[]).await;
-        assert_eq!(reply.location(), "/settings?done=busy");
+        let reply = h.form("/dashboard/reread", &[]).await;
+        assert_eq!(reply.location(), "/dashboard?done=busy");
     }
     h.wait_for_scan().await;
 }

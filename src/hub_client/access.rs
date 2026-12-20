@@ -3,7 +3,7 @@
 //! `src/hub/mailbox.rs`).
 //!
 //! A request arrives in the library's mailbox ([`super::mailbox`]) and waits there
-//! (`hub_mailbox`) for the admin's decision on **Settings → Readers from other
+//! (`hub_mailbox`) for the admin's decision on **Dashboard → Readers from other
 //! libraries**. A click only records the decision ([`decide`], [`remove_access`],
 //! [`unblock`]); [`carry_out`] runs it in the library's next round, each step safe to
 //! repeat after a crash or an outage:

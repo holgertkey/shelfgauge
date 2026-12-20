@@ -166,9 +166,12 @@ WantedBy=multi-user.target
 - The **Bookshelf**, the first page, shows the books you are reading (cover, progress,
   **Continue**, **Mark as finished**) and those you sent to your phone.
 - **Explore** shows what the library has: the books added last, one line of figures (books, authors,
-  size on disk) with a link to the statistics, and a short notice when something needs
-  attention: books that could not be read or are protected by DRM, and books with
-  identical copies. An empty library shows the supported formats and **Rescan**.
+  size on disk) with a link to the statistics. An empty library shows the supported formats and **Rescan**.
+- **Dashboard** (admins): what needs attention (books that could not be read or are
+  protected by DRM, identical copies, requests and letters from other libraries), the
+  state of the library and its hub, and maintenance: rescan, **Re-read all books**
+  (parses every book again, also unchanged ones, e.g. after an update of shelfgauge),
+  clear the content cache, export the annotations.
 - **Library statistics** (`/stats`): books, authors, series, genres and the size on
   disk (and how much of it is in zip archives); bars for formats, languages, genres, the
   top series and authors; the state of the index (the last scan, failures, DRM,
@@ -250,11 +253,8 @@ WantedBy=multi-user.target
   [Profiles](#profiles)).
 - **Settings** (the gear in the top bar, `/settings`): change the configuration from
   the browser (see [Configuration](#configuration)); manage the profiles; reset what
-  this browser remembers (the sidebar, focus mode); maintenance: rescan, **Re-read all
-  books** (parses every book again, also unchanged ones, e.g. after an update of
-  shelfgauge), clear the content cache, export the annotations, clear "Currently
-  reading"; and facts about the library (version, paths, sizes, the last scan, unknown
-  keys in `config.toml`).
+  this browser remembers (the sidebar, focus mode); and facts about the library
+  (version, paths, sizes, the last scan, unknown keys in `config.toml`).
 
 ### Bookmarks, quotes and the reading position
 
@@ -309,7 +309,7 @@ the configuration are shared.
   reads and annotates and does not see the gear or **Rescan**. The library has no
   owner: the first profile is an admin like any other, and one admin always stays (the
   last one is not deleted or made a reader). `shelfgauge profiles set-role NAME
-  admin|reader` changes a role; Settings → Profiles and `shelfgauge profiles log` show
+  admin|reader` changes a role; the Dashboard and `shelfgauge profiles log` show
   what the admins did.
 - **PIN** (optional, 4 to 8 digits): asked for when the profile is chosen. After 5 wrong
   tries the profile is locked for 30 seconds, then longer. Each person can set, change

@@ -881,7 +881,7 @@ CREATE INDEX hub_letters_correspondent ON hub_letters (correspondent, at);
 "#;
 
 /// Version 24 (V3 Phase 53.2): `hub_letters.quote`, the part of an earlier letter a
-/// letter in quotes (empty: none), shown above its text on Settings → Letters.
+/// letter in quotes (empty: none), shown above its text on Dashboard → Letters.
 const V24: &str = r#"
 ALTER TABLE hub_letters ADD COLUMN quote TEXT NOT NULL DEFAULT '';
 "#;

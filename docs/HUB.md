@@ -538,7 +538,7 @@ keeps them in memory and writes them once a minute into the database (only the
 current UTC day; a new day starts empty, nothing older is kept). Refusals by a limit
 are counted for the library whose token, reply token or catalog was refused, those
 of its people's devices apart. A group letter counts as one letter, and as one refusal
-when a limit refused any of its copies. The library's admin sees on **Settings → Hub**
+when a limit refused any of its copies. The library's admin sees on **Dashboard → Hub**
 only what the library itself did (requests and letters received, its answers, replies
 and automatic letters, reads of its catalog, its own refusals), never its people's
 requests, letters or refusals.
@@ -564,7 +564,7 @@ requests, letters or refusals.
   `shelfgauge hub takedown <publication-id> --reason` as before, now with a reason.
 
 The library's admin sees every action on the library or its accounts, with the reason,
-on **Settings → Hub** (the hub keeps the newest 50 per library); the
+on **Dashboard → Hub** (the hub keeps the newest 50 per library); the
 members see a suspension on their **My account** page. Every managing command
 (`invite`, `takedown`, `quota`, `suspend`, `resume`, `delete-library`, the account
 commands, `notice`, `reload`, `registration`, `deny`, `probation`, `establish`,
@@ -598,7 +598,7 @@ nobody used (no sign-in on a device in the reader; no book published; its own
 syncs and catalog, and the device of the library's computer made at the
 registration, do not count) is deleted after
 `unused_library_days` (7), and its handle is free at once; the library says the date
-on **Settings → Hub** before, and why after, and never registers again by
+on its **Dashboard** before, and why after (**Settings → Hub**), and never registers again by
 itself. A handle that looks like a taken one (`0`→`o`, `i` and `1`→`l`, `rn`→`m`, `-`
 and `_` dropped) is refused; member names are not folded.
 
@@ -726,7 +726,7 @@ the name, the list or the text.
   it while it lasts.
 
 **Telling everyone**: `shelfgauge hub notice "<text>"` sets one message (one
-paragraph) that the libraries show on **Settings → Hub** and the reader on
+paragraph) that the libraries show on their **Dashboard** and the reader on
 **My account** and once at its start; `--clear` removes it, and readers see the change
 within a minute. `[operator] terms_version` names the version of the terms of use:
 when it changes, the reader shows "the terms of use changed" once to everyone

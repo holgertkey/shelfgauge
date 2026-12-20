@@ -1,4 +1,4 @@
-//! Settings → Letters (V3 Phase 53, S28): letters people of the hub wrote to the
+//! Dashboard → Letters (V3 Phase 53, S28): letters people of the hub wrote to the
 //! library's address, by person, with **Reply** and **Delete**. There is no new letter
 //! from the library's address: it only replies, while the hub's reply allowance lasts
 //! (`[mail] library_reply_days`). A reply is signed with the library's name, and the
@@ -18,15 +18,12 @@ use crate::annotations::now;
 use crate::hub::AccountId;
 use crate::hub_client::letters::{self, ReplyError};
 use crate::hub_client::library_keys;
-use crate::web::layout::{Layout, SidebarMode};
+use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
 
 const TITLE: &str = "Letters";
-
-/// The reply allowance when the hub cannot be asked (its default).
-const DEFAULT_REPLY_DAYS: u32 = 30;
 
 /// A letter as the page shows it.
 struct LetterView {
@@ -57,7 +54,7 @@ struct ConversationView {
 }
 
 #[derive(Template)]
-#[template(path = "settings_letters.html")]
+#[template(path = "dashboard_letters.html")]
 struct LettersPage {
     layout: Layout,
     notice: Option<String>,
@@ -79,7 +76,7 @@ struct LettersPage {
     max_reply_chars: usize,
 }
 
-/// The query of `GET /settings/letters`: what was just done, or what went wrong.
+/// The query of `GET /dashboard/letters`: what was just done, or what went wrong.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct LettersDone {
     done: Option<String>,
@@ -159,7 +156,7 @@ fn library_name(state: &AppState, card_name: String) -> String {
     name.trim().to_owned()
 }
 
-/// `GET /settings/letters` (admin).
+/// `GET /dashboard/letters` (admin).
 pub(crate) async fn page(
     State(state): State<AppState>,
     current: CurrentProfile,
@@ -181,8 +178,8 @@ pub(crate) async fn page(
             .await?
             .ok()
             .and_then(|info| info.mail)
-            .map_or(DEFAULT_REPLY_DAYS, |m| m.library_reply_days),
-        None => DEFAULT_REPLY_DAYS,
+            .map_or(letters::DEFAULT_REPLY_DAYS, |m| m.library_reply_days),
+        None => letters::DEFAULT_REPLY_DAYS,
     };
     let (card, conversations) = super::profiles::user(&state, move |_, conn| {
         Ok((
@@ -232,7 +229,8 @@ pub(crate) async fn page(
                 &current_,
                 TITLE,
                 sidebar::build(conn, &s, mode, &Focus::None)?,
-            ))
+            )
+            .in_section(Section::Dashboard))
         })
         .await?;
     let page = LettersPage {
@@ -243,10 +241,10 @@ pub(crate) async fn page(
         on_request: card.on_request,
         conversations,
         automatic,
-        action: urls.settings_letters(),
+        action: urls.dashboard_letters(),
         auto_letters_action: urls.settings_auto_letters(),
         hub_settings_action: urls.settings_hub(),
-        readers_action: urls.settings_readers(),
+        readers_action: urls.dashboard_readers(),
         library_name,
         signed_by,
         reply_days,
@@ -273,7 +271,7 @@ pub(crate) fn signature(library: &str, admin: &str, with: bool) -> String {
         .collect()
 }
 
-/// The form of `POST /settings/letters`: `action` is `reply` (with `account`, `text`
+/// The form of `POST /dashboard/letters`: `action` is `reply` (with `account`, `text`
 /// and `sign` when the admin's name goes with the library's), `delete` (with `letter`)
 /// or `delete-all` (with `account`). Never logged.
 #[derive(Default, Deserialize)]
@@ -290,14 +288,14 @@ pub(crate) struct LettersForm {
     sign: Option<String>,
 }
 
-/// `POST /settings/letters` (admin).
+/// `POST /dashboard/letters` (admin).
 pub(crate) async fn save(
     State(state): State<AppState>,
     current: CurrentProfile,
     form: Result<Form<LettersForm>, FormRejection>,
 ) -> Result<Response, AppError> {
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
-    let back = state.urls().settings_letters();
+    let back = state.urls().dashboard_letters();
     let account = || {
         form.account
             .parse::<AccountId>()
@@ -314,8 +312,10 @@ pub(crate) async fn save(
                 form.sign.as_deref() == Some("on"),
             );
             let text = form.text.clone();
-            let result = super::profiles::user(&state, move |_, conn| {
-                Ok(letters::reply(conn, &account, &name, &text, now()))
+            let result = super::profiles::user(&state, move |state, conn| {
+                let result = letters::reply(conn, &account, &name, &text, now());
+                state.count_waiting(conn)?;
+                Ok(result)
             })
             .await?;
             match result {
@@ -339,9 +339,12 @@ pub(crate) async fn save(
             let id = form
                 .letter
                 .ok_or_else(|| AppError::BadRequest("no letter".to_owned()))?;
-            let found =
-                super::profiles::user(&state, move |_, conn| Ok(letters::delete(conn, id)?))
-                    .await?;
+            let found = super::profiles::user(&state, move |state, conn| {
+                let found = letters::delete(conn, id)?;
+                state.count_waiting(conn)?;
+                Ok(found)
+            })
+            .await?;
             if !found {
                 return Err(AppError::NotFound);
             }
@@ -349,8 +352,10 @@ pub(crate) async fn save(
         }
         "delete-all" => {
             let account = account()?;
-            super::profiles::user(&state, move |_, conn| {
-                Ok(letters::delete_conversation(conn, &account)?)
+            super::profiles::user(&state, move |state, conn| {
+                letters::delete_conversation(conn, &account)?;
+                state.count_waiting(conn)?;
+                Ok(())
             })
             .await?;
             "deleted"

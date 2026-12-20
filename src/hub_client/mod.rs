@@ -963,6 +963,10 @@ pub struct Pending {
     pub mark: Option<String>,
     /// The mailbox's sequence number (absent before 0.27: no mailbox).
     pub mailbox: Option<i64>,
+    /// The hub's mark of the library's state (a suspension, the newest notice of the
+    /// operator): another one means [`HubClient::library_state`] says something new
+    /// (absent before 0.28).
+    pub state: Option<String>,
 }
 
 /// How old a `GET /api/info` answer the library's round takes
@@ -2095,6 +2099,8 @@ impl HubClient {
             mark: Option<String>,
             #[serde(default)]
             mailbox: Option<i64>,
+            #[serde(default)]
+            state: Option<String>,
         }
         // This library reads letters (V3 Phase 53): the hub takes letters for it.
         let mut query = vec!["letters=1".to_owned()];
@@ -2128,6 +2134,7 @@ impl HubClient {
             accounts,
             mark: body.mark,
             mailbox: body.mailbox,
+            state: body.state,
         })
     }
 

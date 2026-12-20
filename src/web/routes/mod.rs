@@ -18,6 +18,8 @@ use crate::storage::folders::FolderPath;
 pub(crate) mod annotations;
 pub(crate) mod auto_letters;
 pub(crate) mod book;
+pub(crate) mod dashboard;
+pub(crate) mod dashboard_hub;
 pub(crate) mod figures;
 pub(crate) mod find;
 pub(crate) mod hub;
@@ -117,11 +119,12 @@ pub(crate) struct Back {
 }
 
 impl Back {
-    /// The page to redirect to: the settings page for `back=settings`, otherwise
-    /// `page`. A request without a form body counts as no `back`.
+    /// The page to redirect to: the settings page for `back=settings`, the Dashboard for
+    /// `back=dashboard`, otherwise `page`. A request without a form body counts as no `back`.
     fn url<T>(form: Result<axum::Form<Back>, T>, urls: &Urls, page: String) -> String {
         match form {
             Ok(axum::Form(Back { back })) if back == "settings" => urls.settings(),
+            Ok(axum::Form(Back { back })) if back == "dashboard" => urls.dashboard(),
             _ => page,
         }
     }

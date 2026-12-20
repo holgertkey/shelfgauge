@@ -393,11 +393,21 @@ async fn explore_shows_new_books_the_summary_and_what_needs_attention() {
         main.contains("<p class=\"summary\">8 books · 4 authors · "),
         "{main}"
     );
+    // For an admin it is on the Dashboard.
+    assert!(!main.contains("class=\"attention\""), "{main}");
+    let dashboard = server.ok("/dashboard").await;
+    let dashboard = dashboard.main();
     assert!(
-        main.contains("<a href=\"/errors\">1 book could not be read</a> ›"),
-        "{main}"
+        dashboard.contains("<span>1 book could not be read</span> <a href=\"/errors\">Show ›</a>"),
+        "{dashboard}"
     );
-    assert!(!main.contains("protected by DRM"));
+    assert!(dashboard.contains("8 books · "), "{dashboard}");
+    assert!(!dashboard.contains("protected by DRM"));
+    assert!(
+        dashboard.contains(
+            "<a href=\"/dashboard\" class=\"active\" aria-current=\"true\">Dashboard</a>"
+        )
+    );
     // The keys are collapsed; the old paragraph is gone.
     assert!(main.contains("<details class=\"keys\">"));
     assert!(main.contains("Shift</kbd>+<kbd>N</kbd>"));
@@ -485,6 +495,16 @@ async fn pages_show_the_section_they_belong_to() {
         // The tabs are not the sidebar's switch (the key `m`, app.js).
         assert_eq!(reply.body.matches("class=\"modes\"").count(), 1, "{page}");
     }
+    for page in ["/dashboard", "/dashboard/log", "/dashboard/readers"] {
+        let reply = server.ok(page).await;
+        assert!(
+            reply.main().contains(
+                "<a href=\"/dashboard\" class=\"active\" aria-current=\"true\">Dashboard</a>"
+            ),
+            "{page}: {}",
+            reply.main()
+        );
+    }
     for page in ["/settings", "/profile"] {
         let reply = server.ok(page).await;
         let main = reply.main();
@@ -497,27 +517,29 @@ async fn pages_show_the_section_they_belong_to() {
 }
 
 #[tokio::test]
-async fn explore_notice_appears_only_with_unreadable_books() {
+async fn the_dashboard_tells_of_unreadable_books() {
     let lib = TestLibrary::new();
     lib.write("good.fb2", &Book::new("Хорошая", "Гоголь", "Николай").fb2());
     lib.scan();
     let server = lib.server("/", 100);
-    let main = server.ok("/explore").await.main().to_owned();
-    assert!(!main.contains("class=\"attention\""), "{main}");
-    assert!(main.contains("1 book · 1 author · "), "{main}");
+    let main = server.ok("/dashboard").await.main().to_owned();
+    assert!(main.contains("Nothing needs attention."), "{main}");
+    assert!(main.contains("<p>1 book · "), "{main}");
+    // Without a hub: one line, no card of other libraries.
+    assert!(main.contains("Put the library on a hub ›"), "{main}");
+    assert!(!main.contains("Other libraries"), "{main}");
 
     lib.write("locked.epub", &common::epub3_drm());
     lib.write("a.fb2", b"<broken");
     lib.write("b.fb2", b"<broken too");
     lib.scan();
-    let main = server.ok("/explore").await.main().to_owned();
-    assert!(
-        main.contains(
-            "<a href=\"/errors\">2 books could not be read</a> · \
-             <a href=\"/errors#protected\">1 book is protected by DRM</a> ›"
-        ),
-        "{main}"
-    );
+    let main = server.ok("/dashboard").await.main().to_owned();
+    for part in [
+        "<span>2 books could not be read</span> <a href=\"/errors\">Show ›</a>",
+        "<span>1 book is protected by DRM</span> <a href=\"/errors#protected\">Show ›</a>",
+    ] {
+        assert!(main.contains(part), "{part} missing in {main}");
+    }
 }
 
 #[tokio::test]
