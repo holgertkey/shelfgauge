@@ -1505,11 +1505,21 @@ otherwise.
   **Remove access** (a `removed` message, the read token deleted, the reply token
   released); blocked accounts with **Unblock**. **Access and books are two rights**
   (V3 Phase 56.4, v30): `hub_grants.origin` says who gave the access (`manual`,
-  `trusted`, `automatic`; for now always an admin) and `books` whether the person may
+  `trusted`, `automatic`) and `books` whether the person may
   ask for books; without it `sharing::plan` answers a book request `closed`, until
   **Allow books**, which is local and works at once. `hub_removed` remembers accounts
   whose access was removed or whose request was declined or blocked, until an Allow is
-  carried out: their next request waits for an admin. A click records the decision; the
+  carried out: their next request waits for an admin. **Trusted libraries**
+  (`hub_trusted`, by public id, so a later holder of the handle inherits nothing; level
+  `catalog` or `books`): `access::screen`, at the start of `carry_out`, looks at each
+  request once (`hub_mailbox.origin` is empty until then) and records an `allow` with
+  the origin `trusted`, unless the person is in `hub_removed` or the library has
+  `hub_card.trusted_cap` (50) such grants; the rest are left to an admin, also when
+  their library is trusted later. A new request never lowers what a person has.
+  **Trust** stands beside a request (which it allows too) and beside a person with
+  access; the list changes the level and ends the trust, for the access already given
+  only when ticked. An Allow the hub refuses for its `max_grants` goes back to the
+  admin undecided and the round goes on. A click records the decision; the
   library's next round carries it out (`access::carry_out`, every tick when there is
   work or a mailbox record opened). A request whose one-time key was answered before
   (`hub_answered`, kept `ANSWERED_KEEP_DAYS`) or that is not a readable request is
@@ -2582,7 +2592,8 @@ This replaces the owner described in the sections above (profiles, Phase 30, Pha
   and `restored_at` are gone with **Bring my notes back** and **Start my notes anew**.
 - **The admin log** (`profiles::admin_log`, table `admin_log`): role changes, deleted
   profiles, the library's recovery code and restores, **This computer is my
-  device** on and off, and **Allow books** (V3 Phase 56.4), with who did it and a detail that is never a code, a key or a
+  device** on and off, **Allow books** and changes of the trusted
+  libraries (V3 Phase 56.4), with who did it and a detail that is never a code, a key or a
   password. It is kept 365 days and shown on Dashboard → Recent actions (the last 5, then the last 50) and by
   `shelfgauge profiles log`.
 - **Export**: every profile's files are in `annotations/profiles/<name> (<id>)/`.

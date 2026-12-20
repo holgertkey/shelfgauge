@@ -42,6 +42,12 @@ pub enum Act {
     DeviceHereOff,
     /// A reader from another library, who had the catalog only, may ask for books too.
     BooksAllowed,
+    /// Another library was trusted.
+    TrustOn,
+    /// What a trusted library's people get changed.
+    TrustLevel,
+    /// The trust in a library ended.
+    TrustOff,
 }
 
 impl Act {
@@ -57,6 +63,9 @@ impl Act {
             Self::DeviceHereOn => "device_here_on",
             Self::DeviceHereOff => "device_here_off",
             Self::BooksAllowed => "books_allowed",
+            Self::TrustOn => "trust_on",
+            Self::TrustLevel => "trust_level",
+            Self::TrustOff => "trust_off",
         }
     }
 
@@ -72,6 +81,9 @@ impl Act {
             "device_here_on" => "made this computer their device",
             "device_here_off" => "stopped using this computer as their device",
             "books_allowed" => "allowed books to a reader from another library",
+            "trust_on" => "trusted another library",
+            "trust_level" => "changed what a trusted library gets",
+            "trust_off" => "ended the trust in a library",
             _ => "did something",
         }
     }

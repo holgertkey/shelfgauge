@@ -2160,6 +2160,19 @@ svg.qr {
   margin: 0 0 0.4rem;
 }
 
+/* Trust their library, and a trusted library's forms (V3 Phase 56.4). */
+.settings-list .trust {
+  margin: 0.4rem 0;
+}
+
+.settings-list .trust summary {
+  cursor: pointer;
+}
+
+.settings-list .trust form {
+  margin: 0.4rem 0 0.6rem 1rem;
+}
+
 .hub-request-message {
   white-space: pre-line;
   padding-left: 0.75rem;

@@ -17,6 +17,13 @@ Build numbers (`+NNN`) do not get their own sections.
   admin log. The number on the tab counts the requests and the conversations that wait
   for an answer. A library that is online learns within half a minute that the hub's
   operator suspended it, ended that or left a notice (needs a hub of this version).
+- **Trusted libraries.** On Dashboard → Readers from other libraries, **Trust their
+  library** beside a request or a person with access lets the people of that library in
+  without an admin from then on: to the catalog, or to the catalog and books. They still
+  ask for themselves, at most 50 people of one library get in this way, and someone whose
+  access was removed, or whose request was declined or blocked, waits for an admin.
+  Someone with the catalog only gets books after **Allow books**. The page shows who gave
+  each access. The admin log lists these changes.
 - **A copy of the library.** **Make a copy of the library** on Settings → Server and
   `shelfgauge copy [PATH] [--to FILE]` make one `.zip` of the library's `.shelfgauge`
   folder: profiles, notes, reading places, settings and the hub's data, without the
@@ -218,6 +225,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- When the hub had no room for another reader of the library (`[lending] max_grants`),
+  an allowed request stopped the sync there, so that access removed to make room was not
+  removed either. The request now goes back to the admin and the rest is carried out.
 - A hub raises its limit of open files at start (often 1 024, which a few hundred
   online readers could reach) and warns when it is still too low for
   `max_held_calls`; the systemd units in `deploy/hub/` set `LimitNOFILE=65536`.

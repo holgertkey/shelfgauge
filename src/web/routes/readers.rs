@@ -9,6 +9,11 @@
 //! Each access says who gave it, and whether books go with it; **Allow books** (V3 Phase
 //! 56.4) gives a person with the catalog only the right to ask for them, at once.
 //!
+//! **Trusted libraries** (V3 Phase 56.4): beside a request or a person with access
+//! **Trust** takes their library into the list; the list changes what its people get and
+//! ends the trust, keeping or removing the access it gave. The rules themselves run in
+//! the library's round ([`access::screen`]).
+//!
 //! **Change audience key** (V3 Phase 51, [`crate::hub_client::audience`]) is offered
 //! with the people with access, and suggested after **Remove access**; it too is
 //! carried out in the next round.
@@ -26,7 +31,7 @@ use serde::Deserialize;
 use super::{date, render};
 use crate::annotations::now;
 use crate::hub::AccountId;
-use crate::hub_client::access::{self, Decision, Origin};
+use crate::hub_client::access::{self, Decision, Level, Origin};
 use crate::hub_client::audience;
 use crate::hub_client::auto_letters;
 use crate::hub_client::library_keys;
@@ -52,6 +57,10 @@ struct RequestView {
     /// What waits to be carried out ("Allowing…").
     pending: Option<&'static str>,
     has_access: bool,
+    /// Why it waits though a rule could have answered it.
+    why: Option<&'static str>,
+    /// The requester's library, offered for **Trust**; `None` when trusted.
+    trust: Option<String>,
 }
 
 /// A person with access.
@@ -67,6 +76,19 @@ struct GrantView {
     removable: bool,
     /// They have the catalog only: Allow books is offered.
     catalog_only: bool,
+    /// Their library, offered for **Trust**; `None` when trusted.
+    trust: Option<String>,
+}
+
+/// A trusted library.
+struct TrustedView {
+    library: String,
+    address: String,
+    since: String,
+    /// Its people get books too.
+    books: bool,
+    /// How many have access because of it.
+    grants: usize,
 }
 
 /// A blocked account.
@@ -88,6 +110,9 @@ struct ReadersPage {
     requests: Vec<RequestView>,
     grants: Vec<GrantView>,
     blocks: Vec<BlockView>,
+    trusted: Vec<TrustedView>,
+    /// The most people of one trusted library let in without an admin.
+    trusted_cap: usize,
     action: String,
     hub_settings_action: String,
     letters_action: String,
@@ -118,6 +143,18 @@ fn done_text(done: Option<&str>) -> Option<String> {
                  so)."
             }
             "removed" => "Noted: the access ends with the library's next sync; the person is told.",
+            "trusted" => {
+                "Noted: new requests from people of that library are answered without you, \
+                 with the library's next sync."
+            }
+            "level" => "Changed what people of that library get.",
+            "untrusted" => {
+                "The library is not trusted any more: you decide on its people's new requests."
+            }
+            "untrusted-removed" => {
+                "The library is not trusted any more; the access given because of it ends with \
+                 the library's next sync."
+            }
             "books" => "They may ask for books too, from now on.",
             "audience" => {
                 "Noted: the new audience key goes to everyone with access with the library's \
@@ -180,9 +217,34 @@ pub(crate) async fn page(
             ))
         })
         .await?;
+    let (trusted, trusted_cap) = super::profiles::user(&state, |_, conn| {
+        Ok((access::trusted(conn)?, access::trusted_cap(conn)?))
+    })
+    .await?;
+    let is_trusted = |library: &AccountId| trusted.iter().any(|t| t.library == *library);
+    // `name.handle@host` without the name: the library's own address.
+    let library_of = |address: &str| {
+        address
+            .split_once('.')
+            .map_or(address, |(_, library)| library)
+            .to_owned()
+    };
     let requests = requests
         .into_iter()
         .map(|(r, asked_more)| RequestView {
+            why: match (r.decision, r.turned_away, r.trusted) {
+                (None, true, _) => Some(
+                    "It waits for you: their access was removed, or a request of theirs \
+                     declined or blocked, before.",
+                ),
+                (None, false, true) => Some(
+                    "Their library is trusted, but this request waits for you: it came before \
+                     that, or the library has as many readers as it gets without you, or the \
+                     hub had no room.",
+                ),
+                _ => None,
+            },
+            trust: (!r.trusted).then(|| library_of(&full(r.address.clone()))),
             asked_more,
             id: r.record_id,
             name: r.name,
@@ -202,6 +264,8 @@ pub(crate) async fn page(
         .into_iter()
         .map(|g| GrantView {
             account: g.account.to_string(),
+            trust: (g.state == "granted" && !is_trusted(&g.library))
+                .then(|| library_of(&full(g.address.clone()))),
             removable: g.state == "granted",
             catalog_only: g.state == "granted" && !g.books,
             origin: match g.origin {
@@ -216,6 +280,16 @@ pub(crate) async fn page(
             },
             name: g.name,
             address: full(g.address),
+        })
+        .collect();
+    let trusted = trusted
+        .into_iter()
+        .map(|t| TrustedView {
+            library: t.library.to_string(),
+            address: full(t.handle),
+            since: date(t.since),
+            books: t.level == Level::Books,
+            grants: t.grants,
         })
         .collect();
     let blocks = blocks
@@ -263,6 +337,8 @@ pub(crate) async fn page(
         requests,
         grants,
         blocks,
+        trusted,
+        trusted_cap,
         action: urls.dashboard_readers(),
         hub_settings_action: urls.settings_hub(),
         letters_action: urls.dashboard_letters(),
@@ -291,8 +367,20 @@ pub(crate) struct ReadersForm {
     request: String,
     #[serde(default)]
     account: String,
+    /// `trust-level`, `trust-end`: the trusted library.
+    #[serde(default)]
+    library: String,
+    /// `trust`, `trust-level`: `catalog` or `books`.
+    #[serde(default)]
+    level: String,
+    /// `trust-level`, `trust-end`: also for the access given already.
+    #[serde(default)]
+    existing: Option<String>,
 }
 
+/// Also `trust` (with `request` or `account`, and `level`), `trust-level` and `trust-end`
+/// (with `library`).
+///
 /// `POST /dashboard/readers` (admin; also `tell-more` with `request`, V3 Phase 55): records a decision for the next round.
 pub(crate) async fn save(
     State(state): State<AppState>,
@@ -348,6 +436,75 @@ pub(crate) async fn save(
                 return Err(AppError::NotFound);
             }
             if remove { "removed" } else { "unblocked" }
+        }
+        "trust" | "trust-level" | "trust-end" => {
+            if super::hub::hub_library(&state).await?.is_none() {
+                return Err(AppError::NotFound);
+            }
+            let level = Level::from_name(&form.level);
+            if level.is_none() && form.action != "trust-end" {
+                return Err(AppError::BadRequest("not a level".to_owned()));
+            }
+            let level = level.unwrap_or(Level::Catalog);
+            let id = |text: &str| {
+                text.parse::<AccountId>()
+                    .map_err(|_| AppError::BadRequest("not an id".to_owned()))
+            };
+            let existing = form.existing.is_some();
+            let (by, request) = (current.id(), form.request.clone());
+            enum Target {
+                Request(String),
+                Reader(AccountId),
+                Library(AccountId),
+            }
+            let target = match form.action.as_str() {
+                "trust" if !request.is_empty() => Target::Request(request),
+                "trust" => Target::Reader(id(&form.account)?),
+                _ => Target::Library(id(&form.library)?),
+            };
+            let end = form.action == "trust-end";
+            let found = super::profiles::user(&state, move |state, conn| {
+                let (handle, act) = match &target {
+                    Target::Request(id) => (
+                        access::trust_request(conn, id, level, now())?,
+                        admin_log::Act::TrustOn,
+                    ),
+                    Target::Reader(id) => (
+                        access::trust_reader(conn, id, level, now())?,
+                        admin_log::Act::TrustOn,
+                    ),
+                    Target::Library(id) if end => (
+                        access::end_trust(conn, id, existing)?,
+                        admin_log::Act::TrustOff,
+                    ),
+                    Target::Library(id) => (
+                        access::set_level(conn, id, level, existing)?,
+                        admin_log::Act::TrustLevel,
+                    ),
+                };
+                let Some(handle) = handle else {
+                    return Ok(false);
+                };
+                let detail = match (end, level) {
+                    (true, _) if existing => format!("{handle}: access removed"),
+                    (true, _) => handle,
+                    (false, Level::Catalog) => format!("{handle}: the catalog"),
+                    (false, Level::Books) => format!("{handle}: the catalog and books"),
+                };
+                admin_log::record(conn, Some(by), act, &detail, now())?;
+                state.count_waiting(conn)?;
+                Ok(true)
+            })
+            .await?;
+            if !found {
+                return Err(AppError::NotFound);
+            }
+            match (form.action.as_str(), existing) {
+                ("trust", _) => "trusted",
+                ("trust-level", _) => "level",
+                (_, true) => "untrusted-removed",
+                _ => "untrusted",
+            }
         }
         "allow-books" => {
             let account: AccountId = form

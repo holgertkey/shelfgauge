@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+<p class="muted">People of other libraries on this hub may ask for the library's catalog when <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says On request. You decide each request, except those from people of a <a href="#readers-trusted">library you trust</a>; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -25,6 +25,9 @@
       <p class="hub-request-message">{{ message }}</p>
       {%- endif %}
       <p class="muted">Asked on {{ r.written }}; without an answer it expires on {{ r.expires }}.{% if r.has_access %} Has access already: Allow gives a new one in its place.{% endif %}</p>
+      {%- if let Some(why) = r.why %}
+      <p class="muted">{{ why }}</p>
+      {%- endif %}
       {%- if let Some(asked) = r.asked_more %}
       <p class="muted">You asked them to tell more on {{ asked }}; the answer comes to <a href="{{ letters_action }}">Letters</a>.</p>
       {%- endif %}
@@ -40,6 +43,21 @@
         <button type="submit" name="action" value="tell-more" title="Write to them and ask who they are; the request keeps waiting">Tell us more</button>
         {%- endif %}
       </form>
+      {%- if let Some(library) = r.trust %}
+      <details class="trust">
+        <summary>Trust their library…</summary>
+        <form action="{{ action }}" method="post">
+          <input type="hidden" name="request" value="{{ r.id }}">
+          <p>People of <strong>{{ library }}</strong> who ask get access without you. Its admin decides who its people are: trust a library only if you trust its admin. This request is allowed too.</p>
+          <fieldset class="field">
+            <legend class="visually-hidden">What they get</legend>
+            <label class="check"><input type="radio" name="level" value="catalog" checked> The catalog; books after you allow them to a person</label>
+            <label class="check"><input type="radio" name="level" value="books"> The catalog and books, while the library shares books</label>
+          </fieldset>
+          <button type="submit" name="action" value="trust">Trust {{ library }}</button>
+        </form>
+      </details>
+      {%- endif %}
       {%- endif %}
     </li>
     {%- endfor %}
@@ -64,6 +82,21 @@
         {%- endif %}
         <button type="submit" name="action" value="remove">Remove access</button>
       </form>
+      {%- endif %}
+      {%- if let Some(library) = g.trust %}
+      <details class="trust">
+        <summary>Trust their library…</summary>
+        <form action="{{ action }}" method="post">
+          <input type="hidden" name="account" value="{{ g.account }}">
+          <p>People of <strong>{{ library }}</strong> who ask get access without you. Its admin decides who its people are: trust a library only if you trust its admin. This person's access stays as it is.</p>
+          <fieldset class="field">
+            <legend class="visually-hidden">What they get</legend>
+            <label class="check"><input type="radio" name="level" value="catalog" checked> The catalog; books after you allow them to a person</label>
+            <label class="check"><input type="radio" name="level" value="books"> The catalog and books, while the library shares books</label>
+          </fieldset>
+          <button type="submit" name="action" value="trust">Trust {{ library }}</button>
+        </form>
+      </details>
       {%- endif %}
     </li>
     {%- endfor %}
@@ -93,6 +126,49 @@
   </ul>
 </section>
 {%- endif %}
+
+<section class="settings-section" id="readers-trusted">
+  <h2>Trusted libraries</h2>
+  {%- if trusted.is_empty() %}
+  <p class="muted">No library is trusted. To trust one, choose <strong>Trust their library</strong> beside a request or a person with access.</p>
+  {%- else %}
+  {%- if !on_request %}
+  <p class="muted">The library is closed, so the list has no effect now: the hub takes no requests, from these libraries either.</p>
+  {%- endif %}
+  <ul class="settings-list">
+    {%- for t in trusted %}
+    <li>
+      <p><strong>{{ t.address }}</strong> <span class="muted">· since {{ t.since }} · {% if t.books %}the catalog and books{% else %}the catalog{% endif %} · {{ t.grants }} with access because of it</span></p>
+      <details class="trust">
+        <summary>Change…</summary>
+        <form action="{{ action }}" method="post">
+          <input type="hidden" name="library" value="{{ t.library }}">
+          <fieldset class="field">
+            <legend class="visually-hidden">What its people get</legend>
+            <label class="check"><input type="radio" name="level" value="catalog"{% if !t.books %} checked{% endif %}> The catalog; books after you allow them to a person</label>
+            <label class="check"><input type="radio" name="level" value="books"{% if t.books %} checked{% endif %}> The catalog and books, while the library shares books</label>
+            <label class="check"><input type="checkbox" name="existing" value="on"> Also for those who have access because of it</label>
+          </fieldset>
+          <button type="submit" name="action" value="trust-level">Save</button>
+        </form>
+      </details>
+      <details class="trust">
+        <summary>End the trust…</summary>
+        <form action="{{ action }}" method="post">
+          <input type="hidden" name="library" value="{{ t.library }}">
+          <fieldset class="field">
+            <legend class="visually-hidden">The access given</legend>
+            <label class="check"><input type="checkbox" name="existing" value="on"> Also remove the access given because of it (books already on their devices stay there)</label>
+          </fieldset>
+          <button type="submit" name="action" value="trust-end">End the trust</button>
+        </form>
+      </details>
+    </li>
+    {%- endfor %}
+  </ul>
+  <p class="hint">People of a trusted library still ask for themselves, and you can remove one person's access. At most {{ trusted_cap }} people of each library get in without you; further requests wait for you.</p>
+  {%- endif %}
+</section>
 
 <section class="settings-section" id="readers-blocked">
   <h2>Blocked</h2>

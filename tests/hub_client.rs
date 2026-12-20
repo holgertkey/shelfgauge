@@ -4948,6 +4948,222 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     );
 }
 
+/// Trusted libraries (V3 Phase 56.4): **Trust** beside a request allows it and lets the
+/// library's next people in without an admin, at its level; requests seen before, people
+/// turned away before and those above the cap wait; changing the level and ending the
+/// trust reach the access given when asked to.
+#[tokio::test]
+async fn people_of_trusted_libraries_are_let_in_without_an_admin() {
+    use shelfgauge::hub_client::access::{self, Decision, Level, Origin};
+    use shelfgauge::web::hub_sync::round_once;
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let now = shelfgauge::annotations::now;
+    let grant = |account: shelfgauge::hub::AccountId| {
+        (access::grants(&lib.userdata.lock()).unwrap().into_iter())
+            .find(|g| g.account == account)
+            .map(|g| (g.origin, g.books, g.state))
+    };
+    let waits = || access::waiting(&lib.userdata.lock(), now()).unwrap().len();
+    let granted = |origin, books| Some((origin, books, "granted".to_owned()));
+
+    // Trust beside Olga's request: allowed, the catalog only.
+    let (olga_token, olga) = outsider(&hub, "brothers", "olga").await;
+    let ask = async |token: &str, account, id: &str| {
+        let (status, json) = Asker::new(token, account, id)
+            .ask(&hub, &library, "Ann")
+            .await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert!(round_once(&lib.state).await);
+    };
+    ask(&olga_token, olga, "o1").await;
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(
+        page.contains("People of <strong>brothers@127.0.0.1"),
+        "{page}"
+    );
+    let bad = [("action", "trust"), ("request", "o1"), ("level", "all")];
+    assert_eq!(
+        lib.post("/dashboard/readers", &bad).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let trust = [("action", "trust"), ("request", "o1"), ("level", "catalog")];
+    let saved = lib.post("/dashboard/readers", &trust).await;
+    assert_eq!(saved.location(), "/dashboard/readers?done=trusted");
+    assert!(round_once(&lib.state).await);
+    assert_eq!(grant(olga), granted(Origin::Trusted, false));
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(page.contains("1 with access because of it"), "{page}");
+    assert!(!page.contains("Trust their library…"), "{page}");
+
+    // Asked again she is let in without an admin, and keeps the books allowed since.
+    assert!(
+        access::allow_books(&lib.userdata.lock(), &olga)
+            .unwrap()
+            .is_some()
+    );
+    ask(&olga_token, olga, "o2").await;
+    assert_eq!(waits(), 0);
+    assert_eq!(tab_count(&lib).await, None);
+    assert_eq!(grant(olga), granted(Origin::Trusted, true));
+
+    // Her access removed, her next request waits though the library is trusted.
+    assert!(access::remove_access(&lib.userdata.lock(), &olga).unwrap());
+    assert!(round_once(&lib.state).await);
+    ask(&olga_token, olga, "o3").await;
+    assert_eq!((waits(), grant(olga)), (1, None));
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(
+        page.contains("It waits for you: their access was removed"),
+        "{page}"
+    );
+    assert!(access::decide(&lib.userdata.lock(), "o3", Decision::Allow).unwrap());
+    assert!(round_once(&lib.state).await);
+    assert_eq!(grant(olga), granted(Origin::Manual, true));
+
+    // Ivan's request came before his library was trusted: it stays with the admin.
+    let (ivan_token, ivan) = outsider(&hub, "jones", "ivan").await;
+    ask(&ivan_token, ivan, "i1").await;
+    let jones = access::waiting(&lib.userdata.lock(), now()).unwrap()[0].library;
+    access::trust(&lib.userdata.lock(), &jones, "jones", Level::Books, now()).unwrap();
+    assert!(round_once(&lib.state).await);
+    assert_eq!((waits(), grant(ivan)), (1, None));
+    let body = serde_json::json!({ "library": library.to_string(), "id": "i1" });
+    hub.api(
+        Method::POST,
+        "mailbox/withdraw",
+        Some(&ivan_token),
+        Some(body),
+    )
+    .await;
+    // A new one, above the cap of its library: another of its people has access.
+    (lib.userdata.lock())
+        .execute("UPDATE hub_card SET trusted_cap = 1", [])
+        .unwrap();
+    (lib.userdata.lock())
+        .execute(
+            "INSERT INTO hub_grants (account, sender_library, address, name, request_id,
+               one_time, grant_key, read_token, reply_token, state, created_at, origin)
+             VALUES (?1, ?2, 'eve.jones', 'Eve', 'e1', x'00', x'00', 't', 'u', 'allowing',
+               1, 'trusted')",
+            [
+                shelfgauge::hub::AccountId::new([9; 16]).to_string(),
+                jones.to_string(),
+            ],
+        )
+        .unwrap();
+    ask(&ivan_token, ivan, "i2").await;
+    assert_eq!((waits(), grant(ivan)), (1, None));
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(
+        page.contains("Their library is trusted, but this request waits"),
+        "{page}"
+    );
+    // Within it, with Eve gone: in, with books.
+    let body = serde_json::json!({ "library": library.to_string(), "id": "i2" });
+    hub.api(
+        Method::POST,
+        "mailbox/withdraw",
+        Some(&ivan_token),
+        Some(body),
+    )
+    .await;
+    (lib.userdata.lock())
+        .execute("DELETE FROM hub_grants WHERE request_id = 'e1'", [])
+        .unwrap();
+    ask(&ivan_token, ivan, "i3").await;
+    assert_eq!(grant(ivan), granted(Origin::Trusted, true));
+
+    // The level changed, for Ivan too; then the trust ended with his access.
+    let jones = jones.to_string();
+    let level = |existing: bool| {
+        let mut form = vec![("action", "trust-level"), ("library", jones.as_str())];
+        form.push(("level", "catalog"));
+        form.extend(existing.then_some(("existing", "on")));
+        form
+    };
+    lib.post("/dashboard/readers", &level(false)).await;
+    assert_eq!(grant(ivan), granted(Origin::Trusted, true));
+    let saved = lib.post("/dashboard/readers", &level(true)).await;
+    assert_eq!(saved.location(), "/dashboard/readers?done=level");
+    assert_eq!(grant(ivan), granted(Origin::Trusted, false));
+    let end = [
+        ("action", "trust-end"),
+        ("library", jones.as_str()),
+        ("existing", "on"),
+    ];
+    let saved = lib.post("/dashboard/readers", &end).await;
+    assert_eq!(
+        saved.location(),
+        "/dashboard/readers?done=untrusted-removed"
+    );
+    assert!(round_once(&lib.state).await);
+    assert_eq!(grant(ivan), None);
+    assert_eq!(
+        lib.post("/dashboard/readers", &end).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let log = lib.get("/dashboard/log").await.body;
+    for entry in [
+        "trusted another library",
+        "changed what a trusted library gets",
+        "jones: access removed",
+    ] {
+        assert!(log.contains(entry), "{entry}: {log}");
+    }
+}
+
+/// An Allow above the hub's `max_grants` goes back to the admin, and the round goes on:
+/// a removal in it is carried out and makes room.
+#[tokio::test]
+async fn an_allow_the_hub_has_no_room_for_goes_back_to_the_admin() {
+    use shelfgauge::hub_client::access::{self, Decision};
+    use shelfgauge::web::hub_sync::round_once;
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.lending.max_grants = 1;
+    })
+    .await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(round_once(&lib.state).await);
+    let library = lib.hub_library().library_id;
+    let now = shelfgauge::annotations::now;
+    let (token, olga) = outsider(&hub, "brothers", "olga").await;
+    Asker::new(&token, olga, "o1")
+        .ask(&hub, &library, "Olga")
+        .await;
+    let (token, ivan) = outsider(&hub, "jones", "ivan").await;
+    Asker::new(&token, ivan, "i1")
+        .ask(&hub, &library, "Ivan")
+        .await;
+    assert!(round_once(&lib.state).await);
+    let accounts = || {
+        (access::grants(&lib.userdata.lock()).unwrap().into_iter())
+            .map(|g| g.account)
+            .collect::<Vec<_>>()
+    };
+    access::decide(&lib.userdata.lock(), "o1", Decision::Allow).unwrap();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(accounts(), [olga]);
+
+    access::decide(&lib.userdata.lock(), "i1", Decision::Allow).unwrap();
+    assert!(access::remove_access(&lib.userdata.lock(), &olga).unwrap());
+    assert!(round_once(&lib.state).await);
+    assert!(accounts().is_empty(), "Olga's removal carried out");
+    let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
+    assert_eq!((waiting.len(), waiting[0].decision), (1, None));
+
+    access::decide(&lib.userdata.lock(), "i1", Decision::Allow).unwrap();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(accounts(), [ivan]);
+}
+
 /// The audience catalog as a person granted access reads it with the read token and
 /// the audience key generations they hold: the index's header, the index and the
 /// entries by title.

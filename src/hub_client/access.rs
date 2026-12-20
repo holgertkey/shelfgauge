@@ -26,6 +26,15 @@
 //! declined or blocked, is remembered ([`waits_for_admin`]) until an admin's Allow is
 //! carried out.
 //!
+//! **Trusted libraries** (`hub_trusted`, by the library's id): a round looks at each
+//! request once, when it first has it ([`screen`]), and decides by itself for people of a
+//! trusted library, at its [`Level`], up to the cap ([`trusted_cap`]); every other
+//! request is left to an admin (`hub_mailbox.origin`), also when its library is trusted
+//! later.
+//!
+//! An Allow the hub has no room for (its `max_grants`) goes back to the admin undecided,
+//! and the round goes on: removals make room.
+//!
 //! Each step may write an automatic letter beside its answer (V3 Phase 55,
 //! [`super::auto_letters`]): **Request received** for a request waiting undecided,
 //! **Access granted**, and before the reply token is released **Declined** (not for a
@@ -65,6 +74,10 @@ use crate::storage::StorageError;
 
 /// Days before its expiry a granted reply token is kept again.
 pub const RENEW_DAYS: i64 = 30;
+
+/// The most people of one trusted library given access without an admin, unless the
+/// library sets another number.
+pub const DEFAULT_TRUSTED_CAP: usize = 50;
 
 /// Days an answered request's one-time key is remembered: the longest a request can
 /// wait on any hub (`[lending] access_request_days` is at most 365).
@@ -106,6 +119,49 @@ impl Decision {
     }
 }
 
+/// What the people of a trusted library get (V3 Phase 56.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// The catalog; books after [`allow_books`].
+    Catalog,
+    /// The catalog and books.
+    Books,
+}
+
+impl Level {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Catalog => "catalog",
+            Self::Books => "books",
+        }
+    }
+
+    /// The level named `name` (`catalog`, `books`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "catalog" => Some(Self::Catalog),
+            "books" => Some(Self::Books),
+            _ => None,
+        }
+    }
+}
+
+/// A trusted library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedRow {
+    /// The library (public id).
+    pub library: AccountId,
+    /// Its handle when it was trusted.
+    pub handle: String,
+    /// What its people get.
+    pub level: Level,
+    /// Since when.
+    pub since: i64,
+    /// How many have access because of it now.
+    pub grants: usize,
+}
+
 /// Who gave a person access (V3 Phase 56.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -118,6 +174,15 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Trusted => "trusted",
+            Self::Automatic => "automatic",
+        }
+    }
+
     /// The origin stored as `name` (`manual`, `trusted`, `automatic`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -150,6 +215,12 @@ pub struct WaitingRequest {
     pub decision: Option<Decision>,
     /// Whether the account has access already (Allow replaces the grant).
     pub has_access: bool,
+    /// The requester's library (public id).
+    pub library: AccountId,
+    /// Whether that library is trusted (the request waits all the same).
+    pub trusted: bool,
+    /// Whether an admin removed, declined or blocked them before ([`waits_for_admin`]).
+    pub turned_away: bool,
 }
 
 /// A person granted access (or being granted, or losing it).
@@ -157,6 +228,8 @@ pub struct WaitingRequest {
 pub struct GrantRow {
     /// The account (public id).
     pub account: AccountId,
+    /// Their library (public id).
+    pub library: AccountId,
     /// The address at the request.
     pub address: String,
     /// The name they gave.
@@ -200,7 +273,9 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
     };
     let mut stmt = conn.prepare(
         "SELECT record_id, sender_account, sender_address, plain, created_at, expires_at,
-                decision
+                decision, sender_library,
+                EXISTS (SELECT 1 FROM hub_trusted WHERE library = sender_library),
+                EXISTS (SELECT 1 FROM hub_removed WHERE account = sender_account)
          FROM hub_mailbox WHERE kind = ?1 AND expires_at > ?2 ORDER BY created_at, record_id",
     )?;
     let rows = stmt.query_map(
@@ -214,12 +289,14 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                (r.get::<_, String>(7)?, r.get(8)?, r.get(9)?),
             ))
         },
     )?;
     let mut list = Vec::new();
     for row in rows {
-        let (record_id, account, address, plain, created_at, expires_at, decision) = row?;
+        let (record_id, account, address, plain, created_at, expires_at, decision, from) = row?;
+        let (library, trusted, turned_away) = from;
         let Ok(request) = core::read_plain_request(&plain) else {
             continue;
         };
@@ -234,6 +311,9 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
             expires_at,
             decision: decision.as_deref().and_then(Decision::from_name),
             has_access,
+            library: account_id(library)?,
+            trusted,
+            turned_away,
         });
     }
     Ok(list)
@@ -246,7 +326,8 @@ pub fn decide(
     decision: Decision,
 ) -> Result<bool, StorageError> {
     Ok(conn.execute(
-        "UPDATE hub_mailbox SET decision = ?2 WHERE record_id = ?1 AND kind = ?3",
+        "UPDATE hub_mailbox SET decision = ?2, origin = 'manual'
+         WHERE record_id = ?1 AND kind = ?3",
         params![
             record_id,
             decision.as_str(),
@@ -255,10 +336,226 @@ pub fn decide(
     )? > 0)
 }
 
+/// The handle in the address `name.handle` the hub stamps on a record.
+fn handle_of(address: &str) -> &str {
+    let local = address.split('@').next().unwrap_or(address);
+    local.rsplit('.').next().unwrap_or(local)
+}
+
+/// Trusts `library` (its handle for the page) at `level` from `now` on; trusted already,
+/// only its level changes. Requests a round has seen before stay with the admin.
+pub fn trust(
+    conn: &Connection,
+    library: &AccountId,
+    handle: &str,
+    level: Level,
+    now: i64,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT INTO hub_trusted (library, address, level, since) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (library) DO UPDATE SET level = excluded.level",
+        params![library.to_string(), handle, level.as_str(), now],
+    )?;
+    Ok(())
+}
+
+/// Trusts the library of the person who wrote the undecided request `record_id`, and
+/// allows that request at `level` (the admin saw it, so whatever was decided about the
+/// person before and the cap do not hold it). The library's handle; `None` without such a
+/// request.
+pub fn trust_request(
+    conn: &Connection,
+    record_id: &str,
+    level: Level,
+    now: i64,
+) -> Result<Option<String>, StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let sender: Option<(String, String)> = tx
+        .query_row(
+            "UPDATE hub_mailbox SET decision = 'allow', origin = 'trusted'
+             WHERE record_id = ?1 AND kind = ?2 AND decision IS NULL
+             RETURNING sender_library, sender_address",
+            params![record_id, shelfgauge_core::mailbox::ACCESS_REQUEST],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((library, address)) = sender else {
+        return Ok(None);
+    };
+    let handle = handle_of(&address).to_owned();
+    trust(&tx, &account_id(library)?, &handle, level, now)?;
+    tx.commit()?;
+    Ok(Some(handle))
+}
+
+/// Trusts the library of `account`, who has access (their own stays as it is). The
+/// library's handle; `None` when they have none.
+pub fn trust_reader(
+    conn: &Connection,
+    account: &AccountId,
+    level: Level,
+    now: i64,
+) -> Result<Option<String>, StorageError> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT sender_library, address FROM hub_grants WHERE account = ?1",
+            [account.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((library, address)) = row else {
+        return Ok(None);
+    };
+    let handle = handle_of(&address).to_owned();
+    trust(conn, &account_id(library)?, &handle, level, now)?;
+    Ok(Some(handle))
+}
+
+/// The trusted libraries, by handle.
+pub fn trusted(conn: &Connection) -> Result<Vec<TrustedRow>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT library, address, level, since,
+                (SELECT count(*) FROM hub_grants
+                 WHERE sender_library = library AND origin = 'trusted')
+         FROM hub_trusted ORDER BY address, library",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(TrustedRow {
+            library: account_id(r.get(0)?)?,
+            handle: r.get(1)?,
+            level: Level::from_name(&r.get::<_, String>(2)?).unwrap_or(Level::Catalog),
+            since: r.get(3)?,
+            grants: r.get::<_, i64>(4)? as usize,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Changes what the people of the trusted `library` get from now on; with `existing`
+/// also of those who have access because of it. Its handle; `None` when not trusted.
+pub fn set_level(
+    conn: &Connection,
+    library: &AccountId,
+    level: Level,
+    existing: bool,
+) -> Result<Option<String>, StorageError> {
+    let library = library.to_string();
+    let tx = conn.unchecked_transaction()?;
+    let handle: Option<String> = tx
+        .query_row(
+            "UPDATE hub_trusted SET level = ?2 WHERE library = ?1 RETURNING address",
+            params![library, level.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing && handle.is_some() {
+        tx.execute(
+            "UPDATE hub_grants SET books = ?2 WHERE sender_library = ?1 AND origin = 'trusted'",
+            params![library, level == Level::Books],
+        )?;
+    }
+    tx.commit()?;
+    Ok(handle)
+}
+
+/// Ends the trust in `library`: its people's next requests go as anyone's; with `remove`
+/// the access given because of it is removed too ([`remove_access`]). Its handle; `None`
+/// when not trusted.
+pub fn end_trust(
+    conn: &Connection,
+    library: &AccountId,
+    remove: bool,
+) -> Result<Option<String>, StorageError> {
+    let library = library.to_string();
+    let tx = conn.unchecked_transaction()?;
+    let handle: Option<String> = tx
+        .query_row(
+            "DELETE FROM hub_trusted WHERE library = ?1 RETURNING address",
+            [&library],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if remove && handle.is_some() {
+        let accounts: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT account FROM hub_grants WHERE sender_library = ?1 AND origin = 'trusted'",
+            )?;
+            let rows = stmt.query_map([&library], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for account in accounts {
+            remove_access(&tx, &account_id(account)?)?;
+        }
+    }
+    tx.commit()?;
+    Ok(handle)
+}
+
+/// The most people of one trusted library given access without an admin.
+pub fn trusted_cap(conn: &Connection) -> Result<usize, StorageError> {
+    Ok(conn
+        .query_row("SELECT trusted_cap FROM hub_card WHERE id = 1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .optional()?
+        .map_or(DEFAULT_TRUSTED_CAP, |cap| cap.max(0) as usize))
+}
+
+/// Looks at the requests no round has seen yet, oldest first: allows those of people of
+/// trusted libraries, within the cap and unless [`waits_for_admin`]; leaves the rest to an
+/// admin. How many it allowed.
+pub fn screen(conn: &Connection, now: i64) -> Result<usize, StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let cap = trusted_cap(&tx)? as i64;
+    let new: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT record_id, sender_account, sender_library FROM hub_mailbox
+             WHERE kind = ?1 AND expires_at > ?2 AND decision IS NULL AND origin IS NULL
+             ORDER BY created_at, record_id",
+        )?;
+        let rows = stmt.query_map(
+            params![shelfgauge_core::mailbox::ACCESS_REQUEST, now],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut allowed = 0;
+    for (record_id, account, library) in new {
+        // The people of the library with access because of it, or about to get it, without
+        // this one (a new request replaces their access).
+        let by_trust: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM hub_trusted WHERE library = ?1)
+                AND NOT EXISTS (SELECT 1 FROM hub_removed WHERE account = ?2)
+                AND (SELECT count(*) FROM (
+                       SELECT account FROM hub_grants
+                       WHERE sender_library = ?1 AND origin = 'trusted' AND account <> ?2
+                       UNION
+                       SELECT sender_account FROM hub_mailbox
+                       WHERE sender_library = ?1 AND origin = 'trusted'
+                         AND decision = 'allow' AND sender_account <> ?2)) < ?3",
+            params![library, account, cap],
+            |r| r.get(0),
+        )?;
+        let (decision, origin) = if by_trust {
+            allowed += 1;
+            (Some(Decision::Allow.as_str()), Origin::Trusted)
+        } else {
+            (None, Origin::Manual)
+        };
+        tx.execute(
+            "UPDATE hub_mailbox SET decision = ?2, origin = ?3 WHERE record_id = ?1",
+            params![record_id, decision, origin.as_str()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(allowed)
+}
+
 /// The people granted access (and those being granted or losing it), by address.
 pub fn grants(conn: &Connection) -> Result<Vec<GrantRow>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT account, address, name, state, granted_at, origin, books FROM hub_grants
+        "SELECT account, address, name, state, granted_at, origin, books, sender_library
+         FROM hub_grants
          ORDER BY address, account",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -270,6 +567,7 @@ pub fn grants(conn: &Connection) -> Result<Vec<GrantRow>, StorageError> {
             granted_at: r.get(4)?,
             origin: Origin::from_name(&r.get::<_, String>(5)?).unwrap_or(Origin::Manual),
             books: r.get(6)?,
+            library: account_id(r.get(7)?)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -333,22 +631,34 @@ pub fn blocks(conn: &Connection) -> Result<Vec<BlockRow>, StorageError> {
 
 /// Marks `account` to be unblocked at the next round; whether it was blocked.
 pub fn unblock(conn: &Connection, account: &AccountId) -> Result<bool, StorageError> {
+    // Blocked before removals were remembered (v30): the next request still waits.
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_removed (account, address, reason, at)
+         SELECT account, address, 'blocked', created_at FROM hub_blocks WHERE account = ?1",
+        [account.to_string()],
+    )?;
     Ok(conn.execute(
         "UPDATE hub_blocks SET state = 'unblocking' WHERE account = ?1",
         [account.to_string()],
     )? > 0)
 }
 
-/// Whether a round has something to carry out at `now`: a decision, a removal, an
-/// unblock, a request answered before, or a reconciliation due.
+/// Whether a round has something to carry out at `now`: a request no round has seen, a
+/// decision, a removal, an unblock, a request answered before, or a reconciliation due.
 pub fn has_work(conn: &Connection, now: i64) -> Result<bool, StorageError> {
     Ok(conn
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM hub_mailbox WHERE decision IS NOT NULL)
+                 OR EXISTS (SELECT 1 FROM hub_mailbox
+                            WHERE kind = ?3 AND origin IS NULL AND expires_at > ?2)
                  OR EXISTS (SELECT 1 FROM hub_grants WHERE state <> 'granted')
                  OR EXISTS (SELECT 1 FROM hub_blocks WHERE state = 'unblocking')
                  OR EXISTS (SELECT 1 FROM hub_library WHERE reconciled_at + ?1 <= ?2)",
-            params![RECONCILE_EVERY, now],
+            params![
+                RECONCILE_EVERY,
+                now,
+                shelfgauge_core::mailbox::ACCESS_REQUEST
+            ],
             |r| r.get(0),
         )
         .unwrap_or(false))
@@ -387,6 +697,8 @@ struct Kept {
     /// not readable.
     request: Option<(Request, [u8; 32], AccountId)>,
     decision: Option<Decision>,
+    /// Whose the decision is.
+    origin: Origin,
 }
 
 impl Kept {
@@ -410,7 +722,8 @@ fn readable(plain: &[u8], account: &str) -> Option<(Request, [u8; 32], AccountId
 
 fn kept_requests(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT record_id, sender_account, sender_library, sender_address, plain, decision
+        "SELECT record_id, sender_account, sender_library, sender_address, plain, decision,
+                origin
          FROM hub_mailbox WHERE kind = ?1 AND expires_at > ?2 ORDER BY created_at, record_id",
     )?;
     let rows = stmt.query_map(
@@ -427,6 +740,11 @@ fn kept_requests(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError>
                     .get::<_, Option<String>>(5)?
                     .as_deref()
                     .and_then(Decision::from_name),
+                origin: r
+                    .get::<_, Option<String>>(6)?
+                    .as_deref()
+                    .and_then(Origin::from_name)
+                    .unwrap_or(Origin::Manual),
             })
         },
     )?;
@@ -477,6 +795,8 @@ struct GrantSecrets {
     n: i64,
     state: String,
     granted_at: Option<i64>,
+    origin: Origin,
+    books: bool,
 }
 
 /// The grants (with `state` only those in it; with `account` only its).
@@ -487,7 +807,7 @@ fn grant_secrets(
 ) -> Result<Vec<GrantSecrets>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT account, request_id, one_time, grant_key, read_token, reply_token,
-                reply_expires, n, state, granted_at
+                reply_expires, n, state, granted_at, origin, books
          FROM hub_grants
          WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR account = ?2)
          ORDER BY account",
@@ -504,9 +824,46 @@ fn grant_secrets(
             n: r.get(7)?,
             state: r.get(8)?,
             granted_at: r.get(9)?,
+            origin: Origin::from_name(&r.get::<_, String>(10)?).unwrap_or(Origin::Manual),
+            books: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Gives up a grant's tokens on the hub.
+fn release(
+    client: &HubClient,
+    library: &HubLibrary,
+    grant: &GrantSecrets,
+) -> Result<(), SyncError> {
+    client.release_reply_tokens(&library.token, &[token_hash(&grant.reply_token)])?;
+    client.delete_read_token(&library.token, &token_hash(&grant.read_token))?;
+    Ok(())
+}
+
+/// Whose the access given for `kept` is, and whether books go with it: an admin's Allow
+/// gives both; one by the library's rules gives what the rule says, and takes nothing
+/// from the access the person has (`old`).
+fn rights(
+    conn: &Connection,
+    kept: &Kept,
+    old: Option<&GrantSecrets>,
+) -> Result<(Origin, bool), StorageError> {
+    if kept.origin == Origin::Manual {
+        return Ok((Origin::Manual, true));
+    }
+    let books = kept.origin == Origin::Trusted
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM hub_trusted WHERE library = ?1 AND level = 'books')",
+            [&kept.sender_library],
+            |r| r.get(0),
+        )?;
+    Ok(match old.filter(|g| g.state == "granted") {
+        Some(g) if g.origin == Origin::Manual => (Origin::Manual, g.books || books),
+        Some(g) => (kept.origin, g.books || books),
+        None => (kept.origin, books),
+    })
 }
 
 /// Gives up a grant's tokens on the hub and forgets it here.
@@ -516,8 +873,7 @@ fn drop_grant(
     library: &HubLibrary,
     grant: &GrantSecrets,
 ) -> Result<(), SyncError> {
-    client.release_reply_tokens(&library.token, &[token_hash(&grant.reply_token)])?;
-    client.delete_read_token(&library.token, &token_hash(&grant.read_token))?;
+    release(client, library, grant)?;
     userdata.lock().execute(
         "DELETE FROM hub_grants WHERE account = ?1",
         [&grant.account],
@@ -544,15 +900,19 @@ fn allow(
         Some(g) if g.request_id == kept.record_id => g,
         other => {
             // Someone granted before asks again: the old grant goes first.
-            if let Some(old) = other {
-                drop_grant(userdata, client, library, &old)?;
+            if let Some(old) = &other {
+                release(client, library, old)?;
             }
             let (grant_key, read_token) = (random::<32>()?, token_text(&random::<32>()?));
             let request_ = (*request).clone();
-            userdata.lock().execute(
-                "INSERT INTO hub_grants (account, sender_library, address, name, message,
-                   request_id, one_time, grant_key, read_token, reply_token, state, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'allowing', ?11)",
+            let conn = userdata.lock();
+            let (origin, books) = rights(&conn, kept, other.as_ref())?;
+            // In the old one's place at once: what it gave is not lost in between.
+            conn.execute(
+                "INSERT OR REPLACE INTO hub_grants (account, sender_library, address, name,
+                   message, request_id, one_time, grant_key, read_token, reply_token, state,
+                   created_at, origin, books)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'allowing', ?11, ?12, ?13)",
                 params![
                     kept.account,
                     kept.sender_library,
@@ -564,7 +924,9 @@ fn allow(
                     grant_key.as_slice(),
                     read_token,
                     request_.reply,
-                    now
+                    now,
+                    origin.as_str(),
+                    books
                 ],
             )?;
             GrantSecrets {
@@ -577,10 +939,32 @@ fn allow(
                 n: 0,
                 state: "allowing".into(),
                 granted_at: None,
+                origin,
+                books,
             }
         }
     };
-    client.add_read_token(&library.token, &token_hash(&grant.read_token))?;
+    match client.add_read_token(&library.token, &token_hash(&grant.read_token)) {
+        Ok(()) => {}
+        // The hub's `max_grants`: the request goes back to the admin, and the round goes
+        // on (a removal in it makes room).
+        Err(e) if e.code() == Some("quota_exceeded") => {
+            tracing::warn!("no access given: the hub takes no more readers for this library");
+            let conn = userdata.lock();
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM hub_grants WHERE account = ?1",
+                [&grant.account],
+            )?;
+            tx.execute(
+                "UPDATE hub_mailbox SET decision = NULL, origin = 'manual' WHERE record_id = ?1",
+                [&kept.record_id],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    }
     // The audience key generations the grant carries (V3 Phase 51): the first one is
     // made now if none exists.
     let audience = {
@@ -863,6 +1247,7 @@ pub fn carry_out(
         [now - ANSWERED_KEEP_DAYS * DAY],
     )?;
     auto_letters::sweep(&userdata.lock(), now)?;
+    screen(&userdata.lock(), now)?;
     let kept = kept_requests(&userdata.lock(), now)?;
     for k in &kept {
         let Some(request) = &k.request else {
