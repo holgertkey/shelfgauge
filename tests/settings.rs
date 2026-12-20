@@ -346,6 +346,49 @@ async fn page_shows_the_file_values_and_the_running_server() {
     assert!(sizes.main().contains(" in 0 files"), "{}", sizes.main());
 }
 
+/// The sections are folded (V3 Phase 56.5); those just saved, or with an error, are open,
+/// and after a refusal a folded one with values not saved says so.
+#[tokio::test]
+async fn the_sections_fold() {
+    let h = harness(COMMENTED, ConfigOverrides::default());
+    let open = |reply: &Reply| -> Vec<String> {
+        (reply
+            .main()
+            .split("<details class=\"settings-section fold\" id=\"")
+            .skip(1))
+        .filter_map(|s| s.split_once('>')?.0.strip_suffix("\" open"))
+        .map(str::to_owned)
+        .collect()
+    };
+    let changed = |reply: &Reply| reply.main().matches(" data-submitted>").count();
+
+    let page = h.ok("/settings").await;
+    assert_eq!(open(&page), Vec::<String>::new());
+    assert_eq!(changed(&page), 0);
+    let main = page.main();
+    assert!(main.find("id=\"pages\"") < main.find("id=\"library\""));
+    assert!(
+        main.contains("<span class=\"fold-state warn\">unknown keys in config.toml</span>"),
+        "{main}"
+    );
+    assert_eq!(open(&h.ok("/settings?sizes=1").await), ["about"]);
+
+    let saved = h.save(|f| set(f, "reader.split", "none")).await;
+    assert_eq!(saved.location(), "/settings?saved=1&sections=reader");
+    assert_eq!(open(&h.ok(saved.location()).await), ["reader"]);
+
+    // Nothing is saved: the section with the error is open, the other one says changed.
+    let refused = h
+        .save(|f| {
+            set(f, "library.page_size", "0");
+            set(f, "scan.exclude", "drafts/");
+        })
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(open(&refused), ["library"]);
+    assert_eq!(changed(&refused), 2, "{}", refused.main());
+}
+
 #[tokio::test]
 async fn saving_edits_the_file_and_applies_at_once() {
     let h = harness(COMMENTED, ConfigOverrides::default());
@@ -366,7 +409,10 @@ async fn saving_edits_the_file_and_applies_at_once() {
         })
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-    assert_eq!(reply.location(), "/settings?saved=1");
+    assert_eq!(
+        reply.location(),
+        "/settings?saved=1&sections=library,reader"
+    );
     assert_eq!(
         h.config_file(),
         "# My library.\n\n[server]\nport = 8742\n\n[library]\n# Short pages.\n\
@@ -679,7 +725,7 @@ async fn scan_changes_report_the_books_that_leave_and_the_rescan_removes_them() 
         })
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-    assert_eq!(reply.location(), "/settings?saved=1");
+    assert_eq!(reply.location(), "/settings?saved=1&sections=scan");
     let page = h.ok("/settings?saved=1").await;
     assert!(
         page.main().contains(
@@ -712,7 +758,7 @@ async fn scan_changes_report_the_books_that_leave_and_the_rescan_removes_them() 
             set(f, "scan.exclude", "");
         })
         .await;
-    assert_eq!(reply.location(), "/settings?saved=1&more=1");
+    assert_eq!(reply.location(), "/settings?saved=1&more=1&sections=scan");
     let page = h.ok("/settings?saved=1&more=1").await;
     assert!(
         page.main()

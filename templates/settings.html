@@ -1,14 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Settings</h1>
-<nav class="settings-toc" aria-label="Settings sections">
-  {%- for section in sections %}
-  <a href="#{{ section.id }}">{{ section.title }}</a>
-  {%- endfor %}
-  <a href="#pages">More settings</a>
-  <a href="#browser">This browser</a>
-  <a href="#about">About</a>
-</nav>
 {%- for notice in notices %}
 <div class="notice settings-notice {{ notice.kind }}" role="status">
   <span>{{ notice.text }}</span>
@@ -20,11 +12,22 @@
   {%- endif %}
 </div>
 {%- endfor %}
-<form class="settings-form" action="{{ layout.urls.settings() }}" method="post">
+<section class="settings-section" id="pages">
+  <h2>More settings</h2>
+  <ul class="settings-list settings-pages">
+    <li><a href="{{ layout.urls.settings_hub() }}">Hub</a> <span class="muted">the hub’s address, the library on it, its handle, card and keys, sharing books</span></li>
+    <li><a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a> <span class="muted">what the library writes by itself to people of other libraries</span></li>
+    <li>{% if layout.profile.remote %}Server{% else %}<a href="{{ layout.urls.settings_action("server") }}">Server</a>{% endif %} <span class="muted">the address, other devices, a restart, a copy of the library{% if layout.profile.remote %} (only on the computer with the library){% endif %}</span></li>
+    <li><a href="{{ layout.urls.manage_profiles() }}">Profiles</a> <span class="muted">{{ profile_count }}: who reads here, their roles, PINs and passwords, invites to the hub</span></li>
+  </ul>
+  <p class="hint">What waits for you, the state of the library and its maintenance are on the <a href="{{ layout.urls.dashboard() }}">Dashboard</a>.</p>
+</section>
+
+<form class="settings-form settings-main" action="{{ layout.urls.settings() }}" method="post">
   <input type="hidden" name="rev" value="{{ rev }}">
   {%- for section in sections %}
-  <section class="settings-section" id="{{ section.id }}">
-    <h2>{{ section.title }}</h2>
+  <details class="settings-section fold" id="{{ section.id }}"{% if section.is_open() %} open{% endif %}>
+    <summary><h2>{{ section.title }}</h2> <span class="fold-state">{{ section.holds }}</span> <span class="fold-state warn fold-changed"{% if section.changed %} data-submitted{% else %} hidden{% endif %}>changed</span></summary>
     <p class="muted">{{ section.effect }}</p>
     {%- for field in section.fields %}
     <div class="field{% if field.error.is_some() %} invalid{% endif %}">
@@ -50,7 +53,7 @@
       <p class="hint" id="{{ field.id }}-hint">{{ field.hint }} <span class="default">{{ field.default }}</span></p>
     </div>
     {%- endfor %}
-  </section>
+  </details>
   {%- endfor %}
   <div class="settings-save">
     <button type="submit" class="primary"{% if !can_save %} disabled{% endif %}>Save</button>
@@ -58,19 +61,8 @@
   </div>
 </form>
 
-<section class="settings-section" id="pages">
-  <h2>More settings</h2>
-  <ul class="settings-list settings-pages">
-    <li><a href="{{ layout.urls.settings_hub() }}">Hub</a> <span class="muted">the hub’s address, the library on it, its handle, card and keys, sharing books</span></li>
-    <li><a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a> <span class="muted">what the library writes by itself to people of other libraries</span></li>
-    <li>{% if layout.profile.remote %}Server{% else %}<a href="{{ layout.urls.settings_action("server") }}">Server</a>{% endif %} <span class="muted">the address, other devices, a restart, a copy of the library{% if layout.profile.remote %} (only on the computer with the library){% endif %}</span></li>
-    <li><a href="{{ layout.urls.manage_profiles() }}">Profiles</a> <span class="muted">{{ profile_count }}: who reads here, their roles, PINs and passwords, invites to the hub</span></li>
-  </ul>
-  <p class="hint">What waits for you, the state of the library and its maintenance are on the <a href="{{ layout.urls.dashboard() }}">Dashboard</a>.</p>
-</section>
-
-<section class="settings-section" id="browser">
-  <h2>This browser</h2>
+<details class="settings-section fold" id="browser">
+  <summary><h2>This browser</h2> <span class="fold-state">the sidebar, focus mode</span></summary>
   <p class="muted">These settings live only in this browser. The theme and the reading settings are on <a href="{{ layout.urls.my_profile() }}">My profile</a>.</p>
   <p class="no-js-note">They need JavaScript, which is turned off.</p>
   <div class="browser-settings">
@@ -84,10 +76,10 @@
     </div>
     <p class="browser-done muted" role="status"></p>
   </div>
-</section>
+</details>
 
-<section class="settings-section" id="about">
-  <h2>About</h2>
+<details class="settings-section fold" id="about"{% if sizes %} open{% endif %}>
+  <summary><h2>About</h2> {% if unknown_keys.is_empty() %}<span class="fold-state">the version, files, the last scan</span>{% else %}<span class="fold-state warn">unknown keys in config.toml</span>{% endif %}</summary>
   <dl class="facts settings-facts">
     {%- for row in about %}
     <dt>{{ row.label }}</dt>
@@ -98,5 +90,5 @@
     <dd><ul class="plain-list">{% for key in unknown_keys %}<li><code>{{ key }}</code></li>{% endfor %}</ul><span class="muted">They are ignored; check them for typos.</span></dd>
     {%- endif %}
   </dl>
-</section>
+</details>
 {%- endblock %}

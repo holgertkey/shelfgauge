@@ -31,22 +31,35 @@ use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
 use crate::web::{AppError, AppState};
 
-/// The sections of the form, in page order: (section, title, when changes apply).
-const SECTIONS: &[(&str, &str, &str)] = &[
-    ("library", "Library", "Changes apply at once."),
+/// The sections of the form, in page order: (section, title, what it holds, when changes
+/// apply).
+const SECTIONS: &[(&str, &str, &str, &str)] = &[
+    (
+        "library",
+        "Library",
+        "entries per page, Currently reading",
+        "Changes apply at once.",
+    ),
     (
         "reader",
         "Reading",
+        "parts of a book, the reading position",
         "Changes apply at once: parts are made when a page is opened, and links to places \
          in books keep working.",
     ),
     (
         "annotations",
         "Annotations",
+        "the longest mark and note, marks of removed books",
         "Changes apply at once: the limits to the next mark or note, the retention to the \
          next cleanup after a scan. Stored marks are never changed.",
     ),
-    ("scan", "Scanning", "Changes apply at the next scan."),
+    (
+        "scan",
+        "Scanning",
+        "book formats, exclude patterns",
+        "Changes apply at the next scan.",
+    ),
 ];
 
 /// The book formats as the form lists them: (name, label, note).
@@ -113,8 +126,21 @@ struct FieldView {
 struct SectionView {
     id: &'static str,
     title: &'static str,
+    /// What it holds, on the folded line (V3 Phase 56.5).
+    holds: &'static str,
     effect: &'static str,
     fields: Vec<FieldView>,
+    /// It was just saved: open.
+    saved: bool,
+    /// The form shows submitted values that are not in the file.
+    changed: bool,
+}
+
+impl SectionView {
+    /// Whether the section is open when the page is shown.
+    fn is_open(&self) -> bool {
+        self.saved || self.fields.iter().any(|f| f.error.is_some())
+    }
 }
 
 /// A fact about the library.
@@ -136,6 +162,8 @@ struct SettingsPage {
     sections: Vec<SectionView>,
     scan_running: bool,
     about: Vec<Row>,
+    /// The cache sizes were asked for: About is open.
+    sizes: bool,
     unknown_keys: Vec<String>,
     /// "2 profiles on this computer · 1 person through the hub".
     profile_count: String,
@@ -236,15 +264,32 @@ pub(crate) struct Done {
     more: Option<String>,
     /// Measure the cache sizes (a directory walk: slow on big libraries).
     sizes: Option<String>,
+    /// The sections with a saved change, separated by commas: they are open.
+    sections: Option<String>,
 }
 
-fn sections(values: &Values, errors: &HashMap<&'static str, String>) -> Vec<SectionView> {
+/// The sections of the form; `file` is what `config.toml` says now, to tell which of the
+/// submitted values are not saved.
+fn sections(
+    values: &Values,
+    errors: &HashMap<&'static str, String>,
+    file: Option<&Config>,
+) -> Vec<SectionView> {
+    let unsaved = |f: &edit::Field| match (values, file) {
+        (Values::Submitted(pairs), Some(file)) => f
+            .parse(&Values::submitted(pairs, f.key))
+            .map_or(true, |value| !value.same(&f.get(file), f.kind)),
+        _ => false,
+    };
     SECTIONS
         .iter()
-        .map(|&(id, title, effect)| SectionView {
+        .map(|&(id, title, holds, effect)| SectionView {
             id,
             title,
+            holds,
             effect,
+            saved: false,
+            changed: FIELDS.iter().any(|f| f.section() == id && unsaved(f)),
             fields: FIELDS
                 .iter()
                 .filter(|f| f.section() == id)
@@ -374,6 +419,12 @@ pub(crate) async fn page(
             )?;
             if done.sizes.is_some() {
                 page.about = about(&s, conn, true)?;
+                page.sizes = true;
+            }
+            if let (Some(_), Some(saved)) = (&done.saved, &done.sections) {
+                for section in &mut page.sections {
+                    section.saved = saved.split(',').any(|id| id == section.id);
+                }
             }
             Ok((page, notices))
         })
@@ -482,9 +533,10 @@ fn build(
         notices: Vec::new(),
         rev: loaded.rev.clone(),
         can_save: loaded.can_save(),
-        sections: sections(&values, &errors),
+        sections: sections(&values, &errors, loaded.file.as_ref()),
         scan_running: state.scan().is_running(),
         about: about(state, conn, false)?,
+        sizes: false,
         unknown_keys: loaded.unknown_keys.clone(),
         profile_count: profile_count(&state.userdata().lock())?,
     })
@@ -599,8 +651,12 @@ fn dir_size(dir: &Path) -> (u64, u64) {
 
 /// The result of a save.
 enum Saved {
-    /// Written; whether books may be added at the next scan.
-    Done { more: bool },
+    /// Written; whether books may be added at the next scan, and the sections with a
+    /// change.
+    Done {
+        more: bool,
+        sections: Vec<&'static str>,
+    },
     /// Not written: the page with the reason.
     Refused(StatusCode, Box<SettingsPage>),
 }
@@ -621,10 +677,13 @@ pub(crate) async fn save(
         .db(move |conn| save_form(&s, &current, conn, mode, &pairs))
         .await?;
     match saved {
-        Saved::Done { more } => {
+        Saved::Done { more, sections } => {
             let mut url = format!("{}?saved=1", state.urls().settings());
             if more {
                 url.push_str("&more=1");
+            }
+            if !sections.is_empty() {
+                url.push_str(&format!("&sections={}", sections.join(",")));
             }
             Ok(Redirect::to(&url).into_response())
         }
@@ -756,9 +815,17 @@ fn save_form(
             .exclude
             .iter()
             .any(|p| !config.scan.exclude.contains(p));
+    let sections = SECTIONS
+        .iter()
+        .map(|s| s.0)
+        .filter(|id| {
+            (FIELDS.iter().filter(|f| f.section() == *id))
+                .any(|f| !f.get(file).same(&f.get(&config), f.kind))
+        })
+        .collect();
     // `[server]` stays as started (with the command-line overrides).
     config.server = state.server().clone();
     state.live_config().set(config);
     tracing::info!("settings saved");
-    Ok(Saved::Done { more })
+    Ok(Saved::Done { more, sections })
 }

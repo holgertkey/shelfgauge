@@ -122,7 +122,7 @@ function setupLetterMenus() {
   });
 }
 
-// A link to a folded section (Settings → Hub) opens it, also when the address has its
+// A link to a folded section (Settings, Settings → Hub) opens it, also when the address has its
 // #id already.
 function setupFolds() {
   const open = (hash) => {
@@ -139,6 +139,37 @@ function setupFolds() {
       open(link.hash);
     }
   });
+}
+
+// The main form of Settings has one Save for all its sections: a section with a value not
+// saved says so on its line, also folded, and one the browser refuses to send is opened,
+// since it cannot point at a field in a folded one.
+function setupUnsaved() {
+  const form = document.querySelector(".settings-main");
+  if (!form) {
+    return;
+  }
+  const differs = (field) => {
+    if (field.type === "checkbox" || field.type === "radio") {
+      return field.checked !== field.defaultChecked;
+    }
+    return field.value !== field.defaultValue;
+  };
+  const update = () => {
+    for (const section of form.querySelectorAll("details.fold")) {
+      const mark = section.querySelector(".fold-changed");
+      const changed = [...section.querySelectorAll("input, textarea")].some(differs);
+      mark.hidden = !changed && !("submitted" in mark.dataset);
+    }
+  };
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  form.addEventListener("invalid", (event) => {
+    event.target.closest("details.fold").open = true;
+  }, true);
+  // A browser may put typed values back after a reload or Back.
+  window.addEventListener("pageshow", update);
+  update();
 }
 
 // The avatar menu is a <details>: it works without JS; here Escape and a click
@@ -890,6 +921,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupProfileMenu();
   setupLetterMenus();
   setupFolds();
+  setupUnsaved();
   setupSidebarToggle();
   setupResizer();
   const sidebar = document.getElementById("sidebar");

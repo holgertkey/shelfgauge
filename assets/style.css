@@ -2057,14 +2057,6 @@ button.small.primary {
 
 /* ---------- Settings ---------- */
 
-.settings-toc {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1rem;
-  margin: 0 0 1rem;
-  font-size: 0.9rem;
-}
-
 .settings-notice {
   display: flex;
   flex-wrap: wrap;
@@ -2131,6 +2123,10 @@ button.small.primary {
   margin-left: 0.5rem;
   font-size: 0.95rem;
   overflow-wrap: anywhere;
+}
+
+.fold-state[hidden] {
+  display: none;
 }
 
 .fold-state.warn {

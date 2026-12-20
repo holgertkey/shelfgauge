@@ -770,7 +770,12 @@ password (`[server] auth = "password"`, 0.16.0):
   but the address and the library on the hub fold (V3 Phase 56.5, `<details class="fold">`):
   the folded line says how things stand, a warning included; the section just used
   (`section_of_action`, `section_of_done`) or with something to act on at once is open,
-  and `app.js` opens the one a link's `#id` names.
+  and `app.js` opens the one a link's `#id` names. The main page (`/settings`) folds the
+  same way, its line saying what the section holds: after Save the sections with a change
+  are open (`?sections=`), a refused form opens those with an error, and since one Save
+  serves them all, `app.js` marks a section with unsaved values `changed` and opens one
+  the browser refuses to send (`invalid`); the links to the other settings pages are
+  above the form.
 - All routes and URLs are built with a configurable `base_path` (reverse proxy on a
   subpath) through one helper (`web::Urls`); `base_path` is limited to unreserved URL
   characters so it is safe in router paths and links.
