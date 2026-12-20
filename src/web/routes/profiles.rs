@@ -1187,7 +1187,10 @@ async fn hash_password(state: &AppState, entered: String) -> Result<String, AppE
 
 /// The list and forms of Settings → Profiles.
 pub(crate) struct ProfilesSection {
-    pub(crate) profiles: Vec<ProfileView>,
+    /// The profiles of this computer (also those with an account on the hub).
+    pub(crate) local: Vec<ProfileView>,
+    /// The people who read only through the hub (`hub_only`).
+    pub(crate) through_hub: Vec<ProfileView>,
     pub(crate) colors: Vec<ColorChoice>,
     pub(crate) can_add: bool,
     pub(crate) add_action: String,
@@ -1293,6 +1296,11 @@ impl ProfilesSection {
                         .to_owned(),
                 ),
                 "last-admin-password" => ("error", LAST_ADMIN_PASSWORD.to_owned()),
+                "hub-role" => (
+                    "error",
+                    "Someone who reads only through the hub has no role on this computer."
+                        .to_owned(),
+                ),
                 _ => return None,
             })
         });
@@ -1306,19 +1314,22 @@ impl ProfilesSection {
             [id] if password_login(state) => Some(id),
             _ => None,
         };
+        let can_add = profiles.len() < crate::profiles::MAX_PROFILES;
+        let (through_hub, local) = profiles
+            .iter()
+            .map(|p| {
+                let mut view = ProfileView::new(p);
+                view.last_admin_password = last == Some(p.id);
+                view.hub = library.as_ref().map(|l| {
+                    super::members::status(accounts.iter().find(|a| a.profile == p.id), l)
+                });
+                view
+            })
+            .partition(|view| view.hub_only);
         Ok(Self {
-            can_add: profiles.len() < crate::profiles::MAX_PROFILES,
-            profiles: profiles
-                .iter()
-                .map(|p| {
-                    let mut view = ProfileView::new(p);
-                    view.last_admin_password = last == Some(p.id);
-                    view.hub = library.as_ref().map(|l| {
-                        super::members::status(accounts.iter().find(|a| a.profile == p.id), l)
-                    });
-                    view
-                })
-                .collect(),
+            can_add,
+            local,
+            through_hub,
             hub: library.is_some(),
             colors: colors(0),
             add_action: state.urls().manage_profiles(),
@@ -1328,8 +1339,8 @@ impl ProfilesSection {
     }
 }
 
-/// Settings → Profiles: every profile with its actions, Invite someone and Add a
-/// profile.
+/// Settings → Profiles: the profiles of this computer with Add a profile, then the
+/// people who read only through the hub with Invite someone.
 #[derive(Template)]
 #[template(path = "settings_profiles.html")]
 struct ProfilesPage {
@@ -1637,6 +1648,8 @@ pub(crate) async fn manage(
             })
             .await?
         }
+        // A role opens admin pages of the library itself, which they never sign in to.
+        "role" if profile.hub_only => "hub-role",
         "role" => {
             let role = form
                 .role

@@ -32,6 +32,8 @@ pub(crate) struct HubStatus {
     pub(crate) can_invite: bool,
     /// Whether **Reset password** and **Sign out all devices** apply.
     pub(crate) on_hub: bool,
+    /// Whether an invite was made and not used yet (a new one takes its place).
+    pub(crate) invited: bool,
     /// Whether the account is gone (left or expired).
     pub(crate) gone: bool,
     /// Whether the admin deleted the account and the hub deletes it later (**Cancel
@@ -47,6 +49,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             text: "Not on the hub".to_owned(),
             can_invite: true,
             on_hub: false,
+            invited: false,
             gone: false,
             deleting: false,
         };
@@ -63,6 +66,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             text: format!("No longer on the hub: left or expired; last sync {last_sync}"),
             can_invite: true,
             on_hub: false,
+            invited: false,
             gone: true,
             deleting: false,
         };
@@ -78,6 +82,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
             },
             can_invite: true,
             on_hub: false,
+            invited: true,
             gone: false,
             deleting: false,
         };
@@ -113,6 +118,7 @@ pub(crate) fn status(account: Option<&HubAccount>, library: &HubLibrary) -> HubS
         text,
         can_invite: false,
         on_hub: true,
+        invited: false,
         gone: false,
         deleting: account.delete_at.is_some(),
     }

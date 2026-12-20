@@ -726,7 +726,9 @@ password (`[server] auth = "password"`, 0.16.0):
   `POST /settings`, the Dashboard and its pages with the maintenance actions
   `POST /dashboard/reread`, `/dashboard/content-cache` and `/dashboard/export`, profile
   management under `/settings/profiles`: its own page
-  since V3 Phase 44.2, every action answering there with `?profile=<code>`), a *user
+  since V3 Phase 44.2, every action answering there with `?profile=<code>`; the
+  profiles of this computer and the `hub_only` people are two sections, each with its
+  form, and a `hub_only` profile's role is not changed there), a *user
   writes* group (annotations, reading position, `POST /reading/clear`, the own
   profile, `POST /logout`), the profile *picker* (`/profiles`, which needs no profile)
   and the *login* (`/login`, `/login/{id}`); the read, admin and write groups pass the

@@ -1,0 +1,81 @@
+{#- One person of Settings -> Profiles: a profile of this computer, or (`hub_only`) someone
+    who reads only through the hub: no role, PIN or password here. #}
+  <li class="profile-row">
+    <span class="avatar pc-{{ profile.color }}" aria-hidden="true">{{ profile.initials }}</span>
+    <div class="profile-facts">
+      <strong>{{ profile.name }}</strong>
+      {%- if !profile.hub_only %}
+      <span class="muted">{% if profile.admin %}admin{% else %}reader{% endif %} · {% if profile.has_pin %}PIN{% else %}no PIN{% endif %}{% if profile.has_password %} · password{% else if profiles.auth %} · on this computer only{% endif %} · last seen {{ profile.last_seen }}</span>
+      {%- endif %}
+      {%- if let Some(hub) = profile.hub %}
+      <span class="muted">{% if !profile.hub_only %}Hub: {% endif %}{{ hub.text }}</span>
+      {%- endif %}
+    </div>
+    {%- if let Some(hub) = profile.hub %}
+    <div class="profile-hub-actions">
+      {%- if hub.can_invite %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "invite") }}" method="post" class="inline-form">
+        <button type="submit">{% if hub.gone %}Invite again{% else if hub.invited %}New invite link{% else %}Invite to the hub{% endif %}</button>
+      </form>
+      {%- endif %}
+      {%- if hub.on_hub %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "reset") }}" method="post" class="inline-form">
+        <button type="submit">Reset password</button>
+      </form>
+      <form action="{{ layout.urls.manage_profile(profile.id, "sign-out") }}" method="post" class="inline-form">
+        <button type="submit">Sign out all devices</button>
+      </form>
+      {%- if hub.deleting %}
+      <form action="{{ layout.urls.manage_profile(profile.id, "keep") }}" method="post" class="inline-form">
+        <button type="submit">Cancel deletion</button>
+      </form>
+      {%- endif %}
+      {%- endif %}
+    </div>
+    {%- endif %}
+    <details class="profile-edit">
+      <summary>Edit</summary>
+      <div class="profile-actions">
+        <form action="{{ layout.urls.manage_profile(profile.id, "rename") }}" method="post" class="inline-form">
+          <label for="rename-{{ profile.id }}" class="visually-hidden">Name</label>
+          <input type="text" id="rename-{{ profile.id }}" name="name" value="{{ profile.name }}" maxlength="32" required autocomplete="off">
+          <button type="submit">Rename</button>
+        </form>
+        <form action="{{ layout.urls.manage_profile(profile.id, "color") }}" method="post" class="inline-form">
+          <label for="color-{{ profile.id }}" class="visually-hidden">Color</label>
+          <select id="color-{{ profile.id }}" name="color">
+            {%- for color in profiles.colors %}
+            <option value="{{ color.index }}"{% if color.index == profile.color %} selected{% endif %}>{{ color.name }}</option>
+            {%- endfor %}
+          </select>
+          <button type="submit">Change color</button>
+        </form>
+        {%- if !profile.hub_only %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "role") }}" method="post" class="inline-form">
+          <label for="role-{{ profile.id }}" class="visually-hidden">Role</label>
+          <select id="role-{{ profile.id }}" name="role">
+            <option value="reader"{% if !profile.admin %} selected{% endif %}>Reader</option>
+            <option value="admin"{% if profile.admin %} selected{% endif %}>Admin</option>
+          </select>
+          <button type="submit">Change role</button>
+        </form>
+        {%- endif %}
+        {%- if profile.has_pin %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "remove-pin") }}" method="post" class="inline-form">
+          <button type="submit">Remove PIN</button>
+        </form>
+        {%- endif %}
+        {%- if profile.has_password && !profile.last_admin_password %}
+        <form action="{{ layout.urls.manage_profile(profile.id, "remove-password") }}" method="post" class="inline-form">
+          <button type="submit">Remove password</button>
+        </form>
+        {%- endif %}
+        {%- if !profile.hub_deleting() %}
+        <a class="button danger" href="{{ layout.urls.manage_profile(profile.id, "delete") }}">Delete…</a>
+        {%- endif %}
+      </div>
+      {%- if profile.last_admin_password %}
+      <p class="hint">The only admin password, and logins with passwords are on: without it shelfgauge would not start. Its password is not removed, nor is the profile made a reader or deleted, until another admin has a password or logins with passwords are off (Settings → Server).</p>
+      {%- endif %}
+    </details>
+  </li>

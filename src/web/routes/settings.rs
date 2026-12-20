@@ -137,8 +137,8 @@ struct SettingsPage {
     scan_running: bool,
     about: Vec<Row>,
     unknown_keys: Vec<String>,
-    /// The number of profiles.
-    profile_count: usize,
+    /// "2 profiles on this computer · 1 person through the hub".
+    profile_count: String,
 }
 
 /// `config.toml` as read for the page.
@@ -486,8 +486,26 @@ fn build(
         scan_running: state.scan().is_running(),
         about: about(state, conn, false)?,
         unknown_keys: loaded.unknown_keys.clone(),
-        profile_count: crate::profiles::store::count(&state.userdata().lock())?,
+        profile_count: profile_count(&state.userdata().lock())?,
     })
+}
+
+/// How many profiles this computer has and, if any, how many people read only through
+/// the hub.
+pub(crate) fn profile_count(conn: &Connection) -> Result<String, AppError> {
+    let local = crate::profiles::store::count_local(conn)?;
+    let through_hub = crate::profiles::store::count(conn)?.saturating_sub(local);
+    let mut text = format!(
+        "{} on this computer",
+        super::figures::count(local as u64, "profile", "profiles")
+    );
+    if through_hub > 0 {
+        text.push_str(&format!(
+            " · {} through the hub",
+            super::figures::count(through_hub as u64, "person", "people")
+        ));
+    }
+    Ok(text)
 }
 
 /// The books the next scan would remove under the running `[scan]` settings.

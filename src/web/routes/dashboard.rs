@@ -19,7 +19,7 @@ use super::dashboard_hub::{of, size, used_library};
 use super::figures::{count, file_size};
 use super::{date, date_time, render};
 use crate::annotations::{attach, now};
-use crate::hub_client::store::{self, HubAccount, HubLibrary};
+use crate::hub_client::store::HubLibrary;
 use crate::hub_client::{access, library_keys};
 use crate::profiles::admin_log;
 use crate::storage::books::{count_books, library_size};
@@ -60,7 +60,7 @@ struct DashboardPage {
     last_scan: String,
     /// The library on its hub; none without one.
     hub: Option<HubCard>,
-    /// "4 profiles, 3 on the hub".
+    /// "2 profiles on this computer · 1 person through the hub".
     people: String,
     /// "5 people have access".
     access: String,
@@ -115,8 +115,7 @@ fn done_notices(done: &Done) -> Vec<(&'static str, String)> {
 
 /// What the page reads from the user data.
 struct People {
-    profiles: usize,
-    on_hub: usize,
+    profiles: String,
     with_access: usize,
     on_request: bool,
     waiting: Waiting,
@@ -125,11 +124,7 @@ struct People {
 
 fn people(state: &AppState, conn: &rusqlite::Connection) -> Result<People, AppError> {
     Ok(People {
-        profiles: crate::profiles::store::count(conn)?,
-        on_hub: store::accounts(conn)?
-            .iter()
-            .filter(|a| HubAccount::on_hub(a))
-            .count(),
+        profiles: super::settings::profile_count(conn)?,
         with_access: access::grants(conn)?
             .iter()
             .filter(|g| g.state == "granted")
@@ -276,7 +271,6 @@ pub(crate) async fn page(
         link: "Show",
         href,
     }));
-    let profiles = count(people.profiles as u64, "profile", "profiles");
     let page = DashboardPage {
         layout: Layout::new(&state, &current, "Dashboard", sidebar).in_section(Section::Dashboard),
         notices: done_notices(&done),
@@ -288,10 +282,7 @@ pub(crate) async fn page(
             handle: format!("@{}", library.handle),
             facts: hub_facts(&kept),
         }),
-        people: match people.on_hub {
-            0 => profiles,
-            n => format!("{profiles}, {n} on the hub"),
-        },
+        people: people.profiles,
         access: match people.with_access {
             0 => "No one has access".to_owned(),
             n => format!("{} access", count(n as u64, "person has", "people have")),

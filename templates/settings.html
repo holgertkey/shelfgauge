@@ -64,7 +64,7 @@
     <li><a href="{{ layout.urls.settings_hub() }}">Hub</a> <span class="muted">the hub’s address, the library on it, its handle, card and keys, sharing books</span></li>
     <li><a href="{{ layout.urls.settings_auto_letters() }}">Automatic letters</a> <span class="muted">what the library writes by itself to people of other libraries</span></li>
     <li>{% if layout.profile.remote %}Server{% else %}<a href="{{ layout.urls.settings_action("server") }}">Server</a>{% endif %} <span class="muted">the address, other devices, a restart, a copy of the library{% if layout.profile.remote %} (only on the computer with the library){% endif %}</span></li>
-    <li><a href="{{ layout.urls.manage_profiles() }}">Profiles</a> <span class="muted">{% if profile_count == 1 %}one profile{% else %}{{ profile_count }} profiles{% endif %}: who reads here, their roles, PINs and passwords, invites to the hub</span></li>
+    <li><a href="{{ layout.urls.manage_profiles() }}">Profiles</a> <span class="muted">{{ profile_count }}: who reads here, their roles, PINs and passwords, invites to the hub</span></li>
   </ul>
   <p class="hint">What waits for you, the state of the library and its maintenance are on the <a href="{{ layout.urls.dashboard() }}">Dashboard</a>.</p>
 </section>

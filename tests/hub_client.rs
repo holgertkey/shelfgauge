@@ -342,6 +342,49 @@ async fn the_owners_phone_pairs_with_the_owner_key() {
 }
 
 #[tokio::test]
+async fn profiles_lists_people_of_the_hub_apart() {
+    // Without a hub the page has only the profiles of this computer.
+    let alone = Lib::new("", "Home");
+    let page = alone.get("/settings/profiles").await.body;
+    assert!(page.contains("id=\"profiles\""), "{page}");
+    assert!(!page.contains("id=\"hub-people\""), "{page}");
+
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let page = lib.get("/settings/profiles").await.body;
+    let (_, people) = page.split_once("id=\"hub-people\"").unwrap();
+    assert!(people.contains("Nobody yet.") && people.contains("Invite someone"));
+
+    let (grandma, _, _) = lib.invite_someone(&hub, "Grandma").await;
+    let page = lib.get("/settings/profiles").await.body;
+    let (local, people) = page.split_once("id=\"hub-people\"").unwrap();
+    let role = |id: i64| format!("/settings/profiles/{id}/role");
+    assert!(!local.contains("Grandma"), "{local}");
+    assert!(local.contains(&role(1)) && local.contains("Add a profile"));
+    assert!(people.contains("<strong>Grandma</strong>"), "{people}");
+    assert!(people.contains("Invited, until") && !people.contains("Nobody yet."));
+    assert!(people.contains("Invite someone") && !people.contains("Add a profile"));
+    // No role, PIN or password of this computer for them.
+    assert!(!people.contains(&role(grandma)), "{people}");
+    assert!(!people.contains("no PIN"), "{people}");
+    let reply = lib.post(&role(grandma), &[("role", "admin")]).await;
+    assert_eq!(reply.location(), "/settings/profiles?profile=hub-role");
+    let kept: String = lib.value(&format!("SELECT role FROM profiles WHERE id = {grandma}"));
+    assert_eq!(kept, "reader");
+
+    // An invite not used yet is replaced, not made for the first time.
+    assert!(people.contains("New invite link") && !people.contains("Invite to the hub"));
+
+    for uri in ["/settings", "/dashboard"] {
+        let page = lib.get(uri).await.body;
+        assert!(
+            page.contains("1 profile on this computer · 1 person through the hub"),
+            "{uri}: {page}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_invited_member_opens_the_librarys_books_by_their_links() {
     let hub = TestHub::start().await;
     let lib = Lib::registered(&hub).await;

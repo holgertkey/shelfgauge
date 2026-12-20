@@ -2655,8 +2655,14 @@ body.minimal .topbar {
   border-radius: var(--radius);
 }
 
-.add-profile h3 {
-  margin-top: 0;
+.add-person > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.add-person[open] > summary {
+  margin-bottom: 1rem;
 }
 
 fieldset.field {

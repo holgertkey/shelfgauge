@@ -598,7 +598,8 @@ books at the next connection. If someone may have kept a copy of the library's k
 **Change library key** (Settings → Hub) seals new books under a
 new one; members get it automatically. Every member can open every book the library
 has put on the hub. People invited this way read only through the hub: they are not
-offered on this computer's profile picker.
+offered on this computer's profile picker, and Settings → Profiles lists them apart,
+under **Through the hub**.
 
 **Syncing**: the library syncs the bookmarks, quotes, notes and reading positions of
 every account's books with the hub in the background: soon after a change and every

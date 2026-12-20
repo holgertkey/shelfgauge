@@ -205,6 +205,11 @@ Build numbers (`+NNN`) do not get their own sections.
   other libraries**. The folders shown stay as they were.
 - **Switch profile** (on another device **Sign out**) is the last entry of the avatar
   menu, also for admins.
+- Settings → Profiles has two parts: **On this computer**, the profiles that open the
+  library itself, and **Through the hub**, the people who read only on their own phone
+  or computer. Each has its own form to add someone, folded until it is needed. People
+  of the second part have no role to change. Someone invited who has not joined yet
+  gets **New invite link**. Settings and the Dashboard count the two apart.
 
 ### Fixed
 

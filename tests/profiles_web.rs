@@ -585,7 +585,7 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     // Settings lists it among its pages, with the count (V3 Phases 44.2 and 56.2).
     let settings = lib.get("/settings", Some(&owner_token)).await.body;
     assert!(
-        settings.contains("id=\"pages\"") && settings.contains("2 profiles"),
+        settings.contains("id=\"pages\"") && settings.contains("2 profiles on this computer:"),
         "{settings}"
     );
     assert!(
