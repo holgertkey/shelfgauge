@@ -56,7 +56,8 @@ Key design points to keep in mind when implementing:
   | `[reader]`       | at once (the split runs per request; block ids and deep links do not depend on it) |
   | `[annotations]`  | at once (limits on the next write, retention at the next cleanup) |
   | `[scan]`         | at the next scan; the page counts the books that would leave the index (`storage::stats::leaving_books`) |
-  | `[server]`       | read-only on the page; `config.toml` and a restart  |
+  | `[server]`       | after a restart, on a page of its own: Settings → Server; `base_path` only in `config.toml` |
+  | `[hub]`          | at once, on Settings → Hub; the `window_*` keys only in `config.toml` |
 - **Scanning runs on every start, in the background**: the server starts immediately and
   serves the existing index while the UI shows progress. Also: a "Rescan" button, a
   re-read (`Scanner::reread`, from the settings page: every file and archive counts as
