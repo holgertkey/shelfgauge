@@ -227,10 +227,9 @@ pub fn plan(
     if !effective.on {
         return Ok(Plan::Refuse("off"));
     }
-    // The catalog only (V3 Phase 56.4): no reason of its own, which older readers would
-    // refuse.
+    // The catalog only (V3 Phase 56.4).
     if !books_allowed {
-        return Ok(Plan::Refuse("closed"));
+        return Ok(Plan::Refuse("not-allowed"));
     }
     let Some(&book) = request
         .book

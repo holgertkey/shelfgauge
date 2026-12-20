@@ -253,6 +253,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
             delete(cancel_library_recovery),
         )
         .route(&state.path("/api/lookup"), post(lookup))
+        .route(&state.path("/api/library/lookup"), post(lookup_by_library))
         .route(&state.path("/api/mail"), post(mail_write))
         .route(&state.path("/api/mail/key"), put(put_mail_key))
         .route(
@@ -2136,7 +2137,7 @@ async fn lookup(
     uri: axum::http::Uri,
     body: Result<Json<LookupBody>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, HubError> {
-    use shelfgauge_core::address::{Address, Here, normalize_hub, parse};
+    use shelfgauge_core::address::{Address, Here, parse};
     let device = device_only(auth)?;
     let body = json_body(body)?;
     if body.address.len() > 300 {
@@ -2164,13 +2165,7 @@ async fn lookup(
             .await?;
         return found.map(Json).ok_or(HubError::NoSuchAddress);
     }
-    // HTTP/2 carries the host only in the URI's authority (Phase A: h2c from the
-    // proxy), as `web::security::request_host` reads it.
-    let host = (headers.get(header::HOST))
-        .and_then(|h| h.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()))
-        .and_then(normalize_hub)
-        .unwrap_or_default();
+    let host = own_host(&headers, &uri);
     let here = Here { hub: &host };
     let (handle, name) = match parse(&body.address, here) {
         Ok(Address::Library { hub, .. }) if hub != host => return Err(HubError::OtherHub),
@@ -2183,23 +2178,8 @@ async fn lookup(
         Ok(_) => return Err(HubError::NotALibrary),
         Err(_) => return Err(HubError::BadRequest("invalid address")),
     };
-    let now = Instant::now();
-    if let Err(wait) = state.0.unknown_lookups.check(account, now) {
-        tracing::debug!("refused a lookup: no unknown lookups left today");
-        return Err(HubError::RateLimited(wait));
-    }
-    if let Err(wait) = state.0.lookups.begin(account, now) {
-        tracing::debug!("refused a lookup: the hour's lookups are used up");
-        return Err(HubError::RateLimited(wait));
-    }
-    let unknown = |held: bool| {
-        state.0.unknown_lookups.count(account);
-        Err(if held {
-            HubError::AddressGone
-        } else {
-            HubError::NoSuchAddress
-        })
-    };
+    begin_lookup(&state, account)?;
+    let unknown = |held: bool| Err(unknown_address(&state, account, held));
     if let Some(name) = name {
         let found = state
             .db(move |conn| {
@@ -2238,6 +2218,97 @@ async fn lookup(
             ))
         }
         Err(held) => unknown(held),
+    }
+}
+
+/// This hub's name as the request addressed it. HTTP/2 carries the host only in the
+/// URI's authority (Phase A: h2c from the proxy), as `web::security::request_host` reads
+/// it.
+fn own_host(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
+    (headers.get(header::HOST))
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .and_then(shelfgauge_core::address::normalize_hub)
+        .unwrap_or_default()
+}
+
+/// Counts a lookup of `by`: an account, or a library as the negative of its id
+/// ([`bucket`]); refused once the hour's lookups or the day's unknown answers are used up.
+fn begin_lookup(state: &HubState, by: i64) -> Result<(), HubError> {
+    let now = Instant::now();
+    if let Err(wait) = state.0.unknown_lookups.check(by, now) {
+        tracing::debug!("refused a lookup: no unknown lookups left today");
+        return Err(HubError::RateLimited(wait));
+    }
+    if let Err(wait) = state.0.lookups.begin(by, now) {
+        tracing::debug!("refused a lookup: the hour's lookups are used up");
+        return Err(HubError::RateLimited(wait));
+    }
+    Ok(())
+}
+
+/// The answer to a lookup of `by` that found nothing, counted; `held`: the address was
+/// someone's before.
+fn unknown_address(state: &HubState, by: i64, held: bool) -> HubError {
+    state.0.unknown_lookups.count(by);
+    if held {
+        HubError::AddressGone
+    } else {
+        HubError::NoSuchAddress
+    }
+}
+
+/// The body of `POST /api/library/lookup`.
+#[derive(Deserialize)]
+struct LibraryLookupBody {
+    address: String,
+}
+
+/// `POST /api/library/lookup` (the library's token only, V3 Phase 56.4): the public id
+/// and handle of another library of this hub, so that the library can trust it before
+/// any of its people asked. Never a person, and nothing else of the library found. The
+/// limits and answers of [`lookup`], counted for the library.
+async fn lookup_by_library(
+    State(state): State<HubState>,
+    Extension(auth): Extension<Auth>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Result<Json<LibraryLookupBody>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    use shelfgauge_core::address::{Address, Here, parse};
+    let library = library_only(auth)?;
+    let body = json_body(body)?;
+    if body.address.len() > 300 {
+        return Err(HubError::BadRequest("invalid address"));
+    }
+    let host = own_host(&headers, &uri);
+    let handle = match parse(&body.address, Here { hub: &host }) {
+        Ok(Address::Library { handle, hub }) if hub == host => handle,
+        Ok(Address::Library { .. }) => return Err(HubError::OtherHub),
+        Ok(_) => return Err(HubError::NotALibrary),
+        Err(_) => return Err(HubError::BadRequest("invalid address")),
+    };
+    begin_lookup(&state, -library)?;
+    let looked = state
+        .db(
+            move |conn| match super::library_keys::lookup(conn, &handle, None)? {
+                Some(looked) => Ok(Ok(looked)),
+                None => Ok(Err(store::address_held(conn, &handle, None)?)),
+            },
+        )
+        .await?;
+    match looked {
+        Ok(looked) if looked.library == library => {
+            Err(HubError::BadRequest("the library's own address"))
+        }
+        Ok(looked) => {
+            tracing::debug!(library, found = looked.library, "library looked up");
+            Ok(Json(json!({
+                "library": looked.found.library,
+                "handle": looked.found.handle,
+            })))
+        }
+        Err(held) => Err(unknown_address(&state, -library, held)),
     }
 }
 

@@ -18,7 +18,8 @@ Build numbers (`+NNN`) do not get their own sections.
   for an answer. A library that is online learns within half a minute that the hub's
   operator suspended it, ended that or left a notice (needs a hub of this version).
 - **Trusted libraries.** On Dashboard → Readers from other libraries, **Trust their
-  library** beside a request or a person with access lets the people of that library in
+  library** beside a request or a person with access, or the library's address typed
+  there before anyone asked (needs a hub of this version), lets the people of that library in
   without an admin from then on: to the catalog, or to the catalog and books. They still
   ask for themselves, only so many people of one library get in this way, and someone whose
   access was removed, or whose request was declined or blocked, waits for an admin.

@@ -587,6 +587,8 @@ export function refusalText(name, reason) {
       return "This book is not in Explore any more.";
     case "off":
       return `${name} does not share books now.`;
+    case "not-allowed":
+      return `${name} has not allowed you books yet: ask its admin.`;
     case "limit":
       return `You have had as many books from ${name} today as it gives: try again tomorrow.`;
     case "drm":

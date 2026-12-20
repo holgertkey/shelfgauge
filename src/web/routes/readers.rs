@@ -36,11 +36,12 @@ use crate::hub_client::audience;
 use crate::hub_client::auto_letters;
 use crate::hub_client::library_keys;
 use crate::hub_client::sharing;
+use crate::hub_client::store::HubLibrary;
 use crate::profiles::admin_log;
 use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
-use crate::web::{AppError, AppState};
+use crate::web::{AppError, AppState, blocking};
 
 const TITLE: &str = "Readers from other libraries";
 
@@ -104,6 +105,11 @@ struct BlockView {
 struct ReadersPage {
     layout: Layout,
     notice: Option<String>,
+    /// Why the address typed was not trusted, with what was typed.
+    error: Option<String>,
+    typed: TypedTrust,
+    /// The hub's name in addresses.
+    host: String,
     /// The library is on a hub.
     on_hub: bool,
     on_request: bool,
@@ -129,6 +135,14 @@ struct ReadersPage {
     /// Whether **Tell us more** is on.
     tell_more: bool,
     auto_letters_action: String,
+}
+
+/// The form of a library to trust by its address, as typed.
+#[derive(Default)]
+struct TypedTrust {
+    address: String,
+    /// The level **Catalog and books**.
+    books: bool,
 }
 
 /// The query of `GET /dashboard/readers`: what was just done.
@@ -190,8 +204,19 @@ pub(crate) async fn page(
     headers: HeaderMap,
     query: Query<ReadersDone>,
 ) -> Result<Response, AppError> {
-    let mode = SidebarMode::from_headers(&headers);
-    let library = super::hub::hub_library(&state).await?;
+    show(&state, &current, &headers, query.done.as_deref(), None).await
+}
+
+/// The page, after `done`, or with the address typed and why it was `refused`.
+async fn show(
+    state: &AppState,
+    current: &CurrentProfile,
+    headers: &HeaderMap,
+    done: Option<&str>,
+    refused: Option<(TypedTrust, String)>,
+) -> Result<Response, AppError> {
+    let mode = SidebarMode::from_headers(headers);
+    let library = super::hub::hub_library(state).await?;
     let on_hub = library.is_some();
     // The hub names a sender `name.handle`; on the page it is the full address (S18).
     let host = library
@@ -202,7 +227,7 @@ pub(crate) async fn page(
         _ => address,
     };
     let (on_request, requests, grants, blocks, audience_changing) =
-        super::profiles::user(&state, |_, conn| {
+        super::profiles::user(state, |_, conn| {
             Ok((
                 library_keys::card_text(conn)?.on_request,
                 access::waiting(conn, now())?
@@ -219,7 +244,7 @@ pub(crate) async fn page(
             ))
         })
         .await?;
-    let (trusted, trusted_cap, automatic) = super::profiles::user(&state, |_, conn| {
+    let (trusted, trusted_cap, automatic) = super::profiles::user(state, |_, conn| {
         Ok((
             access::trusted(conn)?,
             access::caps(conn)?.trusted,
@@ -312,7 +337,7 @@ pub(crate) async fn page(
             unblocking: b.state == "unblocking",
         })
         .collect();
-    let (shared_now, tell_more) = super::profiles::user(&state, |_, conn| {
+    let (shared_now, tell_more) = super::profiles::user(state, |_, conn| {
         let template = auto_letters::template(conn, auto_letters::Event::TellMore)?;
         Ok((
             sharing::on_hub(conn, now())?,
@@ -325,7 +350,7 @@ pub(crate) async fn page(
         .map(|(title, authors, until)| (title, authors, date(until)))
         .collect();
     let audience_changeable = !audience_changing && grants.iter().any(|g| g.removable);
-    let suggest_change = query.done.as_deref() == Some("removed") && audience_changeable;
+    let suggest_change = done == Some("removed") && audience_changeable;
     let urls = state.urls();
     let s = state.clone();
     let current_ = current.clone();
@@ -340,9 +365,20 @@ pub(crate) async fn page(
             .in_section(Section::Dashboard))
         })
         .await?;
+    let status = match refused {
+        Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        None => StatusCode::OK,
+    };
+    let (typed, error) = match refused {
+        Some((typed, why)) => (typed, Some(why)),
+        None => (TypedTrust::default(), None),
+    };
     let page = ReadersPage {
         layout,
-        notice: done_text(query.done.as_deref()),
+        notice: done_text(done),
+        error,
+        typed,
+        host: host.clone().unwrap_or_default(),
         on_hub,
         on_request,
         automatic,
@@ -362,7 +398,7 @@ pub(crate) async fn page(
         auto_letters_action: urls.settings_auto_letters(),
     };
     Ok((
-        StatusCode::OK,
+        status,
         [(header::CACHE_CONTROL, "no-store")],
         render(&page)?,
     )
@@ -382,7 +418,10 @@ pub(crate) struct ReadersForm {
     /// `trust-level`, `trust-end`: the trusted library.
     #[serde(default)]
     library: String,
-    /// `trust`, `trust-level`: `catalog` or `books`.
+    /// `trust-address`: the library's address.
+    #[serde(default)]
+    address: String,
+    /// `trust`, `trust-address`, `trust-level`: `catalog` or `books`.
     #[serde(default)]
     level: String,
     /// `trust-level`, `trust-end`: also for the access given already.
@@ -390,13 +429,74 @@ pub(crate) struct ReadersForm {
     existing: Option<String>,
 }
 
-/// Also `trust` (with `request` or `account`, and `level`), `trust-level` and `trust-end`
+/// What the admin log says of a library trusted at `level`.
+fn trust_detail(handle: &str, level: Level) -> String {
+    match level {
+        Level::Catalog => format!("{handle}: the catalog"),
+        Level::Books => format!("{handle}: the catalog and books"),
+    }
+}
+
+/// Finds the library at `address` on the hub of `library`, to trust it: its id and
+/// handle, or why not. The address is read here, so a slip costs no call, and the hub is
+/// asked for the handle alone.
+async fn find_library(
+    state: &AppState,
+    library: &HubLibrary,
+    address: &str,
+) -> Result<Result<(AccountId, String), String>, AppError> {
+    use shelfgauge_core::address::{Address, Here, normalize_hub, parse};
+    let host = normalize_hub(library.hub_url.address_host()).unwrap_or_default();
+    let handle = match parse(address, Here { hub: &host }) {
+        Ok(Address::Library { hub, .. }) if hub != host => {
+            return Ok(Err(format!(
+                "Only libraries on this hub can be trusted: their addresses end with @{host}."
+            )));
+        }
+        Ok(Address::Library { handle, .. }) if handle == library.handle => {
+            return Ok(Err("This is this library’s own address.".to_owned()));
+        }
+        Ok(Address::Library { handle, .. }) => handle,
+        Ok(_) => {
+            return Ok(Err(format!(
+                "This is not a library’s address: that has no name and dot before it, as \
+                 smiths@{host}."
+            )));
+        }
+        Err(_) => {
+            return Ok(Err(format!(
+                "This is not an address. A library’s looks like smiths@{host}."
+            )));
+        }
+    };
+    let (token, client) = (library.token.clone(), state.hub_client(&library.hub_url));
+    let found = blocking(move || client.lookup_library(&token, &handle)).await?;
+    Ok(found.map_err(|e| match (e.code(), e.status()) {
+        (Some("no_such_address"), _) => "There is no library at this address.".to_owned(),
+        (Some("gone"), _) => "The library at this address was deleted.".to_owned(),
+        (Some("rate_limited"), _) => {
+            "The hub answers no more look-ups of this library for now; try again later.".to_owned()
+        }
+        // A hub before 0.28 has no such call.
+        (_, Some(404 | 405)) => {
+            "The hub runs an older shelfgauge and cannot look a library up for this one. \
+             Trust a library beside a request from its people instead, or ask the hub’s \
+             operator to upgrade it."
+                .to_owned()
+        }
+        _ => e.user_text(),
+    }))
+}
+
+/// Also `trust` (with `request` or `account`, and `level`), `trust-address` (with
+/// `address` and `level`), `trust-level` and `trust-end`
 /// (with `library`).
 ///
 /// `POST /dashboard/readers` (admin; also `tell-more` with `request`, V3 Phase 55): records a decision for the next round.
 pub(crate) async fn save(
     State(state): State<AppState>,
     current: CurrentProfile,
+    headers: HeaderMap,
     form: Result<Form<ReadersForm>, FormRejection>,
 ) -> Result<Response, AppError> {
     let Form(form) = form.map_err(|e| AppError::BadRequest(e.body_text()))?;
@@ -449,6 +549,34 @@ pub(crate) async fn save(
             }
             if remove { "removed" } else { "unblocked" }
         }
+        "trust-address" => {
+            let Some(library) = super::hub::hub_library(&state).await? else {
+                return Err(AppError::NotFound);
+            };
+            let Some(level) = Level::from_name(&form.level) else {
+                return Err(AppError::BadRequest("not a level".to_owned()));
+            };
+            match find_library(&state, &library, &form.address).await? {
+                Err(why) => {
+                    let typed = TypedTrust {
+                        address: form.address,
+                        books: level == Level::Books,
+                    };
+                    return show(&state, &current, &headers, None, Some((typed, why))).await;
+                }
+                Ok((id, handle)) => {
+                    let by = current.id();
+                    super::profiles::user(&state, move |_, conn| {
+                        access::trust(conn, &id, &handle, level, now())?;
+                        let detail = trust_detail(&handle, level);
+                        let act = admin_log::Act::TrustOn;
+                        Ok(admin_log::record(conn, Some(by), act, &detail, now())?)
+                    })
+                    .await?;
+                }
+            }
+            "trusted"
+        }
         "trust" | "trust-level" | "trust-end" => {
             if super::hub::hub_library(&state).await?.is_none() {
                 return Err(AppError::NotFound);
@@ -500,8 +628,7 @@ pub(crate) async fn save(
                 let detail = match (end, level) {
                     (true, _) if existing => format!("{handle}: access removed"),
                     (true, _) => handle,
-                    (false, Level::Catalog) => format!("{handle}: the catalog"),
-                    (false, Level::Books) => format!("{handle}: the catalog and books"),
+                    (false, level) => trust_detail(&handle, level),
                 };
                 admin_log::record(conn, Some(by), act, &detail, now())?;
                 state.count_waiting(conn)?;

@@ -5265,6 +5265,75 @@ async fn the_automatic_mode_gives_the_catalog_to_anyone_who_asks() {
     assert!(log.contains("stopped giving the catalog to anyone who asks"));
 }
 
+/// A library is trusted by its address before anyone of it asked (V3 Phase 56.4): slips
+/// are told without asking the hub, the typed address stays in the form, and the first
+/// request of its people is answered without an admin.
+#[tokio::test]
+async fn a_library_is_trusted_by_its_address() {
+    use shelfgauge::hub_client::access::{self, Level, Origin};
+    use shelfgauge::web::hub_sync::round_once;
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.lookup.unknown_per_day = 1;
+    })
+    .await;
+    let lib = Lib::registered(&hub).await;
+    shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
+    assert!(round_once(&lib.state).await);
+    let library = lib.hub_library();
+    let host = library.hub_url.address_host().to_owned();
+    let (token, olga) = outsider(&hub, "brothers", "olga").await;
+    let trust = async |address: &str| {
+        let form = [
+            ("action", "trust-address"),
+            ("address", address),
+            ("level", "books"),
+        ];
+        lib.post("/dashboard/readers", &form).await
+    };
+    let saved = trust(&format!(" @Brothers@{host} ")).await;
+    assert_eq!(saved.location(), "/dashboard/readers?done=trusted");
+    let trusted = access::trusted(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        (trusted.len(), trusted[0].handle.as_str(), trusted[0].level),
+        (1, "brothers", Level::Books)
+    );
+    let asker = Asker::new(&token, olga, "o1");
+    let (status, json) = asker.ask(&hub, &library.library_id, "Olga").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(round_once(&lib.state).await);
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    assert_eq!((grants[0].origin, grants[0].books), (Origin::Trusted, true));
+    let log = lib.get("/dashboard/log").await.body;
+    assert!(log.contains("brothers: the catalog and books"), "{log}");
+
+    for (address, why) in [
+        ("two@@ats", "This is not an address."),
+        ("olga.brothers", "This is not a library’s address"),
+        ("brothers@other.example.org", "Only libraries on this hub"),
+        ("home", "own address"),
+        ("nobody", "There is no library at this address."),
+        // The day's unknown answers are used up.
+        ("brothers", "no more look-ups of this library"),
+    ] {
+        let page = trust(address).await;
+        assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY, "{address}");
+        assert!(page.body.contains(why), "{address}: {}", page.body);
+        assert!(page.body.contains(&format!("value=\"{address}\"")));
+    }
+
+    // A hub of an older shelfgauge has no such call.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new()).await });
+    (lib.userdata.lock())
+        .execute("UPDATE hub_library SET hub_url = ?1", [&url])
+        .unwrap();
+    let page = trust("cousins").await.body;
+    assert!(page.contains("The hub runs an older shelfgauge"), "{page}");
+}
+
 /// An Allow above the hub's `max_grants` goes back to the admin, and the round goes on:
 /// a removal in it is carried out and makes room.
 #[tokio::test]
@@ -5614,7 +5683,7 @@ async fn books_are_shared_with_people_granted_access() {
     let refused = (all.iter().filter_map(|m| m.as_receipt()))
         .find(|r| r.request == "b0")
         .unwrap();
-    assert_eq!(refused.reason.as_deref(), Some("closed"));
+    assert_eq!(refused.reason.as_deref(), Some("not-allowed"));
     let page = lib.get("/dashboard/readers").await.body;
     assert!(
         page.contains("given automatically · the catalog only, no books"),
@@ -5754,6 +5823,24 @@ async fn books_are_shared_with_people_granted_access() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Every reason a library gives for not sharing a book has words of its own in the reader
+/// and in the automatic letter (all but `failed`, the general one), and the reader offers
+/// **Ask again** unless the book is closed: an admin may allow books later.
+#[test]
+fn every_refusal_of_a_book_has_its_words() {
+    use shelfgauge::hub_client::auto_letters::reason_text;
+    use shelfgauge_core::access::SHARE_REFUSALS;
+
+    let reader = include_str!("../assets/hub/showcase.js");
+    for reason in SHARE_REFUSALS.iter().filter(|r| **r != "failed") {
+        assert!(reader.contains(&format!("case \"{reason}\":")), "{reason}");
+        assert_ne!(reason_text(reason), reason_text("failed"), "{reason}");
+    }
+    assert!(SHARE_REFUSALS.contains(&"not-allowed"));
+    let offered = r#"if (!(state === "refused" && reason === "closed")) {"#;
+    assert_eq!(reader.matches(offered).count(), 2);
 }
 
 /// Letters to the library (V3 Phase 53): taken out of its mailbox in its session and

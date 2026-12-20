@@ -1507,7 +1507,8 @@ otherwise.
   released); blocked accounts with **Unblock**. **Access and books are two rights**
   (V3 Phase 56.4, v30): `hub_grants.origin` says who gave the access (`manual`,
   `trusted`, `automatic`) and `books` whether the person may
-  ask for books; without it `sharing::plan` answers a book request `closed`, until
+  ask for books; without it `sharing::plan` answers a book request `not-allowed` (the reader says so
+  and offers Ask again), until
   **Allow books**, which is local and works at once. `hub_removed` remembers accounts
   whose access was removed or whose request was declined or blocked, until an Allow is
   carried out: their next request waits for an admin. **Trusted libraries**
@@ -1522,7 +1523,10 @@ otherwise.
   Hub, up to the hub's `max_grants` (in `/api/info`); the rest are left to an admin, also when
   their library is trusted later. A new request never lowers what a person has.
   **Trust** stands beside a request (which it allows too) and beside a person with
-  access; the list changes the level and ends the trust, for the access already given
+  access; a library is also trusted by its address before anyone asked: the library
+  reads the address itself and asks the hub (`POST /api/library/lookup`, the library's
+  token, S34 relaxed) for the handle, which answers the public id and the handle, never
+  a person, the keys or the card, with the `[lookup]` limits counted per library; the list changes the level and ends the trust, for the access already given
   only when ticked. An Allow the hub refuses for its `max_grants` goes back to the
   admin undecided and the round goes on. A click records the decision; the
   library's next round carries it out (`access::carry_out`, every tick when there is

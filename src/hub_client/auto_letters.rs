@@ -803,6 +803,7 @@ pub fn broadcast(
 pub fn reason_text(code: &str) -> &'static str {
     match code {
         "off" => "it does not share books now",
+        "not-allowed" => "it has not allowed you books yet; ask its admin",
         "closed" => "the book is not shown to other libraries any more",
         "limit" => "you have had as many books today as it gives; ask again tomorrow",
         "drm" => "the book is protected by DRM and never leaves the library",

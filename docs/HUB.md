@@ -642,7 +642,8 @@ one you will keep.
 **Looking libraries up** (`[lookup]`): a signed-in reader finds a library on this hub
 by its address (`/to#smiths`). `per_hour` (60) limits look-ups per account,
 `unknown_per_day` (20) the answers "no such address" and "no longer here" per account (once used up, every
-look-up of that account is refused for a day, so guessing handles stops),
+look-up of that account is refused for a day, so guessing handles stops; since 0.28 a
+library may look another one up too, to trust it, with the same numbers per library),
 `max_card_bytes` (2048) the size of a library's signed card and `max_key_changes`
 (100) the signed key changes the hub keeps per library (beyond it, Change library keys
 is refused). 0 means no limit, except for the card. The journal never names what was

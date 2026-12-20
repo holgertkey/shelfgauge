@@ -2264,6 +2264,29 @@ impl HubClient {
         })
     }
 
+    /// `POST /api/library/lookup` (V3 Phase 56.4): the public id and handle of the library
+    /// `handle` on this hub. A hub before 0.28 has no such call.
+    pub fn lookup_library(
+        &self,
+        token: &Secret,
+        handle: &str,
+    ) -> Result<(AccountId, String), ClientError> {
+        #[derive(Deserialize)]
+        struct Body {
+            library: String,
+            handle: String,
+        }
+        let response = self
+            .agent()
+            .post(self.url.api("library/lookup"))
+            .header("Authorization", bearer(token))
+            .send_json(json!({ "address": handle }))
+            .map_err(transport)?;
+        let body: Body = answer(response)?;
+        let id = body.library.parse().map_err(|_| ClientError::BadAnswer)?;
+        Ok((id, body.handle))
+    }
+
     /// `GET /api/library/mailbox`: the library's mailbox records after `since`.
     pub fn mailbox(&self, token: &Secret, since: i64) -> Result<MailboxPage, ClientError> {
         #[derive(Deserialize)]

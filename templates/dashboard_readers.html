@@ -5,6 +5,9 @@
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
+{%- if let Some(error) = error %}
+<div class="notice settings-notice error" role="alert"><span>{{ error }}</span></div>
+{%- endif %}
 {%- if !on_hub %}
 <p>The library is not on a hub yet: put it on one in <a href="{{ hub_settings_action }}">Settings → Hub</a>.</p>
 {%- else %}
@@ -132,7 +135,7 @@
 <section class="settings-section" id="readers-trusted">
   <h2>Trusted libraries</h2>
   {%- if trusted.is_empty() %}
-  <p class="muted">No library is trusted. To trust one, choose <strong>Trust their library</strong> beside a request or a person with access.</p>
+  <p class="muted">No library is trusted. Trust one by its address below, or with <strong>Trust their library</strong> beside a request or a person with access.</p>
   {%- else %}
   {%- if !on_request %}
   <p class="muted">The library is closed, so the list has no effect now: the hub takes no requests, from these libraries either.</p>
@@ -170,6 +173,22 @@
   </ul>
   <p class="hint">People of a trusted library still ask for themselves, and you can remove one person's access. At most {{ trusted_cap }} people of each library get in without you (<a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a>); further requests wait for you.</p>
   {%- endif %}
+  <h3>Trust a library by its address</h3>
+  <form class="settings-form" action="{{ action }}" method="post" id="trust-address">
+    <div class="field">
+      <label for="trust-address-input">The library’s address</label>
+      <input type="text" id="trust-address-input" name="address" value="{{ typed.address }}" placeholder="smiths@{{ host }}" maxlength="300" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="trust-address-hint">
+      <p class="hint" id="trust-address-hint">Its people who ask then get access without you, from now on. Its admin decides who its people are: trust a library only if you trust its admin.</p>
+    </div>
+    <fieldset class="field">
+      <legend class="visually-hidden">What its people get</legend>
+      <label class="check"><input type="radio" name="level" value="catalog"{% if !typed.books %} checked{% endif %}> The catalog; books after you allow them to a person</label>
+      <label class="check"><input type="radio" name="level" value="books"{% if typed.books %} checked{% endif %}> The catalog and books, while the library shares books</label>
+    </fieldset>
+    <div class="form-actions">
+      <button type="submit" name="action" value="trust-address">Trust the library</button>
+    </div>
+  </form>
 </section>
 
 <section class="settings-section" id="readers-blocked">

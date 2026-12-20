@@ -99,11 +99,13 @@ pub const SEEN: &str = "seen";
 pub const REFUSED: &str = "refused";
 
 /// The reasons a library cannot share a book: `off` (it shares no books now),
-/// `closed` (the book is not shown to other libraries now), `limit` (the person's
+/// `not-allowed` (the person has the catalog only, V3 Phase 56.4; an admin may allow
+/// books later), `closed` (the book is not shown to other libraries now), `limit` (the person's
 /// books of the day), `drm`, `quota`, `too-large`, `missing` (no such book any more),
 /// `failed`.
-pub const SHARE_REFUSALS: [&str; 8] = [
+pub const SHARE_REFUSALS: [&str; 9] = [
     "off",
+    "not-allowed",
     "closed",
     "limit",
     "drm",

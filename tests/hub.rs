@@ -6466,6 +6466,71 @@ mod lookup {
         assert_eq!(answer.error(), "suspended");
     }
 
+    /// A library looks up another one to trust it (V3 Phase 56.4): its id and handle,
+    /// nothing of a person; the limits of the look-ups, counted for the library apart
+    /// from its people's.
+    #[tokio::test]
+    async fn a_library_looks_up_another_librarys_id_only() {
+        let hub = TestHub::new(|c| c.lookup.unknown_per_day = 2);
+        let smiths = hub.library("smiths").await;
+        let brothers = hub.library("brothers").await;
+        let olga = hub.member(&smiths, "olga", 1).await;
+        let look = async |token: &str, address: &str| {
+            hub.post(
+                "/api/library/lookup",
+                Some(token),
+                json!({ "address": address }),
+            )
+            .await
+        };
+        for form in ["brothers", "@Brothers", "brothers@localhost:8743"] {
+            let answer = look(&smiths.token, form).await;
+            assert_eq!(
+                answer.json(),
+                json!({ "library": brothers.id, "handle": "brothers" }),
+                "{form}"
+            );
+        }
+        assert_eq!(
+            look(&olga.token, "brothers").await.status,
+            StatusCode::FORBIDDEN,
+            "a device has its own lookup"
+        );
+        for (address, code) in [
+            ("olga.smiths", "not_a_library"),
+            ("*.brothers", "not_a_library"),
+            ("brothers@other.example.org", "other_hub"),
+            ("smiths", "bad_request"),
+            ("two@@ats", "bad_request"),
+        ] {
+            assert_eq!(
+                look(&smiths.token, address).await.error(),
+                code,
+                "{address}"
+            );
+        }
+        // A suspended library is not found, as for a person.
+        let admin = hub.state.hub();
+        let id = admin.libraries().unwrap()[1].id;
+        admin
+            .set_library_suspended(id, true, "a complaint", hub.now())
+            .unwrap();
+        let answer = look(&smiths.token, "brothers").await;
+        assert_eq!(answer.error(), "no_such_address");
+        assert_eq!(
+            look(&smiths.token, "nobody").await.status,
+            StatusCode::NOT_FOUND
+        );
+        // The day's unknown answers are used up for the library, not for Olga.
+        let answer = look(&smiths.token, "nobody").await;
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(answer.headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(
+            lookup(&hub, &olga, "nobody", None).await.error(),
+            "no_such_address"
+        );
+    }
+
     /// Found on staging: the lookup limits are kept by the account's number, and a
     /// new library made after the newest was deleted got its numbers, so its owner
     /// was refused lookups for the deleted account's day. Numbers are never given
