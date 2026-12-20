@@ -56,6 +56,8 @@ async fn without_a_hub_the_pages_lead_to_the_address() {
     // Settings → Hub in the order of use: the address, then putting the library on
     // the hub (waiting for the address), then the settings on the devices.
     let page = lib.get("/settings/hub").await;
+    // The heading says it; the field does not say it again (V3 Phase 56.5).
+    assert_eq!(page.body.matches(">Hub address<").count(), 1);
     let at = |id: &str| {
         page.body
             .find(&format!("id=\"{id}\""))

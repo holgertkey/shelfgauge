@@ -27,7 +27,7 @@
     <input type="hidden" name="rev" value="{{ rev }}">
     <fieldset class="plain-fieldset"{% if remote || hub_locked %} disabled{% endif %}>
     <div class="field">
-      <label for="hub-url">Hub address</label>
+      <label for="hub-url">Address</label>
       <input type="url" id="hub-url" name="hub_url" value="{{ hub_url }}" placeholder="https://hub.example.org" aria-describedby="hub-url-hint">
       {%- if hub_locked %}
       <p class="hint" id="hub-url-hint">The library is on this hub. To use another one, first <a href="#hub-delete">delete the library on this hub</a>: every member is invited again on the new one.</p>

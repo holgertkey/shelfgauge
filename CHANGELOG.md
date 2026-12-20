@@ -153,6 +153,8 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **Headings that stand out.** The sections of the settings pages, My profile and the
+  Dashboard begin with a band in the theme's color.
 - **Addresses on a hub are permanent.** A person's name in their library
   (`olga.smiths`) is chosen for good: **Change name** and **Change your address** are
   gone. How a person appears to the library can still be changed at any time. A

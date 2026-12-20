@@ -1987,11 +1987,6 @@ button.small.primary {
   scroll-margin-top: calc(var(--topbar-height) + 1rem);
 }
 
-.dash-section h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.15rem;
-}
-
 .dash-attention {
   margin: 0;
   padding: 0;
@@ -2029,9 +2024,14 @@ button.small.primary {
   overflow-wrap: anywhere;
 }
 
+/* The band of a section's heading, along the top of the card. */
 .dash-card h2 {
-  margin: 0 0 0.25rem;
+  margin: -0.75rem -0.9rem 0.5rem;
+  padding: 0.35rem 0.9rem;
   font-size: 1rem;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
 }
 
 .dash-card p {
@@ -2093,9 +2093,16 @@ button.small.primary {
   scroll-margin-top: calc(var(--topbar-height) + 1rem);
 }
 
-.settings-section h2 {
-  margin: 0 0 0.25rem;
-  font-size: 1.15rem;
+/* A heading of a section: a band in the theme's own color, over the whole width. Not the
+   accent, which is for links. */
+.settings-section > h2,
+.dash-section > h2 {
+  margin: 0 0 0.75rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 1.2rem;
+  background: var(--sidebar-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 .settings-section > .muted {
