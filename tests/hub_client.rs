@@ -7466,6 +7466,8 @@ async fn an_invite_page_offers_a_text_to_send() {
         page.body
     };
     let page = invite("Grandma").await;
+    // What the admin can do is said as it is since the personal key (V3 Phase 42).
+    assert!(page.contains("you cannot read their notes and letters"));
     let text = page.split("id=\"invite-message\"").nth(1).expect("a text");
     let text = text.split("</textarea>").next().unwrap();
     assert!(text.contains("You are invited to read the books of"));

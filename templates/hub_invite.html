@@ -6,7 +6,7 @@
 {%- else %}
 <h1>Invite {{ name }}</h1>
 <p>Send this link to {{ name }} only, by any messenger or by mail, or let them scan the code. With it they choose their address and password and read every book of this library on their phone or computer. It works once, until {{ expires }}.</p>
-<p class="muted">Every member can open every book this library sends to the hub. As the library’s admin you could read their notes in this library and reset their password; the invite page tells them so.</p>
+<p class="muted">Every member can open every book this library sends to the hub. As the library’s admin you can reset their password and end their access to the books, but you cannot read their notes and letters; the invite page tells them so.</p>
 {%- endif %}
 <figure class="qr-code">
   {{ qr|safe }}

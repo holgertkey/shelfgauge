@@ -18,7 +18,7 @@
 //! - Nothing is returned (and nothing written) when a file is already in sync.
 
 /// Line prefixes in `README.md` that are followed by the version.
-pub const README_PREFIXES: &[&str] = &["# shelfgauge v", "**Current version:** ", "_shelfgauge v"];
+pub const README_PREFIXES: &[&str] = &["**Current version:** "];
 
 /// Name of the changelog section for changes not yet assigned to a version.
 const UNRELEASED: &str = "Unreleased";
@@ -196,15 +196,15 @@ mod tests {
     }
 
     #[test]
-    fn readme_updates_title_current_version_and_footer_only() {
+    fn readme_updates_only_the_current_version_line() {
         let updated = sync_readme(README, "0.1.0+002").unwrap();
         assert_eq!(
             updated,
-            "# shelfgauge v0.1.0+002\n\n\
+            "# shelfgauge v0.1.0\n\n\
              Text mentioning shelfgauge v0.0.1 inline.\n\n\
              **Current version:** 0.1.0+002\n\n\
              ---\n\n\
-             _shelfgauge v0.1.0+002 — MIT License_\n"
+             _shelfgauge v0.1.0 — MIT License_\n"
         );
         // A second sync with the same version is a no-op.
         assert_eq!(sync_readme(&updated, "0.1.0+002"), None);

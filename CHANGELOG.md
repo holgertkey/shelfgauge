@@ -109,7 +109,7 @@ files (docs/HUB.md, Updates). Phones get the new reader from the hub.
   sees the quote too); Send again for a letter the hub did not
   take; and for several conversations at once Mark read, Delete and Block. Letters are
   sealed on the device to the other person's key, made from their personal key: the
-  hub and both libraries see who writes to whom and when, never what is written. The
+  hub sees who writes to whom and when, never what is written. The
   reader remembers each person's key and holds their letters with a warning when it
   changes, until you choose Continue. Everyone takes letters from their own library; in
   **My account → Mail settings** you can also take them from the people you write to
@@ -164,6 +164,9 @@ files (docs/HUB.md, Updates). Phones get the new reader from the hub.
 
 ### Changed
 
+- **A User Guide.** The documentation is now a book, <https://holgertkey.github.io/shelfgauge/>,
+  written anew: reading, profiles, phones, mail, other libraries, copies, commands and
+  settings. The README is short, with a quick start.
 - **The lists of the Bookshelf fold.** Currently reading, On the shelf and Family is
   reading, here and in the hub reader: they are open until you fold one, the device
   remembers it, and the folded line says how many books there are.
@@ -253,6 +256,9 @@ files (docs/HUB.md, Updates). Phones get the new reader from the hub.
 
 ### Fixed
 
+- The page with an invite link said that the library's admin could read the person's notes.
+  That has not been so since 0.26.0: the admin can reset the password and end the access to
+  the books, but cannot read notes and letters.
 - When the hub had no room for another reader of the library (`[lending] max_grants`),
   an allowed request stopped the sync there, so that access removed to make room was not
   removed either. The request now goes back to the admin and the rest is carried out.

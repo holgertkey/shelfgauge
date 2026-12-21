@@ -29,7 +29,7 @@ pub const DEFAULT_HUB_TOML: &str = r#"# shelfgauge hub configuration. After edit
 
 [server]
 # Address to listen on. The hub has no TLS of its own: put it behind a reverse proxy
-# with HTTPS (see README, "Running a hub") and keep this on 127.0.0.1 unless the proxy
+# with HTTPS (see docs/HUB.md) and keep this on 127.0.0.1 unless the proxy
 # runs on another machine.
 bind = "127.0.0.1"
 # Fixed port; a busy port is an error.

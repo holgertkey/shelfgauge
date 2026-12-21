@@ -1,0 +1,54 @@
+name: Book
+
+# Builds the User Guide (docs/book/) and publishes it on GitHub Pages:
+# https://holgertkey.github.io/shelfgauge/. Runs when its text changes on main (a
+# release's texts reach main just before its tag) or by hand.
+#
+# Setting (repository → Settings → Pages): Source "GitHub Actions".
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/book/**
+      - .github/workflows/book.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: book
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: mdBook
+        env:
+          VERSION: 0.5.4
+          SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+        run: |
+          file="mdbook-v$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/rust-lang/mdBook/releases/download/v$VERSION/$file"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+      - run: '"$RUNNER_TEMP/mdbook" build docs/book'
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/book
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

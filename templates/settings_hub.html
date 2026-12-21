@@ -32,7 +32,7 @@
       {%- if hub_locked %}
       <p class="hint" id="hub-url-hint">The library is on this hub. To use another one, first <a href="#hub-delete">delete the library on this hub</a>: every member is invited again on the new one.</p>
       {%- else %}
-      <p class="hint" id="hub-url-hint">Given by the hub’s operator, e.g. <code>https://hub.shelfgauge.org</code>. Saved in <code>config.toml</code> and used at once. To run a hub, see “Running a hub” in the README and <code>docs/HUB.md</code>.</p>
+      <p class="hint" id="hub-url-hint">Given by the hub’s operator, e.g. <code>https://hub.shelfgauge.org</code>. Saved in <code>config.toml</code> and used at once. To run a hub of your own, see <code>docs/HUB.md</code> in the project’s repository.</p>
       {%- endif %}
     </div>
     {%- if !remote && !hub_locked %}

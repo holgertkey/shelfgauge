@@ -22,6 +22,10 @@
 `shelfgauge` is a single-binary Rust app that indexes a directory tree of ebook files (FB2
 (also `.fbz`), EPUB, TXT and opt-in HTML, plain files and `.zip` archives with any number of books inside) into a local SQLite DB
 and serves a browsable, server-rendered web library on a fixed `localhost` port. License: MIT.
+**Documentation:** the README (what it is, a quick start), the User Guide `docs/book/`
+(mdBook, published on GitHub Pages by `.github/workflows/book.yml`; `tests/docs.rs` checks
+its settings page, links and pictures), `docs/HUB.md` for hub operators, and this file.
+
 Key design points to keep in mind when implementing:
 
 - **Everything lives under `.shelfgauge/`** inside the scanned directory (config, SQLite DB,

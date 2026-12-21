@@ -1,8 +1,9 @@
 # Deploying a hub
 
 A hub (`shelfgauge hub`) keeps encrypted copies of books and reading data for the
-phones of one or more libraries; what it does and how libraries use it is in the
-README, "Running a hub". This guide is about putting one on the internet: first on
+phones of one or more libraries; how a library and its people use one is in the
+[User Guide](https://holgertkey.github.io/shelfgauge/family/hub.html). This guide is for
+the person who runs it. It starts with putting a hub on the internet: first on
 your own computer through ngrok, to read on a real phone, then on a server with
 Caddy, by hand or with one script ("Automatic setup"). The files it uses are in
 [`deploy/hub/`](../deploy/hub/):
@@ -140,7 +141,7 @@ These are the steps by hand; "Automatic setup" below does them with one script.
    `registration` (`"invite"` for people you know, `"open"` for anyone, see
    "Registration and probation"). Write the
    terms of use to `/srv/shelfgauge-hub/terms.txt` if the hub is open to people you do
-   not know (see the README, "Running a public hub").
+   not know (see "Terms of use" below).
 
 4. **The service**: copy `shelfgauge-hub.service` to `/etc/systemd/system/`, then
    `systemctl daemon-reload && systemctl enable --now shelfgauge-hub`. The log is in
@@ -740,6 +741,14 @@ paragraph) that the libraries show on their **Dashboard** and the reader on
 within a minute. `[operator] terms_version` names the version of the terms of use:
 when it changes, the reader shows "the terms of use changed" once to everyone
 signed in (and on the sign-in and invite pages).
+
+**Terms of use**: a hub for people you do not know needs terms and a contact. `[operator]
+name` and `contact` (an e-mail address or an `https://` URL) and the plain text file
+`terms_file` are shown at `/terms` and in the reader. Write the text yourself, for your
+jurisdiction; this project gives none. It should say what is stored (encrypted books and
+notes; library handles, account names and times of use, which the hub can read), what the
+limits are and when books and accounts are deleted, how to report abuse and how a takedown
+works, and that there is no warranty.
 
 **The journal**: hub events name libraries and accounts by internal number, never an
 address, a handle or a reason. Keep it short: in `/etc/systemd/journald.conf`, set
