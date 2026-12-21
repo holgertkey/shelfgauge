@@ -35,7 +35,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The default members are both crates (`shelfgauge` and `shelfgauge-core`).
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      # All failures of a system in one run, not only the first test binary's.
+      - run: cargo test --no-fail-fast
       - run: cargo doc --no-deps
       # build.rs syncs the version into README.md / CHANGELOG.md; a diff here means the
       # committed docs are out of date with Cargo.toml.

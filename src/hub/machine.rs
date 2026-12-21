@@ -314,17 +314,18 @@ fn parse_meminfo(text: &str) -> Option<u64> {
 fn cgroup_memory_max(cgroup: &str, read: impl Fn(&str) -> Option<String>) -> Option<u64> {
     // cgroup v2: the one line `0::/path`.
     let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
-    let mut dir = std::path::PathBuf::from("/sys/fs/cgroup");
+    // Text, not a `PathBuf`: these are Linux paths, with `/` wherever the tests run.
+    let mut dir = String::from("/sys/fs/cgroup");
     let mut least: Option<u64> = None;
-    let mut check = |dir: &std::path::Path| {
-        let file = dir.join("memory.max");
-        let value = read(file.to_str()?)?;
+    let mut check = |dir: &str| {
+        let value = read(&format!("{dir}/memory.max"))?;
         let value: u64 = value.trim().parse().ok()?;
         least = Some(least.map_or(value, |least| least.min(value)));
         Some(())
     };
     for part in path.split('/').filter(|part| !part.is_empty()) {
-        dir.push(part);
+        dir.push('/');
+        dir.push_str(part);
         check(&dir);
     }
     least
