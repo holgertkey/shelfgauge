@@ -8,6 +8,17 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-21
+
+Letters between the people of one hub, books shared between libraries, and a library
+without an owner: a copy of the whole library, a recovery code of its own, and the
+Dashboard. A 0.28.0 hub keeps working with libraries of 0.26.0 and 0.27.0, which do not
+take part in what is new; update the hub first, then the libraries. The hub's database
+migrates itself at the first start and does not go back: `update.sh` keeps a copy. A
+`hub.toml` of an older version stays valid and keeps its numbers. Hub operators with
+the systemd units of `deploy/hub/` install the new ones for the higher limit of open
+files (docs/HUB.md, Updates). Phones get the new reader from the hub.
+
 ### Added
 
 - **Dashboard.** Admins get a third tab beside Bookshelf and Explore, with what needs

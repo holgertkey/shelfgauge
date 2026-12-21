@@ -13,8 +13,10 @@
 > recovery and the account's end, registration and probation, the operator's tools,
 > receipts and the contact window; 0.27.0 adds asking a library on the same hub by
 > its address: library keys and cards, mailboxes, access to a catalog and the
-> audience catalog (the "V3 Phase" notes below; the plan is
-> `.debug/docs/sg-v3devplan.md`). OPDS is deferred (see "Crates", "Publication
+> audience catalog; 0.28.0 adds mail between people and groups on one hub, sharing books
+> with granted readers, trusted libraries, automatic letters, libraries without an owner
+> with a copy and a recovery code of their own, the Dashboard and the hub's capacity
+> (the "V3 Phase" notes below; the plan is `.debug/docs/sg-v3devplan.md`). OPDS is deferred (see "Crates", "Publication
 > format", "Hub server", "Reader app", "Instance side" and "Book files").
 
 `shelfgauge` is a single-binary Rust app that indexes a directory tree of ebook files (FB2

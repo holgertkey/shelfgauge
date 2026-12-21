@@ -252,6 +252,14 @@ migrations go forward only: copy the database first
 (`sqlite3 hub.sqlite ".backup hub-before.sqlite"`), so an older version can be put
 back. `update.sh` (below) does all of it, except the one step below.
 
+**From 0.26 or 0.27 to 0.28**: `update.sh` changes the binary, not the systemd units.
+The new units set `LimitNOFILE=65536` (every held call is an open connection): copy
+`deploy/hub/shelfgauge-hub.service` to `/etc/systemd/system/` (compare it with yours
+first), then `systemctl daemon-reload` and `systemctl restart shelfgauge-hub`. Without
+it the hub works as before and `hub status` warns when the limit is too low for
+`max_held_calls`. Your `hub.toml` needs no change: the new keys have defaults, and
+sharing books between libraries stays off until `[lending] outsiders = true`.
+
 **From 0.25 or older to 0.26** (the network of libraries): there is no migration. A
 hub of 0.26 starts with an empty data directory and refuses an older hub's database,
 so `update.sh` alone fails and puts the old version back. Libraries of 0.25 and 0.26
