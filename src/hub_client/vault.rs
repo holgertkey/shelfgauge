@@ -762,11 +762,13 @@ pub fn start_restore(
         },
     )?;
     tracing::info!(ready_at, "a restore of a library was started");
-    if ready_at > now {
-        return Ok(Started::Waiting(ready_at));
+    // Whether it is time is the hub's to say: this computer's clock may be behind it or
+    // ahead of it.
+    match finish_restore(userdata, |_| client.clone(), code, now) {
+        Ok(()) => Ok(Started::Restored),
+        Err(RestoreError::Pending(at)) => Ok(Started::Waiting(at)),
+        Err(e) => Err(e),
     }
-    finish_restore(userdata, |_| client.clone(), code, now)?;
-    Ok(Started::Restored)
 }
 
 /// Finishes the restore that waits here with its `code` (typed again: it is never

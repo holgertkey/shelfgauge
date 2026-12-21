@@ -256,6 +256,8 @@ files (docs/HUB.md, Updates). Phones get the new reader from the hub.
 
 ### Fixed
 
+- Restoring a library from its recovery code on a hub without a delay could say that it
+  had to wait, when this computer's clock was behind the hub's. The hub decides now.
 - The page with an invite link said that the library's admin could read the person's notes.
   That has not been so since 0.26.0: the admin can reset the password and end the access to
   the books, but cannot read notes and letters.

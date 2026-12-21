@@ -490,3 +490,43 @@ async fn the_command_line_restores_at_once_without_a_delay() {
     .await;
     assert!(!ok && out.contains("restore into a fresh library"), "{out}");
 }
+
+/// Whether a restore waits is the hub's to say, not this computer's clock: with a clock
+/// behind the hub's a restore without a delay still finishes at once, and with one far
+/// ahead a restore with a delay still waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrong_clock_does_not_decide_whether_a_restore_waits() {
+    use shelfgauge::hub_client::{HubClient, HubUrl};
+    for (delay, clock, waits) in [(0, -3600, false), (72, 100 * 3600, true)] {
+        let hub = TestHub::start_with(|c| c.libraries.recovery_delay_hours = delay).await;
+        let lib = Lib::registered(&hub).await;
+        let code = make_code(&lib).await;
+        let url = hub.url.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            let target = tempfile::tempdir().unwrap();
+            let userdata = shelfgauge::annotations::store::UserData::open(
+                &target.path().join("userdata.sqlite"),
+            )
+            .unwrap();
+            let client = HubClient::new(HubUrl::parse(&url).unwrap());
+            let code = shelfgauge_core::recovery::RecoveryCode::parse(&code).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let started = vault::start_restore(&userdata, &client, "home", &code, now + clock);
+            let kept = vault::pending_restore(&userdata.lock()).unwrap();
+            (started.unwrap(), kept.is_some())
+        })
+        .await
+        .unwrap();
+        if waits {
+            assert!(
+                matches!(started, (vault::Started::Waiting(_), true)),
+                "{started:?}"
+            );
+        } else {
+            assert_eq!(started, (vault::Started::Restored, false));
+        }
+    }
+}
