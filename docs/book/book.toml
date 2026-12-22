@@ -1,5 +1,6 @@
 # The shelfgauge User Guide: `mdbook build docs/book`, or `mdbook serve docs/book`
-# while writing. Published on GitHub Pages by .github/workflows/book.yml.
+# while writing. Published at https://shelfgauge.org/guide/ (site-url) together with the
+# project's page by scripts/build-site.sh and .github/workflows/pages.yml.
 [book]
 title = "shelfgauge User Guide"
 description = "How to use shelfgauge, a web library for a folder of ebooks"
@@ -11,6 +12,6 @@ src = "src"
 build-dir = "../../target/book"
 
 [output.html]
-site-url = "/shelfgauge/"
+site-url = "/guide/"
 git-repository-url = "https://github.com/holgertkey/shelfgauge"
 edit-url-template = "https://github.com/holgertkey/shelfgauge/edit/main/docs/book/{path}"

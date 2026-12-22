@@ -160,3 +160,148 @@ fn the_readmes_links_are_absolute() {
         }
     }
 }
+
+/// The project's page (`site/`, published with the guide by `scripts/build-site.sh`), or
+/// `None` in a packaged crate, which leaves it out.
+fn site() -> Option<PathBuf> {
+    let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("site");
+    site.exists().then_some(site)
+}
+
+/// The site's HTML pages.
+fn pages(site: &Path) -> Vec<(PathBuf, String)> {
+    let mut found: Vec<_> = std::fs::read_dir(site)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "html"))
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            (path, text)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The values of the attribute `name` in `html`.
+fn attributes(html: &str, name: &str) -> Vec<String> {
+    let start = format!(" {name}=\"");
+    html.split(start.as_str())
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+/// The source file in this repository of the site's path `path` (relative to the site's
+/// root), as `scripts/build-site.sh` assembles it, or `None` for a guide's page that does
+/// not exist.
+fn site_source(path: &str) -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = if let Some(page) = path.strip_prefix("guide/") {
+        let page = if page.is_empty() {
+            "introduction.md".to_owned()
+        } else {
+            page.strip_suffix(".html")?.to_owned() + ".md"
+        };
+        root.join("docs/book/src").join(page)
+    } else if let Some(picture) = path.strip_prefix("images/") {
+        root.join("docs/book/src/images").join(picture)
+    } else if let Some(font) = path.strip_prefix("fonts/") {
+        root.join("assets/fonts/inter").join(font)
+    } else if path == "favicon.svg" {
+        root.join("assets/icon.svg")
+    } else if path.is_empty() || path == "./" {
+        root.join("site/index.html")
+    } else {
+        root.join("site").join(path)
+    };
+    source.is_file().then_some(source)
+}
+
+/// Every link and picture of the project's page leads to a file of the assembled site,
+/// to an element of the page, or to a file of this repository on GitHub.
+#[test]
+fn the_sites_links_and_pictures_exist() {
+    let Some(site) = site() else { return };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let css = std::fs::read_to_string(site.join("site.css")).unwrap();
+    let mut checked = 0;
+    for (file, html) in pages(&site) {
+        let ids = attributes(&html, "id");
+        let fonts = css
+            .split("url(\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap());
+        let mut targets = attributes(&html, "href");
+        targets.extend(attributes(&html, "src"));
+        targets.extend(fonts.map(str::to_owned));
+        for target in targets {
+            if let Some(path) =
+                target.strip_prefix("https://github.com/holgertkey/shelfgauge/blob/main/")
+            {
+                assert!(root.join(path).is_file(), "{}: no {target}", file.display());
+            } else if let Some(id) = target.strip_prefix('#') {
+                assert!(
+                    ids.iter().any(|i| i == id),
+                    "{}: no {target}",
+                    file.display()
+                );
+            } else if !target.contains("://") {
+                let path = target.trim_start_matches('/');
+                assert!(
+                    site_source(path).is_some(),
+                    "{}: no {target}",
+                    file.display()
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "only {checked} links found");
+}
+
+/// The page loads nothing from another host and runs no script, as its Content Security
+/// Policy says; its pictures have a size and a text.
+#[test]
+fn the_site_loads_nothing_from_elsewhere() {
+    let Some(site) = site() else { return };
+    let css = std::fs::read_to_string(site.join("site.css")).unwrap();
+    assert!(!css.contains("://"), "site.css names another host");
+    assert!(!css.contains("@import"), "site.css imports a stylesheet");
+    for (file, html) in pages(&site) {
+        let name = file.display();
+        assert!(
+            html.contains(
+                "content=\"default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self';"
+            ),
+            "{name}: no strict Content-Security-Policy"
+        );
+        assert!(!html.contains("<script"), "{name}: a script");
+        assert!(!html.contains("<iframe"), "{name}: an iframe");
+        assert!(
+            !html.contains(" style=\""),
+            "{name}: an inline style, which the CSP blocks"
+        );
+        for src in attributes(&html, "src") {
+            assert!(!src.contains("://"), "{name}: {src} from another host");
+        }
+        for link in html.split("<link ").skip(1) {
+            let link = link.split('>').next().unwrap();
+            if !link.contains("rel=\"canonical\"") {
+                assert!(
+                    !link.contains("://"),
+                    "{name}: <link {link}> from another host"
+                );
+            }
+        }
+        for img in html.split("<img ").skip(1) {
+            let img = img.split('>').next().unwrap();
+            for attribute in [" width=\"", " height=\"", " alt=\""] {
+                assert!(
+                    format!(" {img}").contains(attribute),
+                    "{name}: <img {img}> without{attribute}"
+                );
+            }
+        }
+    }
+}

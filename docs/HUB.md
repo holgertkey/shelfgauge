@@ -2,7 +2,7 @@
 
 A hub (`shelfgauge hub`) keeps encrypted copies of books and reading data for the
 phones of one or more libraries; how a library and its people use one is in the
-[User Guide](https://holgertkey.github.io/shelfgauge/family/hub.html). This guide is for
+[User Guide](https://shelfgauge.org/guide/family/hub.html). This guide is for
 the person who runs it. It starts with putting a hub on the internet: first on
 your own computer through ngrok, to read on a real phone, then on a server with
 Caddy, by hand or with one script ("Automatic setup"). The files it uses are in

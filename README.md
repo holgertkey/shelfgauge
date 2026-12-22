@@ -4,6 +4,8 @@
 plain text or HTML books, loose or in `.zip` archives. It shows them by author, folder,
 series and genre, and you read them in the browser. One program, nothing else to install.
 
+**Website:** [shelfgauge.org](https://shelfgauge.org/)
+
 **Current version:** 0.28.0
 
 ![A library in the browser](https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/book/src/images/library.png)
@@ -69,7 +71,7 @@ A hub carries your books to the phone. There is a public one to try, `hub.shelfg
 
 ## Read on
 
-- **[User Guide](https://holgertkey.github.io/shelfgauge/)**: everything about reading, profiles,
+- **[User Guide](https://shelfgauge.org/guide/)**: everything about reading, profiles,
   phones, mail, copies and settings
 - [Running a hub](https://github.com/holgertkey/shelfgauge/blob/main/docs/HUB.md)
 - [Changelog](https://github.com/holgertkey/shelfgauge/blob/main/CHANGELOG.md)

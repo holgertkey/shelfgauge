@@ -1,23 +1,30 @@
-name: Book
+name: Pages
 
-# Builds the User Guide (docs/book/) and publishes it on GitHub Pages:
-# https://holgertkey.github.io/shelfgauge/. Runs when its text changes on main (a
+# Builds the project's page (site/) and the User Guide (docs/book/) into one site with
+# scripts/build-site.sh and publishes it on GitHub Pages: https://shelfgauge.org/ and
+# https://shelfgauge.org/guide/. Runs when the page or the guide changes on main (a
 # release's texts reach main just before its tag) or by hand.
 #
-# Setting (repository → Settings → Pages): Source "GitHub Actions".
+# Settings (repository → Settings → Pages): Source "GitHub Actions", Custom domain
+# shelfgauge.org (no CNAME file: a workflow's site ignores it), Enforce HTTPS. The
+# domain is verified in the profile's Settings → Pages; its DNS is at DreamHost.
 on:
   push:
     branches: [main]
     paths:
+      - site/**
       - docs/book/**
-      - .github/workflows/book.yml
+      - assets/icon.svg
+      - assets/fonts/inter/**
+      - scripts/build-site.sh
+      - .github/workflows/pages.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: book
+  group: pages
   cancel-in-progress: false
 
 jobs:
@@ -35,10 +42,11 @@ jobs:
             "https://github.com/rust-lang/mdBook/releases/download/v$VERSION/$file"
           echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum -c
           tar xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
-      - run: '"$RUNNER_TEMP/mdbook" build docs/book'
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: scripts/build-site.sh target/site
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: target/book
+          path: target/site
 
   publish:
     needs: build
