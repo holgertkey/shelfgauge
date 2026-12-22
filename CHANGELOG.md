@@ -8,6 +8,14 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Fixed
+
+- A footnote in an EPUB whose notes are in documents outside the reading order, each note
+  under a heading with its number (as in many books converted from FB2), showed every
+  note of that document instead of its own. Such a document is now one note per heading.
+  The library reads its books again once after the update; bookmarks and quotes stay in
+  place. A book already on a phone keeps the old notes until it is sent to the hub again.
+
 ## [0.28.0] - 2026-12-21
 
 Letters between the people of one hub, books shared between libraries, and a library

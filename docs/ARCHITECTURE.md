@@ -190,7 +190,10 @@ Key design points to keep in mind when implementing:
   for EPUB 2; headings or spine documents as fallbacks), headings at a cut become the
   section title, else the entry's label is the section's navigation-only title.
   Footnotes (`aside`/elements typed as notes), note collections and non-linear documents
-  form a notes body. Every element id is an anchor key `path#id` bound to the first
+  form a notes body, one section per note (a non-linear document with several headings
+  of one level that have text under them is cut at those headings, as converted FB2
+  books keep every note under its number; a title heading before them names the
+  notes). Every element id is an anchor key `path#id` bound to the first
   block completed after it; links are rewritten to those anchors (unresolvable ones
   become text). CSS, scripts, fonts and remote resources are ignored; only known raster
   images are kept (SVG never). The model gained lists, list items (containers),

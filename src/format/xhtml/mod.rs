@@ -8,7 +8,8 @@
 //! 2. Footnotes (`aside` and other elements typed `footnote`, `endnote`, `rearnote`, or
 //!    with the role `doc-footnote` / `doc-endnote`), note collections (`endnotes`,
 //!    `footnotes`, `rearnotes`, `doc-endnotes`) and non-linear documents are moved to a
-//!    notes body, one section per note.
+//!    notes body, one section per note (a non-linear document of several notes, each
+//!    under a heading of its own, one section per heading).
 //! 3. Element ids become anchors: each id is the key `path#id` (a document itself is
 //!    `path`), attached to the first block completed at or after the element, and
 //!    links to keys are rewritten to the anchor of that block. A link whose target is
@@ -305,6 +306,10 @@ impl<'r, R: Resources> Converter<'r, R> {
         if !has_text {
             return;
         }
+        if let Some(sections) = self.split_at_headings(&mut items) {
+            self.notes.extend(sections);
+            return;
+        }
         let mut section = Section::default();
         let mut items = items.into_iter().peekable();
         if let Some(Item::Heading(..)) = items.peek()
@@ -314,6 +319,63 @@ impl<'r, R: Resources> Converter<'r, R> {
         }
         section.blocks = items.map(Item::into_block).collect();
         self.notes.push(section);
+    }
+
+    /// A non-linear document of many notes, each under a heading of its own (as books
+    /// converted from FB2 have it: `<h1>2</h1><div id="n_2">…</div>`), as one notes
+    /// section per note heading, so that a note link shows its note alone. A first
+    /// heading followed at once by another one is the document's title: it names the
+    /// notes body (if nothing names it yet) and is left out when choosing the note
+    /// headings, which are the highest ones after it. Content before the first note
+    /// heading is a section without a title. `None`, and `items` left as they are, when
+    /// fewer than two note headings have content under them: the document is one note.
+    fn split_at_headings(&mut self, items: &mut Vec<Item>) -> Option<Vec<Section>> {
+        let titled = matches!(items.as_slice(), [Item::Heading(..), Item::Heading(..), ..]);
+        let first = usize::from(titled);
+        let level = items[first..]
+            .iter()
+            .filter_map(|item| match item {
+                Item::Heading(level, _) => Some(*level),
+                Item::Block(_) => None,
+            })
+            .min()?;
+        let starts_note = |i: usize| {
+            matches!(items[i], Item::Heading(l, _) if l == level)
+                && matches!(items.get(i + 1), Some(Item::Block(_)))
+        };
+        if (first..items.len()).filter(|&i| starts_note(i)).count() < 2 {
+            return None;
+        }
+        let mut items = std::mem::take(items).into_iter();
+        let mut out: Vec<Section> = Vec::new();
+        if titled && let Some(Item::Heading(_, title)) = items.next() {
+            if self.notes_title.is_none() {
+                self.notes_title = Some(title);
+            } else {
+                out.push(Section {
+                    title: vec![title],
+                    ..Section::default()
+                });
+            }
+        }
+        let mut current: Option<Section> = None;
+        for item in items {
+            match item {
+                Item::Heading(l, heading) if l <= level => {
+                    out.extend(current.take());
+                    current = Some(Section {
+                        title: vec![heading],
+                        ..Section::default()
+                    });
+                }
+                other => current
+                    .get_or_insert_with(Section::default)
+                    .blocks
+                    .push(other.into_block()),
+            }
+        }
+        out.extend(current);
+        Some(out)
     }
 
     /// Converts the children of `parent` at block level: runs of inline content become

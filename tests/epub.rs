@@ -454,6 +454,134 @@ fn without_a_table_of_contents_headings_or_documents_make_sections() {
     assert!(root.children.iter().all(|c| c.title_text().is_none()));
 }
 
+/// A book with one chapter linking to `notes.xhtml#n_2` and the non-linear document
+/// `notes.xhtml` with `notes` as its body.
+fn book_with_nonlinear_notes(notes: &str) -> BookContent {
+    let opf = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></metadata>
+<manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+<item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="a"/><itemref idref="n" linear="no"/></spine></package>"#;
+    parse(&common::zip(&[
+        (
+            "META-INF/container.xml",
+            common::CONTAINER.as_bytes().to_vec(),
+        ),
+        ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+        (
+            "OEBPS/a.xhtml",
+            common::xhtml(
+                r#"<p>Text<a href="notes.xhtml#n_2" id="back_n_2"><sup>[2]</sup></a>.</p>"#,
+            ),
+        ),
+        ("OEBPS/notes.xhtml", common::xhtml(notes)),
+    ]))
+}
+
+/// The section of the notes body holding the block that the main text's link leads to.
+fn note_of_the_link(content: &BookContent) -> &Section {
+    fn link(s: &Section) -> Option<String> {
+        for b in &s.blocks {
+            if let BlockKind::Paragraph(inlines) = &b.kind {
+                for inline in inlines {
+                    if let Inline::Link {
+                        target: LinkTarget::Anchor(anchor),
+                        note,
+                        ..
+                    } = inline
+                    {
+                        assert!(note, "a link into the notes body is a note reference");
+                        return Some(anchor.clone());
+                    }
+                }
+            }
+        }
+        s.children.iter().find_map(link)
+    }
+    let target = link(&content.bodies()[0].section).expect("the chapter links to its note");
+    fn find<'a>(s: &'a Section, anchor: &str) -> Option<&'a Section> {
+        if s.blocks.iter().any(|b| b.anchor.as_deref() == Some(anchor)) {
+            return Some(s);
+        }
+        s.children.iter().find_map(|c| find(c, anchor))
+    }
+    find(&content.bodies()[1].section, &target).expect("the link's target is in the notes")
+}
+
+#[test]
+fn a_nonlinear_document_of_notes_under_headings_is_one_section_per_note() {
+    // As books converted from FB2 have it: every note under a heading with its number;
+    // the first heading, with nothing under it, names the notes.
+    let content = book_with_nonlinear_notes(
+        r#"<h1>Примечания</h1>
+<h1 id="h1">1</h1><div id="n_1"><p>First note.</p><p><a href="a.xhtml#back_n_1">Back</a></p></div>
+<h1 id="h2">2</h1><div id="n_2"><p>Second note.</p><p>Its second paragraph.</p></div>
+<h1 id="h3">3</h1><div id="n_3"><p>Third note.</p></div>"#,
+    );
+    let notes = &content.bodies()[1].section;
+    assert_eq!(notes.title_text().as_deref(), Some("Примечания"));
+    let titles: Vec<_> = notes.children.iter().map(Section::title_text).collect();
+    assert_eq!(
+        titles,
+        [
+            Some("1".to_owned()),
+            Some("2".to_owned()),
+            Some("3".to_owned())
+        ]
+    );
+    let note = note_of_the_link(&content);
+    assert_eq!(note.title_text().as_deref(), Some("2"));
+    let text: Vec<_> = note.blocks.iter().map(|b| b.plain_text()).collect();
+    assert_eq!(text, ["Second note.", "Its second paragraph."]);
+}
+
+#[test]
+fn notes_under_lower_headings_than_their_title_are_cut_too() {
+    // The title an h1, the notes h2; an empty note on the way stays a note of its own
+    // and does not name the notes.
+    let content = book_with_nonlinear_notes(
+        r#"<h1>Notes</h1>
+<h2>1</h2><p id="n_1">First note.</p>
+<h2>2</h2><p id="n_2">Second note.</p>
+<h2>3</h2>
+<h2>4</h2><p id="n_4">Fourth note.</p>"#,
+    );
+    let notes = &content.bodies()[1].section;
+    assert_eq!(notes.title_text().as_deref(), Some("Notes"));
+    let titles: Vec<_> = notes.children.iter().map(Section::title_text).collect();
+    assert_eq!(
+        titles,
+        [
+            Some("1".to_owned()),
+            Some("2".to_owned()),
+            Some("3".to_owned()),
+            Some("4".to_owned())
+        ]
+    );
+    let note = note_of_the_link(&content);
+    assert_eq!(note.title_text().as_deref(), Some("2"));
+    assert_eq!(note.blocks.len(), 1);
+    // Without the title, an empty note in the middle still names nothing.
+    let content = book_with_nonlinear_notes(
+        r#"<h2>1</h2><p id="n_1">First note.</p><h2>2</h2><p id="n_2">Second note.</p><h2>3</h2>"#,
+    );
+    assert_eq!(content.bodies()[1].section.title_text(), None);
+    assert_eq!(content.bodies()[1].section.children.len(), 3);
+}
+
+#[test]
+fn a_nonlinear_document_with_one_top_heading_stays_one_note() {
+    // Lower headings inside it do not cut it.
+    let content = book_with_nonlinear_notes(
+        r#"<h1>Afterword</h1><p>Opening.</p><h2>Later</h2><p id="n_2">Closing.</p>"#,
+    );
+    let notes = &content.bodies()[1].section;
+    assert_eq!(notes.children.len(), 1);
+    let note = note_of_the_link(&content);
+    assert_eq!(note.title_text().as_deref(), Some("Afterword"));
+    assert_eq!(note.blocks.len(), 3);
+}
+
 fn encryption(entries: &[(&str, &str)]) -> Vec<u8> {
     let data: String = entries
         .iter()
