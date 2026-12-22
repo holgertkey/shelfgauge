@@ -6,6 +6,9 @@
 #   /favicon.svg, /images/, /fonts/
 #              copied from assets/icon.svg, docs/book/src/images/ (only the pictures
 #              the page names) and assets/fonts/inter/, so git holds them once
+#   /images/dark/
+#              site/images/dark/: the same pictures in the dark theme, only for the page
+#              (.debug/TESTS/book_shots.mjs with SHOT_DARK=1)
 #   /guide/    the User Guide, built by mdBook from docs/book/
 #
 # Usage: scripts/build-site.sh [OUT]   (OUT defaults to target/site; it is replaced)
@@ -25,6 +28,7 @@ mkdir -p "$out/images" "$out/fonts"
 
 cp "$root"/site/*.html "$root"/site/*.css "$root"/site/robots.txt "$out/"
 cp "$root/assets/icon.svg" "$out/favicon.svg"
+cp -R "$root/site/images/." "$out/images/"
 
 pictures=$(grep -oh 'images/[a-z0-9-]*\.png' "$root"/site/*.html | sort -u)
 for picture in $pictures; do

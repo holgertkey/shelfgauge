@@ -204,6 +204,8 @@ fn site_source(path: &str) -> Option<PathBuf> {
             page.strip_suffix(".html")?.to_owned() + ".md"
         };
         root.join("docs/book/src").join(page)
+    } else if let Some(picture) = path.strip_prefix("images/dark/") {
+        root.join("site/images/dark").join(picture)
     } else if let Some(picture) = path.strip_prefix("images/") {
         root.join("docs/book/src/images").join(picture)
     } else if let Some(font) = path.strip_prefix("fonts/") {
@@ -234,6 +236,7 @@ fn the_sites_links_and_pictures_exist() {
             .map(|rest| rest.split('"').next().unwrap());
         let mut targets = attributes(&html, "href");
         targets.extend(attributes(&html, "src"));
+        targets.extend(attributes(&html, "srcset"));
         targets.extend(fonts.map(str::to_owned));
         for target in targets {
             if let Some(path) =
@@ -282,7 +285,10 @@ fn the_site_loads_nothing_from_elsewhere() {
             !html.contains(" style=\""),
             "{name}: an inline style, which the CSP blocks"
         );
-        for src in attributes(&html, "src") {
+        for src in attributes(&html, "src")
+            .into_iter()
+            .chain(attributes(&html, "srcset"))
+        {
             assert!(!src.contains("://"), "{name}: {src} from another host");
         }
         for link in html.split("<link ").skip(1) {

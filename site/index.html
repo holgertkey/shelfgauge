@@ -66,8 +66,11 @@
     </div>
     <figure class="window hero-shot">
       <div class="window-bar" aria-hidden="true"><span></span><span></span><span></span></div>
-      <img src="images/library.png" width="1800" height="1140"
+      <picture>
+        <source srcset="images/dark/library.png" media="(prefers-color-scheme: dark)">
+        <img src="images/library.png" width="1800" height="1140"
            alt="The library in the browser: authors on the left, their books with covers on the right">
+      </picture>
     </figure>
   </div>
 </section>
@@ -127,12 +130,18 @@
     <div class="duo">
       <figure class="window">
         <div class="window-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+        <picture>
+        <source srcset="images/dark/reader.png" media="(prefers-color-scheme: dark)">
         <img src="images/reader.png" width="1800" height="1140" loading="lazy"
              alt="A book open in the reader, with its contents beside the text">
+      </picture>
       </figure>
       <figure class="phone duo-phone">
+        <picture>
+        <source srcset="images/dark/phone-reader.png" media="(prefers-color-scheme: dark)">
         <img src="images/phone-reader.png" width="780" height="1560" loading="lazy"
              alt="The same book on a phone">
+      </picture>
       </figure>
     </div>
   </div>
@@ -148,8 +157,11 @@
     </div>
     <figure class="window">
       <div class="window-bar" aria-hidden="true"><span></span><span></span><span></span></div>
-      <img src="images/profiles.png" width="1800" height="1140" loading="lazy"
+      <picture>
+        <source srcset="images/dark/profiles.png" media="(prefers-color-scheme: dark)">
+        <img src="images/profiles.png" width="1800" height="1140" loading="lazy"
            alt="The choice of profiles, one for each person">
+      </picture>
     </figure>
   </div>
 </section>
@@ -170,12 +182,18 @@
     </div>
     <div class="phones">
       <figure class="phone">
+        <picture>
+        <source srcset="images/dark/phone-shelf.png" media="(prefers-color-scheme: dark)">
         <img src="images/phone-shelf.png" width="780" height="1560" loading="lazy"
              alt="The bookshelf on a phone">
+      </picture>
       </figure>
       <figure class="phone">
+        <picture>
+        <source srcset="images/dark/phone-mail.png" media="(prefers-color-scheme: dark)">
         <img src="images/phone-mail.png" width="780" height="1560" loading="lazy"
              alt="Letters on a phone">
+      </picture>
       </figure>
     </div>
   </div>
