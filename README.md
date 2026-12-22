@@ -8,7 +8,7 @@ series and genre, and you read them in the browser. One program, nothing else to
 
 **Current version:** 0.28.0
 
-![A library in the browser](https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/book/src/images/library.png)
+![A library in the browser](https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/readme/library.png)
 
 ## What it does
 
@@ -59,7 +59,7 @@ A hub carries your books to the phone. There is a public one to try, `hub.shelfg
 > of someone you know or [run your own](https://github.com/holgertkey/shelfgauge/blob/main/docs/HUB.md).
 > It is the same program.
 
-<img src="https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/book/src/images/phone-reader.png" alt="A book on a phone" width="260">
+<img src="https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/readme/phones.png" alt="The bookshelf and a book open in the reader on a phone" width="480">
 
 ## Good to know
 

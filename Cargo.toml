@@ -30,7 +30,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["ebook", "fb2", "epub", "txt", "html"]
 categories = ["command-line-utilities", "web-programming::http-server"]
-exclude = [".github/", "crates/", "deploy/", "docs/book/", "site/"]
+exclude = [".github/", "crates/", "deploy/", "docs/book/", "docs/readme/", "site/"]
 build = "build.rs"
 
 [dependencies]
