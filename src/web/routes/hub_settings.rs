@@ -58,8 +58,8 @@ struct LibraryView {
     hub_url: String,
     handle: String,
     created: String,
-    /// How every member's address ends: `.handle@hub`.
-    address_end: String,
+    /// The hub's host in addresses, as in `name.handle@host`.
+    host: String,
     /// The library's own address and its `/to#` link (V3 Phase 48).
     address: String,
     to_link: String,
@@ -533,7 +533,6 @@ async fn library_view(
     .await?;
     let host = l.hub_url.address_host().to_owned();
     Ok(LibraryView {
-        address_end: format!(".{}@{host}", l.handle),
         address: format!("{}@{host}", l.handle),
         to_link: l.hub_url.page(&format!("/to#{}", l.handle)),
         hub_url: l.hub_url.to_string(),
@@ -543,6 +542,7 @@ async fn library_view(
         card_description: text.description,
         card_languages: text.languages.join(", "),
         on_request: text.on_request,
+        host,
         automatic,
         // A cap set before may be above the hub's number: the form must still save.
         max_cap: match max_grants {

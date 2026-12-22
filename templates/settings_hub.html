@@ -50,7 +50,7 @@
 {%- if let Some(library) = library %}
 <section class="settings-section" id="on-hub">
   <h2>The library on the hub</h2>
-  <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member’s address ends in <code>{{ library.address_end }}</code>. Pair your phone on My profile → <a href="{{ devices_action }}">Phone and devices</a>; invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
+  <p>On <code>{{ library.hub_url }}</code> as <code>@{{ library.handle }}</code>, since {{ library.created }}. Every member gets an address <code><var>name</var>.{{ library.handle }}@{{ library.host }}</code> on this hub. Pair your phone on My profile → <a href="{{ devices_action }}">Phone and devices</a>; invite the others in <a href="{{ profiles_action }}">Settings → Profiles</a>.</p>
   <p>What it stores there and what the hub's operator did: <a href="{{ dashboard_hub }}">Dashboard → Hub</a>.</p>
   {%- if let Some(on_hub) = on_hub %}
   {%- if let Some(error) = on_hub.error %}
@@ -103,7 +103,7 @@
 
 <details class="settings-section fold" id="handle"{% if self.is_open("handle") %} open{% endif %}>
   <summary><h2>The library's handle</h2> <span class="fold-state">@{{ library.handle }}</span></summary>
-  <p>Every member's address ends in <code>{{ library.address_end }}</code>. Handles and names are chosen for good, so that letters never reach someone else.</p>
+  <p>Every member gets an address <code><var>name</var>.{{ library.handle }}@{{ library.host }}</code> on this hub. Handles and names are chosen for good, so that letters never reach someone else.</p>
   {%- if let Some(on_hub) = on_hub %}
   {%- if !on_hub.held_names.is_empty() %}
   <p>Names of deleted members, not given to anyone else: {% for held in on_hub.held_names %}{% if !loop.first %}, {% endif %}{{ held }}{% endfor %}.</p>
@@ -249,7 +249,7 @@
     <div class="field">
       <label for="hub-owner">Your name</label>
       <input type="text" id="hub-owner" name="owner_name" value="{{ create.owner_name }}" autocomplete="off" spellcheck="false" maxlength="33" aria-describedby="hub-owner-hint">
-      <p class="hint" id="hub-owner-hint">With the box ticked, your own address: <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code>. The name cannot be changed later.</p>
+      <p class="hint" id="hub-owner-hint">With the box ticked, you get the address <code>{{ create.owner_name }}.{{ create.handle }}@{{ create.host }}</code> for good: the name cannot be changed later.</p>
     </div>
     {%- if create.invite %}
     <div class="field">

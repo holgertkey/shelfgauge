@@ -2287,7 +2287,7 @@ async fn the_handle_changes_on_the_hub_page_and_the_hub_url_is_locked() {
     let page = lib.get("/settings/hub").await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(
-        page.body.contains("<code>.home@127.0.0.1:"),
+        page.body.contains("<code><var>name</var>.home@127.0.0.1:"),
         "{}",
         page.body
     );

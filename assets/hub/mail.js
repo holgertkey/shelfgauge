@@ -1217,7 +1217,7 @@ async function membersFor(p, texts) {
     }
     const bare = text.replace(/^@/, "");
     if (!bare.includes(".") && !bare.includes("@")) {
-      throw new NotSent(`${text} is a library's address: write a person with their library, such as @${bare}.mylib.`, "address");
+      throw new NotSent(`${text} is a library's address: write a person with their library (such as @name.${bare}) instead.`, "address");
     }
     const found = await find(p, text);
     if (found.kind !== "person") {
