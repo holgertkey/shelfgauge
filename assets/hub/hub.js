@@ -1126,7 +1126,7 @@ function deviceList(p, devices, refresh, hasPassword = true) {
       checkMark(),
       el("div", { class: "device-name" },
         el("strong", { class: base ? "" : "muted" }, label),
-        d.current ? el("span", { class: "badge" }, "This device") : ""),
+        d.current ? el("span", { class: "badge badge-own" }, icon("i-done"), "This device") : ""),
       el("p", { class: "hint" }, `Added ${deviceDay(d.created_at)}; last seen ${deviceDay(d.last_seen_at)}.`));
     return { d, li, box, label };
   });

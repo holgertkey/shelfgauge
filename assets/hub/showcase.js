@@ -606,19 +606,19 @@ export function refusalText(name, reason) {
 
 /** The mark of a book's `state` in the lists and on its card (`null`: none). */
 function badge(state) {
-  const [icon, text] = {
-    shelf: ["i-shelf", "on your shelf"],
-    pending: ["i-wait", "asked"],
-    refused: ["i-problem", "refused"],
+  const [icon, text, cls] = {
+    shelf: ["i-shelf", "on your shelf", "badge badge-own"],
+    pending: ["i-wait", "asked", "badge"],
+    refused: ["i-problem", "refused", "badge badge-problem"],
   }[state] || [];
-  return text ? ui.el("span", { class: `badge hub-state hub-state-${state}` }, ui.icon(icon), text) : null;
+  return text ? ui.el("span", { class: cls }, ui.icon(icon), text) : null;
 }
 
 function bookList(page) {
   if (!page.entries.length) {
     return [ui.el("p", { class: "empty" }, "No books.")];
   }
-  const list = ui.el("ul", { class: "books hub-books" });
+  const list = ui.el("ul", { class: "books" });
   for (const entry of page.entries) {
     const li = ui.el("li", {}, link(entry.title || "Untitled", { book: entry.id }));
     if (entry.author.length) {
@@ -720,12 +720,15 @@ function actions(entry) {
   const nodes = [];
   const row = ui.el("p", { class: "actions" });
   if (state === "shelf") {
+    row.classList.add("hub-shelf-actions");
     row.append(ui.el("a", { class: "button primary", href: `${base}/r/${publication}` }, "Open"));
     // A copy another library shares makes no book file.
     if (!store.isLent(publication)) {
-      row.append(" ", ...downloadButton(publication));
+      const [download, , note] = downloadButton(publication);
+      row.append(download, badge(state), note);
+    } else {
+      row.append(badge(state));
     }
-    row.append(" ", badge(state));
     nodes.push(row);
     return nodes;
   }

@@ -11,7 +11,7 @@
     {%- for item in lists.bookmarks %}
     {#- Numbered in the order they were made; the start of the line at the place under
         the number. A note written to a bookmark makes it a note (below). #}
-    <li class="bookmark-item" data-id="{{ item.id }}"{% if let Some(progress) = item.progress %} data-progress="{{ progress }}"{% endif %}><input type="checkbox" class="item-select" aria-label="Select {{ item.label }}"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg><a href="{{ item.href }}" data-mark-link><span class="bookmark-name">{{ item.label }}</span>{% if !item.place.is_empty() %}<span class="bookmark-place">{{ item.place }}</span>{% endif %}</a>{% if item.lost %} <span class="badge" title="The book has changed; this place was not found in it.">place not found</span>{% endif %}
+    <li class="bookmark-item" data-id="{{ item.id }}"{% if let Some(progress) = item.progress %} data-progress="{{ progress }}"{% endif %}><input type="checkbox" class="item-select" aria-label="Select {{ item.label }}"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg><a href="{{ item.href }}" data-mark-link><span class="bookmark-name">{{ item.label }}</span>{% if !item.place.is_empty() %}<span class="bookmark-place">{{ item.place }}</span>{% endif %}</a>{% if item.lost %} <span class="badge badge-problem" title="The book has changed; this place was not found in it."><svg class="icon" aria-hidden="true"><use href="#i-problem"></use></svg>place not found</span>{% endif %}
       <details class="note-edit"><summary>Write a note</summary>
         <form method="post" action="{{ item.note_action }}" class="note-form"><input type="hidden" name="back" value="{{ lists.back }}"><textarea name="note" rows="3" aria-label="Note" placeholder="Note">{{ item.note }}</textarea>
           <div class="note-actions"><button type="submit" class="small primary">Save</button><button type="reset" class="small note-cancel">Cancel</button></div></form></details>
@@ -27,7 +27,7 @@
       {#- The start of the note opens the whole note in a panel with a link to its
           place (reader.js); without JS, the link below leads there. An emptied note
           is a bookmark again. #}
-      <button type="button" class="mark-note-open" data-href="{{ item.href }}" title="Show the whole note"><span class="mark-note-text">{{ item.note }}</span></button>{% if item.lost %} <span class="badge" title="The book has changed; this place was not found in it.">place not found</span>{% endif %}
+      <button type="button" class="mark-note-open" data-href="{{ item.href }}" title="Show the whole note"><span class="mark-note-text">{{ item.note }}</span></button>{% if item.lost %} <span class="badge badge-problem" title="The book has changed; this place was not found in it."><svg class="icon" aria-hidden="true"><use href="#i-problem"></use></svg>place not found</span>{% endif %}
       <details class="note-edit"><summary>Edit the note</summary>
         <form method="post" action="{{ item.note_action }}" class="note-form"><input type="hidden" name="back" value="{{ lists.back }}"><textarea name="note" rows="3" aria-label="Note" placeholder="Note">{{ item.note }}</textarea>
           <div class="note-actions"><button type="submit" class="small primary">Save</button><button type="reset" class="small note-cancel">Cancel</button></div></form></details>
@@ -55,7 +55,7 @@
     <li class="mark-item" data-id="{{ item.id }}" data-start-block="{{ item.start_block }}" data-start-offset="{{ item.start_offset }}" data-end-block="{{ item.end_block }}" data-end-offset="{{ item.end_offset }}" data-text="{{ item.text }}" data-prefix="{{ item.prefix }}" data-suffix="{{ item.suffix }}"{%- if let Some(section) = lists.export_section(item) %} data-section="{{ section }}"{% endif %} data-export="{{ lists.export_record(item) }}" data-copy="{{ lists.copy_text(item) }}"{% if item.lost %} data-lost{% endif %}><input type="checkbox" class="item-select" aria-label="Select {{ item.label }}"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg>
       {#- The start of the quote (two lines, CSS) leads to it in the text; the start of
           its note opens the whole note in a panel (reader.js). #}
-      <a href="{{ item.href }}" data-mark-link><span class="mark-text">{{ item.text }}</span></a>{% if item.lost %} <span class="badge" title="The book has changed; this text was not found in it.">place not found</span>{% endif %}
+      <a href="{{ item.href }}" data-mark-link><span class="mark-text">{{ item.text }}</span></a>{% if item.lost %} <span class="badge badge-problem" title="The book has changed; this text was not found in it."><svg class="icon" aria-hidden="true"><use href="#i-problem"></use></svg>place not found</span>{% endif %}
       {%- if !item.note.is_empty() %}
       <button type="button" class="mark-note-open" title="Show the whole note" aria-label="Show the whole note: {{ item.label }}"><span class="mark-note-text">{{ item.note }}</span></button>{% endif %}
       <details class="note-edit"><summary>{% if item.note.is_empty() %}Add a note{% else %}Edit the note{% endif %}</summary>

@@ -13,6 +13,9 @@ Build numbers (`+NNN`) do not get their own sections.
 - Explore in the hub reader: the marks **on your shelf**, **asked** and **refused** have
   an icon each and stand at the right edge of the book's last line; the book card shows
   the same mark beside its buttons.
+- The other labels (**error** and **DRM** in the library's lists, **place not found**,
+  **This device**, and **invitation** and **keys changed** in Mail) look the same: a thin
+  gray frame and a colored icon. In the library's lists they stand at the right edge too.
 
 ### Fixed
 

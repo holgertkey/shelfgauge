@@ -4962,28 +4962,40 @@ fn the_reader_keeps_seen_requests_open_and_keeps_the_window() {
     assert!(!showcase.contains(r#"r.state === "pending""#));
 }
 
-/// Explore's marks of a book's state: each state has an icon the page's symbols hold
-/// and a class hub.css styles, in the lists and on the book card.
+/// The labels look the same everywhere: `.badge` is styled once, in style.css, their
+/// icons are among the page's symbols, and Explore's marks of a book's state use it.
 #[test]
-fn explore_marks_a_books_state_with_an_icon() {
+fn the_labels_share_one_style_and_their_icons_exist() {
     let showcase = include_str!("../assets/hub/showcase.js");
-    let css = include_str!("../assets/hub/hub.css");
+    let hub = include_str!("../assets/hub/hub.js");
+    let mail = include_str!("../assets/hub/mail.js");
+    let css = include_str!("../assets/style.css").replace("\r\n", "\n");
+    let hub_css = include_str!("../assets/hub/hub.css").replace("\r\n", "\n");
     let symbols = include_str!("../templates/partials/symbols.html");
-    for (state, icon, text) in [
-        ("shelf", "i-shelf", "on your shelf"),
-        ("pending", "i-wait", "asked"),
-        ("refused", "i-problem", "refused"),
+    let books = include_str!("../templates/partials/books.html");
+    assert_eq!(css.matches("\n.badge {").count(), 1);
+    assert!(!hub_css.contains("\n.badge"));
+    for icon in ["shelf", "wait", "problem", "lock", "mail", "done"] {
+        assert!(
+            symbols.contains(&format!(r#"<symbol id="i-{icon}""#)),
+            "{icon}"
+        );
+    }
+    for part in [
+        r#"shelf: ["i-shelf", "on your shelf", "badge badge-own"],"#,
+        r#"pending: ["i-wait", "asked", "badge"],"#,
+        r#"refused: ["i-problem", "refused", "badge badge-problem"],"#,
+        "const b = badge(bookState(entry).state);",
+        "row.append(download, badge(state), note);",
     ] {
-        let part = format!(r#"{state}: ["{icon}", "{text}"],"#);
-        assert!(showcase.contains(&part), "{part} missing in showcase.js");
-        assert!(symbols.contains(&format!(r#"<symbol id="{icon}""#)));
+        assert!(showcase.contains(part), "{part} missing in showcase.js");
     }
-    assert!(showcase.contains("const b = badge(bookState(entry).state);"));
-    assert!(showcase.contains(r#"row.append(" ", badge(state));"#));
-    assert!(include_str!("../assets/hub/hub.js").contains("showcasePage({ el, icon, show,"));
-    for rule in [".hub-books .hub-state {", ".hub-state-shelf .icon {"] {
-        assert!(css.contains(rule), "{rule} missing in hub.css");
-    }
+    assert!(hub.contains("showcasePage({ el, icon, show,"));
+    assert!(hub.contains(r#"{ class: "badge badge-own" }, icon("i-done"), "This device""#));
+    assert!(mail.contains(r#"icon("problem"), "keys changed""#));
+    assert!(mail.contains(r#"icon("mail"), "invitation""#));
+    assert!(books.contains("#i-problem\"></use></svg>error</span>"));
+    assert!(books.contains("#i-lock\"></use></svg>DRM</span>"));
 }
 
 /// A password body whose bundle holds the personal key generations `generations`.

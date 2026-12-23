@@ -2382,7 +2382,7 @@ function membersNode(g) {
     const li = el("li", {}, el("strong", {}, `@${m.address}`), " ",
       el("span", { class: "muted" }, mine ? "(you)" : stateText(memberState(g, m.account))));
     if ((g.key_changed || {})[m.account]) {
-      li.append(" ", el("span", { class: "badge" }, "keys differ from the list"));
+      li.append(" ", el("span", { class: "badge badge-problem" }, icon("problem"), "keys differ from the list"));
     }
     if (starter && !mine) {
       li.append(" ", button("Remove", async () => {
@@ -2495,7 +2495,7 @@ function drawGroups(current) {
       a.append(" ", el("span", { class: "hub-badge", "aria-label": `${conv.unread} unread` }, String(conv.unread)));
     }
     if (conv.group.state === "invited") {
-      a.append(" ", el("span", { class: "badge" }, "invitation"));
+      a.append(" ", el("span", { class: "badge" }, icon("mail"), "invitation"));
     } else if (conv.group.state !== "joined") {
       a.append(" ", el("span", { class: "badge" }, conv.group.state));
     }
@@ -2801,7 +2801,7 @@ function drawDirect(current) {
       a.append(" ", el("span", { class: "hub-badge", "aria-label": `${conv.unread} unread` }, String(conv.unread)));
     }
     if (conv.contact.pending) {
-      a.append(" ", el("span", { class: "badge" }, "keys changed"));
+      a.append(" ", el("span", { class: "badge badge-problem" }, icon("problem"), "keys changed"));
     }
     if (last) {
       a.append(el("span", { class: "conv-last" }, `${last.dir === "out" ? "You: " : ""}${(last.text || "").slice(0, 120)}`),

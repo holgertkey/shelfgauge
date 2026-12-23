@@ -7,7 +7,7 @@
         <a class="quote" href="{{ item.href }}" title="Open in the book">{{ item.text }}</a>
         {%- if !item.note.is_empty() %}<p class="note">{{ item.note }}</p>{% endif %}
         {%- endif %}
-        {%- if item.lost %} <span class="badge" title="The book has changed; this place was not found in it.">place not found</span>{% endif %}
+        {%- if item.lost %} <span class="badge badge-problem" title="The book has changed; this place was not found in it."><svg class="icon" aria-hidden="true"><use href="#i-problem"></use></svg>place not found</span>{% endif %}
       </div>
       <details class="note-edit">
         <summary class="icon-button" title="{% if item.note.is_empty() %}Add a note{% else %}Edit the note{% endif %}" aria-label="{% if item.note.is_empty() %}Add a note{% else %}Edit the note{% endif %}"><svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg></summary>

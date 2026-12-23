@@ -921,27 +921,27 @@ html:has(.page-tabs) {
   text-transform: uppercase;
 }
 
+/* The title, the author and the series wrap as wholes; a label stands on the last
+   line, at the right edge. */
+.books li {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75rem;
+  align-items: baseline;
+}
+
 .books .authors,
 .books .series {
-  margin-left: 0.5rem;
   font-size: 0.9em;
 }
 
-.badge {
-  margin-left: 0.5rem;
-  padding: 0 0.4rem;
-  font-size: 0.75rem;
-  border-radius: 999px;
+.books .badge {
+  align-self: center;
+  margin-left: auto;
 }
 
-.badge.error {
-  color: var(--bg);
-  background: var(--error);
-}
-
-.badge.protected {
-  color: var(--muted);
-  border: 1px solid var(--border);
+.books .badge + .badge {
+  margin-left: 0;
 }
 
 .book-card {
@@ -1033,13 +1033,32 @@ html:has(.page-tabs) {
 
 /* ---------- Bookmarks and marks on the book card ---------- */
 
+/* A label of a state ("on your shelf", "DRM", "place not found"), the same everywhere:
+   a thin gray frame without a fill (not a button), only the icon colored. */
 .badge {
-  display: inline-block;
-  padding: 0 0.35rem;
+  display: inline-flex;
+  flex: none;
+  gap: 0.35em;
+  align-items: center;
+  margin-left: 0.25rem;
+  padding: 0 0.55rem;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: middle;
   border: 1px solid var(--border);
   border-radius: 999px;
+}
+
+/* The person's own: a book on the shelf, this device. */
+.badge-own .icon {
+  color: var(--accent);
+}
+
+.badge-problem .icon {
+  color: var(--error);
 }
 
 kbd {
