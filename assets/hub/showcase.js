@@ -801,6 +801,16 @@ function otherActions(entry, state, reason, seen) {
   return nodes;
 }
 
+/** The catalog's library on a book card: its name, a link to its catalog, and its short address. */
+function libraryLink() {
+  const short = `@${other ? other.address.split("@")[0] : p.handle}`;
+  // Without a name of its own the address stands for it.
+  const name = other && other.name === other.address ? short : shownName();
+  return name === short
+    ? [link(short, {})]
+    : [link(name, {}), " ", ui.el("span", { class: "muted" }, short)];
+}
+
 function bookCard(id) {
   const json = shown.cat.get(id);
   if (!json) {
@@ -820,6 +830,7 @@ function bookCard(id) {
   }
   const facts = ui.el("dl", { class: "facts" });
   const fact = (term, ...value) => facts.append(ui.el("dt", {}, term), ui.el("dd", {}, ...value));
+  fact("Library", ...libraryLink());
   if (entry.series.length) {
     const nodes = [];
     entry.series.forEach((s, i) => {

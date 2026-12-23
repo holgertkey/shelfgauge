@@ -16,9 +16,13 @@ Build numbers (`+NNN`) do not get their own sections.
 - The other labels (**error** and **DRM** in the library's lists, **place not found**,
   **This device**, and **invitation** and **keys changed** in Mail) look the same: a thin
   gray frame and a colored icon. In the library's lists they stand at the right edge too.
+- The book card in Explore names the library the book is from, with its address and a
+  link to its catalog.
 
 ### Fixed
 
+- The genres on a book card stood far apart on a touch screen when they took more than
+  one line.
 - The text of the main buttons (**Open** and others) was white on the light accent of the
   dark themes and hard to read; it is black there now.
 - A footnote in an EPUB whose notes are in documents outside the reading order, each note

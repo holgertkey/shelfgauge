@@ -3475,12 +3475,21 @@ button.danger,
   .latest-quotes a,
   .annotation-list a,
   .reading-book a.title,
-  .bars .bar-label a,
-  .facts dd a {
+  .bars .bar-label a {
     display: inline-flex;
     align-items: center;
     min-width: 2.75rem;
     min-height: 2.75rem;
+  }
+
+  /* The book card's facts: genres and series run on as text, so their lines keep close;
+     each link takes some room above and below without moving them apart. */
+  .facts {
+    row-gap: 0.5rem;
+  }
+
+  .facts dd a {
+    padding: 0.25rem 0;
   }
 
   /* A quote in the Quotes tab is two targets, its text and the start of its note

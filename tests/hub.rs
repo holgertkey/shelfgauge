@@ -4962,6 +4962,21 @@ fn the_reader_keeps_seen_requests_open_and_keeps_the_window() {
     assert!(!showcase.contains(r#"r.state === "pending""#));
 }
 
+/// The book card names the catalog's library first among its facts, and on a touch
+/// screen the links there (genres, series) are not made finger-high boxes, which would
+/// set wrapped lines far apart.
+#[test]
+fn the_book_card_names_its_library_and_keeps_its_facts_close() {
+    let showcase = include_str!("../assets/hub/showcase.js");
+    let library = showcase
+        .find(r#"fact("Library", ...libraryLink());"#)
+        .unwrap();
+    assert!(library < showcase.find(r#"fact("Series", ...nodes);"#).unwrap());
+    let css = include_str!("../assets/style.css").replace("\r\n", "\n");
+    assert!(css.contains("\n  .facts dd a {\n    padding: 0.25rem 0;\n  }\n"));
+    assert_eq!(css.matches(".facts dd a").count(), 1);
+}
+
 /// The labels look the same everywhere: `.badge` is styled once, in style.css, their
 /// icons are among the page's symbols, and Explore's marks of a book's state use it.
 #[test]
