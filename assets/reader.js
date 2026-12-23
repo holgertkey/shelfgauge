@@ -2561,7 +2561,8 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     if (back) {
       delta = back.from - window.scrollY;
     } else {
-      const first = lineAt(top + 1) || lineBeyond(top, 1, 2 * lineHeight);
+      // Past a line covered at the top (lineAbove), which is not the first of the page.
+      const first = lineAt(top + 2 * LINE_SLOP + 1) || lineBeyond(top, 1, 2 * lineHeight);
       if (first) {
         const readable = bottom - fadeHeight() * (1 - FADE_SLACK);
         const aligned = first.top - readable;
@@ -2787,12 +2788,16 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   // (`.page-cut`, placed in the document down to the screen bottom, so it stays on that
   // line if a browser toolbar still moves the screen); after a turn that line opens the
   // next page. Not while scrolling, and not for an image or a table at the edge.
+  // At the top, the line before the page is covered the same way (`.page-cut-top`): the
+  // page starts below the running head's fade, where the descenders of that line (all
+  // that is left of it) would show through.
   const CUT_IDLE_MS = 150;
   // How deep a line may reach into the status line's fade and still count as whole:
   // a share of the fade's height (the glyph box ends below the baseline, so only the
   // descenders fade that far).
   const FADE_SLACK = 0.25;
   let cutCover = null;
+  let topCover = null;
 
   // The height of the fade above the status line, over the bottom of the text (0
   // without the status line).
@@ -2822,9 +2827,48 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   }
 
   function hideCut() {
-    if (cutCover) {
-      cutCover.hidden = true;
+    for (const cover of [cutCover, topCover]) {
+      if (cover) {
+        cover.hidden = true;
+      }
     }
+  }
+
+  function makeCover(className) {
+    const cover = document.createElement("div");
+    cover.className = className;
+    cover.setAttribute("aria-hidden", "true");
+    document.body.append(cover);
+    return cover;
+  }
+
+  // The line before the page: it ends by the top of the page and still shows below the
+  // running head (below the window's top without one), or null. Not a line reaching
+  // into the page, which a turn back may cut, nor one that is seen whole (TOP_SLACK).
+  function lineAbove() {
+    const top = pageTop();
+    const head = Math.min(readingTop(false), top - 4);
+    const line = lineAt(head + 1);
+    if (!line || line.bottom <= head || line.bottom > top + LINE_SLOP) {
+      return null;
+    }
+    return line.top < head - topCut(line) ? line : null;
+  }
+
+  function coverTop() {
+    const line = lineAbove();
+    if (!line) {
+      if (topCover) {
+        topCover.hidden = true;
+      }
+      return;
+    }
+    topCover ||= makeCover("page-cut-top");
+    // From the window's top, under the running head. CSSOM, not a style attribute:
+    // allowed by the CSP.
+    topCover.style.top = `${window.scrollY}px`;
+    topCover.style.height = `${line.bottom}px`;
+    topCover.hidden = false;
   }
 
   function coverCut() {
@@ -2833,18 +2877,16 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       hideCut();
       return;
     }
+    coverTop();
     // The line the next turn starts with.
     const line = cutLine();
     if (!line) {
-      hideCut();
+      if (cutCover) {
+        cutCover.hidden = true;
+      }
       return;
     }
-    if (!cutCover) {
-      cutCover = document.createElement("div");
-      cutCover.className = "page-cut";
-      cutCover.setAttribute("aria-hidden", "true");
-      document.body.append(cutCover);
-    }
+    cutCover ||= makeCover("page-cut");
     const view = window.visualViewport;
     const screenBottom = view ? view.height : window.innerHeight;
     const top = line.top + window.scrollY;
@@ -5329,7 +5371,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     hidePopup();
     noteRef = null;
     closeNote();
-    for (const added of document.querySelectorAll(".reader-toast, .turn-line, .page-cut")) {
+    for (const added of document.querySelectorAll(".reader-toast, .turn-line, .page-cut, .page-cut-top")) {
       added.remove();
     }
     if (canHighlight) {

@@ -1160,6 +1160,15 @@ async fn the_cut_line_is_found_across_the_column() {
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("coverCut in reader.js");
     assert!(cover_cut.contains("const line = cutLine();"));
+    // What is left of the line before the page (its descenders, in the running head's
+    // fade) is covered too, whether or not a line is cut at the bottom; a line reaching
+    // into the page is not.
+    assert!(
+        cover_cut.find("coverTop();").expect("coverTop in coverCut")
+            < cover_cut.find("cutLine()").unwrap()
+    );
+    assert!(reader_js.contains("line.bottom > top + LINE_SLOP"));
+    assert!(reader_js.contains("for (const cover of [cutCover, topCover]) {"));
     let setup_cut = reader_js
         .split("function setupCut() {")
         .nth(1)
@@ -1207,6 +1216,8 @@ async fn the_cut_line_is_found_across_the_column() {
         .body
         .replace("\r\n", "\n");
     assert!(reader_css.contains(".turn-line {\n  position: absolute;"));
+    assert!(reader_css.contains(".page-cut,\n.page-cut-top {\n  position: absolute;"));
+    assert!(reader_css.contains(".page-cut-top[hidden] {\n  display: none;"));
     // A turn back covers the cut line as any turn does (no pause of the cover).
     assert!(!reader_js.contains("cutPaused"));
     assert!(reader_js.contains("if (selecting() || !document.documentElement.classList"));
@@ -1226,7 +1237,7 @@ async fn the_cut_line_is_found_across_the_column() {
         "delta = back.from - window.scrollY;",
         // Without one, the line at the top now is the line cut at the bottom of the
         // page before, as a turn forward from there takes it.
-        "const first = lineAt(top + 1) || lineBeyond(top, 1, 2 * lineHeight);",
+        "const first = lineAt(top + 2 * LINE_SLOP + 1) || lineBeyond(top, 1, 2 * lineHeight);",
         "const readable = bottom - fade * (1 - FADE_SLACK);"
             .replace("fade *", "fadeHeight() *")
             .as_str(),

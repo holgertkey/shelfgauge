@@ -21,6 +21,8 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- After a page turn in focus mode, the lowest parts of the letters of the line before the
+  page (as in **p** and **y**) showed under the running head, most of all with Merriweather.
 - A book another library shared said **from** the person's own library on the Bookshelf,
   and its link led to the own library's catalog or nowhere. It names the library that
   shared it now and opens the book's card in that library's catalog.

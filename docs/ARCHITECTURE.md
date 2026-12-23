@@ -644,7 +644,9 @@ during a pinch or a selection (`setupScrollLine`). In focus mode (all
 pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend`, else
 150 ms without scrolling), covers the text line cut by the bottom edge (`.page-cut`, in
 the document down to the screen bottom, re-placed on resize and `visualViewport`
-resize), so only whole lines show. The bottom edge is the top of the status line, but
+resize), so only whole lines show. At the top, what is left of the line before the page
+(it ends by the page's top, its descenders in the running head's fade) is covered the same
+way (`.page-cut-top`, `lineAbove`); a line reaching into the page is not. The bottom edge is the top of the status line, but
 at most the visible height less its height: while a browser toolbar slides, the status
 line can still be laid out below the screen. The page left is
 frozen and slides off like a shutter over the new one, to the left forward, to the right
