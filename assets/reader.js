@@ -2842,22 +2842,67 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     return cover;
   }
 
-  // The line before the page: it ends by the top of the page and still shows below the
-  // running head (below the window's top without one), or null. Not a line reaching
-  // into the page, which a turn back may cut, nor one that is seen whole (TOP_SLACK).
+  // The line that starts at the page's top `top`, or null. The boxes of two lines
+  // overlap with tight spacing (Literata's by a fifth of a line and more), so it is
+  // looked for down to its middle, where the line before no longer wins.
+  function lineFrom(top) {
+    const lineHeight = parseFloat(getComputedStyle(text).lineHeight) || 24;
+    for (let y = top + LINE_SLOP + 1; y <= top + lineHeight; y += 2 * LINE_SLOP) {
+      const line = lineAt(y);
+      if (line && Math.abs(line.top - top) <= LINE_SLOP) {
+        return line;
+      }
+    }
+    return null;
+  }
+
+  // How far below the top of its box the letters of `line` start, measured from the
+  // line's own letters (an accented capital starts higher): the room a cover may take
+  // from it.
+  let measuring = null;
+  function lettersBelow(line) {
+    measuring ||= document.createElement("canvas").getContext("2d");
+    const block = topBlock(line.top + LINE_SLOP);
+    if (!measuring || !block) {
+      return 0;
+    }
+    const start = lineStart(block, line.top);
+    const next = lineStart(block, line.top + 3 * LINE_SLOP);
+    let letters = Array.from(block.textContent).slice(start, next > start ? next : undefined).join("");
+    const style = getComputedStyle(block);
+    if (style.textTransform !== "none" || style.fontVariantCaps !== "normal") {
+      letters += letters.toUpperCase();
+    }
+    measuring.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const box = measuring.measureText(letters);
+    // Half a pixel for the letters' smoothed edges.
+    return Math.max(box.fontBoundingBoxAscent - box.actualBoundingBoxAscent - 0.5, 0) || 0;
+  }
+
+  // Where the cover over the line before the page ends, or null without such a line
+  // below the running head (below the window's top without one). With a line starting
+  // the page, all of the line before it goes, down to the letters of the first line.
+  // Else it goes only when it ends by the page's top: not a line reaching into the page,
+  // which a turn back may cut, nor one that is seen whole (TOP_SLACK).
   function lineAbove() {
     const top = pageTop();
     const head = Math.min(readingTop(false), top - 4);
     const line = lineAt(head + 1);
-    if (!line || line.bottom <= head || line.bottom > top + LINE_SLOP) {
+    if (!line || line.bottom <= head) {
       return null;
     }
-    return line.top < head - topCut(line) ? line : null;
+    const first = lineFrom(top);
+    if (first) {
+      return line.top < first.top - LINE_SLOP
+        ? Math.min(line.bottom, first.top + lettersBelow(first))
+        : null;
+    }
+    return line.bottom <= top + LINE_SLOP && line.top < head - topCut(line) ? line.bottom : null;
   }
 
   function coverTop() {
-    const line = lineAbove();
-    if (!line) {
+    const end = lineAbove();
+    if (end === null) {
       if (topCover) {
         topCover.hidden = true;
       }
@@ -2867,7 +2912,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     // From the window's top, under the running head. CSSOM, not a style attribute:
     // allowed by the CSP.
     topCover.style.top = `${window.scrollY}px`;
-    topCover.style.height = `${line.bottom}px`;
+    topCover.style.height = `${end}px`;
     topCover.hidden = false;
   }
 

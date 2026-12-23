@@ -1167,7 +1167,10 @@ async fn the_cut_line_is_found_across_the_column() {
         cover_cut.find("coverTop();").expect("coverTop in coverCut")
             < cover_cut.find("cutLine()").unwrap()
     );
-    assert!(reader_js.contains("line.bottom > top + LINE_SLOP"));
+    assert!(reader_js.contains("line.bottom <= top + LINE_SLOP && line.top < head"));
+    // With tight spacing the boxes of the two lines overlap: the line before is told by
+    // the line that starts the page, and the cover ends above that line's letters.
+    assert!(reader_js.contains("Math.min(line.bottom, first.top + lettersBelow(first))"));
     assert!(reader_js.contains("for (const cover of [cutCover, topCover]) {"));
     let setup_cut = reader_js
         .split("function setupCut() {")

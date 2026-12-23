@@ -646,7 +646,8 @@ pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend
 the document down to the screen bottom, re-placed on resize and `visualViewport`
 resize), so only whole lines show. At the top, what is left of the line before the page
 (it ends by the page's top, its descenders in the running head's fade) is covered the same
-way (`.page-cut-top`, `lineAbove`); a line reaching into the page is not. The bottom edge is the top of the status line, but
+way (`.page-cut-top`, `lineAbove`), down to the letters of the first line where the boxes of
+the two overlap (tight spacing); a line reaching into the page is not. The bottom edge is the top of the status line, but
 at most the visible height less its height: while a browser toolbar slides, the status
 line can still be laid out below the screen. The page left is
 frozen and slides off like a shutter over the new one, to the left forward, to the right
