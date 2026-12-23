@@ -210,25 +210,23 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     return { start, end };
   }
 
-  // The top of the readable area while focus mode hides the top bar: below the running
-  // head (fixed, so the same whether the bar is shown) and its fade towards the text,
-  // so that the letters of the first line, capitals and accents, are not shaded (a page
-  // turn and a place put back align the top of the letters' box with it). At least 4 px
-  // below the head. Page numbers count pages of this height. Without `shaded`, the
-  // fade counts: right below the head, where the eye still finds a line in the fade.
-  function readingTop(shaded = true) {
+  // The top of the readable area while focus mode hides the top bar: 4 px below the
+  // running head (fixed, so the same whether the bar is shown); a page turn and a place
+  // put back align the top of the letters' box with it. The head's fade does not count:
+  // it shows only while the text is scrolled (see "Whole lines"). Page numbers count
+  // pages of this height. Without `gap`, right below the head.
+  function readingTop(gap = true) {
     const head = document.querySelector(".running-head");
     if (!head || getComputedStyle(head).display === "none") {
       return 4;
     }
-    const fade = parseFloat(getComputedStyle(head, "::after").height) || 0;
-    return Math.max(head.getBoundingClientRect().bottom, 0) + (shaded ? Math.max(4, fade) : 0);
+    return Math.max(head.getBoundingClientRect().bottom, 0) + (gap ? 4 : 0);
   }
 
   // The top of the readable area: below the top bar, or below the running head while
-  // focus mode hides the bar (its box may still be sliding away); without `shaded`,
+  // focus mode hides the bar (its box may still be sliding away); without `gap`,
   // right below either (see readingTop), else 4 px below the bar too.
-  function topLimit(shaded = true) {
+  function topLimit(gap = true) {
     const root = document.documentElement;
     const top = document.querySelector(".topbar");
     if (
@@ -237,9 +235,9 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
         !root.classList.contains("topbar-peek") &&
         !root.classList.contains("page-fits"))
     ) {
-      return readingTop(shaded);
+      return readingTop(gap);
     }
-    return Math.max(top.getBoundingClientRect().bottom, 0) + (shaded ? 4 : 0);
+    return Math.max(top.getBoundingClientRect().bottom, 0) + (gap ? 4 : 0);
   }
 
   // The top of the page at rest: like topLimit, but a top bar shown for a moment in
@@ -2564,8 +2562,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       // Past a line covered at the top (lineAbove), which is not the first of the page.
       const first = lineAt(top + 2 * LINE_SLOP + 1) || lineBeyond(top, 1, 2 * lineHeight);
       if (first) {
-        const readable = bottom - fadeHeight() * (1 - FADE_SLACK);
-        const aligned = first.top - readable;
+        const aligned = first.top - bottom;
         if (Math.abs(aligned) >= height / 2) {
           delta = aligned;
         }
@@ -2783,44 +2780,31 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   // ---------- Whole lines at the bottom ----------
 
   // In focus mode a page at rest (after a turn, once scrolling has stopped) shows whole
-  // lines only: the text line cut by the bottom edge, or faded by the fade above the
-  // status line so far that it reads poorly, is covered with the background
+  // lines only: the text line cut by the bottom edge is covered with the background
   // (`.page-cut`, placed in the document down to the screen bottom, so it stays on that
   // line if a browser toolbar still moves the screen); after a turn that line opens the
   // next page. Not while scrolling, and not for an image or a table at the edge.
   // At the top, the line before the page is covered the same way (`.page-cut-top`): the
-  // page starts below the running head's fade, where the descenders of that line (all
-  // that is left of it) would show through.
+  // descenders of that line (all that is left of it) would show below the running head.
   const CUT_IDLE_MS = 150;
-  // How deep a line may reach into the status line's fade and still count as whole:
-  // a share of the fade's height (the glyph box ends below the baseline, so only the
-  // descenders fade that far).
-  const FADE_SLACK = 0.25;
   let cutCover = null;
   let topCover = null;
 
-  // The height of the fade above the status line, over the bottom of the text (0
-  // without the status line).
-  function fadeHeight() {
-    const status = document.querySelector(".status-line");
-    if (!status || getComputedStyle(status).display === "none") {
-      return 0;
-    }
-    return parseFloat(getComputedStyle(status, "::before").height) || 0;
+  // The fades of the running head and the status line show while the covers are off
+  // (`sg-uncovered`: scrolling, a selection); at rest only the head's does, and only
+  // over a line that it cuts (`sg-cut-top`).
+  function showFades(moving, cutTop) {
+    const root = document.documentElement;
+    root.classList.toggle("sg-uncovered", moving);
+    root.classList.toggle("sg-cut-top", cutTop);
   }
 
-  // The line that the bottom of the page cuts or fades, or null: the first line that
-  // reaches into the fade above the status line deeper than FADE_SLACK of it, or past
-  // the edge itself, and still shows above the edge. Not a line taller than the page.
+  // The line that the bottom edge of the page cuts, or null: past the edge and still
+  // shown above it. Not a line taller than the page.
   function cutLine() {
     const bottom = bottomLimit();
-    const fade = fadeHeight();
-    const readable = bottom - fade * (1 - FADE_SLACK);
-    let line = lineAt(bottom - fade - 1);
-    if (!line || line.bottom <= readable + 1) {
-      line = lineAt(bottom - 1);
-    }
-    if (!line || line.bottom <= Math.min(readable, bottom) + 1 || line.top >= bottom - 1) {
+    const line = lineAt(bottom - 1);
+    if (!line || line.bottom <= bottom + 1 || line.top >= bottom - 1) {
       return null;
     }
     return line.top <= topLimit() ? null : line;
@@ -2832,6 +2816,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
         cover.hidden = true;
       }
     }
+    showFades(true, false);
   }
 
   function makeCover(className) {
@@ -2862,7 +2847,8 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   let measuring = null;
   function lettersBelow(line) {
     measuring ||= document.createElement("canvas").getContext("2d");
-    const block = topBlock(line.top + LINE_SLOP);
+    // By its middle: the box of a line before it may reach into this one.
+    const block = topBlock((line.top + line.bottom) / 2);
     if (!measuring || !block) {
       return 0;
     }
@@ -2875,8 +2861,8 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     }
     measuring.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     const box = measuring.measureText(letters);
-    // Half a pixel for the letters' smoothed edges.
-    return Math.max(box.fontBoundingBoxAscent - box.actualBoundingBoxAscent - 0.5, 0) || 0;
+    // Less a pixel and a half: the baseline is rounded, the letters' edges are smoothed.
+    return Math.max(box.fontBoundingBoxAscent - box.actualBoundingBoxAscent - 1.5, 0) || 0;
   }
 
   // Where the cover over the line before the page ends, or null without such a line
@@ -2916,6 +2902,13 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     topCover.hidden = false;
   }
 
+  // Whether a line shows cut below the running head, not covered.
+  function cutTop() {
+    const head = Math.min(readingTop(false), pageTop() - 4);
+    const line = lineAt(head + 1);
+    return Boolean(line) && line.top < head - 1 && line.bottom > head && lineAbove() === null;
+  }
+
   function coverCut() {
     // A selection being made: the cover would hide its end on the cut line.
     if (selecting() || !document.documentElement.classList.contains("reading-focus")) {
@@ -2923,6 +2916,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       return;
     }
     coverTop();
+    showFades(false, cutTop());
     // The line the next turn starts with.
     const line = cutLine();
     if (!line) {
@@ -2934,9 +2928,11 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     cutCover ||= makeCover("page-cut");
     const view = window.visualViewport;
     const screenBottom = view ? view.height : window.innerHeight;
-    const top = line.top + window.scrollY;
+    // From its letters on: with tight spacing the line before reaches into its box.
+    const start = line.top + lettersBelow(line);
+    const top = start + window.scrollY;
     // Not below the document, which would make it longer.
-    const height = Math.min(screenBottom - line.top, document.documentElement.scrollHeight - top);
+    const height = Math.min(screenBottom - start, document.documentElement.scrollHeight - top);
     // CSSOM, not a style attribute: allowed by the CSP.
     cutCover.style.top = `${top}px`;
     cutCover.style.height = `${Math.max(height, 0)}px`;
@@ -3042,17 +3038,15 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   }
 
   // A line cut at the top of the page by up to TOP_SLACK of its box is seen whole: its
-  // letters start below the top of the box (the bottom edge has its slack in the fade,
-  // FADE_SLACK).
+  // letters start below the top of the box.
   const TOP_SLACK = 0.25;
   const topCut = (line) => Math.max(1, (line.bottom - line.top) * TOP_SLACK);
 
   // The edges of the page as the reader sees it: right below the top bar, or right
-  // below the running head (a line in its fade is seen: a long scroll may leave the
-  // line to light there), above the status line and the part of its fade where a line
-  // reads poorly (a line deeper in it is covered as cut in focus mode).
+  // below the running head (a long scroll may leave the line to light there), and above
+  // the status line.
   function readableEdges() {
-    return { top: topLimit(false), bottom: bottomLimit() - fadeHeight() * (1 - FADE_SLACK) };
+    return { top: topLimit(false), bottom: bottomLimit() };
   }
 
   function setupScrollLine() {
@@ -5424,7 +5418,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
         CSS.highlights.delete(name);
       }
     }
-    document.documentElement.classList.remove("topbar-peek");
+    document.documentElement.classList.remove("topbar-peek", "sg-uncovered", "sg-cut-top");
   });
   // The hub's reader app has new lists (marks synced from another device).
   document.addEventListener("shelfgauge:lists", () => {

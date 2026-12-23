@@ -1194,14 +1194,23 @@ mark.sg-pending {
   pointer-events: none;
 }
 
-/* A short fade towards the text instead of a border. */
+/* A short fade towards the text instead of a border, only while the text is scrolled
+   (and over a line cut at the top once it stops): a page at rest shows whole lines and
+   uses the room of the fades (reader.js, showFades). */
 .running-head::after,
 .status-line::before {
   position: absolute;
   right: 0;
   left: 0;
   height: 0.75rem;
+  opacity: 0;
+  transition: opacity 0.15s;
   content: "";
+}
+
+:root:is(.sg-uncovered, .sg-cut-top) .running-head::after,
+:root.sg-uncovered .status-line::before {
+  opacity: 1;
 }
 
 :root.reading-focus .running-head {
@@ -1493,7 +1502,7 @@ mark.sg-pending {
 }
 
 :root.reading-focus:not([data-rstatus="off"]) .text [id] {
-  scroll-margin-top: 2.5rem;
+  scroll-margin-top: 2rem;
 }
 
 @media (max-width: 48rem) {
@@ -2034,8 +2043,8 @@ mark.sg-pending {
 }
 
 /* The text line cut by the bottom edge of a page at rest (reader.js): covered, so only
-   whole lines show. In the document, below the bars and the status line's fade. At the
-   top, what is left of the line before the page, in the running head's fade. */
+   whole lines show. In the document, below the bars. At the
+   top, what is left of the line before the page. */
 .page-cut,
 .page-cut-top {
   position: absolute;

@@ -606,9 +606,10 @@ Page turns (`reader.js`, touch screens only): a tap on the outer 30 % of the tex
 either side or a sideways swipe (at least 60 px, mostly horizontal, within 600 ms, not
 from the screen edges of 24 px) turns a page; a tap in the middle shows or hides the top
 bar in focus mode, and a turn hides it. In focus mode a page starts below the running
-head and its fade (`::after`, 0.75rem), so the letters of the first line are not shaded:
-turns and places put back align the top of the letters' box with it (at least 4 px below
-the head; `readingTop`). A page ends at the start of the text line at the
+head: turns and places put back align the top of the letters' box 4 px below it
+(`readingTop`). The fades of the head and the status line (0.75rem) take no room of the
+page: they show only while the text is scrolled (`sg-uncovered`), the head's also at rest
+over a line it cuts (`sg-cut-top`; `showFades`). A page ends at the start of the text line at the
 bottom edge (found from the text boxes across the column), so that line opens the next
 page uncut; it is lit up briefly (`.turn-line`; on the last page of a part, where the
 turn moves less than a page and the line stays down the page, until the next touch,
@@ -636,7 +637,7 @@ place with the same `.turn-line`, where it is at rest: the line reading goes on 
 text line after the last whole readable line at the bottom before the scroll (`bottomLine`,
 then `lineBeyond` from it; that last line itself when no whole text line follows it: an
 image or a table, the end of the part, a short scroll), if it is seen on the page (from
-right below the running head or the top bar: a line in the head's fade, or cut by up to a
+right below the running head or the top bar: a line cut by up to a
 quarter of its box, `TOP_SLACK`, is seen). A scroll up, back to what was read, lights no
 line, as a turn back does not; nor a scroll when the line has left the screen, during a page turn or a reflow
 (`pageTurnUntil`, `layoutScrollUntil`), after a link or button click or a `hashchange`,
@@ -645,7 +646,7 @@ pointers) a page at rest, after a turn or once scrolling has stopped (`scrollend
 150 ms without scrolling), covers the text line cut by the bottom edge (`.page-cut`, in
 the document down to the screen bottom, re-placed on resize and `visualViewport`
 resize), so only whole lines show. At the top, what is left of the line before the page
-(it ends by the page's top, its descenders in the running head's fade) is covered the same
+(it ends by the page's top, its descenders below the running head) is covered the same
 way (`.page-cut-top`, `lineAbove`), down to the letters of the first line where the boxes of
 the two overlap (tight spacing); a line reaching into the page is not. The bottom edge is the top of the status line, but
 at most the visible height less its height: while a browser toolbar slides, the status

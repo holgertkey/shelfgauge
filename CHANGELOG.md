@@ -18,6 +18,8 @@ Build numbers (`+NNN`) do not get their own sections.
   gray frame and a colored icon. In the library's lists they stand at the right edge too.
 - The book card in Explore names the library the book is from, with its address and a
   link to its catalog.
+- A page in focus mode has more room for the text: it starts closer to the running head
+  and goes down to the status line. Their fades show only while the text is scrolled.
 
 ### Fixed
 

@@ -1081,7 +1081,7 @@ async fn a_phone_is_always_in_focus_mode() {
 /// The line cut by the bottom edge is found from the boxes of the text across the whole
 /// column, not from one caret probe in the middle (which missed short lines, spaces at
 /// a line break and whitespace between inline elements); the cover and the page turn
-/// use the same search (a line deep in the fade above the status line counts as cut),
+/// use the same search,
 /// and the cover is placed again at rest after any scroll (also
 /// without `scrollend`), after a finger lifts and when the text or status line resizes.
 #[tokio::test]
@@ -1112,8 +1112,7 @@ async fn the_cut_line_is_found_across_the_column() {
         !line_at.contains("caretPositionFromPoint"),
         "lineAt probes the caret"
     );
-    // The cover and a forward turn take the same line: cut by the edge, or faded by the
-    // fade above the status line deeper than FADE_SLACK of it. A turn within the part
+    // The cover and a forward turn take the same line: cut by the edge. A turn within the part
     // is measured by turnScroll (for a tap and for a swipe leading the shutter).
     let turn_page = reader_js
         .split("function turnScroll(forward) {")
@@ -1146,22 +1145,27 @@ async fn the_cut_line_is_found_across_the_column() {
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("cutLine in reader.js");
     for part in [
-        "const readable = bottom - fade * (1 - FADE_SLACK);",
-        "let line = lineAt(bottom - fade - 1);",
-        "line = lineAt(bottom - 1);",
+        "const line = lineAt(bottom - 1);",
+        "line.bottom <= bottom + 1",
     ] {
         assert!(cut_line.contains(part), "{part} missing in cutLine");
     }
-    assert!(reader_js.contains("const FADE_SLACK = 0.25;"));
-    assert!(reader_js.contains("getComputedStyle(status, \"::before\").height"));
+    // The fades of the running head and the status line take no room of a page: they show
+    // only while the covers are off (scrolling), the head's also over a line it cuts.
+    assert!(!reader_js.contains("FADE_SLACK"));
+    assert!(!reader_js.contains("getComputedStyle(head, \"::after\")"));
+    assert!(reader_js.contains("showFades(true, false);"));
+    assert!(reader_js.contains("showFades(false, cutTop());"));
+    // With tight spacing the cover starts at the cut line's letters: the line before
+    // reaches into its box.
+    assert!(reader_js.contains("const start = line.top + lettersBelow(line);"));
     let cover_cut = reader_js
         .split("function coverCut() {")
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("coverCut in reader.js");
     assert!(cover_cut.contains("const line = cutLine();"));
-    // What is left of the line before the page (its descenders, in the running head's
-    // fade) is covered too, whether or not a line is cut at the bottom; a line reaching
+    // What is left of the line before the page (its descenders) is covered too, whether or not a line is cut at the bottom; a line reaching
     // into the page is not.
     assert!(
         cover_cut.find("coverTop();").expect("coverTop in coverCut")
@@ -1220,6 +1224,7 @@ async fn the_cut_line_is_found_across_the_column() {
         .replace("\r\n", "\n");
     assert!(reader_css.contains(".turn-line {\n  position: absolute;"));
     assert!(reader_css.contains(".page-cut,\n.page-cut-top {\n  position: absolute;"));
+    assert!(reader_css.contains(":root.sg-uncovered .status-line::before {\n  opacity: 1;"));
     assert!(reader_css.contains(".page-cut-top[hidden] {\n  display: none;"));
     // A turn back covers the cut line as any turn does (no pause of the cover).
     assert!(!reader_js.contains("cutPaused"));
@@ -1241,10 +1246,7 @@ async fn the_cut_line_is_found_across_the_column() {
         // Without one, the line at the top now is the line cut at the bottom of the
         // page before, as a turn forward from there takes it.
         "const first = lineAt(top + 2 * LINE_SLOP + 1) || lineBeyond(top, 1, 2 * lineHeight);",
-        "const readable = bottom - fade * (1 - FADE_SLACK);"
-            .replace("fade *", "fadeHeight() *")
-            .as_str(),
-        "const aligned = first.top - readable;",
+        "const aligned = first.top - bottom;",
         "undoTurnMade = () => {\n          turnsMade.push(back);",
     ] {
         assert!(turn_back.contains(part), "{part} missing in turnBack");
@@ -1277,8 +1279,8 @@ async fn the_cut_line_is_found_across_the_column() {
 /// last whole line at the bottom (that line itself when no whole text line follows it:
 /// an image or a table, the end of the part, a short scroll). A scroll up, back to what
 /// was read, lights no line (nor does a turn back). The lit line must be seen on the
-/// page, counted from right below the running head or the top bar (a line in the
-/// head's fade, or cut by up to a quarter of its box, is seen).
+/// page, counted from right below the running head or the top bar (a line
+/// cut by up to a quarter of its box, is seen).
 #[tokio::test]
 async fn a_scroll_down_lights_the_reading_place() {
     let lib = TestLibrary::new();
@@ -1311,11 +1313,11 @@ async fn a_scroll_down_lights_the_reading_place() {
         reader_js
             .contains("function readableEdges() {\n    return { top: topLimit(false), bottom:")
     );
-    assert!(reader_js.contains("+ (shaded ? Math.max(4, fade) : 0);"));
-    assert!(reader_js.contains("return readingTop(shaded);"));
+    assert!(reader_js.contains("+ (gap ? 4 : 0);"));
+    assert!(reader_js.contains("return readingTop(gap);"));
     assert!(
         reader_js
-            .contains("return Math.max(top.getBoundingClientRect().bottom, 0) + (shaded ? 4 : 0);")
+            .contains("return Math.max(top.getBoundingClientRect().bottom, 0) + (gap ? 4 : 0);")
     );
     assert!(reader_js.contains("const TOP_SLACK = 0.25;"));
 }
