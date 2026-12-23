@@ -21,6 +21,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- A book another library shared said **from** the person's own library on the Bookshelf,
+  and its link led to the own library's catalog or nowhere. It names the library that
+  shared it now and opens the book's card in that library's catalog.
 - The genres on a book card stood far apart on a touch screen when they took more than
   one line.
 - The text of the main buttons (**Open** and others) was white on the light accent of the

@@ -471,11 +471,10 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
     // The library it came from (at the left), the percentage and the buttons (at the
     // right): a line of their own, whatever the length of the title.
     const row = el("div", { class: "hub-book-row" });
-    // Every book on an account's shelf comes from its library: the library's name now
-    // (its short address without one), not the one kept with the book when it came,
-    // so a rename or a name taken away shows on every book.
+    // The library's name now (`shelfItems`), not the one kept with the book when it
+    // came, so a rename or a name taken away shows on every book.
     if (i.account) {
-      const from = el("span", { class: "muted hub-book-from" }, `from ${libraryName(i.account)}`);
+      const from = el("span", { class: "muted hub-book-from" }, `from ${i.library}`);
       fromLabels.push([i, from]);
       row.append(from);
     }
@@ -533,8 +532,14 @@ async function shelfItems(p) {
   const items = await store.shelf(p);
   const copies = await store.copies(p).catch(() => []);
   for (const item of items) {
-    // A copy another library shares (V3 Phase 52) names that library.
-    item.library = item.kind === store.LENT_KIND ? (item.from_name || "Another library") : libraryName(p);
+    // A copy another library shares (V3 Phase 52) names that library: as the access to
+    // it does now, or as it was called when the book came.
+    if (item.kind === store.LENT_KIND) {
+      const lender = item.from ? await access.accessOf(p, item.from) : null;
+      item.library = (lender && (lender.name || lender.address)) || item.from_name || "Another library";
+    } else {
+      item.library = libraryName(p);
+    }
     item.account = p;
     // The newest copy of the book.
     item.copy = copies

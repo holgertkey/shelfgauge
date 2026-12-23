@@ -2261,7 +2261,7 @@ async fn only_a_takedown_deletes_the_copies_on_the_devices() {
     // A book's "from" names its library as it is now (its short address without a
     // name), not the name kept with the book; an empty name taken from the library's
     // keys is a name taken away.
-    assert!(reader.contains("`from ${libraryName(i.account)}`"));
+    assert!(reader.contains("`from ${i.library}`"));
     assert!(!reader.contains("`from ${i.instance}`"));
     // Checked out with CRLF on Windows: the multi-line check expects LF.
     let store = String::from_utf8(hub.get("/assets/store.js", None).await.body)
@@ -4977,6 +4977,24 @@ fn the_book_card_names_its_library_and_keeps_its_facts_close() {
     assert_eq!(css.matches(".facts dd a").count(), 1);
 }
 
+/// A copy another library shares is "from" that library on the Bookshelf, and its link
+/// leads to the card in that library's catalog, not in the person's own one.
+#[test]
+fn a_shared_book_leads_to_the_library_that_shared_it() {
+    let hub = include_str!("../assets/hub/hub.js");
+    let showcase = include_str!("../assets/hub/showcase.js");
+    assert!(hub.contains("await access.accessOf(p, item.from)"));
+    assert!(!hub.contains("`from ${libraryName("));
+    for part in [
+        "return item.kind === store.LENT_KIND ? item.from || null : null;",
+        "q.set(\"from\", library);",
+        "!library || granted.has(library) ? await keptCatalog(account, library) : null",
+        "return library ? `x/${library}/${path}` : path;",
+    ] {
+        assert!(showcase.contains(part), "{part} missing in showcase.js");
+    }
+}
+
 /// The labels look the same everywhere: `.badge` is styled once, in style.css, their
 /// icons are among the page's symbols, and Explore's marks of a book's state use it.
 #[test]
@@ -7048,7 +7066,7 @@ mod lookup {
             "other.keys.find((k) => k.key_id === header.key_id)",
             "const place = (path) => (other ? `a/${path}` : path);",
             // Kept apart from the home library's catalog, forgotten when access ends.
-            "return other ? `x/${other.library}/${path}` : path;",
+            "return library ? `x/${library}/${path}` : path;",
             "export async function forgetOther(account, library) {",
             // No thumbnails asked for.
             "} else if (!other && response.status === 404 && ask",

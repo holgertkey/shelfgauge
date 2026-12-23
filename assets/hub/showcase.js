@@ -84,7 +84,12 @@ let other = null;
 
 /** The keys of the catalog shown in the account's `catalog` store: a prefix. */
 function keep(path) {
-  return other ? `x/${other.library}/${path}` : path;
+  return keptAs(path, other && other.library);
+}
+
+/** `path` of the catalog of library `library` (null: the account's own) in that store. */
+function keptAs(path, library) {
+  return library ? `x/${library}/${path}` : path;
 }
 
 /**
@@ -132,52 +137,78 @@ async function loadWasm() {
   return wasm;
 }
 
-// The catalogs kept here that `inCatalog` opened: account id → { generation, ready },
-// `ready` the opening (the catalog, or null), shared by calls that overlap (each
-// shelf redraw asks). Within a page's life the shelf does not fetch a newer catalog,
-// so one kept is not freed: a call may still be using it.
+// The catalogs kept here that `inCatalog` opened: account id and library →
+// { generation, ready }, `ready` the opening (the catalog, or null), shared by calls
+// that overlap (each shelf redraw asks). Within a page's life the shelf does not fetch
+// a newer catalog, so one kept is not freed: a call may still be using it.
 const keptCatalogs = new Map();
+
+/** The library a shelf item was shared by, or null (a book of the person's own library). */
+function lender(item) {
+  return item.kind === store.LENT_KIND ? item.from || null : null;
+}
 
 /**
  * The content keys (base64url) of `items` (shelf items of account `account`) whose
- * book is in the catalog this device keeps of its library, opened once per catalog
- * generation. The Bookshelf links their "from <library>" to their card in Explore.
+ * book is in the catalog this device keeps of the library it came from: the account's
+ * own, or for a shared copy the one that shares it, while there is access to it. Each
+ * is opened once per catalog generation. The Bookshelf links their "from <library>" to
+ * their card in Explore.
  */
 export async function inCatalog(account, items) {
   const found = new Set();
-  const index = await store.catalogGet(account, "index");
-  if (!index) {
-    return found;
-  }
-  let kept = keptCatalogs.get(account.account);
-  if (!kept || kept.generation !== index.generation) {
-    kept = {
-      generation: index.generation,
-      ready: loadWasm().then(() => localCatalog(account)).then((opened) => (opened ? opened.cat : null)),
-    };
-    keptCatalogs.set(account.account, kept);
-  }
-  const cat = await kept.ready;
-  if (!cat) {
-    return found;
-  }
+  const byLibrary = new Map();
   for (const item of items) {
-    if (item.content_key && cat.get(await bookId(c.unbase64url(item.content_key)))) {
-      found.add(item.content_key);
+    if (item.content_key && !(item.kind === store.LENT_KIND && !item.from)) {
+      const library = lender(item);
+      byLibrary.set(library, [...(byLibrary.get(library) || []), item]);
+    }
+  }
+  const granted = [...byLibrary.keys()].some(Boolean)
+    ? new Set((await access.granted(account)).map((v) => v.library))
+    : new Set();
+  for (const [library, list] of byLibrary) {
+    const cat = !library || granted.has(library) ? await keptCatalog(account, library) : null;
+    for (const item of cat ? list : []) {
+      if (cat.get(await bookId(c.unbase64url(item.content_key)))) {
+        found.add(item.content_key);
+      }
     }
   }
   return found;
 }
 
-/** The card of a shelf item of account `account` in Explore. */
+/** The catalog of `library` (null: the account's own) kept here, opened, or null. */
+async function keptCatalog(account, library) {
+  const index = await store.catalogGet(account, keptAs("index", library));
+  if (!index) {
+    return null;
+  }
+  const key = `${account.account}/${library || ""}`;
+  let kept = keptCatalogs.get(key);
+  if (!kept || kept.generation !== index.generation) {
+    kept = {
+      generation: index.generation,
+      ready: loadWasm().then(() => localCatalog(account, library)).then((opened) => (opened ? opened.cat : null)),
+    };
+    keptCatalogs.set(key, kept);
+  }
+  return kept.ready;
+}
+
+/** The card of a shelf item of account `account` in Explore, in the catalog it came from. */
 export async function cardUrl(account, item) {
   const q = new URLSearchParams({ book: await bookId(c.unbase64url(item.content_key)), lib: account.account });
+  const library = lender(item);
+  if (library) {
+    q.set("from", library);
+  }
   return `${base}/showcase?${q}`;
 }
 
-/** The catalog this device keeps, or null (none, or broken). */
-async function localCatalog(account) {
-  const index = await store.catalogGet(account, keep("index"));
+/** The catalog this device keeps of `library` (the one shown), or null (none, or broken). */
+async function localCatalog(account, library = other && other.library) {
+  const index = await store.catalogGet(account, keptAs("index", library));
   if (!index) {
     return null;
   }
@@ -185,7 +216,7 @@ async function localCatalog(account) {
   try {
     const summary = JSON.parse(cat.setIndex(index.plain, 0));
     for (let n = 0; n < summary.chunks.length; n++) {
-      const chunk = await store.catalogGet(account, keep(`c/${n}`));
+      const chunk = await store.catalogGet(account, keptAs(`c/${n}`, library));
       if (!chunk) {
         throw new Error(`chunk ${n} is missing`);
       }
