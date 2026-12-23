@@ -8,8 +8,16 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Changed
+
+- Explore in the hub reader: the marks **on your shelf**, **asked** and **refused** have
+  an icon each and stand at the right edge of the book's last line; the book card shows
+  the same mark beside its buttons.
+
 ### Fixed
 
+- The text of the main buttons (**Open** and others) was white on the light accent of the
+  dark themes and hard to read; it is black there now.
 - A footnote in an EPUB whose notes are in documents outside the reading order, each note
   under a heading with its number (as in many books converted from FB2), showed every
   note of that document instead of its own. Such a document is now one note per heading.

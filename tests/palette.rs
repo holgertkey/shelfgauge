@@ -156,3 +156,40 @@ fn the_built_in_themes_keep_their_two_colors() {
         assert_eq!(vector["notes"], serde_json::json!([]), "{bg} {accent}");
     }
 }
+
+/// The built-in themes: the text on the accent (buttons) is each theme's own, at least
+/// 4.5:1 on the accent, and so is the text on every profile color. The dark themes'
+/// accents are light: white text on them could not be read.
+#[test]
+fn the_built_in_themes_keep_the_contrast_on_the_accent() {
+    let css = include_str!("../assets/style.css").replace("\r\n", "\n");
+    let themes = css.split("/* ---------- Profile colors").next().unwrap();
+    assert_eq!(
+        themes.matches("--on-accent:").count(),
+        1,
+        "set once, on :root"
+    );
+    assert!(themes.contains("--on-accent: var(--on-pcolor-0);"));
+    let blocks: Vec<&str> = themes
+        .split('}')
+        .filter(|block| block.contains("--accent:"))
+        .collect();
+    assert_eq!(blocks.len(), 9, "eight themes and the dark system setting");
+    for block in blocks {
+        let var = |name: &str| {
+            let (_, rest) = block
+                .split_once(&format!(" {name}: "))
+                .unwrap_or_else(|| panic!("{name} missing in {block}"));
+            rest.split(';').next().unwrap()
+        };
+        assert_eq!(var("--accent"), var("--pcolor-0"), "{block}");
+        for i in 0..8 {
+            let (text, color) = (
+                var(&format!("--on-pcolor-{i}")),
+                var(&format!("--pcolor-{i}")),
+            );
+            let ratio = contrast(text, color);
+            assert!(ratio >= 4.5, "{text} on {color} is {ratio:.2} in {block}");
+        }
+    }
+}

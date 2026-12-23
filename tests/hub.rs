@@ -4962,6 +4962,30 @@ fn the_reader_keeps_seen_requests_open_and_keeps_the_window() {
     assert!(!showcase.contains(r#"r.state === "pending""#));
 }
 
+/// Explore's marks of a book's state: each state has an icon the page's symbols hold
+/// and a class hub.css styles, in the lists and on the book card.
+#[test]
+fn explore_marks_a_books_state_with_an_icon() {
+    let showcase = include_str!("../assets/hub/showcase.js");
+    let css = include_str!("../assets/hub/hub.css");
+    let symbols = include_str!("../templates/partials/symbols.html");
+    for (state, icon, text) in [
+        ("shelf", "i-shelf", "on your shelf"),
+        ("pending", "i-wait", "asked"),
+        ("refused", "i-problem", "refused"),
+    ] {
+        let part = format!(r#"{state}: ["{icon}", "{text}"],"#);
+        assert!(showcase.contains(&part), "{part} missing in showcase.js");
+        assert!(symbols.contains(&format!(r#"<symbol id="{icon}""#)));
+    }
+    assert!(showcase.contains("const b = badge(bookState(entry).state);"));
+    assert!(showcase.contains(r#"row.append(" ", badge(state));"#));
+    assert!(include_str!("../assets/hub/hub.js").contains("showcasePage({ el, icon, show,"));
+    for rule in [".hub-books .hub-state {", ".hub-state-shelf .icon {"] {
+        assert!(css.contains(rule), "{rule} missing in hub.css");
+    }
+}
+
 /// A password body whose bundle holds the personal key generations `generations`.
 fn password_with(byte: u8, generations: &[u32]) -> Value {
     let mut body = password_body(byte);

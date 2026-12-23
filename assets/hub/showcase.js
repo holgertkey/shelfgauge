@@ -604,17 +604,21 @@ export function refusalText(name, reason) {
   }
 }
 
-function badge(entry) {
-  const { state } = bookState(entry);
-  const text = { shelf: "on your shelf", pending: "asked", refused: "refused" }[state];
-  return text ? ui.el("span", { class: `badge hub-badge-${state}` }, text) : null;
+/** The mark of a book's `state` in the lists and on its card (`null`: none). */
+function badge(state) {
+  const [icon, text] = {
+    shelf: ["i-shelf", "on your shelf"],
+    pending: ["i-wait", "asked"],
+    refused: ["i-problem", "refused"],
+  }[state] || [];
+  return text ? ui.el("span", { class: `badge hub-state hub-state-${state}` }, ui.icon(icon), text) : null;
 }
 
 function bookList(page) {
   if (!page.entries.length) {
     return [ui.el("p", { class: "empty" }, "No books.")];
   }
-  const list = ui.el("ul", { class: "books" });
+  const list = ui.el("ul", { class: "books hub-books" });
   for (const entry of page.entries) {
     const li = ui.el("li", {}, link(entry.title || "Untitled", { book: entry.id }));
     if (entry.author.length) {
@@ -624,7 +628,7 @@ function bookList(page) {
       const s = entry.series[0];
       li.append(" ", ui.el("span", { class: "series" }, s.position ? `${s.name} #${s.position}` : s.name));
     }
-    const b = badge(entry);
+    const b = badge(bookState(entry).state);
     if (b) {
       li.append(" ", b);
     }
@@ -721,7 +725,8 @@ function actions(entry) {
     if (!store.isLent(publication)) {
       row.append(" ", ...downloadButton(publication));
     }
-    nodes.push(row, ui.el("p", { class: "muted" }, "On your shelf."));
+    row.append(" ", badge(state));
+    nodes.push(row);
     return nodes;
   }
   if (other) {
@@ -1236,7 +1241,7 @@ function watchVisibility() {
 }
 
 /**
- * The Showcase page; `helpers` are the shelf page's (`el`, `show`, `notice`,
+ * The Showcase page; `helpers` are the shelf page's (`el`, `icon`, `show`, `notice`,
  * `syncAccount`, `libraryName`, `unreachable`, `signedOut`).
  */
 export async function showcasePage(helpers) {

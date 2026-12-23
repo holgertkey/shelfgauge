@@ -3665,7 +3665,7 @@ if (route === "/pair") {
 } else if (route === "/mail") {
   mail.mailPage({ el, show, syncAccount, signedOut: signedOutHelp });
 } else if (route === "/showcase") {
-  showcasePage({ el, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, pageTabs });
+  showcasePage({ el, icon, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, pageTabs });
 } else if (route === "/open" || new URLSearchParams(location.search).has("shared")) {
   openPage();
 } else {

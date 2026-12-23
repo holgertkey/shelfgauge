@@ -11,8 +11,9 @@
   --hover: #eaeef2;
   --active-bg: #ddf4ff;
   --accent: #0969da;
-  /* Text on the accent (buttons); the profile colors 1-7 set their own. */
-  --on-accent: #ffffff;
+  /* Text on the accent (buttons): each theme's own (white, or black on the light
+     accents of the dark themes); the profile colors 1-7 set their own. */
+  --on-accent: var(--on-pcolor-0);
   --banner-bg: #ddf4ff;
   --error: #cf222e;
   --warning-bg: #fff8c5;
