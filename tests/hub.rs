@@ -6978,6 +6978,9 @@ mod lookup {
             r#"class="annotation-links mail-groups""#,
             r#"class="tab-panel" id="tab-find" data-tab="find""#,
             r#"class="list-actions" hidden"#,
+            r#"<div class="tab-pager">"#,
+            r#"data-page="-1" title="Page up""#,
+            r#"data-page="1" title="Page down""#,
             r#"class="reader mail-column""#,
             r#"class="text" id="hub-app""#,
             r#"class="running-head""#,
@@ -7035,6 +7038,15 @@ mod lookup {
             "const key = await groupKeyOf(field.id, sender);",
             "await pass(p, g);\n  g.state = \"joined\";",
             "return { fields: { with: g.key, group: g.key, mark, version, waiting: true } };",
+            // The sidebar's toolbar as the reader's: groups can be checked and marked
+            // read, the checked rows are lit, the pager is on every tab.
+            "...itemCheckbox(conv.group.name), a);",
+            r#"read.hidden = tab === "saved";"#,
+            r#"classList.toggle("selected", box.checked)"#,
+            "actions.hidden = boxes.length === 0;",
+            // A tap on a row's padding checks it (the target on a touch screen).
+            "padded.checked = !padded.checked;\n      syncTools();",
+            "  setupPager();\n",
         ] {
             assert!(mail.contains(part), "{part} missing in mail.js");
         }

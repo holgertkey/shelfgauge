@@ -2503,7 +2503,8 @@ function drawGroups(current) {
       a.append(el("span", { class: "conv-last" }, `${last.dir === "out" ? "You" : (last.name || `@${last.from_address}`)}: ${(last.text || "").slice(0, 120)}`),
         el("span", { class: "conv-when" }, when(last.at)));
     }
-    const li = el("li", { class: `conv-item${conv.unread ? " unread" : ""}${id === current ? " current" : ""}`, "data-id": id }, a);
+    const li = el("li", { class: `conv-item${conv.unread ? " unread" : ""}${id === current ? " current" : ""}`, "data-id": id },
+      ...itemCheckbox(conv.group.name), a);
     if (id === current) {
       a.setAttribute("aria-current", "page");
     }
@@ -2933,39 +2934,91 @@ function checked() {
   return panel ? [...panel.querySelectorAll(".item-select:checked")].map((box) => box.closest("li").dataset.id) : [];
 }
 
-/** The toolbar of the lists: shown on Direct and Saved, its buttons for the checked. */
+function named(node, text) {
+  node.title = text;
+  node.setAttribute("aria-label", text);
+}
+
+/**
+ * The toolbar of the lists, as the reader's: the list actions while the open tab has
+ * something to check (their buttons for the checked), and the pager on every tab.
+ */
 function syncTools() {
-  const tools = document.querySelector(".sidebar-tools");
-  const actions = tools && tools.querySelector(".list-actions");
+  const actions = document.querySelector(".sidebar-tools .list-actions");
   if (!actions) {
     return;
   }
   const tab = activeTab();
   const panel = document.querySelector(".tab-panel.active");
   const boxes = panel ? [...panel.querySelectorAll(".item-select")] : [];
-  tools.hidden = tab === "find" || tab === "groups";
-  actions.hidden = tab === "find" || tab === "groups";
-  const ids = checked();
-  const none = ids.length === 0;
-  const direct = tab === "direct";
-  actions.querySelector(".list-read").hidden = !direct;
-  actions.querySelector(".list-delete").hidden = !direct;
-  actions.querySelector(".list-more").hidden = !direct;
-  actions.querySelector(".list-unstar").hidden = direct;
-  for (const b of actions.querySelectorAll(".icon-button, .list-more summary")) {
-    if (b.matches(".list-more summary")) {
-      b.closest("details").classList.toggle("disabled", none);
-    } else {
-      b.disabled = none;
-    }
+  for (const box of boxes) {
+    box.closest("li").classList.toggle("selected", box.checked);
   }
+  actions.hidden = boxes.length === 0;
+  const ids = checked();
+  const n = ids.length;
+  const none = n === 0;
+  const direct = tab === "direct";
+  const read = actions.querySelector(".list-read");
+  const del = actions.querySelector(".list-delete");
+  const unstar = actions.querySelector(".list-unstar");
+  const more = actions.querySelector(".list-more");
+  read.hidden = tab === "saved";
+  del.hidden = !direct;
+  more.hidden = !direct;
+  if (actions.hidden || !direct || none) {
+    more.open = false;
+  }
+  unstar.hidden = tab !== "saved";
+  for (const b of [read, del, unstar]) {
+    b.disabled = none;
+  }
+  more.classList.toggle("disabled", none);
+  const what = (one, many) => none ? " (select items first)" : n === 1 ? ` the selected ${one}` : ` ${n} selected ${many}`;
+  named(read, none ? "Mark read (select items first)" : `Mark${what("conversation", "conversations")} read`);
+  named(del, `Delete${what("conversation", "conversations")}`);
+  named(unstar, `Unstar${what("letter", "letters")}`);
   // Block: one or more people (never a library).
   const block = actions.querySelector(".list-block");
   block.disabled = none || ids.some((id) => (page.contacts.get(id) || {}).kind === "library");
+  block.querySelector(".menu-label").textContent = n > 1 ? `Block ${n}` : "Block";
   const all = actions.querySelector(".select-all");
-  all.disabled = boxes.length === 0;
-  all.checked = boxes.length > 0 && ids.length === boxes.length;
-  all.indeterminate = ids.length > 0 && ids.length < boxes.length;
+  all.checked = boxes.length > 0 && n === boxes.length;
+  all.indeterminate = n > 0 && n < boxes.length;
+  named(all, all.checked ? "Clear the selection" : "Select all");
+  syncPager();
+}
+
+// The ‹ › buttons page through the open tab (the sidebar scrolls), as in the reader
+// (reader.js, which is not loaded here); each is disabled at its end.
+let syncPager = () => {};
+
+function setupPager() {
+  const sidebar = document.getElementById("sidebar");
+  const tools = sidebar && sidebar.querySelector(".sidebar-tools");
+  const pager = tools && tools.querySelector(".tab-pager");
+  if (!pager) {
+    return;
+  }
+  const [up, down] = pager.querySelectorAll("[data-page]");
+  tools.hidden = false;
+  syncPager = () => {
+    up.disabled = sidebar.scrollTop <= 0;
+    down.disabled = sidebar.scrollTop + sidebar.clientHeight >= sidebar.scrollHeight - 1;
+  };
+  pager.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-page]");
+    if (button) {
+      // The visible part below the sticky head, less a little overlap.
+      const head = pager.closest(".sidebar-head").getBoundingClientRect().height;
+      const step = Math.max(sidebar.clientHeight - head - 40, 40);
+      sidebar.scrollBy({ top: Number(button.dataset.page) * step, behavior: "smooth" });
+    }
+  });
+  sidebar.addEventListener("scroll", () => syncPager(), { passive: true });
+  // The window's size, the sidebar's width, a phone's sidebar opened.
+  new ResizeObserver(() => syncPager()).observe(sidebar);
+  syncPager();
 }
 
 function setupTools() {
@@ -2974,6 +3027,15 @@ function setupTools() {
   if (!actions) {
     return;
   }
+  // A click in an item's padding (not on its link) checks it, as in the reader: on a
+  // touch screen the padding is the box's target (reader.css).
+  sidebar.addEventListener("click", (event) => {
+    const padded = event.target.matches(".annotation-links li") ? event.target.querySelector(":scope > .item-select") : null;
+    if (padded) {
+      padded.checked = !padded.checked;
+      syncTools();
+    }
+  });
   sidebar.addEventListener("change", (event) => {
     if (event.target.matches(".item-select")) {
       syncTools();
@@ -3220,6 +3282,7 @@ async function drawNow() {
       regroup();
       drawDirect(open);
       drawGroups(open);
+      syncTools();
       refreshTab();
     }
   }
@@ -3438,6 +3501,8 @@ function setupFind() {
     drawFind();
     if (page.find && !was) {
       showTab("find");
+    } else {
+      syncTools();
     }
     // The open conversation's hits marked.
     if (wanted().with) {
@@ -3769,6 +3834,7 @@ export async function mailPage(helpers) {
   setupTopbar();
   setupMenus();
   setupTools();
+  setupPager();
   setupFocus();
   setupKeys();
   setupFind();

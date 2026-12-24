@@ -32,6 +32,8 @@ you.
 - **⋯ → Star** keeps a letter under **Saved** on all your devices.
 - `/` searches the letters on this device.
 - Select several conversations to mark them read, delete them or block their senders.
+  Groups can be marked read the same way.
+- **‹** and **›** above a list page through it.
 - Deleting removes your copy only.
 - **Aa** sets font and size for letters, apart from those for books.
 

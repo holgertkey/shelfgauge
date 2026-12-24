@@ -20,6 +20,10 @@ Build numbers (`+NNN`) do not get their own sections.
   link to its catalog.
 - A page in focus mode has more room for the text: it starts closer to the running head
   and goes down to the status line. Their fades show only while the text is scrolled.
+- The line over the lists in Mail works as the one in a book's sidebar: **‹** and **›**
+  page through every tab, the selected rows are lit, and the buttons say how many are
+  selected. Groups can be selected too, to mark them read. On a phone a tap at the left
+  edge of a row selects it.
 
 ### Fixed
 

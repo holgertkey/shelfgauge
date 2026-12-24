@@ -1050,6 +1050,10 @@ svg.icon.star {
   color: var(--muted);
   font-size: 0.75rem;
 }
+/* ⋯ with nothing checked is as pale as the buttons beside it. */
+.mail-sidebar .list-more.disabled > summary {
+  opacity: 0.35;
+}
 .mail-sidebar li.hint {
   padding-left: 0.3rem;
 }

@@ -1728,7 +1728,9 @@ otherwise.
   the running head, the status line, `partials/reader_settings.html`), so
   `reader.css`, `theme.js` (the reading settings and focus mode, shared with books)
   and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
-  runs the tabs (`Direct`, `Saved`, the search results), focus mode, the keys (`f`,
+  runs the tabs (`Direct`, `Groups`, `Saved`, the search results), the list toolbar
+  (`syncTools`, `setupPager`: the actions while the tab has something to check, on
+  Groups only Mark read; the pager on every tab), focus mode, the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
   Delete in its ⋯ menu; letters as cards, one's own tinted with the accent, a line
