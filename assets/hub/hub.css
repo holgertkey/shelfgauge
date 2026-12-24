@@ -1079,35 +1079,81 @@ svg.icon.star {
 .mail-signed-out .sidebar-resizer {
   display: none;
 }
-/* Group conversations (V3 Phase 53.1, mail.js): the members above the letters, the
-   invitation with Join and Decline, a change of the group as a line in the thread. */
-.mail-members,
+/* Group conversations (V3 Phase 53.1, mail.js): the line that opens the
+   members in the sidebar and their list there, the invitation with Join and Decline, a change of the group as a line in the thread. */
 .mail-invite {
   margin: 0 0 1rem;
   font-family: var(--font);
   font-size: 0.95rem;
   line-height: 1.5;
 }
-.mail-members summary {
-  cursor: pointer;
+/* "5 people ›" under the group's name: a link in looks, a button by what it does. */
+.mail-people {
+  display: block;
+  margin: -0.5rem 0 1rem;
+  padding: 0.25rem 0;
   color: var(--muted);
+  font-family: var(--font);
+  font-size: 0.95rem;
+  text-align: left;
+  background: none;
+  border: 0;
 }
-.mail-members-list {
-  margin: 0.5rem 0;
-  padding-left: 1.25rem;
+.mail-people:hover {
+  color: var(--accent);
+  background: none;
 }
-.mail-members-list li {
-  margin: 0.15rem 0;
+.mail-members[hidden],
+.mail-groups[hidden],
+.mail-sidebar .select-all-box[hidden],
+.mail-sidebar .list-more[hidden] {
+  display: none;
+}
+.list-members[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--active-bg);
+}
+.mail-members strong {
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+.mail-members .member-name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+/* No boxes (someone else's group): no room kept for them. */
+.mail-members-list:not(:has(.item-select)) li {
+  padding-left: 0.3rem;
 }
 .mail-members-invite {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin: 0.5rem 0;
+  margin: 0.5rem 0.3rem;
 }
 .mail-members-invite input {
-  flex: 1 1 12rem;
+  flex: 1 1 8rem;
   min-width: 0;
+  padding: 0.3rem 0.5rem;
+  color: var(--fg);
+  font: inherit;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.mail-members-invite p {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.85rem;
+}
+.mail-members-invite p:empty {
+  display: none;
+}
+@media (pointer: coarse) {
+  .mail-people,
+  .mail-members .annotation-links a {
+    min-height: 2.75rem;
+  }
 }
 .mail-invite textarea {
   width: 100%;

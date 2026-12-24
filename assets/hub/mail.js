@@ -1353,22 +1353,25 @@ export async function inviteToGroup(p, key, addresses, text = "") {
   return invite;
 }
 
-/** The starter takes member `id` off group `key`'s list. */
-export async function removeFromGroup(p, key, id) {
+/** The starter takes the members `ids` off group `key`'s list, by one new list. */
+export async function removeFromGroup(p, key, ids) {
   const g = (await groups(p)).get(key);
-  const m = g && memberOf(g, id);
-  if (!g || !m || g.starter !== p.account || id === p.account) {
+  const gone = g ? ids.filter((id) => id !== p.account).map((id) => memberOf(g, id)).filter(Boolean) : [];
+  if (!gone.length || g.starter !== p.account) {
     return null;
   }
-  if (g.members.length <= 2) {
+  if (g.members.length - gone.length < 2) {
     throw new NotSent("A group has at least two people: leave it instead.", "group");
   }
   nextVersion(g, (x) => {
-    x.members = x.members.filter((y) => y.account !== id);
+    x.members = x.members.filter((y) => !gone.includes(y));
   });
   await keepGroup(p, g);
-  // The removed person is told too, so their device stops writing to the group.
-  return writeGroup(p, g, "", { mark: MARK.removed, to: [...recipients(p, g).map((y) => y.account), id], extra: [m], event: `You removed @${m.address}` });
+  // The removed people are told too, so their devices stop writing to the group.
+  return writeGroup(p, g, "", {
+    mark: MARK.removed, to: [...recipients(p, g), ...gone].map((y) => y.account), extra: gone,
+    event: `You removed ${gone.map((y) => `@${y.address}`).join(", ")}`,
+  });
 }
 
 /** The starter renames group `key`. */
@@ -1606,6 +1609,8 @@ const page = {
   // Group conversations (V3 Phase 53.1): the `group` records by key, and as shown.
   groups: new Map(),
   groupConvs: [],
+  // The group whose people the Groups tab shows in place of its list (its key).
+  members: null,
   // The most members of a group on this hub (`[mail] group_members`), once known.
   groupMembers: null,
   mailFrom: null,
@@ -2370,84 +2375,180 @@ function inviteNotice(g) {
     status);
 }
 
-/** The members of group `g`, with Invite, Remove and Rename for the starter, Leave for all. */
-function membersNode(g) {
+/** Puts `items` into the list `ul`; the rows checked before stay checked. */
+function fill(ul, items) {
+  const before = new Set([...ul.querySelectorAll(".item-select:checked")].map((box) => box.closest("li").dataset.id));
+  ul.replaceChildren(...items);
+  for (const li of ul.querySelectorAll("li[data-id]")) {
+    const box = li.querySelector(":scope > .item-select");
+    if (box && before.has(li.dataset.id)) {
+      box.checked = true;
+    }
+  }
+}
+
+/** This account is the starter of group `g` and in it: it invites, removes, renames. */
+function startedHere(g) {
+  return g.starter === page.p.account && g.state === "joined";
+}
+
+/** The members of `g` in the order shown: oneself, the starter, joined, invited, gone. */
+function membersInOrder(g) {
+  const rank = (m) => (m.account === page.p.account ? 0
+    : { starter: 1, joined: 2, invited: 3 }[memberState(g, m.account)] || 4);
+  return [...g.members].sort((a, b) => rank(a) - rank(b) || a.address.localeCompare(b.address));
+}
+
+/**
+ * Member `m` as a link, `lines` in it: opens the conversation with them, or New letter
+ * to them if there is none.
+ */
+function memberLink(m, lines) {
+  const el = ui.el;
+  if (page.conversations.some((conv) => conv.contact.account === m.account)) {
+    return el("a", { href: `#with=${m.account}`, title: "Open your letters with them" }, ...lines);
+  }
+  const a = el("a", { href: "#new", title: "Write them a letter" }, ...lines);
+  a.addEventListener("click", (event) => {
+    const draft = page.drafts.get("new");
+    // A letter begun to someone else is never readdressed without asking.
+    if (draft && (draft.text || "").trim() && draft.to !== m.address
+      && !confirm(`You began a letter${draft.to ? ` to ${draft.to}` : ""}. Drop it and write to ${m.address}?`)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (!draft || draft.to !== m.address) {
+      page.drafts.set("new", { to: m.address, text: "" });
+    }
+    if (wanted().write) {
+      draw();
+    }
+  });
+  return a;
+}
+
+/**
+ * The Groups tab: the list of groups, or in its place the people of group
+ * `page.members` (the toolbar's Members button, "5 people ›" over the letters), with
+ * the starter's Invite. Remove, Rename and Leave are in the toolbar (`syncTools`).
+ */
+function drawMembers() {
   const el = ui.el;
   const p = page.p;
-  const starter = g.starter === p.account && g.state === "joined";
-  const status = el("p", { class: "muted", role: "status" });
-  const ul = el("ul", { class: "mail-members-list" });
-  for (const m of g.members) {
+  const box = document.querySelector(".mail-members");
+  const list = document.querySelector(".mail-groups");
+  if (!box || !list) {
+    return;
+  }
+  const conv = page.members ? groupConvOf(page.members) : null;
+  page.members = conv ? page.members : null;
+  box.hidden = !conv;
+  list.hidden = Boolean(conv);
+  if (!conv) {
+    box.replaceChildren();
+    delete box.dataset.id;
+    return;
+  }
+  const g = conv.group;
+  // Another group: nothing typed or checked for the one before is kept.
+  if (box.dataset.id !== g.key) {
+    box.replaceChildren();
+    box.dataset.id = g.key;
+  }
+  const items = membersInOrder(g).map((m) => {
     const mine = m.account === p.account;
-    const li = el("li", {}, el("strong", {}, `@${m.address}`), " ",
-      el("span", { class: "muted" }, mine ? "(you)" : stateText(memberState(g, m.account))));
+    const state = stateText(memberState(g, m.account));
+    const said = !mine ? state : g.starter === p.account ? "you · started the group" : "you";
+    // The whole row is the link's target, as in the other lists.
+    const lines = [el("strong", {}, `@${m.address}`), el("span", { class: "conv-when" }, said)];
+    const inner = mine ? el("span", { class: "member-name" }, ...lines) : memberLink(m, lines);
+    const li = el("li", { class: "member-item", "data-id": m.account },
+      ...(startedHere(g) && !mine ? itemCheckbox(`@${m.address}`) : []), inner);
     if ((g.key_changed || {})[m.account]) {
-      li.append(" ", el("span", { class: "badge badge-problem" }, icon("problem"), "keys differ from the list"));
+      li.append(el("span", { class: "badge badge-problem" }, icon("problem"), "keys differ from the list"));
     }
-    if (starter && !mine) {
-      li.append(" ", button("Remove", async () => {
-        if (g.members.length <= 2) {
-          throw new Error("A group has at least two people: leave it instead.");
-        }
-        if (!confirm(`Remove @${m.address} from the group? They are told, and get its letters no more.`)) {
-          return;
-        }
-        await removeFromGroup(p, g.key, m.account);
-        await load();
-        draw();
-      }, { status }));
+    return li;
+  });
+  let ul = box.querySelector(".mail-members-list");
+  if (!ul) {
+    ul = el("ul", { class: "annotation-links mail-members-list" });
+    box.append(el("h3", { class: "list-title" }), ul);
+  }
+  box.querySelector(".list-title").textContent = whoText(conv.contact);
+  fill(ul, items);
+  const form = box.querySelector(".mail-members-invite");
+  if (!startedHere(g)) {
+    form?.remove();
+  } else if (!form) {
+    // Made once per group, so a drawing leaves what is being typed.
+    ul.before(inviteForm(g.key));
+  }
+}
+
+/** The starter's line over the members of group `key`: addresses and Invite. */
+function inviteForm(key) {
+  const el = ui.el;
+  const status = el("p", { class: "muted", role: "status" });
+  const field = el("input", { type: "text", name: "invite", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "juri.mylib, anna.smiths", "aria-label": "Invite people" });
+  const invite = async () => {
+    status.textContent = "";
+    try {
+      await inviteToGroup(page.p, key, field.value.split(","), "");
+    } catch (e) {
+      if (!(e instanceof AddressTaken)) {
+        throw e;
+      }
+      status.replaceChildren(...holderQuestion(page.p, e, invite, status));
+      return;
     }
-    ul.append(li);
-  }
-  const body = [ul];
-  if (starter) {
-    const invite = async () => {
-      try {
-        await inviteToGroup(p, g.key, field.value.split(","), "");
-      } catch (e) {
-        if (!(e instanceof AddressTaken)) {
-          throw e;
-        }
-        status.replaceChildren(...holderQuestion(p, e, invite, status));
-        return;
-      }
-      field.value = "";
-      await load();
-      draw();
-    };
-    const field = el("input", { type: "text", name: "invite", autocomplete: "off", spellcheck: "false", autocapitalize: "none", placeholder: "juri.mylib, anna.smiths", "aria-label": "Invite people" });
-    body.push(el("div", { class: "mail-members-invite" }, field,
-      button("Invite", invite, { status }),
-      button("Rename", async () => {
-        const name = prompt("The group's name:", g.name);
-        if (name === null || !name.trim()) {
-          return;
-        }
-        await renameGroup(p, g.key, name);
-        await load();
-        draw();
-      }, { status })));
-  }
-  if (g.state === "joined") {
-    body.push(el("div", { class: "mail-letter-actions" }, button("Leave", async () => {
-      if (!confirm("Leave this group? The others are told; you get its letters no more, and only an invitation brings you back.")) {
-        return;
-      }
-      await leaveGroup(p, g.key);
-      await load();
-      draw();
-    }, { status })));
-  }
-  body.push(status);
-  return el("details", { class: "mail-members" },
-    el("summary", {}, `Members (${g.members.length})`), ...body);
+    field.value = "";
+    await load();
+    draw();
+  };
+  const send = button("Invite", invite, { status });
+  field.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      send.click();
+    }
+  });
+  return el("div", { class: "mail-members-invite" }, field, send, status);
+}
+
+/** Shows the people of group `key` on the Groups tab; null: the list of groups again. */
+function showMembers(key) {
+  page.members = key;
+  drawMembers();
+  showTab("groups");
+  document.getElementById("sidebar").scrollTop = 0;
+}
+
+/** Whether the sidebar is on the screen (not folded, not in focus mode). */
+function sidebarVisible() {
+  const sidebar = document.getElementById("sidebar");
+  const r = sidebar.getBoundingClientRect();
+  return r.width > 0 && r.right > 1 && getComputedStyle(sidebar).visibility !== "hidden";
+}
+
+/** "5 people ›" over the letters of group `g`: its members, in the sidebar. */
+function peopleLine(g) {
+  const b = ui.el("button", { type: "button", class: "mail-people", title: `Members of ${g.name}` }, `${g.members.length} people ›`);
+  b.addEventListener("click", () => {
+    showMembers(g.key);
+    if (!sidebarVisible()) {
+      document.querySelector(".sidebar-toggle")?.click();
+    }
+    document.querySelector(".list-members")?.focus({ preventScroll: true });
+  });
+  return b;
 }
 
 /** The column of group conversation `conv`. */
 function groupNodes(conv) {
   const el = ui.el;
   const g = conv.group;
-  const nodes = [el("h1", { class: "mail-with" }, ...who(conv.contact)), ...notices()];
+  const nodes = [el("h1", { class: "mail-with" }, el("strong", {}, g.name)), peopleLine(g), ...notices()];
   if (g.state === "invited") {
     nodes.push(inviteNotice(g));
   } else if (g.state === "left") {
@@ -2457,7 +2558,6 @@ function groupNodes(conv) {
   } else if (g.state === "declined") {
     nodes.push(el("p", { class: "hint" }, "You declined this invitation."));
   }
-  nodes.push(membersNode(g));
   nodes.push(lettersNode(conv));
   return nodes;
 }
@@ -2513,7 +2613,8 @@ function drawGroups(current) {
   if (!items.length) {
     items.push(el("li", { class: "hint" }, "No groups yet. A letter to several people, their addresses separated by commas, starts one."));
   }
-  ul.replaceChildren(...items);
+  fill(ul, items);
+  drawMembers();
 }
 
 /**
@@ -2818,7 +2919,7 @@ function drawDirect(current) {
   if (!page.conversations.length) {
     items.push(el("li", { class: "hint" }, "No letters yet. Press the pen (or w) to write one."));
   }
-  ul.replaceChildren(...items);
+  fill(ul, items);
 }
 
 function drawSaved() {
@@ -2844,7 +2945,7 @@ function drawSaved() {
   if (!items.length) {
     items.push(el("li", { class: "hint" }, "No starred letters. A star keeps a letter here: choose Star in the letter's ⋯ menu."));
   }
-  ul.replaceChildren(...items);
+  fill(ul, items);
 }
 
 function drawFind() {
@@ -2929,8 +3030,25 @@ function showTab(name) {
   syncTools();
 }
 
+/** What the toolbar acts on: the open tab's panel, or the members shown in Groups. */
+function listShown() {
+  return membersShown() ? document.querySelector(".mail-members") : document.querySelector(".tab-panel.active");
+}
+
+/** The Groups tab is open and shows a group's people. */
+function membersShown() {
+  return Boolean(page.members) && activeTab() === "groups";
+}
+
+/** The group Members would show: the one checked, else the open one; null if unclear. */
+function membersOf() {
+  const ids = checked();
+  const id = ids.length === 1 ? ids[0] : ids.length ? null : wanted().with;
+  return id && groupConvOf(id) ? id : null;
+}
+
 function checked() {
-  const panel = document.querySelector(".tab-panel.active");
+  const panel = listShown();
   return panel ? [...panel.querySelectorAll(".item-select:checked")].map((box) => box.closest("li").dataset.id) : [];
 }
 
@@ -2949,12 +3067,13 @@ function syncTools() {
     return;
   }
   const tab = activeTab();
-  const panel = document.querySelector(".tab-panel.active");
+  const panel = listShown();
+  const people = membersShown() ? groupConvOf(page.members) : null;
   const boxes = panel ? [...panel.querySelectorAll(".item-select")] : [];
   for (const box of boxes) {
     box.closest("li").classList.toggle("selected", box.checked);
   }
-  actions.hidden = boxes.length === 0;
+  actions.hidden = boxes.length === 0 && !people;
   const ids = checked();
   const n = ids.length;
   const none = n === 0;
@@ -2963,26 +3082,43 @@ function syncTools() {
   const del = actions.querySelector(".list-delete");
   const unstar = actions.querySelector(".list-unstar");
   const more = actions.querySelector(".list-more");
-  read.hidden = tab === "saved";
+  read.hidden = tab === "saved" || Boolean(people);
   del.hidden = !direct;
-  more.hidden = !direct;
-  if (actions.hidden || !direct || none) {
+  // The people of a group: Remove (one's own group), Rename and Leave behind ⋯.
+  const own = Boolean(people) && startedHere(people.group);
+  const inIt = Boolean(people) && people.group.state === "joined";
+  const remove = actions.querySelector(".list-remove");
+  const members = actions.querySelector(".list-members");
+  remove.hidden = !own;
+  members.hidden = tab !== "groups";
+  members.setAttribute("aria-pressed", String(Boolean(people)));
+  const target = people || tab !== "groups" ? null : membersOf();
+  members.disabled = !people && !target;
+  named(members, people ? "Back to the groups"
+    : target ? `Members of ${groupConvOf(target).group.name}` : "Members (open or select one group)");
+  actions.querySelector(".list-block").hidden = !direct;
+  actions.querySelector(".list-rename").hidden = !own;
+  actions.querySelector(".list-leave").hidden = !inIt;
+  more.hidden = !direct && !inIt;
+  if (actions.hidden || more.hidden || (direct && none)) {
     more.open = false;
   }
   unstar.hidden = tab !== "saved";
-  for (const b of [read, del, unstar]) {
+  for (const b of [read, del, unstar, remove]) {
     b.disabled = none;
   }
-  more.classList.toggle("disabled", none);
+  more.classList.toggle("disabled", direct && none);
   const what = (one, many) => none ? " (select items first)" : n === 1 ? ` the selected ${one}` : ` ${n} selected ${many}`;
   named(read, none ? "Mark read (select items first)" : `Mark${what("conversation", "conversations")} read`);
   named(del, `Delete${what("conversation", "conversations")}`);
   named(unstar, `Unstar${what("letter", "letters")}`);
+  named(remove, `Remove${what("person", "people")}`);
   // Block: one or more people (never a library).
   const block = actions.querySelector(".list-block");
   block.disabled = none || ids.some((id) => (page.contacts.get(id) || {}).kind === "library");
   block.querySelector(".menu-label").textContent = n > 1 ? `Block ${n}` : "Block";
   const all = actions.querySelector(".select-all");
+  all.closest(".select-all-box").hidden = boxes.length === 0;
   all.checked = boxes.length > 0 && n === boxes.length;
   all.indeterminate = n > 0 && n < boxes.length;
   named(all, all.checked ? "Clear the selection" : "Select all");
@@ -3042,7 +3178,7 @@ function setupTools() {
     }
   });
   actions.querySelector(".select-all").addEventListener("change", (event) => {
-    const panel = document.querySelector(".tab-panel.active");
+    const panel = listShown();
     for (const box of panel ? panel.querySelectorAll(".item-select") : []) {
       box.checked = event.target.checked;
     }
@@ -3055,12 +3191,66 @@ function setupTools() {
     }
     const details = actions.querySelector(".list-more");
     details.open = false;
+    // Done: nothing is checked any more. Not confirmed (false) or failed: as it was.
     try {
-      await fn(ids);
+      if (await fn(ids) !== false) {
+        for (const box of listShown().querySelectorAll(".item-select:checked")) {
+          box.checked = false;
+        }
+      }
     } catch (e) {
       alert(e && e.message ? e.message : String(e));
     }
     draw();
+  });
+  // The people of the group shown (`page.members`).
+  actions.querySelector(".list-members").addEventListener("click", () => {
+    showMembers(membersShown() ? null : membersOf());
+  });
+  const ofGroup = (selector, fn) => actions.querySelector(selector).addEventListener("click", async () => {
+    actions.querySelector(".list-more").open = false;
+    const conv = page.members ? groupConvOf(page.members) : null;
+    if (!conv) {
+      return;
+    }
+    try {
+      if (await fn(conv.group) === false) {
+        return;
+      }
+      await load();
+    } catch (e) {
+      alert(e && e.message ? e.message : String(e));
+    }
+    draw();
+  });
+  ofGroup(".list-rename", async (g) => {
+    const name = prompt("The group's name:", g.name);
+    if (name === null || !name.trim()) {
+      return false;
+    }
+    return renameGroup(page.p, g.key, name);
+  });
+  ofGroup(".list-leave", async (g) => {
+    if (!confirm(`Leave ${g.name}? The others are told; you get its letters no more, and only an invitation brings you back.`)) {
+      return false;
+    }
+    return leaveGroup(page.p, g.key);
+  });
+  run(".list-remove", async (ids) => {
+    const g = page.groups.get(page.members);
+    if (g.members.length - ids.length < 2) {
+      throw new Error("A group has at least two people: leave it instead.");
+    }
+    const names = ids.map((id) => memberAddress(g, id)).join(", ");
+    // The removal goes by the members' passes: someone who has not joined has none.
+    const told = ids.every((id) => memberState(g, id) === "joined");
+    if (!confirm(`Remove ${names} from the group? They get its letters no more. ${told ? "They are told."
+      : "Only those who joined are told: others may still see the invitation."}`)) {
+      return false;
+    }
+    await removeFromGroup(page.p, g.key, ids);
+    await load();
+    return true;
   });
   run(".list-read", async (ids) => {
     for (const id of ids) {
@@ -3074,7 +3264,7 @@ function setupTools() {
       ? "Delete every letter of this conversation here? The other side keeps their copies."
       : `Delete every letter of these ${ids.length} conversations here? The other side keeps their copies.`;
     if (!confirm(text)) {
-      return;
+      return false;
     }
     for (const id of ids) {
       await deleteConversation(page.p, id);
@@ -3088,7 +3278,7 @@ function setupTools() {
   run(".list-block", async (ids) => {
     const names = ids.map((id) => fullOf(page.contacts.get(id))).join(", ");
     if (!confirm(`Block ${names}? The hub refuses their letters to you; they are not told. Their letters here are deleted.`)) {
-      return;
+      return false;
     }
     for (const id of ids) {
       await setPerson(page.p, "block", id);
@@ -3219,6 +3409,12 @@ async function drawNow() {
   // The same view drawn again keeps its place; another one is scrolled to.
   const key = `${open || ""}|${want.letter || ""}|${want.write ? "new" : ""}`;
   const same = key === page.shown;
+  // Another group opened: the members of the one before give way to the list.
+  if (!same && page.members && page.members !== open && groupConvOf(open)) {
+    page.members = null;
+    drawMembers();
+    syncTools();
+  }
   if (!same && open && groupConvOf(open) && activeTab() === "direct") {
     showTab("groups");
   }
@@ -3773,6 +3969,13 @@ function setupMenus() {
       menu.open = false;
       menu.querySelector("summary").focus();
       event.stopImmediatePropagation();
+      return;
+    }
+    // Then the members of a group: back to the groups (a field is only left, app.js).
+    if (membersShown() && !panelOpen() && sidebarVisible()
+      && !event.target.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]")) {
+      showMembers(null);
+      event.stopImmediatePropagation();
     }
   }, true);
   // A menu opened: its first item takes the focus.
@@ -3803,6 +4006,9 @@ function setupTopbar() {
     for (const a of sidebar.querySelectorAll(".reader-tabs a")) {
       a.addEventListener("click", (event) => {
         event.preventDefault();
+        // A tab shows its list: Groups pressed again leaves the members.
+        page.members = null;
+        drawMembers();
         showTab(a.dataset.tab);
       });
     }

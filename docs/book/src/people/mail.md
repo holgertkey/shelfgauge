@@ -43,8 +43,11 @@ A letter to several addresses, separated by commas, starts a group. Its first li
 the group's name. Everyone is asked to **Join** or **Decline**, and only those who join take
 part.
 
-The members are listed above the letters. Whoever started the group can **Invite**,
-**Remove** and **Rename**; anyone can **Leave**. A group has at most 20 people, unless the
+**5 people ›** under the group's name lists the members in the sidebar; so does the button
+with two people on the **Groups** tab, for the open group or the one selected. Press a
+person to write to them alone. Whoever started the group can invite, select people to
+remove them, and choose **Rename the group** in the **⋯** menu; anyone can choose **Leave
+the group** there. A group has at most 20 people, unless the
 hub sets another number.
 
 Groups are on their own tab, **Groups**. The hub keeps no list of them.

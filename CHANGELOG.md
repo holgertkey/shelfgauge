@@ -24,6 +24,10 @@ Build numbers (`+NNN`) do not get their own sections.
   page through every tab, the selected rows are lit, and the buttons say how many are
   selected. Groups can be selected too, to mark them read. On a phone a tap at the left
   edge of a row selects it.
+- The members of a group in Mail are in the sidebar instead of above the letters.
+  **5 people ›** under the group's name opens them, as does the new button on the
+  **Groups** tab. Pressing a person opens your letters with them or starts one. Whoever started the
+  group can remove several people at once; **Rename** and **Leave** are in the **⋯** menu.
 
 ### Fixed
 
@@ -32,6 +36,8 @@ Build numbers (`+NNN`) do not get their own sections.
 - A book another library shared said **from** the person's own library on the Bookshelf,
   and its link led to the own library's catalog or nowhere. It names the library that
   shared it now and opens the book's card in that library's catalog.
+- The rows selected in Mail stay selected when the lists are drawn again, for example
+  after a conversation is opened.
 - The genres on a book card stood far apart on a touch screen when they took more than
   one line.
 - The text of the main buttons (**Open** and others) was white on the light accent of the

@@ -6976,6 +6976,12 @@ mod lookup {
             r#"data-tab="saved">Saved</a>"#,
             r#"data-tab="groups">Groups</a>"#,
             r#"class="annotation-links mail-groups""#,
+            r#"<div class="mail-members" hidden>"#,
+            r#"class="icon-button list-members""#,
+            r#"class="icon-button list-remove""#,
+            r#"class="list-rename" hidden"#,
+            r#"class="list-leave" hidden"#,
+            r#"<symbol id="i-people""#,
             r#"class="tab-panel" id="tab-find" data-tab="find""#,
             r#"class="list-actions" hidden"#,
             r#"<div class="tab-pager">"#,
@@ -7041,9 +7047,20 @@ mod lookup {
             // The sidebar's toolbar as the reader's: groups can be checked and marked
             // read, the checked rows are lit, the pager is on every tab.
             "...itemCheckbox(conv.group.name), a);",
-            r#"read.hidden = tab === "saved";"#,
+            r#"read.hidden = tab === "saved" || Boolean(people);"#,
             r#"classList.toggle("selected", box.checked)"#,
-            "actions.hidden = boxes.length === 0;",
+            "actions.hidden = boxes.length === 0 && !people;",
+            // The members of a group in the sidebar: several removed by one new list,
+            // all of them told; a letter begun to another is not readdressed silently;
+            // a drawing keeps the rows checked.
+            "x.members = x.members.filter((y) => !gone.includes(y));",
+            "to: [...recipients(p, g), ...gone].map((y) => y.account), extra: gone,",
+            "if (g.members.length - gone.length < 2) {",
+            // Someone invited who has not joined is not told: the question says so.
+            r#"const told = ids.every((id) => memberState(g, id) === "joined");"#,
+            "&& !confirm(`You began a letter",
+            "if (box && before.has(li.dataset.id)) {",
+            "nodes = [el(\"h1\", { class: \"mail-with\" }, el(\"strong\", {}, g.name)), peopleLine(g)",
             // A tap on a row's padding checks it (the target on a touch screen).
             "padded.checked = !padded.checked;\n      syncTools();",
             "  setupPager();\n",

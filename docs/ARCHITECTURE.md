@@ -1730,7 +1730,11 @@ otherwise.
   and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
   runs the tabs (`Direct`, `Groups`, `Saved`, the search results), the list toolbar
   (`syncTools`, `setupPager`: the actions while the tab has something to check, on
-  Groups only Mark read; the pager on every tab), focus mode, the keys (`f`,
+  Groups Mark read and Members; the pager on every tab; Members, or "5 people ›" over
+  a group's letters, puts the people of one group (`page.members`, `drawMembers`) in
+  place of the list of groups: Invite, Remove (several by one new list) and Rename for
+  the starter, Leave for all; the button again, `Esc` or a tab goes back), focus mode,
+  the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and
   Delete in its ⋯ menu; letters as cards, one's own tinted with the accent, a line
