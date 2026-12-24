@@ -1046,8 +1046,8 @@ export function copyRefusal(code) {
 
 /**
  * Sends the group letter `value` (an `out:` record of group `g`, written here) to
- * the members it has not reached yet: invites (`value.invite_to`) one by one as
- * ordinary letters, the rest in one request by their passes. A member who has not
+ * the members it has not reached yet: invites, and removals of people who have not
+ * joined (`value.invite_to`), one by one as ordinary letters, the rest in one request by their passes. A member who has not
  * joined, or left, refuses by the pass: no error (`absent`). Each copy's outcome goes
  * into `value.copies`; the record is kept after. Returns it.
  */
@@ -1363,13 +1363,15 @@ export async function removeFromGroup(p, key, ids) {
   if (g.members.length - gone.length < 2) {
     throw new NotSent("A group has at least two people: leave it instead.", "group");
   }
+  // Someone who has not joined has no pass: told by an ordinary letter, as invited.
+  const invited = gone.filter((m) => memberState(g, m.account) === "invited").map((m) => m.account);
   nextVersion(g, (x) => {
     x.members = x.members.filter((y) => !gone.includes(y));
   });
   await keepGroup(p, g);
   // The removed people are told too, so their devices stop writing to the group.
   return writeGroup(p, g, "", {
-    mark: MARK.removed, to: [...recipients(p, g), ...gone].map((y) => y.account), extra: gone,
+    mark: MARK.removed, to: [...recipients(p, g), ...gone].map((y) => y.account), invite_to: invited, extra: gone,
     event: `You removed ${gone.map((y) => `@${y.address}`).join(", ")}`,
   });
 }
@@ -3242,10 +3244,9 @@ function setupTools() {
       throw new Error("A group has at least two people: leave it instead.");
     }
     const names = ids.map((id) => memberAddress(g, id)).join(", ");
-    // The removal goes by the members' passes: someone who has not joined has none.
-    const told = ids.every((id) => memberState(g, id) === "joined");
-    if (!confirm(`Remove ${names} from the group? They get its letters no more. ${told ? "They are told."
-      : "Only those who joined are told: others may still see the invitation."}`)) {
+    const away = ids.every((id) => ["left", "declined"].includes(memberState(g, id)));
+    if (!confirm(away ? `Take ${names} off the group's list? They are not in the group already.`
+      : `Remove ${names} from the group? They are told, and get its letters no more.`)) {
       return false;
     }
     await removeFromGroup(page.p, g.key, ids);

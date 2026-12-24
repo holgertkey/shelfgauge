@@ -7054,10 +7054,10 @@ mod lookup {
             // all of them told; a letter begun to another is not readdressed silently;
             // a drawing keeps the rows checked.
             "x.members = x.members.filter((y) => !gone.includes(y));",
-            "to: [...recipients(p, g), ...gone].map((y) => y.account), extra: gone,",
+            "to: [...recipients(p, g), ...gone].map((y) => y.account), invite_to: invited, extra: gone,",
             "if (g.members.length - gone.length < 2) {",
-            // Someone invited who has not joined is not told: the question says so.
-            r#"const told = ids.every((id) => memberState(g, id) === "joined");"#,
+            // Someone invited who has not joined has no pass: told by an ordinary letter.
+            r#"const invited = gone.filter((m) => memberState(g, m.account) === "invited")"#,
             "&& !confirm(`You began a letter",
             "if (box && before.has(li.dataset.id)) {",
             "nodes = [el(\"h1\", { class: \"mail-with\" }, el(\"strong\", {}, g.name)), peopleLine(g)",

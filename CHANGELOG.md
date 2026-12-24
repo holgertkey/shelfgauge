@@ -38,6 +38,9 @@ Build numbers (`+NNN`) do not get their own sections.
   shared it now and opens the book's card in that library's catalog.
 - The rows selected in Mail stay selected when the lists are drawn again, for example
   after a conversation is opened.
+- Someone invited to a group in Mail and removed before joining was not told: the
+  invitation stayed, and after **Join** their letters reached no one. They see now that
+  they were removed.
 - The genres on a book card stood far apart on a touch screen when they took more than
   one line.
 - The text of the main buttons (**Open** and others) was white on the light accent of the

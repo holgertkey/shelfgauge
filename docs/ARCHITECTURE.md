@@ -1773,7 +1773,8 @@ otherwise.
   in one `POST /api/mail/group {id, from_generation, copies}`, a copy per member by
   their pass (inside one library too), answered per copy; a missing pass and a block
   are the same `not_allowed`, probation holds; the request is one letter of the day.
-  Invites are ordinary letters. The reader keeps a letter under a newer list waiting
+  Invites are ordinary letters, and so is the removal of someone who has not joined
+  (they have no pass yet). The reader keeps a letter under a newer list waiting
   until the list comes, drops one from someone off its list, takes keys from the list
   only when none is pinned, and the starter's device sends its current list to a
   member who wrote under an older one (once per member and version, 10 a day). **What
