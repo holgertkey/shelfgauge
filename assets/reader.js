@@ -963,27 +963,30 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
 
   // ---------- Creating marks ----------
 
-  // A selection in the text offers Quote (saved at once) and Note (a form for the
-  // note). On a touch screen they sit in a bar fixed at the bottom of the visible
-  // area, in place of the status line, clear of the selection handles and of the
-  // browser's own menu above the selection; on a desktop in a popup below the
-  // selection, shown once the mouse button is up. Either is made once per selection
-  // and only updated while the selection changes. The range is cached on every change:
-  // a tap on the bar may collapse the browser's selection before its click.
+  // On a desktop a selection in the text offers Quote (saved at once) and Note (a form
+  // for the note) in a popup below it, shown once the mouse button is up. On a touch
+  // screen the selection stays the browser's, with its handles and menu; a bar at the
+  // bottom of the screen, in place of the status line, has one button, Quote. It starts
+  // the quote mode (`quoting`): the browser's selection, and its menu with it, gives way
+  // to a highlight of whole words, a tap on a word moves an end of the quote there, and
+  // the bar has Save, Note and ✕. The popup or bar is made once per selection and only
+  // updated while it changes. The range is cached on every change: a tap on the bar may
+  // collapse the browser's selection before its click.
   //
-  // While a selection exists (or the form is open) the reader holds still
-  // (`selecting()`): no top bar sliding in, no cover of the cut line, no page turns,
-  // and a tap on the text does nothing (the browser does not clear the selection
-  // either); ✕ on the bar clears it.
+  // While a selection exists, a quote is made or the form is open, the reader holds
+  // still (`selecting()`): no top bar sliding in, no cover of the cut line, no page
+  // turns by a tap (in the quote mode a swipe turns pages within the part).
 
   let popup = null;
   // The latest selection in the text (a copy), and whether the note form is open.
   let held = null;
   let formOpen = false;
+  // The quote mode's quote, `{ from, to }` in the part's flat text (flatText), or null.
+  let quoting = null;
   // Desktop: a mouse button is down (a selection being dragged).
   let mouseDown = false;
-  // Until this time a collapse of the selection is the browser's answer to a tap that
-  // was meant to do nothing: the selection is put back.
+  // Until this time a collapse of the selection is the browser's answer to the click on
+  // Cancel in the note form: the selection is put back.
   let keepSelectionUntil = 0;
   // Set by setupCut: the cut cover follows the start and end of a selection.
   let marksChanged = () => {};
@@ -1040,7 +1043,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
 
   // Whether a selection for a quote is being made: the reader holds still.
   function selecting() {
-    return formOpen || textSelection() !== null;
+    return formOpen || quoting !== null || textSelection() !== null;
   }
 
   function clearSelection() {
@@ -1080,9 +1083,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       popup = null;
     }
     formOpen = false;
+    quoting = null;
     clearPending();
     rehyphenate();
-    document.documentElement.classList.remove("marking");
+    document.documentElement.classList.remove("marking", "quoting");
     document.documentElement.style.removeProperty("--mark-bar-height");
     marksChanged();
   }
@@ -1141,8 +1145,8 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       : `${length} ${length === 1 ? "character" : "characters"}`;
   }
 
-  // The bar (touch) or the popup (desktop) with Quote and Note, made once and then
-  // updated for the cached selection.
+  // The bar (touch) or the popup (desktop), made once and then updated for the cached
+  // selection.
   function showActions() {
     const bar = coarse.matches;
     if (!popup) {
@@ -1154,9 +1158,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     const length = cpLength(held.range.toString());
     const count = popup.querySelector(".mark-count");
     if (count) {
-      count.textContent = lengthNote(length);
+      count.textContent = quoting && oneWord(quoting) ? "Tap the last word" : lengthNote(length);
     }
-    for (const button of popup.querySelectorAll(".mark-button")) {
+    // Quote on the bar only starts the quote mode, where a long selection can be cut.
+    for (const button of popup.querySelectorAll(".mark-button:not(.mark-start)")) {
       button.disabled = length > maxText;
     }
     if (bar) {
@@ -1170,24 +1175,126 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   function fillActions() {
     popup.textContent = "";
     popup.classList.remove("form");
-    const quote = popupButton("Quote", "Keep this text as a quote", () => saveQuote(null));
+    if (popup.classList.contains("mark-bar") && !quoting) {
+      const start = popupButton("Quote", "Make a quote of this text", startQuoting);
+      start.className = "mark-button mark-start";
+      popup.append(start);
+      return;
+    }
+    const quote = popupButton(quoting ? "Save" : "Quote", "Keep this text as a quote", () => saveQuote(null));
     const note = popupButton("Note", "Keep this text as a quote with a note", showNoteForm);
     quote.className = "mark-button mark-quote";
     note.className = "mark-button mark-note";
-    if (popup.classList.contains("mark-bar")) {
+    if (quoting) {
       const count = document.createElement("span");
       count.className = "mark-count";
-      const close = popupButton("✕", "Clear the selection", () => {
+      const close = popupButton("✕", "Leave without a quote", () => {
         held = null;
-        clearSelection();
         hidePopup();
       });
       close.className = "mark-close";
-      close.setAttribute("aria-label", "Clear the selection");
+      close.setAttribute("aria-label", "Leave without a quote");
       popup.append(count, quote, note, close);
     } else {
       popup.append(quote, note);
     }
+  }
+
+  // ---------- The quote mode (touch screens) ----------
+
+  // A word as quotes take it: letters and digits (soft hyphens and joiners inside),
+  // joined by hyphens, apostrophes and the point of a number, with the opening
+  // punctuation before it and the closing punctuation and the sentence's end after it;
+  // no comma, no dash. Text written without spaces goes by what stands between marks.
+  const WORD = /[\p{Ps}\p{Pi}"']*[\p{L}\p{M}\p{N}\u00ad\u200c\u200d]+(?:(?:[-\u2010\u2011'’]|[.,](?=\p{N}))[\p{L}\p{M}\p{N}\u00ad\u200c\u200d]+)*[\p{Pe}\p{Pf}"'“.!?…]*/gu;
+
+  // The words of `leaf`, `{ from, to }` in its text.
+  function wordsOf(leaf) {
+    return Array.from(blockText(leaf).matchAll(WORD), (m) => ({ from: m.index, to: m.index + m[0].length }));
+  }
+
+  // Whether `quote` is a single word (nothing tapped yet).
+  function oneWord(quote) {
+    return !/\s/.test(flatText(leaves()).flat.slice(quote.from, quote.to));
+  }
+
+  // Quote on the bar: the browser's selection, widened to whole words, becomes the
+  // quote being made.
+  function startQuoting() {
+    const anchor = held && anchorOf(held.range);
+    if (!anchor) {
+      return;
+    }
+    const all = leaves();
+    const { starts } = flatText(all);
+    const at = (end) => utf16Index(blockText(end.block), end.offset);
+    const first = at(anchor.start);
+    const last = at(anchor.end);
+    const from = wordsOf(anchor.start.block).find((w) => w.to > first)?.from ?? first;
+    const to = wordsOf(anchor.end.block).filter((w) => w.from < last).pop()?.to ?? last;
+    document.documentElement.classList.add("quoting");
+    setQuote({
+      from: starts[all.indexOf(anchor.start.block)] + Math.min(from, first),
+      to: starts[all.indexOf(anchor.end.block)] + Math.max(to, last),
+    });
+    clearSelection();
+    fillActions();
+    showActions();
+  }
+
+  // Shows `quote` as the quote being made.
+  function setQuote(quote) {
+    const all = leaves();
+    const range = () => {
+      const { flat, starts } = flatText(all);
+      return rangeAt(all, flat, starts, quote.from, quote.to);
+    };
+    quoting = quote;
+    clearPending();
+    showPending(range());
+    // Taken again: without the Custom Highlight API the text nodes were split.
+    held = { range: range() };
+    marksChanged();
+  }
+
+  // A tap in the quote mode: the quote reaches to the word there; a word inside it
+  // becomes the end nearer to it.
+  function tapWord(x, y) {
+    // Nothing in the text can be selected in this mode, and a browser may give no
+    // caret in such text: it is asked without the mode's style.
+    const root = document.documentElement;
+    root.classList.remove("quoting");
+    const caret = caretAt(x, y);
+    root.classList.add("quoting");
+    const all = leaves();
+    const index = caret ? all.findIndex((leaf) => leaf.contains(caret.node)) : -1;
+    if (index < 0) {
+      return;
+    }
+    const before = document.createRange();
+    before.setStart(all[index], 0);
+    before.setEnd(caret.node, caret.offset);
+    const at = before.toString().length;
+    const far = (w) => Math.max(w.from - at, at - w.to, 0);
+    const word = wordsOf(all[index]).reduce((best, w) => (best && far(best) <= far(w) ? best : w), null);
+    if (!word) {
+      return;
+    }
+    const base = flatText(all).starts[index];
+    const from = base + word.from;
+    const to = base + word.to;
+    const next = { ...quoting };
+    if (from < next.from) {
+      next.from = from;
+    } else if (to > next.to) {
+      next.to = to;
+    } else if (from - next.from < next.to - to) {
+      next.from = from;
+    } else {
+      next.to = to;
+    }
+    setQuote(next);
+    showActions();
   }
 
   // Saves the cached selection as a quote with `note` (or none). Errors go to `info`
@@ -1282,7 +1389,9 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     if (length > maxText) {
       return;
     }
-    showPending(range);
+    if (!quoting) {
+      showPending(range);
+    }
     const note = fillNoteForm(`${lengthNote(length)} selected.`, (value, info) => saveQuote(value, info));
     if (popup.classList.contains("mark-bar")) {
       placeBar();
@@ -1352,6 +1461,11 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   // before it. A collapse right after (the end of the tap on Cancel) is undone too.
   function cancelForm() {
     formOpen = false;
+    if (quoting) {
+      fillActions();
+      showActions();
+      return;
+    }
     clearPending();
     if (!held) {
       hidePopup();
@@ -1376,7 +1490,7 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   }
 
   function onSelection() {
-    if (formOpen) {
+    if (formOpen || quoting) {
       return;
     }
     const range = textSelection();
@@ -1405,39 +1519,6 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     }
   }
 
-  // A tap on the text while a selection is made does nothing: no click, and no
-  // collapse by the browser (if it collapses all the same, the selection is put back).
-  function setupSelectingTaps() {
-    let tap = null;
-    document.addEventListener("touchstart", (event) => {
-      const target = event.target;
-      tap = event.touches.length === 1 &&
-        selecting() &&
-        target instanceof Element &&
-        article.contains(target) &&
-        !target.closest("button, input, textarea, select, summary, label, .mark-popup")
-        ? { x: event.touches[0].clientX, y: event.touches[0].clientY, t: Date.now() }
-        : null;
-    }, { passive: true, signal });
-    document.addEventListener("touchend", (event) => {
-      const start = tap;
-      tap = null;
-      if (!start || event.touches.length > 0) {
-        return;
-      }
-      const touch = event.changedTouches[0];
-      if (
-        Math.abs(touch.clientX - start.x) > TAP_SLOP ||
-        Math.abs(touch.clientY - start.y) > TAP_SLOP ||
-        Date.now() - start.t > TAP_MS
-      ) {
-        return;
-      }
-      event.preventDefault();
-      keepSelectionUntil = Date.now() + 400;
-    }, { signal });
-  }
-
   function setupMarks() {
     if (!createUrl) {
       return;
@@ -1445,6 +1526,13 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     let timer = null;
     document.addEventListener("selectionchange", () => {
       const range = textSelection();
+      if (quoting) {
+        // Its start took the browser's selection away; none comes back meanwhile.
+        if (range) {
+          clearSelection();
+        }
+        return;
+      }
       if (range) {
         held = { range: range.cloneRange() };
         keepStartHandle(range);
@@ -1475,9 +1563,6 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     window.visualViewport?.addEventListener("resize", placeBar, { signal });
     window.visualViewport?.addEventListener("scroll", placeBar, { signal });
     window.addEventListener("resize", placeBar, { signal });
-    if (coarse.matches) {
-      setupSelectingTaps();
-    }
   }
 
   // ---------- Bookmarks ----------
@@ -2206,11 +2291,9 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     return { top, bottom };
   }
 
-  // The box of the text line at height `y` from the caret at the middle of the text
-  // column, or null between paragraphs, in an image or without the caret APIs.
-  function caretLineAt(y) {
-    const rect = text.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
+  // The caret nearest to a point of the window, `{ node, offset }` in a text node of the
+  // text, or null.
+  function caretAt(x, y) {
     let node = null;
     let offset = 0;
     if (document.caretPositionFromPoint) {
@@ -2222,9 +2305,18 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       node = caret && caret.startContainer;
       offset = caret ? caret.startOffset : 0;
     }
-    if (!node || node.nodeType !== Node.TEXT_NODE || !text.contains(node)) {
+    return node && node.nodeType === Node.TEXT_NODE && text.contains(node) ? { node, offset } : null;
+  }
+
+  // The box of the text line at height `y` from the caret at the middle of the text
+  // column, or null between paragraphs, in an image or without the caret APIs.
+  function caretLineAt(y) {
+    const rect = text.getBoundingClientRect();
+    const caret = caretAt(rect.left + rect.width / 2, y);
+    if (!caret) {
       return null;
     }
+    const { node, offset } = caret;
     const range = document.createRange();
     const length = node.textContent.length;
     // The character at the caret, or the one before it at the end of the node.
@@ -2389,6 +2481,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     flushTurn();
     hideBar();
     if (atPartEdge(forward)) {
+      if (quoting) {
+        toast("A quote stays within this part of the book.");
+        return;
+      }
       leavePart(forward);
       return;
     }
@@ -3240,11 +3336,13 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     if (!shuttering && (!(target instanceof Element) || !article.contains(target))) {
       return false;
     }
-    if (target.closest("a, button, input, textarea, select, summary, label, .mark-popup")) {
+    // In the quote mode a tap on a link takes its word.
+    const controls = "button, input, textarea, select, summary, label, .mark-popup";
+    if (target.closest(quoting ? controls : `a, ${controls}`)) {
       return false;
     }
     const selection = window.getSelection();
-    if ((selection && !selection.isCollapsed) || popup || notePanel) {
+    if ((selection && !selection.isCollapsed) || (popup && (!quoting || formOpen)) || notePanel) {
       return false;
     }
     if (document.querySelector(":popover-open")) {
@@ -3371,6 +3469,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       // Long enough for the browser's double tap (about 300 ms), short enough not to
       // drop a long press soon after the tap.
       tapSelectionUntil = Date.now() + 350;
+      if (quoting) {
+        tapWord(touch.clientX, touch.clientY);
+        return;
+      }
       const link = overShutter ? null : linkNear(touch.clientX, touch.clientY);
       if (link) {
         link.click();

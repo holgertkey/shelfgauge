@@ -7,6 +7,12 @@
 | a passage with your thought | select the text, choose **Note** | Quotes |
 | a thought about a place | `w`, or the pencil button | Bookmarks, under Notes |
 
+On a phone, press a word long and choose **Quote** at the bottom of the screen. Then tap the
+last word: the quote takes whole words, and more taps move its ends. You can scroll or swipe
+to the next page in between. **Save** keeps the quote, **Note** adds your thought, **✕**
+leaves without a quote. If you do not choose **Quote**, the selection is the browser's own,
+with its menu.
+
 Bookmarks and notes made with a key belong to the place at the top of the page.
 
 Quotes are highlighted in the text. A selection has to lie within one part of the book. In

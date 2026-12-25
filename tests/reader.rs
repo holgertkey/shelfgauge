@@ -1379,10 +1379,22 @@ async fn selecting_text_holds_the_reader_still() {
     assert!(section("coverCut").contains("selecting()"));
     assert!(reader_js.contains("if (Date.now() < pageTurnUntil || selecting()) {"));
     assert!(reader_js.contains("if (!focused() || panelOpen() || selecting()) {"));
-    // A tap on the text with a selection does nothing; a collapse right after is undone.
-    let taps = section("setupSelectingTaps");
-    assert!(taps.contains("selecting() &&"), "{taps}");
-    assert!(taps.contains("event.preventDefault();"), "{taps}");
+    // On a touch screen the selection stays the browser's: the bar has Quote alone, which
+    // starts the quote mode; there taps take whole words, turn no page, and a swipe does
+    // not leave the part.
+    assert!(!reader_js.contains("setupSelectingTaps"));
+    assert!(
+        fill.contains(r#"popupButton("Quote", "Make a quote of this text", startQuoting)"#),
+        "{fill}"
+    );
+    let start = section("startQuoting");
+    assert!(start.contains("clearSelection();"), "{start}");
+    assert!(section("tapWord").contains("from - next.from < next.to - to"));
+    assert!(section("setupPaging").contains("tapWord(touch.clientX, touch.clientY);"));
+    assert!(section("turnPage").contains("if (quoting) {"));
+    assert!(section("hidePopup").contains("quoting = null;"));
+    assert!(setup.contains("if (quoting) {"), "{setup}");
+    // A collapse right after Cancel in the note form is undone.
     assert!(setup.contains("Date.now() < keepSelectionUntil"), "{setup}");
     // Cancel in the note form: the form goes before the selection is put back (removing
     // the focused note collapsed it), and a collapse right after is undone.
@@ -1408,6 +1420,7 @@ async fn selecting_text_holds_the_reader_still() {
     assert!(reader_css.contains(":root.marking .status-line {\n  display: none !important;"));
     assert!(reader_css.contains(":root.marking body {\n  padding-bottom: var(--mark-bar-height"));
     assert!(reader_css.contains("::highlight(sg-pending)"));
+    assert!(reader_css.contains(":root.quoting .text {\n  -webkit-touch-callout: none;"));
     // The toast of the last quote neither covers nor catches the bar's buttons.
     assert!(reader_css.contains(".reader-toast {\n  pointer-events: none;"));
     assert!(reader_css.contains(

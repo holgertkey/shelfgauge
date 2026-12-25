@@ -672,6 +672,7 @@ mark.sg-find.current {
   display: flex;
   gap: 0.5rem;
   align-items: center;
+  justify-content: flex-end;
   padding: 0.4rem 1rem calc(0.4rem + var(--safe-bottom, 0px));
   border-width: 1px 0 0;
   border-radius: 0;
@@ -719,7 +720,14 @@ mark.sg-find.current {
   padding-bottom: var(--mark-bar-height, 0px);
 }
 
-/* The text of a quote while its note is written: the Custom Highlight API, or <mark>
+/* The quote mode: taps take words, a long press selects nothing (reader.js). */
+:root.quoting .text {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The text of a quote being made, or while its note is written: the Custom Highlight API, or <mark>
    as a fallback. */
 ::highlight(sg-pending) {
   background-color: var(--pending-bg);

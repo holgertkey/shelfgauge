@@ -677,22 +677,26 @@ nor goes back in history on a swipe; a turning tap cancels its click, and a sele
 the browser makes of quick taps is dropped. A tap within 24 px of a link in the text
 (a note reference is a tiny target) opens that link instead. Links, controls, an open
 note or panel (the tap closes it) and sideways-scrolling tables keep their touches.
-Quoting works with the touch selection (`selectionchange`, handles only): Quote, Note
-and ✕ sit in a bar made once per selection, fixed at the bottom of the screen (by CSS,
-so it holds while the browser's toolbar slides; lifted above the keyboard from
-`visualViewport` only while the note is typed), in place of the status line
-(`.marking`, the document gets room for it below the text), clear of the handles and
-of the browser's menu; the
-range is cached on every change (a tap on the bar may collapse the selection first).
-While a selection exists (`selecting()`) the reader holds still: no top bar on a
-scroll, no cut cover, no page turns, and a tap on the text is cancelled (a collapse
-right after it is undone), so only ✕ clears it. While the note form is open the text
-shows as the `sg-pending` highlight. Chrome on a touch screen draws the start handle
+On a touch screen a selection stays the browser's, with its handles and its menu, which
+a page can neither move nor hide; a tap beside it clears it. A bar made once per
+selection, fixed at the bottom of the screen (by CSS, so it holds while the browser's
+toolbar slides; lifted above the keyboard from `visualViewport` only while the note is
+typed), in place of the status line (`.marking`, the document gets room for it below the
+text), has one button, Quote; the range is cached on every change (a tap on the bar may
+collapse the selection first). Quote starts the **quote mode** (`startQuoting`,
+`quoting`, `:root.quoting`): the selection, widened to whole words (`WORD`), becomes the
+`sg-pending` highlight and the browser's selection goes, its menu with it; a tap on a
+word (`tapWord`) extends the quote to it, or, inside the quote, moves the nearer end
+there; the bar has a hint or the length, Save, Note and ✕. Nothing in the text can be
+selected meanwhile; scrolling and swipes work, but a swipe does not leave the part.
+While a selection exists or a quote is made (`selecting()`) the reader holds still: no
+top bar on a scroll, no cut cover, no page turns by a tap. While the note form is open
+the text shows as the `sg-pending` highlight too. Chrome on a touch screen draws the start handle
 of a selection from a paragraph's first character under the paragraph's last
 automatic hyphen (`hyphens: auto`; the selection itself is right): while such a
 selection lasts, that paragraph gets `hyphens: manual` (laid out again once, its first
 word in place), and its hyphens come back when the selection ends, not when the start
-moves on (Chromium is told by `navigator.userAgentData`). On a desktop the same buttons sit in a popup
+moves on (Chromium is told by `navigator.userAgentData`). On a desktop Quote and Note sit in a popup
 below the selection, shown on `mouseup`. Browser checks:
 `.debug/TESTS/mobile_smoke.mjs` (390×844, touch, through an `allowed_hosts` name) and
 `.debug/TESTS/selection_smoke.mjs`.

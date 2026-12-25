@@ -28,6 +28,11 @@ Build numbers (`+NNN`) do not get their own sections.
 - Letters in Mail are oldest first now, with the newest at the end, next to the reply
   line; **Aa** still offers newest first. In a long conversation a round arrow shows
   while you scroll and goes straight to the first or the last letter.
+- Quotes on a phone are made by whole words. A long press selects as the browser does,
+  and the bar at the bottom has one button, **Quote**: with it the browser's menu and
+  handles go, and a tap on the last word completes the quote. More taps move its ends, a
+  swipe goes on to the next page; then **Save**, **Note** or **✕**. Without it a tap
+  beside the selection clears it, as elsewhere in the browser.
 - The members of a group in Mail are in the sidebar instead of above the letters.
   **5 people ›** under the group's name opens them, as does the new button on the
   **Groups** tab. Pressing a person opens your letters with them or starts one. Whoever started the
