@@ -28,6 +28,9 @@ Build numbers (`+NNN`) do not get their own sections.
 - Letters in Mail are oldest first now, with the newest at the end, next to the reply
   line; **Aa** still offers newest first. In a long conversation a round arrow shows
   while you scroll and goes straight to the first or the last letter.
+- On the Bookshelf of the hub reader **from** and the library's name are gray with a pale
+  line under them, so the book's title stands out. In letters the writer's name is gray
+  like the time beside it, and in color only while the letter is unread.
 - Quotes on a phone are made by whole words. A long press selects as the browser does,
   and the bar at the bottom has one button, **Quote**: with it the browser's menu and
   handles go, and a tap on the last word completes the quote. More taps move its ends, a

@@ -3443,6 +3443,15 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     // Checked out with CRLF on Windows: the multi-line checks expect LF.
     let hub_css = String::from_utf8_lossy(&css.body).replace("\r\n", "\n");
     assert!(hub_css.contains(".status-line .status-unsent {\n  position: absolute;"));
+    // The library of a book is quieter than its title; a letter's name is gray, in the
+    // accent color only while the letter is unread.
+    assert!(hub_css.contains(
+        ".hub-book-row a.hub-book-from {\n  padding: 0.35rem 0;\n  color: var(--muted);"
+    ));
+    assert!(!hub_css.contains(".mail-letter-head strong {\n  color: var(--fg);"));
+    assert!(
+        hub_css.contains(".mail-letter.unread .mail-letter-head strong {\n  color: var(--accent);")
+    );
     assert!(hub_css.contains(
         ":root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),"
     ));

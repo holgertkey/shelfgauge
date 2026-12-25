@@ -69,10 +69,21 @@
 }
 
 /* A book in its library's catalog: the label links to its card in Explore (hub.js,
-   linkCatalogBooks), an ordinary link in weight, with room for a finger. */
+   linkCatalogBooks), quieter than the title: gray like the percentage, with a pale
+   line under it that tells it from a plain label, and with room for a finger. */
 .hub-book-row a.hub-book-from {
-  font-weight: normal;
   padding: 0.35rem 0;
+  color: var(--muted);
+  font-weight: normal;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--muted) 45%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+.hub-book-row a.hub-book-from:hover {
+  color: var(--accent);
+  text-decoration-color: currentcolor;
 }
 
 .hub-book-actions {
@@ -795,9 +806,8 @@
   color: var(--muted);
   font-size: 0.9rem;
 }
-.mail-letter-head strong {
-  color: var(--fg);
-}
+/* The name is bold, but gray as the rest of the line, so it does not run into the text;
+   the accent color says one thing, a letter not read yet. */
 .mail-letter.unread .mail-letter-head strong {
   color: var(--accent);
 }

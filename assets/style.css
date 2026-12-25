@@ -2482,10 +2482,7 @@ svg.qr {
   font-size: 0.9rem;
 }
 
-.letters-letter-head strong {
-  color: var(--fg);
-}
-
+/* As in the hub reader's Mail: the name is gray, in the accent color while not read. */
 .letters-letter.unread .letters-letter-head strong {
   color: var(--accent);
 }
