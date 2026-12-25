@@ -22,7 +22,8 @@ Build numbers (`+NNN`) do not get their own sections.
   and goes down to the status line. Their fades show only while the text is scrolled.
 - The line over the lists in Mail works as the one in a book's sidebar: **‹** and **›**
   page through every tab, the selected rows are lit, and the buttons say how many are
-  selected. Groups can be selected too, to mark them read. On a phone a tap at the left
+  selected. Groups can be selected too, to mark them read: the button is an open
+  envelope, on only while something unread is selected. On a phone a tap at the left
   edge of a row selects it.
 - The members of a group in Mail are in the sidebar instead of above the letters.
   **5 people ›** under the group's name opens them, as does the new button on the

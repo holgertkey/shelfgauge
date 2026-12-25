@@ -1730,7 +1730,7 @@ otherwise.
   and `app.js` (the sidebar) work unchanged; `reader.js` is not loaded, and `mail.js`
   runs the tabs (`Direct`, `Groups`, `Saved`, the search results), the list toolbar
   (`syncTools`, `setupPager`: the actions while the tab has something to check, on
-  Groups Mark read and Members; the pager on every tab; Members, or "5 people ›" over
+  Groups Mark read (on only with something unread checked) and Members; the pager on every tab; Members, or "5 people ›" over
   a group's letters, puts the people of one group (`page.members`, `drawMembers`) in
   place of the list of groups: Invite, Remove (several by one new list) and Rename for
   the starter, Leave for all; the button again, `Esc` or a tab goes back), focus mode,

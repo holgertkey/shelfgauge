@@ -6977,6 +6977,8 @@ mod lookup {
             r#"data-tab="groups">Groups</a>"#,
             r#"class="annotation-links mail-groups""#,
             r#"<div class="mail-members" hidden>"#,
+            r##"aria-label="Mark read"><svg class="icon" aria-hidden="true"><use href="#i-mail-open">"##,
+            r#"<symbol id="i-mail-open""#,
             r#"class="icon-button list-members""#,
             r#"class="icon-button list-remove""#,
             r#"class="list-rename" hidden"#,
@@ -7049,6 +7051,9 @@ mod lookup {
             "...itemCheckbox(conv.group.name), a);",
             r#"read.hidden = tab === "saved" || Boolean(people);"#,
             r#"classList.toggle("selected", box.checked)"#,
+            // Mark read is on only with something unread among the checked.
+            r#"boxes.some((box) => box.checked && box.closest("li").classList.contains("unread"))"#,
+            "read.disabled = !fresh;",
             "actions.hidden = boxes.length === 0 && !people;",
             // The members of a group in the sidebar: several removed by one new list,
             // all of them told; a letter begun to another is not readdressed silently;

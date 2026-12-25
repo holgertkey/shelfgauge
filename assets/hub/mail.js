@@ -3106,12 +3106,15 @@ function syncTools() {
     more.open = false;
   }
   unstar.hidden = tab !== "saved";
-  for (const b of [read, del, unstar, remove]) {
+  for (const b of [del, unstar, remove]) {
     b.disabled = none;
   }
+  // Mark read only where it changes something.
+  const fresh = boxes.some((box) => box.checked && box.closest("li").classList.contains("unread"));
+  read.disabled = !fresh;
   more.classList.toggle("disabled", direct && none);
   const what = (one, many) => none ? " (select items first)" : n === 1 ? ` the selected ${one}` : ` ${n} selected ${many}`;
-  named(read, none ? "Mark read (select items first)" : `Mark${what("conversation", "conversations")} read`);
+  named(read, none ? "Mark read (select items first)" : !fresh ? "Mark read (nothing unread is selected)" : `Mark${what("conversation", "conversations")} read`);
   named(del, `Delete${what("conversation", "conversations")}`);
   named(unstar, `Unstar${what("letter", "letters")}`);
   named(remove, `Remove${what("person", "people")}`);
