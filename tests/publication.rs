@@ -1059,8 +1059,8 @@ fn the_reader_app_rendering_vector_is_stable() {
         "a bookmark's note form (a note makes it a note on its place): {lists}"
     );
     assert!(
-        lists.contains(r#"<span class="bookmark-name">Bookmark 1 · "#),
-        "numbered, with its place in the book: {lists}"
+        lists.contains(r#"<span class="bookmark-name">2% · Глава 1</span>"#),
+        "named by its place and section: {lists}"
     );
     assert!(
         lists.contains(r#"placeholder="Note">a &#60;note&#62;</textarea>"#),

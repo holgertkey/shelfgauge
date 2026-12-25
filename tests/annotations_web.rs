@@ -403,15 +403,17 @@ async fn marks_bookmarks_notes_and_export() {
             "{read}"
         );
     }
-    // A bookmark: its number and place, over the start of its line.
+    // A bookmark: its place in percent and its section, over the start of its line.
     assert!(
         read.contains(&format!(
-            "href=\"/book/{id}/read?at={p21}&#38;from=mark\" data-mark-link><span class=\"bookmark-name\">Bookmark 1 · "
+            "href=\"/book/{id}/read?at={p21}&#38;from=mark\" data-mark-link><span class=\"bookmark-name\">"
         )),
         "{read}"
     );
     assert!(
-        read.contains("%</span><span class=\"bookmark-place\">Paragraph 2.1: the brown fox"),
+        read.contains(
+            "% · Chapter 2</span><span class=\"bookmark-place\">Paragraph 2.1: the brown fox"
+        ),
         "{read}"
     );
     assert!(
@@ -802,7 +804,8 @@ async fn notes_on_places() {
     assert_eq!(reply.json()["bookmark"], true, "{}", reply.body);
     let read = server.ok(&format!("/book/{id}/read")).await;
     assert!(
-        !read.contains("class=\"note-item\"") && read.contains("Bookmark 2"),
+        !read.contains("class=\"note-item\"")
+            && read.matches("class=\"bookmark-item\"").count() == 2,
         "{read}"
     );
     let reply = server

@@ -403,19 +403,19 @@
   display: none;
 }
 
-/* A bookmark: its number and place in the book, with the start of the line there as
-   a muted second line. */
+/* A bookmark: its place in the book and its section, with the start of the line there
+   as a muted second line; each on one line. */
 .annotation-links .bookmark-name,
 .annotation-links .bookmark-place {
   display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .annotation-links .bookmark-place {
-  overflow: hidden;
   color: var(--muted);
   font-size: 0.85rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 /* The textarea a copy goes through where the clipboard API is missing (reader.js). */

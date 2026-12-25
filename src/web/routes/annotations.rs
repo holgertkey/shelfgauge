@@ -34,9 +34,8 @@ use crate::annotations::lists::ListItem;
 pub(crate) use crate::annotations::lists::Lists;
 use shelfgauge_core::annotations::export::ExportHead;
 
-/// A book's bookmarks (in the order they were made), marks and notes (in book order;
-/// see [`Lists::new`]); with the book's `text`, items carry
-/// their [`ListItem::progress`].
+/// A book's bookmarks, marks and notes, in book order (see [`Lists::new`]); with the
+/// book's `text`, items carry their [`ListItem::progress`].
 pub(crate) fn annotation_lists(
     urls: &Urls,
     book: &BookDetails,
@@ -50,7 +49,6 @@ pub(crate) fn annotation_lists(
         href: urls.read_mark(book_id, a.anchor.start_block, a.anchor.start_offset),
         label: a.label(),
         place: String::new(),
-        created_at: a.created_at,
         note: a.note().unwrap_or("").to_owned(),
         text: a.quote.text.clone(),
         section_title: a.section_title.clone(),

@@ -19,11 +19,10 @@ pub struct ListItem {
     /// Where it is in the book.
     pub href: String,
     /// The text of the link ([`label`]); for a bookmark, [`Lists::new`] makes it
-    /// `Bookmark <number> · <percent>%` ([`bookmark_label`]).
+    /// `<percent>% · <section>` ([`bookmark_label`]).
     pub label: String,
-    /// A bookmark's place: the start of the line it points to, else the section's
-    /// title (its second line in the list; set by [`Lists::new`]); empty for other
-    /// items.
+    /// A bookmark's place: the start of the line it points to (its second line in the
+    /// list; set by [`Lists::new`]), empty when unknown; empty for other items.
     pub place: String,
     /// The note, empty without one.
     pub note: String,
@@ -35,9 +34,6 @@ pub struct ListItem {
     pub bookmark: bool,
     /// Whether this is a note on a place (no quoted text): listed after the bookmarks.
     pub place_note: bool,
-    /// When it was made (Unix seconds): bookmarks are numbered and listed in this
-    /// order.
-    pub created_at: i64,
     /// Whether its place was not found in the book (the book has changed).
     pub lost: bool,
     /// The anchor: start block id, e.g. `b12`.
@@ -61,11 +57,10 @@ pub struct ListItem {
     pub progress: Option<u64>,
 }
 
-/// A book's bookmarks (in the order they were made), quotes and notes on places (in
-/// book order).
+/// A book's bookmarks, quotes and notes on places, each in book order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lists {
-    /// The bookmarks, numbered in the order they were made.
+    /// The bookmarks.
     pub bookmarks: Vec<ListItem>,
     /// The quotes (marks).
     pub marks: Vec<ListItem>,
@@ -78,10 +73,9 @@ pub struct Lists {
 }
 
 impl Lists {
-    /// Sorts `items` (in book order) into bookmarks, quotes and notes. Quotes and notes
-    /// keep their order; bookmarks are put in the order they were made and labelled
-    /// [`bookmark_label`], with [`ListItem::place`] from their place (never from a
-    /// note).
+    /// Sorts `items` (in book order, which is kept) into bookmarks, quotes and notes.
+    /// Bookmarks are labelled [`bookmark_label`], with [`ListItem::place`] from their
+    /// place (never from a note).
     pub fn new(items: impl IntoIterator<Item = ListItem>, back: String, book: ExportHead) -> Self {
         let mut lists = Self {
             back,
@@ -97,17 +91,10 @@ impl Lists {
                 lists.marks.push(item);
             }
         }
-        // Stable: bookmarks made in the same second stay in book order.
-        lists.bookmarks.sort_by_key(|b| b.created_at);
-        for (i, bookmark) in lists.bookmarks.iter_mut().enumerate() {
+        for bookmark in &mut lists.bookmarks {
             // Its place, never its note (a bookmark of 0.24 can have one).
-            let quote = Quote {
-                text: String::new(),
-                prefix: String::new(),
-                suffix: bookmark.suffix.clone(),
-            };
-            bookmark.place = label(None, &quote, bookmark.section_title.as_deref());
-            bookmark.label = bookmark_label(i + 1, bookmark.progress);
+            bookmark.place = one_line(&words(&bookmark.suffix));
+            bookmark.label = bookmark_label(bookmark.progress, bookmark.section_title.as_deref());
         }
         lists
     }
@@ -212,22 +199,27 @@ pub fn label(note: Option<&str>, quote: &Quote, section_title: Option<&str>) -> 
     }
 }
 
-/// The label of the `number`th bookmark (from 1, in the order they were made), with
-/// its place in whole percent of the main text when `progress` (ten-thousandths) is
-/// known.
+/// The label of a bookmark: its place in whole percent of the main text (`progress`, in
+/// ten-thousandths) and its section's title, whichever is known. It says nothing of the
+/// other bookmarks, so it stays the same when one of them is deleted.
 ///
 /// # Examples
 ///
 /// ```
 /// use shelfgauge_core::annotations::lists::bookmark_label;
 ///
-/// assert_eq!(bookmark_label(1, Some(512)), "Bookmark 1 · 5%");
-/// assert_eq!(bookmark_label(2, None), "Bookmark 2");
+/// assert_eq!(bookmark_label(Some(512), Some("Chapter 1")), "5% · Chapter 1");
+/// assert_eq!(bookmark_label(Some(512), None), "5%");
+/// assert_eq!(bookmark_label(None, Some("Chapter 1")), "Chapter 1");
+/// assert_eq!(bookmark_label(None, None), "Bookmark");
 /// ```
-pub fn bookmark_label(number: usize, progress: Option<u64>) -> String {
-    match progress {
-        Some(progress) => format!("Bookmark {number} · {}%", progress.min(10_000) / 100),
-        None => format!("Bookmark {number}"),
+pub fn bookmark_label(progress: Option<u64>, section_title: Option<&str>) -> String {
+    let percent = progress.map(|p| format!("{}%", p.min(10_000) / 100));
+    let section = section_title.map(one_line).filter(|s| !s.is_empty());
+    match (percent, section) {
+        (Some(percent), Some(section)) => format!("{percent} · {section}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "Bookmark".to_owned(),
     }
 }
 
@@ -262,7 +254,6 @@ mod tests {
             section_title: None,
             bookmark,
             place_note,
-            created_at: 0,
             lost: false,
             start_block: "b1".into(),
             start_offset: 0,
@@ -312,59 +303,52 @@ mod tests {
     }
 
     #[test]
-    fn bookmarks_are_numbered_in_the_order_they_were_made() {
-        let bookmark = |id: &str, created_at: i64, progress: Option<u64>, suffix: &str| ListItem {
-            created_at,
-            progress,
-            suffix: suffix.into(),
-            ..item(id, true, false)
-        };
-        // In book order, as the callers pass them; "late" and "same" were made in the
-        // same second (they keep book order).
+    fn bookmarks_are_named_by_their_place_in_book_order() {
+        let bookmark =
+            |id: &str, progress: Option<u64>, section: Option<&str>, suffix: &str| ListItem {
+                progress,
+                section_title: section.map(Into::into),
+                suffix: suffix.into(),
+                ..item(id, true, false)
+            };
         let mut note = item("n", false, true);
         note.label = "Note's place".into();
-        note.created_at = 1;
-        let lists = Lists::new(
-            [
-                bookmark("early-in-book", 30, Some(512), "It was"),
-                note,
-                bookmark("late", 20, None, "Later"),
-                bookmark("same", 20, Some(9_999), "Last line"),
-                bookmark("first", 10, Some(10_000), "The end"),
-            ],
-            String::new(),
-            ExportHead::default(),
-        );
-        let shown = lists
-            .bookmarks
-            .iter()
-            .map(|b| (b.id.as_str(), b.label.as_str(), b.place.as_str()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            shown,
-            [
-                ("first", "Bookmark 1 · 100%", "The end"),
-                ("late", "Bookmark 2", "Later"),
-                ("same", "Bookmark 3 · 99%", "Last line"),
-                ("early-in-book", "Bookmark 4 · 5%", "It was"),
-            ]
-        );
-        assert_eq!(
-            lists.notes[0].label, "Note's place",
-            "notes keep their label"
-        );
-        assert!(lists.notes[0].place.is_empty());
-
-        // A bookmark of 0.24 with a note: the place is its line, never the note; with
-        // no text there, the section's title.
-        let mut named = bookmark("named", 1, None, "The line");
+        // A bookmark of 0.24 with a note: named by its place, never by the note.
+        let mut named = bookmark("named", Some(9_999), Some("Chapter\n 2"), "The line");
         named.note = "My name for it".into();
         named.label = "My name for it".into();
-        let mut heading = bookmark("heading", 2, None, "");
-        heading.section_title = Some("Chapter 3".into());
-        let lists = Lists::new([named, heading], String::new(), ExportHead::default());
-        assert_eq!(lists.bookmarks[0].place, "The line");
-        assert_eq!(lists.bookmarks[1].place, "Chapter 3");
+        let items = [
+            bookmark("start", Some(512), None, "It was"),
+            note,
+            bookmark("lost", None, Some("Chapter 1"), "Later"),
+            bookmark("heading", Some(3_700), Some("Chapter 1"), ""),
+            named,
+            bookmark("bare", None, Some(" "), ""),
+        ];
+        let shown = |items: Vec<ListItem>| {
+            Lists::new(items, String::new(), ExportHead::default())
+                .bookmarks
+                .into_iter()
+                .map(|b| (b.id, b.label, b.place))
+                .collect::<Vec<_>>()
+        };
+        let all = shown(items.to_vec());
+        let expected = [
+            ("start", "5%", "It was"),
+            ("lost", "Chapter 1", "Later"),
+            ("heading", "37% · Chapter 1", ""),
+            ("named", "99% · Chapter 2", "The line"),
+            ("bare", "Bookmark", ""),
+        ];
+        assert_eq!(
+            all,
+            expected.map(|(id, label, place)| (id.into(), label.into(), place.into()))
+        );
+        // One deleted: the others keep their names.
+        assert_eq!(shown(items[1..].to_vec()), all[1..]);
+        let lists = Lists::new(items, String::new(), ExportHead::default());
+        assert_eq!(lists.notes[0].label, "Note's place");
+        assert!(lists.notes[0].place.is_empty());
     }
 
     #[test]

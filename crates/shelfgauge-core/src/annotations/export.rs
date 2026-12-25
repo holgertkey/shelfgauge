@@ -67,9 +67,8 @@ impl ExportItem<'_> {
 }
 
 /// The library's export of a book: [`MARKER`], title and authors, a warning for an
-/// `orphan` (no book in the library has this content any more), the bookmarks
-/// (numbered in the order of `items`, which has them in the order they were made, as
-/// in the reader: `- [Bookmark 1](link) — <the start of the line there>`), the quotes
+/// `orphan` (no book in the library has this content any more), the bookmarks (named by
+/// their section: `- [Chapter 1](link) — <the start of the line there>`), the quotes
 /// grouped by section, each with its note and a link, then the notes on places, each
 /// with a link to its place. Quotes and notes are plain text paragraphs, not Markdown
 /// block quotes.
@@ -89,14 +88,14 @@ pub fn linked(head: &ExportHead, orphan: bool, items: &[ExportItem]) -> String {
     let notes = of_kind(items, ExportKind::PlaceNote);
     if !bookmarks.is_empty() {
         let _ = writeln!(out, "## Bookmarks\n");
-        for (i, bookmark) in bookmarks.into_iter().enumerate() {
-            let _ = writeln!(
-                out,
-                "- [Bookmark {}]({}) — {}",
-                i + 1,
-                bookmark.href,
-                inline(&bookmark.label)
-            );
+        for bookmark in bookmarks {
+            let name = bookmark.section_title.unwrap_or("Bookmark");
+            let _ = write!(out, "- [{}]({})", inline(name), bookmark.href);
+            // Without a text at its place the label is the name again.
+            if bookmark.label != name {
+                let _ = write!(out, " — {}", inline(&bookmark.label));
+            }
+            out.push('\n');
         }
         out.push('\n');
     }
@@ -558,11 +557,14 @@ mod tests {
         lost.lost = true;
         let mut second = item(ExportKind::Bookmark, "", None, None);
         second.label = "With [brackets]".into();
+        let mut heading = item(ExportKind::Bookmark, "", None, Some("Chapter 2"));
+        heading.label = "Chapter 2".into();
         let items = [
             item(ExportKind::Bookmark, "", None, Some("Chapter 1")),
             item(ExportKind::Quote, "Quoted", Some("Mine"), Some("Chapter 1")),
             lost,
             second,
+            heading,
             item(ExportKind::PlaceNote, "", Some("A thought"), None),
         ];
         assert_eq!(
@@ -570,8 +572,9 @@ mod tests {
             format!(
                 "{MARKER}\n\n# The Book\n\nA. Author\n\n\
                  ## Bookmarks\n\n\
-                 - [Bookmark 1](http://h/book/1/read?at=b3&from=mark) — The start of the line…\n\
-                 - [Bookmark 2](http://h/book/1/read?at=b3&from=mark) — With [brackets]\n\n\
+                 - [Chapter 1](http://h/book/1/read?at=b3&from=mark) — The start of the line…\n\
+                 - [Bookmark](http://h/book/1/read?at=b3&from=mark) — With [brackets]\n\
+                 - [Chapter 2](http://h/book/1/read?at=b3&from=mark)\n\n\
                  ## Quotes\n\n### Chapter 1\n\nQuoted\n\nMine\n\n\
                  [open](http://h/book/1/read?at=b3&from=mark)\n\n\
                  ### Chapter 2\n\nElsewhere\n\n\

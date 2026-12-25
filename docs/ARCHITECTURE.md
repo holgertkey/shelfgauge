@@ -425,9 +425,9 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   sidebar has tabs Contents | Bookmarks | Quotes, the notes on places under "Notes"
   at the end of Bookmarks (the start of each note; the note panel has "Go to the place")
   (no Contents tab when the book has no titled sections or
-  notes). Bookmarks are listed and numbered in the order they were made
-  (`Bookmark 2 · 37%`, without the percent when the place is unknown; `Lists::new`,
-  `bookmark_label`), the start of the line at the place as a muted second line. A
+  notes). Bookmarks are listed in book order, named by their place
+  and section (`37% · Chapter I`, or the one that is known, else `Bookmark`;
+  `Lists::new`, `bookmark_label`; no number, so deleting one renames no other), the start of the line at the place as a muted second line. A
   note written to a bookmark (its pencil in the list) makes the same record a note on
   its place, and an emptied note makes it a bookmark again (`store::set_note`,
   `setNote` in the hub reader); the top bar's bookmark button and the status line's
@@ -438,8 +438,8 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   behind the Origin check.
 - **Export**: one Markdown file per book in `.shelfgauge/annotations/`, regenerated
   atomically from the DB after every change, **one way only** (edits to the file are not
-  read back): bookmarks first (numbered as in the reader,
-  `- [Bookmark 1](link) — <the start of the line>`), then quotes grouped by section with their notes, then
+  read back): bookmarks first (named by their section,
+  `- [Chapter I](link) — <the start of the line>`), then quotes grouped by section with their notes, then
   the notes on places (section `## Notes`), and `?at=b<n>`
   links.
   `shelfgauge annotations export` rewrites all files; generated files carry a marker

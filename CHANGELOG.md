@@ -28,6 +28,9 @@ Build numbers (`+NNN`) do not get their own sections.
 - Letters in Mail are oldest first now, with the newest at the end, next to the reply
   line; **Aa** still offers newest first. In a long conversation a round arrow shows
   while you scroll and goes straight to the first or the last letter.
+- Bookmarks are named by their place and chapter, **37% · Chapter I** instead of
+  **Bookmark 2 · 37%**, and listed in the order of the book, like quotes. Deleting one no
+  longer renames the others. The Markdown files name them by chapter too.
 - On the Bookshelf of the hub reader **from** and the library's name are gray with a pale
   line under them, so the book's title stands out. In letters the writer's name is gray
   like the time beside it, and in color only while the letter is unread.
