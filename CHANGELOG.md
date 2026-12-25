@@ -25,6 +25,9 @@ Build numbers (`+NNN`) do not get their own sections.
   selected. Groups can be selected too, to mark them read: the button is an open
   envelope, on only while something unread is selected. On a phone a tap at the left
   edge of a row selects it.
+- Letters in Mail are oldest first now, with the newest at the end, next to the reply
+  line; **Aa** still offers newest first. In a long conversation a round arrow shows
+  while you scroll and goes straight to the first or the last letter.
 - The members of a group in Mail are in the sidebar instead of above the letters.
   **5 people ›** under the group's name opens them, as does the new button on the
   **Groups** tab. Pressing a person opens your letters with them or starts one. Whoever started the

@@ -35,8 +35,11 @@ you.
   Groups can be marked read the same way. The open envelope marks read; it is off while
   nothing unread is selected.
 - **‹** and **›** above a list page through it.
+- In a long conversation a round arrow shows while you scroll: it goes to the first or the
+  last letter, whichever way you scroll. So do `Home` and `End`.
 - Deleting removes your copy only.
-- **Aa** sets font and size for letters, apart from those for books.
+- **Aa** sets font and size for letters, apart from those for books, and their order:
+  oldest first, or newest first.
 
 ## Groups
 

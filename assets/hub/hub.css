@@ -963,6 +963,53 @@ svg.icon.star {
 .mail-reply .hub-mail-form > [role="status"]:empty {
   display: none;
 }
+/* To the first or last letter: a round button over the reply line, in line with Send
+   (mail.js, setupJump: its place, and `.shown` while the column is scrolled). */
+.mail-jump {
+  position: fixed;
+  right: 1rem;
+  bottom: calc(2.5rem + var(--safe-bottom, 0px));
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  padding: 0;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 0.15);
+  cursor: pointer;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.2s ease, visibility 0s 0.2s;
+}
+.mail-jump.shown {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.2s ease, visibility 0s;
+}
+.mail-jump:hover {
+  color: var(--fg);
+  background: linear-gradient(var(--hover), var(--hover)) var(--bg);
+}
+.mail-jump.up .icon {
+  transform: rotate(180deg);
+}
+/* The target of a tap: 44 px, wider than the circle. */
+.mail-jump::before {
+  position: absolute;
+  inset: -0.25rem;
+  content: "";
+}
+@media (prefers-reduced-motion: reduce) {
+  .mail-jump,
+  .mail-jump.shown {
+    transition: none;
+  }
+}
 /* The quote in the panel: two lines until tapped. */
 .mail-quote-edit p {
   display: -webkit-box;
@@ -984,7 +1031,7 @@ svg.icon.star {
     border-radius: var(--radius) var(--radius) 0 0;
   }
   /* The list of conversations over the column: no reply line over it. */
-  body.sidebar-shown .mail-reply {
+  body.sidebar-shown :is(.mail-reply, .mail-jump) {
     display: none;
   }
 }

@@ -1662,8 +1662,8 @@ function sessionSet(key, value) {
 }
 
 function newestFirst() {
-  // Newest first unless Oldest first was chosen in Aa (2026-12-08, the user's choice).
-  return localGet(ORDER_KEY) !== "old";
+  // Oldest first unless Newest first was chosen in Aa (2026-12-25, the user's choice).
+  return localGet(ORDER_KEY) === "new";
 }
 
 function button(text, fn, { cls = "", status = null } = {}) {
@@ -2722,6 +2722,23 @@ function alignReply() {
   if (column) {
     column.style.paddingBottom = `${panel.getBoundingClientRect().height + 16}px`;
   }
+  placeJump();
+}
+
+/** Puts the round button over the reply line (hidden or not), at the text's right edge. */
+function placeJump() {
+  const jump = document.querySelector(".mail-jump");
+  const text = document.querySelector(".mail-column .text");
+  if (!jump || !text) {
+    return;
+  }
+  jump.style.right = `${Math.max(root.clientWidth - text.getBoundingClientRect().right, 8)}px`;
+  if (replyPanel) {
+    const { panel } = replyPanel;
+    jump.style.bottom = `${parseFloat(getComputedStyle(panel).bottom) + panel.offsetHeight + 12}px`;
+  } else {
+    jump.style.removeProperty("bottom");
+  }
 }
 
 /** Who wrote letter `l` of the conversation with `contact`: "You", or their name. */
@@ -3424,6 +3441,12 @@ async function drawNow() {
   }
   page.shown = key;
   const y = window.scrollY;
+  // Oldest first, read to the end: a letter that comes meanwhile is shown.
+  const letters = open ? conversationOf(open).letters : [];
+  const newest = letters.length ? letters[letters.length - 1].id : null;
+  const follow = same && !newestFirst() && newest !== page.newest
+    && y + window.innerHeight >= root.scrollHeight - 8;
+  page.newest = newest;
   // A field of the form being typed in gets the focus back, with its selection.
   const active = document.activeElement;
   const typing = same && active instanceof HTMLElement && active.closest("#hub-app .hub-mail-form")
@@ -3436,6 +3459,9 @@ async function drawNow() {
   dockReply(open && !want.write && (!inGroup || inGroup.group.state === "joined") ? open : null);
   if (same) {
     window.scrollTo({ top: y });
+    if (follow) {
+      [...document.querySelectorAll(".mail-letter")].pop()?.scrollIntoView({ block: "start" });
+    }
     const field = typing && typing.name ? document.querySelector(`#hub-app .hub-mail-form [name="${typing.name}"]`) : null;
     if (field) {
       field.focus({ preventScroll: true });
@@ -3603,6 +3629,54 @@ function setupFocus() {
   shelfgaugeReader.phone.addEventListener("change", () => {
     updateFits();
     syncSettings();
+  });
+}
+
+const JUMP_MS = 2000;
+
+/**
+ * The round button over a long conversation: it leads to the end the column is scrolled
+ * towards, shows only while that end is more than a screen away, and goes after a pause
+ * (not from under the pointer or the keyboard focus).
+ */
+function setupJump() {
+  const jump = document.querySelector(".mail-jump");
+  if (!jump) {
+    return;
+  }
+  let lastY = window.scrollY;
+  let timer = 0;
+  const hide = () => {
+    clearTimeout(timer);
+    jump.classList.remove("shown");
+  };
+  const rest = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => (jump.matches(":hover, :focus-visible") ? rest() : hide()), JUMP_MS);
+  };
+  window.addEventListener("scroll", () => {
+    const y = window.scrollY;
+    const up = y < lastY;
+    const left = up ? y : root.scrollHeight - window.innerHeight - y;
+    if (!wanted().with || left <= window.innerHeight) {
+      lastY = y;
+      hide();
+      return;
+    }
+    if (Math.abs(y - lastY) < 8) {
+      return;
+    }
+    lastY = y;
+    jump.classList.toggle("up", up);
+    named(jump, up === newestFirst() ? "To the newest letter" : "To the oldest letter");
+    placeJump();
+    jump.classList.add("shown");
+    rest();
+  }, { passive: true });
+  jump.addEventListener("click", () => {
+    // At once: a smooth way through a long conversation takes long and flickers.
+    window.scrollTo({ top: jump.classList.contains("up") ? 0 : root.scrollHeight, behavior: "instant" });
+    hide();
   });
 }
 
@@ -3910,7 +3984,7 @@ function setupSettings() {
     if (input.name === "theme") {
       applyTheme(input.value);
     } else if (input.name === "order") {
-      localSet(ORDER_KEY, input.value === "old" ? "old" : null);
+      localSet(ORDER_KEY, input.value === "new" ? "new" : null);
       draw();
     } else if (input.name in settings.AUTO) {
       settings.setAuto({ [input.name]: input.value });
@@ -4046,6 +4120,7 @@ export async function mailPage(helpers) {
   setupTools();
   setupPager();
   setupFocus();
+  setupJump();
   setupKeys();
   setupFind();
   setupSettings();

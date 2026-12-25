@@ -1745,8 +1745,10 @@ otherwise.
   mode it goes with the top bar; its draft kept per conversation; Reply from a
   letter's menu answers it (`reply_to`) and quotes the words selected in it or its
   first paragraph (`quote`, removable), shown above the reply's text as a link to
-  that letter; a reply typed straight in has neither) and the Aa panel (plus the
-  order of letters, newest first unless Oldest first is chosen,
+  that letter; a reply typed straight in has neither; over the line a round button
+  (`setupJump`) to the end of the letters the column is scrolled towards, shown while
+  that end is more than a screen away and gone after a pause) and the Aa panel (plus the
+  order of letters, oldest first unless Newest first is chosen,
   `shelfgauge-mail-order`): the theme is the whole app's, the text settings (font,
   size, line spacing, width, alignment, the status line) and focus mode are Mail's
   own (`data-own-settings` on the page; theme.js keeps them under

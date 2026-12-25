@@ -6979,6 +6979,8 @@ mod lookup {
             r#"<div class="mail-members" hidden>"#,
             r##"aria-label="Mark read"><svg class="icon" aria-hidden="true"><use href="#i-mail-open">"##,
             r#"<symbol id="i-mail-open""#,
+            r#"<button type="button" class="mail-jump">"#,
+            r#"<symbol id="i-down""#,
             r#"class="icon-button list-members""#,
             r#"class="icon-button list-remove""#,
             r#"class="list-rename" hidden"#,
@@ -7054,6 +7056,12 @@ mod lookup {
             // Mark read is on only with something unread among the checked.
             r#"boxes.some((box) => box.checked && box.closest("li").classList.contains("unread"))"#,
             "read.disabled = !fresh;",
+            // Oldest first by default; the round button to the end scrolled towards; a
+            // letter that comes while the end is in view is shown.
+            r#"return localGet(ORDER_KEY) === "new";"#,
+            r#"up === newestFirst() ? "To the newest letter" : "To the oldest letter""#,
+            "if (!wanted().with || left <= window.innerHeight) {",
+            "const follow = same && !newestFirst() && newest !== page.newest",
             "actions.hidden = boxes.length === 0 && !people;",
             // The members of a group in the sidebar: several removed by one new list,
             // all of them told; a letter begun to another is not readdressed silently;

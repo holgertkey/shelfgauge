@@ -31,6 +31,7 @@ The list is also at the bottom of the Bookshelf and of Explore.
 |---|---|
 | `w` | new letter |
 | `r` | reply |
+| `Home`, `End` | the top and the end of the conversation |
 | `/` or `s` | search your letters |
 | `Ctrl+Enter` | send |
 | `f` | focus mode |
