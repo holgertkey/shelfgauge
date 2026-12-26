@@ -1737,7 +1737,12 @@ otherwise.
   Groups Mark read (on only with something unread checked) and Members; the pager on every tab; Members, or "5 people ›" over
   a group's letters, puts the people of one group (`page.members`, `drawMembers`) in
   place of the list of groups: Invite, Remove (several by one new list) and Rename for
-  the starter, Leave for all; the button again, `Esc` or a tab goes back), focus mode,
+  the starter, Leave for all; the button again, `Esc` or a tab goes back; on Direct
+  the same button is People (`page.people`, `peopleKnown`, `drawPeople`): everyone with a
+  letter to or from the account, also a deleted one (`contact.last_at`), and the members
+  of its groups except those only invited to or declined, made on the device from the
+  records it has; a contact only looked up and a `former` holder are left out; Block and
+  Delete of the checked conversations are in ⋯), focus mode,
   the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an
   arrow for Reply; a letter's Reply (every letter sent, one's own too), Star and

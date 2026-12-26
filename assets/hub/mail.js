@@ -1613,6 +1613,10 @@ const page = {
   groupConvs: [],
   // The group whose people the Groups tab shows in place of its list (its key).
   members: null,
+  // The Direct tab shows People in place of its list.
+  people: false,
+  // The accounts blocked on the hub, once known.
+  blocked: new Set(),
   // The most members of a group on this hub (`[mail] group_members`), once known.
   groupMembers: null,
   mailFrom: null,
@@ -2907,6 +2911,86 @@ function itemCheckbox(label) {
   return [box, mark];
 }
 
+/**
+ * Everyone account `me` had letters or a group with, by name: `{ contact, group }`
+ * (`group`: the name of a group shared). A contact only looked up is not one, nor are
+ * the others of a group not joined, nor the former holder of an address.
+ */
+export function peopleKnown(me, known, conversations, groups) {
+  const people = new Map();
+  const add = (contact, group) => {
+    if (contact.account === me || !contact.address || contact.former) {
+      return;
+    }
+    const entry = people.get(contact.account) || { contact, group: "" };
+    entry.group = entry.group || group;
+    people.set(contact.account, entry);
+  };
+  for (const conv of conversations) {
+    add(conv.contact, "");
+  }
+  for (const contact of known.values()) {
+    // Set by a letter, and kept when the letters are deleted.
+    if (contact.last_at) {
+      add(contact, "");
+    }
+  }
+  for (const g of groups) {
+    if (g.state === "invited" || g.state === "declined") {
+      continue;
+    }
+    for (const m of g.members || []) {
+      add(known.get(m.account) || newContact(m.account, "person", m.address, ""), g.name);
+    }
+  }
+  const key = ({ contact }) => (contact.kind !== "library" && contact.name) || contact.address;
+  return [...people.values()].sort((a, b) => key(a).localeCompare(key(b))
+    || a.contact.address.localeCompare(b.contact.address));
+}
+
+/** The Direct tab: the conversations, or People in their place (`page.people`). */
+function drawPeople() {
+  const el = ui.el;
+  const box = document.querySelector(".mail-known");
+  const list = document.querySelector(".mail-conversations");
+  if (!box || !list) {
+    return;
+  }
+  box.hidden = !page.people;
+  list.hidden = page.people;
+  const ul = box.querySelector(".mail-known-list");
+  if (!page.people) {
+    ul.replaceChildren();
+    return;
+  }
+  const items = peopleKnown(page.p.account, page.contacts, page.conversations, page.groups.values()).map(({ contact, group }) => {
+    const id = contact.account;
+    const conv = page.conversations.find((x) => x.contact.account === id);
+    const last = conv && conv.letters[conv.letters.length - 1];
+    const said = page.blocked.has(id) ? "blocked" : last ? when(last.at) : group || when(contact.last_at);
+    const li = el("li", { "data-id": id }, memberLink(contact, [...who(contact), el("span", { class: "conv-when" }, said)]));
+    if (contact.pending) {
+      li.append(el("span", { class: "badge badge-problem" }, icon("problem"), "keys changed"));
+    }
+    return li;
+  });
+  ul.replaceChildren(...(items.length ? items
+    : [el("li", { class: "hint" }, "No one yet: people are listed here once you have letters or a group with them.")]));
+}
+
+/** Shows People on the Direct tab (`on`), or the conversations again. */
+function showPeople(on) {
+  page.people = on;
+  drawPeople();
+  showTab("direct");
+  document.getElementById("sidebar").scrollTop = 0;
+}
+
+/** The Direct tab is open and shows People. */
+function peopleShown() {
+  return page.people && activeTab() === "direct";
+}
+
 function drawDirect(current) {
   const el = ui.el;
   const ul = document.querySelector(".mail-conversations");
@@ -2939,6 +3023,7 @@ function drawDirect(current) {
     items.push(el("li", { class: "hint" }, "No letters yet. Press the pen (or w) to write one."));
   }
   fill(ul, items);
+  drawPeople();
 }
 
 function drawSaved() {
@@ -3049,8 +3134,11 @@ function showTab(name) {
   syncTools();
 }
 
-/** What the toolbar acts on: the open tab's panel, or the members shown in Groups. */
+/** What the toolbar acts on: the open tab's panel, or the people shown in its place. */
 function listShown() {
+  if (peopleShown()) {
+    return document.querySelector(".mail-known");
+  }
   return membersShown() ? document.querySelector(".mail-members") : document.querySelector(".tab-panel.active");
 }
 
@@ -3092,16 +3180,18 @@ function syncTools() {
   for (const box of boxes) {
     box.closest("li").classList.toggle("selected", box.checked);
   }
-  actions.hidden = boxes.length === 0 && !people;
+  // People is there even with no conversation to check.
+  actions.hidden = boxes.length === 0 && !people && tab !== "direct";
   const ids = checked();
   const n = ids.length;
   const none = n === 0;
-  const direct = tab === "direct";
+  const known = peopleShown();
+  const direct = tab === "direct" && boxes.length > 0;
   const read = actions.querySelector(".list-read");
   const del = actions.querySelector(".list-delete");
   const unstar = actions.querySelector(".list-unstar");
   const more = actions.querySelector(".list-more");
-  read.hidden = tab === "saved" || Boolean(people);
+  read.hidden = tab === "saved" || Boolean(people) || (tab === "direct" && !direct);
   del.hidden = !direct;
   // The people of a group: Remove (one's own group), Rename and Leave behind ⋯.
   const own = Boolean(people) && startedHere(people.group);
@@ -3109,11 +3199,11 @@ function syncTools() {
   const remove = actions.querySelector(".list-remove");
   const members = actions.querySelector(".list-members");
   remove.hidden = !own;
-  members.hidden = tab !== "groups";
-  members.setAttribute("aria-pressed", String(Boolean(people)));
+  members.hidden = tab !== "groups" && tab !== "direct";
+  members.setAttribute("aria-pressed", String(Boolean(people) || known));
   const target = people || tab !== "groups" ? null : membersOf();
-  members.disabled = !people && !target;
-  named(members, people ? "Back to the groups"
+  members.disabled = tab === "groups" && !people && !target;
+  named(members, tab === "direct" ? (known ? "Back to the conversations" : "People") : people ? "Back to the groups"
     : target ? `Members of ${groupConvOf(target).group.name}` : "Members (open or select one group)");
   actions.querySelector(".list-block").hidden = !direct;
   actions.querySelector(".list-rename").hidden = !own;
@@ -3132,7 +3222,7 @@ function syncTools() {
   more.classList.toggle("disabled", direct && none);
   const what = (one, many) => none ? " (select items first)" : n === 1 ? ` the selected ${one}` : ` ${n} selected ${many}`;
   named(read, none ? "Mark read (select items first)" : !fresh ? "Mark read (nothing unread is selected)" : `Mark${what("conversation", "conversations")} read`);
-  named(del, `Delete${what("conversation", "conversations")}`);
+  del.querySelector(".menu-label").textContent = n > 1 ? `Delete ${n}` : "Delete";
   named(unstar, `Unstar${what("letter", "letters")}`);
   named(remove, `Remove${what("person", "people")}`);
   // Block: one or more people (never a library).
@@ -3225,8 +3315,12 @@ function setupTools() {
     }
     draw();
   });
-  // The people of the group shown (`page.members`).
+  // People on Direct; on Groups the people of the group shown (`page.members`).
   actions.querySelector(".list-members").addEventListener("click", () => {
+    if (activeTab() === "direct") {
+      showPeople(!page.people);
+      return;
+    }
     showMembers(membersShown() ? null : membersOf());
   });
   const ofGroup = (selector, fn) => actions.querySelector(selector).addEventListener("click", async () => {
@@ -3303,6 +3397,7 @@ function setupTools() {
     }
     for (const id of ids) {
       await setPerson(page.p, "block", id);
+      page.blocked.add(id);
       await deleteConversation(page.p, id);
     }
     await load();
@@ -4049,10 +4144,14 @@ function setupMenus() {
       event.stopImmediatePropagation();
       return;
     }
-    // Then the members of a group: back to the groups (a field is only left, app.js).
-    if (membersShown() && !panelOpen() && sidebarVisible()
+    // Then the people shown: back to the tab's list (a field is only left, app.js).
+    if ((membersShown() || peopleShown()) && !panelOpen() && sidebarVisible()
       && !event.target.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]")) {
-      showMembers(null);
+      if (peopleShown()) {
+        showPeople(false);
+      } else {
+        showMembers(null);
+      }
       event.stopImmediatePropagation();
     }
   }, true);
@@ -4084,9 +4183,11 @@ function setupTopbar() {
     for (const a of sidebar.querySelectorAll(".reader-tabs a")) {
       a.addEventListener("click", (event) => {
         event.preventDefault();
-        // A tab shows its list: Groups pressed again leaves the members.
+        // A tab shows its list: pressed again it leaves the people.
         page.members = null;
+        page.people = false;
         drawMembers();
+        drawPeople();
         showTab(a.dataset.tab);
       });
     }
@@ -4143,6 +4244,7 @@ export async function mailPage(helpers) {
     page.p = p;
     const kept = (await settings(p).catch(() => null)) || {};
     page.mailFrom = kept.mail_from || null;
+    page.blocked = new Set((kept.blocked || []).map((e) => e.account));
     page.groupMembers = Number(kept.group_members) || null;
     await load();
     // Drafts and the place in the column are kept.

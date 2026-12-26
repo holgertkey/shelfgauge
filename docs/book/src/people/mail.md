@@ -31,9 +31,13 @@ you.
 
 - **⋯ → Star** keeps a letter under **Saved** on all your devices.
 - `/` searches the letters on this device.
-- Select several conversations to mark them read, delete them or block their senders.
+- Select several conversations to mark them read, or to delete them or block their senders
+  in the **⋯** menu.
   Groups can be marked read the same way. The open envelope marks read; it is off while
   nothing unread is selected.
+- The button with two people on the **Direct** tab lists everyone you have had letters or a
+  group with, by name, also when you deleted the letters. Press someone to open your
+  letters with them or to start one. The button again, or `Esc`, goes back.
 - **‹** and **›** above a list page through it.
 - In a long conversation a round arrow shows while you scroll: it goes to the first or the
   last letter, whichever way you scroll. So do `Home` and `End`.

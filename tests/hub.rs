@@ -6991,6 +6991,9 @@ mod lookup {
             r#"<button type="button" class="mail-jump">"#,
             r#"<symbol id="i-down""#,
             r#"class="icon-button list-members""#,
+            r#"<div class="mail-known" hidden>"#,
+            // Delete is in the ⋯ menu, not beside Mark read.
+            r##"<button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete">"##,
             r#"class="icon-button list-remove""#,
             r#"class="list-rename" hidden"#,
             r#"class="list-leave" hidden"#,
@@ -7012,6 +7015,7 @@ mod lookup {
         ] {
             assert!(html.contains(part), "{part} missing in /mail");
         }
+        assert!(!html.contains("icon-button list-delete"));
         // Its text settings and focus mode are its own; the theme is shared (theme.js).
         assert!(html.contains(r#"data-local-settings data-own-settings="shelfgauge-mail-text">"#));
         // Other pages (the shelf) keep the shared ones.
@@ -7060,7 +7064,7 @@ mod lookup {
             // The sidebar's toolbar as the reader's: groups can be checked and marked
             // read, the checked rows are lit, the pager is on every tab.
             "...itemCheckbox(conv.group.name), a);",
-            r#"read.hidden = tab === "saved" || Boolean(people);"#,
+            r#"read.hidden = tab === "saved" || Boolean(people) || (tab === "direct" && !direct);"#,
             r#"classList.toggle("selected", box.checked)"#,
             // Mark read is on only with something unread among the checked.
             r#"boxes.some((box) => box.checked && box.closest("li").classList.contains("unread"))"#,
@@ -7071,7 +7075,13 @@ mod lookup {
             r#"up === newestFirst() ? "To the newest letter" : "To the oldest letter""#,
             "if (!wanted().with || left <= window.innerHeight) {",
             "const follow = same && !newestFirst() && newest !== page.newest",
-            "actions.hidden = boxes.length === 0 && !people;",
+            r#"actions.hidden = boxes.length === 0 && !people && tab !== "direct";"#,
+            // People on Direct: who had letters or a joined group with the account, not
+            // everyone looked up; never the former holder of an address.
+            "if (contact.account === me || !contact.address || contact.former) {",
+            "if (contact.last_at) {",
+            r#"if (g.state === "invited" || g.state === "declined") {"#,
+            "return document.querySelector(\".mail-known\");",
             // The members of a group in the sidebar: several removed by one new list,
             // all of them told; a letter begun to another is not readdressed silently;
             // a drawing keeps the rows checked.

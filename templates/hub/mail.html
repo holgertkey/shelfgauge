@@ -59,13 +59,13 @@
     <label class="select-all-box"><input type="checkbox" class="select-all" title="Select all" aria-label="Select all"><svg class="check-mark" aria-hidden="true"><use href="#i-check"></use></svg></label>
     <button type="button" class="icon-button list-read" title="Mark read" aria-label="Mark read"><svg class="icon" aria-hidden="true"><use href="#i-mail-open"></use></svg></button>
     <button type="button" class="icon-button list-unstar" title="Unstar" aria-label="Unstar"><svg class="icon star" aria-hidden="true"><use href="#i-star"></use></svg></button>
-    <button type="button" class="icon-button list-delete" title="Delete" aria-label="Delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
     <button type="button" class="icon-button list-remove" title="Remove" aria-label="Remove" hidden><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg></button>
     <button type="button" class="icon-button list-members" title="Members" aria-label="Members" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-people"></use></svg></button>
     <details class="list-more">
       <summary class="icon-button" title="More" aria-label="More"><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></summary>
       <div class="menu">
         <button type="button" class="list-block"><svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg><span class="menu-label">Block</span></button>
+        <button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete"></use></svg><span class="menu-label">Delete</span></button>
         <button type="button" class="list-rename" hidden><svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg><span class="menu-label">Rename the group</span></button>
         <button type="button" class="list-leave" hidden><svg class="icon" aria-hidden="true"><use href="#i-export"></use></svg><span class="menu-label">Leave the group</span></button>
       </div>
@@ -86,6 +86,11 @@
 <section class="tab-panel" id="tab-direct" data-tab="direct" aria-label="Direct">
   <h2 class="panel-title">Direct</h2>
   <ul class="annotation-links mail-conversations"></ul>
+  {#- Everyone one had letters or a group with, by the same button. #}
+  <div class="mail-known" hidden>
+    <h3 class="list-title">People</h3>
+    <ul class="annotation-links mail-known-list"></ul>
+  </div>
 </section>
 <section class="tab-panel" id="tab-groups" data-tab="groups" aria-label="Groups">
   <h2 class="panel-title">Groups</h2>

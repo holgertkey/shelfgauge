@@ -1161,6 +1161,8 @@ svg.icon.star {
   background: none;
 }
 .mail-members[hidden],
+.mail-known[hidden],
+.mail-conversations[hidden],
 .mail-groups[hidden],
 .mail-sidebar .select-all-box[hidden],
 .mail-sidebar .list-more[hidden] {
@@ -1169,7 +1171,8 @@ svg.icon.star {
 .list-members[aria-pressed="true"] {
   color: var(--accent);
 }
-.mail-members strong {
+.mail-members strong,
+.mail-known strong {
   font-size: 0.9rem;
   font-weight: 500;
 }
@@ -1177,7 +1180,8 @@ svg.icon.star {
   display: block;
   overflow-wrap: anywhere;
 }
-/* No boxes (someone else's group): no room kept for them. */
+/* No boxes (someone else's group, People): no room kept for them. */
+.mail-known-list li,
 .mail-members-list:not(:has(.item-select)) li {
   padding-left: 0.3rem;
 }
@@ -1207,7 +1211,8 @@ svg.icon.star {
 }
 @media (pointer: coarse) {
   .mail-people,
-  .mail-members .annotation-links a {
+  .mail-members .annotation-links a,
+  .mail-known .annotation-links a {
     min-height: 2.75rem;
   }
 }

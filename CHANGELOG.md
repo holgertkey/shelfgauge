@@ -8,8 +8,15 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+### Added
+
+- **People** in Mail: a button on the **Direct** tab lists everyone you have had letters or
+  a group with, by name, also when the letters are deleted. Pressing someone opens your
+  letters with them or starts one.
+
 ### Changed
 
+- **Delete** for the selected conversations in Mail is in the **⋯** menu, beside **Block**.
 - Explore in the hub reader: the marks **on your shelf**, **asked** and **refused** have
   an icon each and stand at the right edge of the book's last line; the book card shows
   the same mark beside its buttons.
