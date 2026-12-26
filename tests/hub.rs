@@ -6992,6 +6992,7 @@ mod lookup {
             r#"<symbol id="i-down""#,
             r#"class="icon-button list-members""#,
             r#"<div class="mail-known" hidden>"#,
+            r#"class="icon-button list-write""#,
             // Delete is in the ⋯ menu, not beside Mark read.
             r##"<button type="button" class="list-delete"><svg class="icon" aria-hidden="true"><use href="#i-delete">"##,
             r#"class="icon-button list-remove""#,
@@ -7082,6 +7083,11 @@ mod lookup {
             "if (contact.last_at) {",
             r#"if (g.state === "invited" || g.state === "declined") {"#,
             "return document.querySelector(\".mail-known\");",
+            // Write to the people checked: never a library or someone blocked, at most
+            // a group's number, a letter begun to others asked about first.
+            r#"contact.kind === "library" || page.blocked.has(id) ? [] : itemCheckbox"#,
+            "const tooMany = n > 1 && n + 1 > groupMembers();",
+            r#"if (!beginLetter(rows.map((li) => li.dataset.address).join(", "))) {"#,
             // The members of a group in the sidebar: several removed by one new list,
             // all of them told; a letter begun to another is not readdressed silently;
             // a drawing keeps the rows checked.

@@ -2406,6 +2406,30 @@ function membersInOrder(g) {
 }
 
 /**
+ * Makes the New letter one to `to` (addresses as typed). False if one is begun to
+ * someone else and the person keeps it: it is never readdressed without asking.
+ */
+function beginLetter(to) {
+  const draft = page.drafts.get("new");
+  if (draft && (draft.text || "").trim() && draft.to !== to
+    && !confirm(`You began a letter${draft.to ? ` to ${draft.to}` : ""}. Drop it and write to ${to}?`)) {
+    return false;
+  }
+  if (!draft || draft.to !== to) {
+    page.drafts.set("new", { to, text: "" });
+  }
+  return true;
+}
+
+/** On a phone the open sidebar gives way to what was chosen in it. */
+function closeSidebarOnPhone() {
+  if (phone() && document.body.classList.contains("sidebar-shown")) {
+    document.body.classList.remove("sidebar-shown");
+    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
+  }
+}
+
+/**
  * Member `m` as a link, `lines` in it: opens the conversation with them, or New letter
  * to them if there is none.
  */
@@ -2416,16 +2440,10 @@ function memberLink(m, lines) {
   }
   const a = el("a", { href: "#new", title: "Write them a letter" }, ...lines);
   a.addEventListener("click", (event) => {
-    const draft = page.drafts.get("new");
-    // A letter begun to someone else is never readdressed without asking.
-    if (draft && (draft.text || "").trim() && draft.to !== m.address
-      && !confirm(`You began a letter${draft.to ? ` to ${draft.to}` : ""}. Drop it and write to ${m.address}?`)) {
+    if (!beginLetter(m.address)) {
       event.preventDefault();
       event.stopPropagation();
       return;
-    }
-    if (!draft || draft.to !== m.address) {
-      page.drafts.set("new", { to: m.address, text: "" });
     }
     if (wanted().write) {
       draw();
@@ -2968,14 +2986,17 @@ function drawPeople() {
     const conv = page.conversations.find((x) => x.contact.account === id);
     const last = conv && conv.letters[conv.letters.length - 1];
     const said = page.blocked.has(id) ? "blocked" : last ? when(last.at) : group || when(contact.last_at);
-    const li = el("li", { "data-id": id }, memberLink(contact, [...who(contact), el("span", { class: "conv-when" }, said)]));
+    // Boxes on those a letter to several can go to: not a library, nor someone blocked.
+    const li = el("li", { "data-id": id, "data-address": contact.address },
+      ...(contact.kind === "library" || page.blocked.has(id) ? [] : itemCheckbox(nameOf(contact))),
+      memberLink(contact, [...who(contact), el("span", { class: "conv-when" }, said)]));
     if (contact.pending) {
       li.append(el("span", { class: "badge badge-problem" }, icon("problem"), "keys changed"));
     }
     return li;
   });
-  ul.replaceChildren(...(items.length ? items
-    : [el("li", { class: "hint" }, "No one yet: people are listed here once you have letters or a group with them.")]));
+  fill(ul, items.length ? items
+    : [el("li", { class: "hint" }, "No one yet: people are listed here once you have letters or a group with them.")]);
 }
 
 /** Shows People on the Direct tab (`on`), or the conversations again. */
@@ -3186,7 +3207,7 @@ function syncTools() {
   const n = ids.length;
   const none = n === 0;
   const known = peopleShown();
-  const direct = tab === "direct" && boxes.length > 0;
+  const direct = tab === "direct" && !known && boxes.length > 0;
   const read = actions.querySelector(".list-read");
   const del = actions.querySelector(".list-delete");
   const unstar = actions.querySelector(".list-unstar");
@@ -3225,6 +3246,12 @@ function syncTools() {
   del.querySelector(".menu-label").textContent = n > 1 ? `Delete ${n}` : "Delete";
   named(unstar, `Unstar${what("letter", "letters")}`);
   named(remove, `Remove${what("person", "people")}`);
+  // Write: a letter to the people checked; several make a group, oneself counted.
+  const write = actions.querySelector(".list-write");
+  const tooMany = n > 1 && n + 1 > groupMembers();
+  write.hidden = !known || boxes.length === 0;
+  write.disabled = none || tooMany;
+  named(write, tooMany ? `Write (a group has at most ${groupMembers()} people, you included)` : `Write to${none ? " people (select them first)" : what("person", "people")}`);
   // Block: one or more people (never a library).
   const block = actions.querySelector(".list-block");
   block.disabled = none || ids.some((id) => (page.contacts.get(id) || {}).kind === "library");
@@ -3365,6 +3392,20 @@ function setupTools() {
     }
     await removeFromGroup(page.p, g.key, ids);
     await load();
+    return true;
+  });
+  run(".list-write", async (ids) => {
+    const rows = [...document.querySelectorAll(".mail-known-list li[data-id]")].filter((li) => ids.includes(li.dataset.id));
+    if (rows.length === 1) {
+      // One person: as a press on them, their letters or a new one.
+      const link = rows[0].querySelector("a");
+      return link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    }
+    if (!beginLetter(rows.map((li) => li.dataset.address).join(", "))) {
+      return false;
+    }
+    closeSidebarOnPhone();
+    location.hash = "new";
     return true;
   });
   run(".list-read", async (ids) => {
@@ -3665,11 +3706,9 @@ function setupFocus() {
   // On a phone a conversation or letter chosen in the open sidebar closes it.
   document.addEventListener("click", (event) => {
     const link = event.target.closest(".sidebar a[href]");
-    if (!phone() || !link || link.closest(".reader-tabs") || !document.body.classList.contains("sidebar-shown")) {
-      return;
+    if (link && !link.closest(".reader-tabs")) {
+      closeSidebarOnPhone();
     }
-    document.body.classList.remove("sidebar-shown");
-    document.querySelector(".sidebar-toggle")?.setAttribute("aria-expanded", "false");
   });
   // On a touch screen a tap on the column shows or hides the top bar and the reply
   // line (as a tap in the reader's text); not on a link, a button, a menu or a field,

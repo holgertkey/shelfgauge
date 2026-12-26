@@ -1741,7 +1741,9 @@ otherwise.
   the same button is People (`page.people`, `peopleKnown`, `drawPeople`): everyone with a
   letter to or from the account, also a deleted one (`contact.last_at`), and the members
   of its groups except those only invited to or declined, made on the device from the
-  records it has; a contact only looked up and a `former` holder are left out; Block and
+  records it has; a contact only looked up and a `former` holder are left out; its pen
+  (`list-write`) begins a New letter to the people checked, several of them a group
+  (`beginLetter`; no box on a library or someone blocked); Block and
   Delete of the checked conversations are in ⋯), focus mode,
   the keys (`f`,
   `/`, `w`, `r`, `Esc`; the top bar's pen for New letter and, in a conversation, an

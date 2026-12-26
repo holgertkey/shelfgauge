@@ -12,7 +12,8 @@ Build numbers (`+NNN`) do not get their own sections.
 
 - **People** in Mail: a button on the **Direct** tab lists everyone you have had letters or
   a group with, by name, also when the letters are deleted. Pressing someone opens your
-  letters with them or starts one.
+  letters with them or starts one. Select several people and press the pen to start a group
+  with them.
 
 ### Changed
 

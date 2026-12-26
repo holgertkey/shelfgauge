@@ -37,7 +37,8 @@ you.
   nothing unread is selected.
 - The button with two people on the **Direct** tab lists everyone you have had letters or a
   group with, by name, also when you deleted the letters. Press someone to open your
-  letters with them or to start one. The button again, or `Esc`, goes back.
+  letters with them or to start one. To start a group, select several people and press the
+  pen above the list. The button again, or `Esc`, goes back.
 - **‹** and **›** above a list page through it.
 - In a long conversation a round arrow shows while you scroll: it goes to the first or the
   last letter, whichever way you scroll. So do `Home` and `End`.

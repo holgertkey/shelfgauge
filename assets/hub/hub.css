@@ -1180,8 +1180,8 @@ svg.icon.star {
   display: block;
   overflow-wrap: anywhere;
 }
-/* No boxes (someone else's group, People): no room kept for them. */
-.mail-known-list li,
+/* No boxes (someone else's group, only libraries): no room kept for them. */
+.mail-known-list:not(:has(.item-select)) li,
 .mail-members-list:not(:has(.item-select)) li {
   padding-left: 0.3rem;
 }
