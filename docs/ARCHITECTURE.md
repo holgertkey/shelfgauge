@@ -2434,7 +2434,10 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   flagged (`offline:<publication>`; see "Books kept on the device"; the shelf shows
   no badge for it since 0.23.0); the shelf deletes the copies of books that left it;
   forgetting the pairing deletes all. `manifest.webmanifest` (standalone,
-  start URL and scope = the base path) makes the reader installable — on iOS a home
+  start URL and scope = the base path) makes the reader installable; `theme.js` keeps
+  `<meta name="theme-color">` at the background of the theme shown, for the phone's
+  status bar, and the manifest has no `theme_color`, since Chrome would paint the
+  navigation bar with it under every theme — on iOS a home
   screen app escapes Safari's 7-day eviction of unused sites; the unpaired page says
   that cleared data means pairing again. The shell answers at the base path with and
   without a trailing slash.

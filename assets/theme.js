@@ -341,6 +341,16 @@ const shelfgaugeReader = (() => {
       root.dataset.theme = autoTheme();
     }
     applyCustom();
+    paintStatusBar();
+  }
+
+  // Gives the phone's status bar the background of the theme shown, on the pages with
+  // `<meta name="theme-color">` (the hub's reader app; the browser follows the tag).
+  function paintStatusBar() {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.content = getComputedStyle(root).getPropertyValue("--bg").trim();
+    }
   }
 
   // Applies the Custom theme's palette when it is the theme shown, and removes it

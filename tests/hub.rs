@@ -3753,6 +3753,8 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         assert_eq!(json["start_url"], format!("{prefix}/"));
         assert_eq!(json["scope"], format!("{prefix}/"));
         assert_eq!(json["display"], "standalone");
+        // It would paint the navigation bar in one color under every theme.
+        assert!(json.get("theme_color").is_none(), "{json}");
         // Chrome refuses to install without 192 and 512 pixel raster icons.
         for size in ["192x192", "512x512"] {
             let icon = json["icons"]
@@ -3779,6 +3781,23 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
             )),
             "{page}"
         );
+        // The status bar's color: theme.js finds the tag above it and fills it in.
+        for path in [
+            "/".to_owned(),
+            format!("/r/{}", "0".repeat(32)),
+            "/mail".into(),
+        ] {
+            let html = hub.get(&format!("{prefix}{path}"), None).await.body;
+            let html = String::from_utf8(html).unwrap();
+            let meta = html.find(r#"<meta name="theme-color""#);
+            let style = html.find("/assets/style.css");
+            let theme = html.find("/assets/theme.js");
+            assert!(meta.is_some() && meta < theme && style < theme, "{html}");
+        }
+        let theme = hub.get(&format!("{prefix}/assets/theme.js"), None).await;
+        let theme = String::from_utf8(theme.body).unwrap();
+        assert!(theme.contains("applyCustom();\n    paintStatusBar();"));
+        assert!(theme.contains(r#"meta[name="theme-color"]"#));
         // The shelf's top bar leads to This device; the reading view has not that, but
         // its home link, the outline logo (a phone only), leads to the Bookshelf.
         assert!(page.contains(r#"class="icon-button home-link""#), "{page}");

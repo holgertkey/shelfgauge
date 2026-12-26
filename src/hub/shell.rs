@@ -313,7 +313,9 @@ fn manifest_text(base: &str) -> String {
         "scope": format!("{base}/"),
         "display": "standalone",
         "background_color": "#ffffff",
-        "theme_color": "#ffffff",
+        // No `theme_color`: Chrome paints the installed app's navigation bar with it
+        // whatever theme is chosen; without it the bar follows the phone's dark mode.
+        // The status bar gets the theme's color from the page (theme.js).
         // Chrome installs the app only with 192 and 512 pixel raster icons; the
         // padded PNGs also serve as maskable icons on Android.
         "icons": [
