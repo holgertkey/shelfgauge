@@ -80,6 +80,9 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   // Until this time a scroll comes from the layout (a reflow, the place put back), not
   // the reader: it is no jump for the reading position.
   let layoutScrollUntil = 0;
+  // A scroll this soon after the reader's gesture, or after the last scroll of one (a
+  // fling goes on without the finger), is the reader's own (the top bar in focus mode).
+  const HAND_SCROLL_MS = 500;
 
   const article = document.querySelector("article.reader");
   const text = article && article.querySelector(".text");
@@ -4818,11 +4821,24 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
       }
     }, { signal });
 
-    // Focus mode: the top bar comes back on scroll up and at the top edge.
+    // Focus mode: the top bar comes back on scroll up and at the top edge, when the
+    // reader scrolls. The browser moves the page too: at the end of a part when the
+    // window gets taller (its own bar about the network gone), or when the text above
+    // the window gets shorter.
+    let handUntil = 0;
+    for (const type of ["touchmove", "wheel", "keydown", "mousedown"]) {
+      window.addEventListener(type, () => {
+        handUntil = Date.now() + HAND_SCROLL_MS;
+      }, { capture: true, passive: true, signal });
+    }
     let lastY = window.scrollY;
     window.addEventListener("scroll", () => {
       const y = window.scrollY;
       const delta = y - lastY;
+      const byHand = Date.now() < handUntil;
+      if (byHand) {
+        handUntil = Date.now() + HAND_SCROLL_MS;
+      }
       // A page turn, or a selection being made (the reader holds still).
       if (Date.now() < pageTurnUntil || selecting()) {
         lastY = y;
@@ -4832,7 +4848,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
         return;
       }
       lastY = y;
-      peek(delta < 0 || y <= 0);
+      const back = delta < 0 || y <= 0;
+      if (byHand || !back) {
+        peek(back);
+      }
     }, { passive: true, signal });
     document.addEventListener("mousemove", (event) => {
       if (!focused() || panelOpen() || selecting()) {

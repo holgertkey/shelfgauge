@@ -81,6 +81,8 @@ Build numbers (`+NNN`) do not get their own sections.
 - After the screen went off or the browser was minimized, a phone that had dropped the
   page showed the book at the place where it had been opened, and a few seconds later
   that place replaced the reading position. The book is at the line you left now.
+- In focus mode the top bar could appear by itself, for example at the end of a chapter
+  when the phone went offline or online. Only your own scroll up shows it now.
 
 ## [0.28.0] - 2026-12-21
 

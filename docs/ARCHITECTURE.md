@@ -553,7 +553,8 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   5/10/30 minutes, 10 by default, after the last page turn, scroll, tap or key, and is
   taken again when the page is shown; without the API, over plain HTTP, the setting
   is shown disabled; the background is the color theme) and a focus mode (no sidebar, top bar
-  shown on scroll up, a running head with the current chapter, and a status line of
+  shown when the reader scrolls up (within `HAND_SCROLL_MS` of a gesture or of its last
+  scroll; not when the browser moves the page itself), a running head with the current chapter, and a status line of
   constant length with the progress and a track over the whole book with chapter and
   bookmark ticks that jumps on click; while the top bar is shown, page numbers
   instead: of the book and of the chapter of the ticks, a page being a turn of the

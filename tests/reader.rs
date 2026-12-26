@@ -1275,6 +1275,29 @@ async fn the_cut_line_is_found_across_the_column() {
     assert!(reader_js.contains("!leafCache[0].isConnected"));
 }
 
+/// In focus mode only the reader's own scroll up shows the top bar, not a scroll the
+/// browser makes itself (the window got taller at the end of a part, as when a phone's
+/// browser takes away its bar about the network, or the text above got shorter).
+#[tokio::test]
+async fn only_the_readers_scroll_shows_the_top_bar() {
+    let lib = TestLibrary::new();
+    let server = lib.server("/", whole());
+    let reader_js = server
+        .ok("/assets/reader.js")
+        .await
+        .body
+        .replace("\r\n", "\n");
+    for part in [
+        "for (const type of [\"touchmove\", \"wheel\", \"keydown\", \"mousedown\"]) {\n      window.addEventListener(type, () => {\n        handUntil = Date.now() + HAND_SCROLL_MS;",
+        // A fling goes on without the finger.
+        "if (byHand) {\n        handUntil = Date.now() + HAND_SCROLL_MS;",
+        "if (byHand || !back) {\n        peek(back);",
+    ] {
+        assert!(reader_js.contains(part), "{part} missing in reader.js");
+    }
+    assert!(!reader_js.contains("peek(delta < 0"));
+}
+
 /// A scroll down lights the reading place: the line reading goes on from, after the
 /// last whole line at the bottom (that line itself when no whole text line follows it:
 /// an image or a table, the end of the part, a short scroll). A scroll up, back to what
