@@ -14,6 +14,8 @@ Build numbers (`+NNN`) do not get their own sections.
   a group with, by name, also when the letters are deleted. Pressing someone opens your
   letters with them or starts one. Select several people and press the pen to start a group
   with them.
+- In a book in the hub reader an envelope at the left edge of the status line, shown with
+  the page numbers, means unread letters. Pressing it opens Mail.
 
 ### Changed
 

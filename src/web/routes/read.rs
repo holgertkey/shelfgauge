@@ -215,7 +215,7 @@ fn page(
             ),
             max_text: config.annotations.max_text_length,
             max_note: config.annotations.max_note_length,
-            unsent_mark: false,
+            hub_marks: false,
         },
         lists: annotation_lists(urls, book, &annotations, current, Some(&text)),
         find: FindPanel {

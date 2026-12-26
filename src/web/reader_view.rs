@@ -52,8 +52,8 @@ pub(crate) struct ReaderView {
     pub(crate) saved_position: Option<String>,
     pub(crate) max_text: u32,
     pub(crate) max_note: u32,
-    /// The hub: the status line's mark for marks and places not sent yet.
-    pub(crate) unsent_mark: bool,
+    /// The hub: the status line's marks (places not sent yet, unread letters).
+    pub(crate) hub_marks: bool,
 }
 
 impl ReaderView {
@@ -79,7 +79,7 @@ impl ReaderView {
             saved_position: None,
             max_text: limits.max_text_length,
             max_note: limits.max_note_length,
-            unsent_mark: true,
+            hub_marks: true,
         }
     }
 

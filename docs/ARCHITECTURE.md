@@ -2165,7 +2165,7 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
   reader controls, `.sidebar-head`, `.reader`, `.running-head`, `.status-line`,
   `#reader-settings`: every element's tag, `id`, classes, `data-*` names, `title`
   and `aria-label`, in order) and allows only a listed set of differences, each with
-  its reason (the hub's `.status-unsent`; the text, the parts' bars and the track's
+  its reason (the hub's `.status-marks`; the text, the parts' bars and the track's
   ticks, which the hub's app fills in; the card's title and the article's saved
   position and progress, set by `hub.js`). The library leaves out the Contents tab
   of a book without contents, the hub's app removes it. `partials/sidebar_resizer.html`
@@ -2343,7 +2343,10 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   (`keep-fonts`). My account shows the queue's state ("Downloading 2 of 5 books",
   "Paused: Data Saver is on", …) and whether marks wait to be sent; the reader's
   status line shows `i-cloud-off` while records wait after a failed push (`Sync`), gone
-  after a push that went through. Offline, a book not on the device says it comes by
+  after a push that went through. Beside it an envelope (`.status-mail`, a link to Mail)
+  shows while there are unread letters, by the same count as the Mail tab
+  (`mail.refreshTab`): of the letters already taken in on this device, so one that comes
+  while reading waits for the Bookshelf or Mail. Both only with the page numbers. Offline, a book not on the device says it comes by
   itself (All on the shelf) or offers **Download when online**; Explore names the
   day of the kept catalog (`kept_at` of its index). No Background Fetch or
   (Periodic) Background Sync: Chromium only and experimental (MDN, 2026-11-25).

@@ -44,8 +44,8 @@ enum Allowed {
 /// the test: write a control of the reader in the partials, once.
 const ALLOWED: &[Allowed] = &[
     Allowed::HubOnly(
-        ".status-unsent",
-        "marks and places waiting on the device for the internet: the hub's app only",
+        ".status-marks",
+        "places waiting on the device for the internet, unread letters: the hub's app only",
     ),
     Allowed::NoContents(
         "[data-tab=toc]",
@@ -475,7 +475,7 @@ async fn a_control_on_one_side_only_is_found() {
     let status = "<span class=\"status-progress\">";
     let changed = library.replacen(
         status,
-        &format!("<span class=\"status-unsent\" hidden></span>{status}"),
+        &format!("<span class=\"status-marks\"></span>{status}"),
         1,
     );
     let caught = std::panic::catch_unwind(|| differences(&changed, &hub));

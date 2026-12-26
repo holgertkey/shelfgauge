@@ -445,34 +445,62 @@
   background: transparent;
 }
 
-/* Marks and places saved here wait for the internet (hub.js `Sync`): a small mark
-   shown only with the page numbers (reader.css), at the line's left edge so the
+/* Marks and places saved here wait for the internet (hub.js `Sync`), and letters not
+   read yet (mail.js `refreshTab`): small marks shown only with the page numbers (reader.css), at the line's left edge so the
    numbers stay in the middle; the track keeps the whole line. */
 .status-line .bar {
   position: relative;
 }
 
-.status-line .status-unsent {
+.status-line .status-marks {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   display: none;
+  gap: 0.6em;
   align-items: center;
   color: var(--muted);
 }
 
-.status-line .status-unsent .icon {
+.status-marks > * {
+  display: inline-flex;
+  align-items: center;
+}
+
+.status-marks > [hidden] {
+  display: none;
+}
+
+.status-marks .icon {
   width: 1em;
   height: 1em;
 }
 
-:root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),
-:root.page-fits .status-line.has-pages:not(.returning) .status-unsent:not([hidden]) {
+.status-marks .status-mail {
+  color: inherit;
+  pointer-events: auto;
+}
+
+.status-marks .status-mail:hover {
+  color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  /* A finger's target; the line keeps its height and the marks their places. */
+  .status-marks .status-mail {
+    min-height: 2.75rem;
+    padding: 0 1rem;
+    margin: 0 -1rem;
+  }
+}
+
+:root.topbar-peek .status-line.has-pages:not(.returning) .status-marks,
+:root.page-fits .status-line.has-pages:not(.returning) .status-marks {
   display: inline-flex;
 }
 
-:root:has(.topbar :focus-visible) .status-line.has-pages:not(.returning) .status-unsent:not([hidden]) {
+:root:has(.topbar :focus-visible) .status-line.has-pages:not(.returning) .status-marks {
   display: inline-flex;
 }
 
@@ -1125,7 +1153,7 @@ svg.icon.star {
   text-align: center;
 }
 /* Letters waiting to be sent: the mark at the status line's left edge, always. */
-.mail-column ~ .status-line .status-unsent:not([hidden]) {
+.mail-column ~ .status-line .status-marks {
   display: inline-flex;
 }
 .hub-mail-settings label.check {

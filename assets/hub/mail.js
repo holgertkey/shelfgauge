@@ -4296,13 +4296,25 @@ export async function mailPage(helpers) {
   }
 }
 
-/** Puts the unread count into the Mail tab of the page, if there is one. */
+/**
+ * Shows the unread letters kept here: their number in the page's Mail tab, or in a book
+ * the envelope in the status line (`.status-mail`, its number in the hint only).
+ */
 export async function refreshTab() {
   const tab = document.querySelector("a[data-mail-tab]");
-  if (!tab) {
+  const mark = document.querySelector(".status-mail");
+  if (!tab && !mark) {
     return;
   }
   const n = await unread(await store.current().catch(() => null)).catch(() => 0);
+  if (mark) {
+    mark.href = `${store.base}/mail`;
+    mark.title = n === 1 ? "1 unread letter" : `${n} unread letters`;
+    mark.hidden = n === 0;
+  }
+  if (!tab) {
+    return;
+  }
   tab.textContent = n ? `Mail (${n})` : "Mail";
   if (n) {
     tab.setAttribute("aria-label", `Mail, ${n} unread`);

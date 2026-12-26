@@ -3439,10 +3439,11 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     let css = hub.get("/assets/hub.css", None).await;
     assert_eq!(css.status, StatusCode::OK);
     assert_eq!(css.headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
-    // The waiting mark shows with the page numbers only, never beside the track.
+    // The waiting mark and the envelope of unread letters show with the page numbers
+    // only, never beside the track.
     // Checked out with CRLF on Windows: the multi-line checks expect LF.
     let hub_css = String::from_utf8_lossy(&css.body).replace("\r\n", "\n");
-    assert!(hub_css.contains(".status-line .status-unsent {\n  position: absolute;"));
+    assert!(hub_css.contains(".status-line .status-marks {\n  position: absolute;"));
     // The library of a book is quieter than its title; a letter's name is gray, in the
     // accent color only while the letter is unread.
     assert!(hub_css.contains(
@@ -3452,9 +3453,15 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     assert!(
         hub_css.contains(".mail-letter.unread .mail-letter-head strong {\n  color: var(--accent);")
     );
-    assert!(hub_css.contains(
-        ":root.topbar-peek .status-line.has-pages:not(.returning) .status-unsent:not([hidden]),"
-    ));
+    assert!(
+        hub_css.contains(":root.topbar-peek .status-line.has-pages:not(.returning) .status-marks,")
+    );
+    assert!(hub_css.contains(".status-marks > [hidden] {\n  display: none;"));
+    // The envelope says that there are letters, as the Mail tab counts them; how many
+    // is in its hint only. Counted again on coming back to the book.
+    let mail_js = String::from_utf8(hub.get("/assets/mail.js", None).await.body).unwrap();
+    assert!(mail_js.contains("mark.hidden = n === 0;"));
+    assert!(mail_js.contains("mark.href = `${store.base}/mail`;"));
     // A part opened without reloading drops the way back with its x, so the status line
     // shows the track again (the way between parts, shared with the library).
     let parts_js = String::from_utf8(hub.get("/assets/parts.js", None).await.body).unwrap();
@@ -3472,6 +3479,11 @@ async fn the_reader_shell_tells_nothing_about_publications() {
     // hub.js has one binding named `parts` (the way between parts): a local one hid it
     // from the opening's Continue button.
     let hub_js = String::from_utf8(hub.get("/assets/hub.js", None).await.body).unwrap();
+    assert!(hub_js.contains("const letters = () => mail.refreshTab()"));
+    assert!(
+        hub_js
+            .contains(r#"addEventListener("pageshow", (event) => event.persisted && letters());"#)
+    );
     let bindings = [
         "const parts ",
         "let parts ",

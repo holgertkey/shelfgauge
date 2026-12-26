@@ -3037,6 +3037,12 @@ function prepareReader(book, item, p) {
   // Books ahead while reading, in the reader's idle moments.
   sync.onSynced = () => startAhead({ idle: true });
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
+  // Unread letters in the status line, from what is kept here; again on coming back
+  // to the page, when they may have been read.
+  const letters = () => mail.refreshTab().catch(() => {});
+  letters();
+  addEventListener("pageshow", (event) => event.persisted && letters());
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && letters());
   // The way between parts (assets/parts.js): reader.js waits for its start there,
   // once per part shown in this page.
   parts = window.shelfgaugeParts.init({

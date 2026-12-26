@@ -39,6 +39,8 @@ you.
   group with, by name, also when you deleted the letters. Press someone to open your
   letters with them or to start one. To start a group, select several people and press the
   pen above the list. The button again, or `Esc`, goes back.
+- In a book, a small envelope at the left of the page numbers means unread letters; press it
+  to open Mail. It shows in focus mode, together with the top bar.
 - **‹** and **›** above a list page through it.
 - In a long conversation a round arrow shows while you scroll: it goes to the first or the
   last letter, whichever way you scroll. So do `Home` and `End`.
