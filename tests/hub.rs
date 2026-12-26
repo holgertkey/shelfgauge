@@ -4675,8 +4675,28 @@ async fn the_reader_pushes_the_position_when_reading_stops() {
     for part in [
         "const saving = settlePlace(leaving);",
         "if (leaving && !saving && source.leaving) {",
-        "window.addEventListener(\"pagehide\", leave, { signal });",
+        "window.addEventListener(\"pagehide\", () => {\n      going = true;\n      leave();",
         "onAbort(leave);",
+    ] {
+        assert!(reader.contains(part), "{part} missing in reader.js");
+    }
+}
+
+/// A hidden page the browser drops and loads again opens at the place it showed, not
+/// at the one its address names, and does not save that one over a newer position.
+#[tokio::test]
+async fn a_page_loaded_again_opens_at_the_place_it_showed() {
+    let hub = TestHub::open();
+    let answer = hub.get("/assets/reader.js", None).await;
+    let reader = String::from_utf8(answer.body)
+        .unwrap()
+        .replace("\r\n", "\n");
+    for part in [
+        "history.replaceState(Object.assign({}, history.state, { sgReading }), \"\");",
+        "if (!going) {\n          noteShown();\n        }\n        leave();",
+        "if (!leaving) {\n      noteShown();",
+        "scrollToPlace(kept.block, offset);",
+        "if (!atSaved) {\n        holdAt(kept.block, kept.offset);",
     ] {
         assert!(reader.contains(part), "{part} missing in reader.js");
     }

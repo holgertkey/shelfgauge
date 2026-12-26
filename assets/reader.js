@@ -1684,7 +1684,8 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   //   move the position;
   // - a page opened from a bookmark, a quote or a search result (`from=mark`,
   //   `hit=`), or a jump to a bookmark or quote within the part, holds the position
-  //   until the reader has read on a page past that place;
+  //   until the reader has read on a page past that place; so does a page loaded again
+  //   at the place it showed (`shownPlace`) when that is not the saved one;
   // - never inside notes, never while "Back to text" waits (`leftReturn`), and never
   //   the place already saved (the page opens at the saved place: just opening a book
   //   on one device does not overwrite a newer position from another one).
@@ -1845,11 +1846,32 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     lastPlace = restored.place;
   }
 
+  // Keeps the place shown in the history entry (`sgReading`). A phone may drop a hidden
+  // page (the screen off, the browser minimized) and load its address again, which
+  // still names the place the page was opened at.
+  function noteShown() {
+    const place = placeNow();
+    if (place) {
+      const sgReading = { block: place.block.id, offset: place.offset };
+      history.replaceState(Object.assign({}, history.state, { sgReading }), "");
+    }
+  }
+
+  // The place `noteShown` left in this history entry, `{ block, offset }`, or null.
+  function shownPlace() {
+    const kept = history.state && history.state.sgReading;
+    const block = kept && !placed && BLOCK_ID.test(kept.block) && document.getElementById(kept.block);
+    return block ? { block, offset: Number.isInteger(kept.offset) && kept.offset > 0 ? kept.offset : 0 } : null;
+  }
+
   // Saves the place now if it may be; `leaving`: the page is hidden or left (sent
   // with `keepalive`, no later try). The promise of the save, or null. Leaving
   // without a new place to save tells the source (`leaving`, the hub's reader: a
   // place saved before and not yet sent goes now).
   function settle(leaving) {
+    if (!leaving) {
+      noteShown();
+    }
     const saving = settlePlace(leaving);
     if (leaving && !saving && source.leaving) {
       source.leaving();
@@ -1926,8 +1948,13 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
   }
 
   function setupPosition() {
-    const offset = restoreOffset();
-    setupRescroll(offset);
+    let offset = restoreOffset();
+    const kept = shownPlace();
+    if (kept) {
+      offset = kept.offset;
+      scrollToPlace(kept.block, offset);
+    }
+    setupRescroll(offset, kept && kept.block);
     // Going on to the next or the previous part.
     document.addEventListener("click", (event) => {
       const link = event.target.closest(".reader-nav a[rel='next'], .reader-nav a[rel='prev']");
@@ -1945,7 +1972,11 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     // from there counts at once, as after a page turn.
     const atSaved = restored && placeKey(restored.place) === saved;
     jumpAt = sequential || atSaved ? 0 : Date.now();
-    if (opened.get("from") === "mark" || opened.has("hit")) {
+    if (kept) {
+      if (!atSaved) {
+        holdAt(kept.block, kept.offset);
+      }
+    } else if (opened.get("from") === "mark" || opened.has("hit")) {
       const id = decodeURIComponent(window.location.hash.slice(1));
       holdAt(BLOCK_ID.test(id) ? document.getElementById(id) : null, offset || 0);
     }
@@ -2053,9 +2084,20 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
     const leave = () => settle(true);
     // Another part shown in this page: as when the page is left.
     onAbort(leave);
-    window.addEventListener("pagehide", leave, { signal });
+    let going = false;
+    window.addEventListener("pagehide", () => {
+      going = true;
+      leave();
+    }, { signal });
+    window.addEventListener("pageshow", () => {
+      going = false;
+    }, { signal });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
+        // Not after `pagehide`: the history may be at the next page already.
+        if (!going) {
+          noteShown();
+        }
         leave();
       }
     }, { signal });
@@ -2063,10 +2105,10 @@ function shelfgaugeReaderStart(signal, { placed = false } = {}) {
 
   // Late images or fonts above the target block shift the layout: scroll to the block
   // (to the line at `offset` in it, unless null) again unless the reader has scrolled
-  // meanwhile.
-  function setupRescroll(offset) {
+  // meanwhile. `block`: that block, else the address's.
+  function setupRescroll(offset, block) {
     const id = decodeURIComponent(window.location.hash.slice(1));
-    const target = BLOCK_ID.test(id) && document.getElementById(id);
+    const target = block || BLOCK_ID.test(id) && document.getElementById(id);
     if (!target || placed) {
       return;
     }

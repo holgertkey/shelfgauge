@@ -490,7 +490,10 @@ in the core crate), `src/web/routes/annotations.rs`, `assets/reader.js`/`reader.
   already saved (the read page carries it as `data-saved-position`, so opening a book
   without moving does not overwrite a newer position from another device). Leaving
   through a link waits briefly for the save; pages with Continue links reload when
-  shown from the browser's page cache. Last write wins; a save always gets a time
+  shown from the browser's page cache. The place shown is also kept in the history entry
+  (`sgReading` in `history.state`, at every stop and when the page is hidden): a page the
+  browser dropped while hidden and loads again by its address opens there, and when
+  that is not the saved position it holds it, as a bookmark does. Last write wins; a save always gets a time
   after the stored position's (`max(now, stored + 1)`, the hub reader's `changedAt`
   likewise), so a place read here wins over a position pulled from a device whose
   clock runs ahead. A deep link's target block flashes (the highlight fades). The book card offers "Continue reading"

@@ -75,6 +75,9 @@ Build numbers (`+NNN`) do not get their own sections.
   note of that document instead of its own. Such a document is now one note per heading.
   The library reads its books again once after the update; bookmarks and quotes stay in
   place. A book already on a phone keeps the old notes until it is sent to the hub again.
+- After the screen went off or the browser was minimized, a phone that had dropped the
+  page showed the book at the place where it had been opened, and a few seconds later
+  that place replaced the reading position. The book is at the line you left now.
 
 ## [0.28.0] - 2026-12-21
 
