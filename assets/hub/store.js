@@ -146,21 +146,15 @@ function done(request) {
 }
 
 async function run(database, stores, mode, fn) {
-  // Debug builds: a transaction another tab holds up.
-  const slow = self.sgLog && setTimeout(() => self.sgLog("database waits", mode, stores.join()), 1000);
   const t = (await database).transaction(stores, mode);
   const finished = new Promise((resolve, reject) => {
     t.oncomplete = resolve;
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error("aborted"));
   });
-  try {
-    const result = await fn(t);
-    await finished;
-    return result;
-  } finally {
-    clearTimeout(slow);
-  }
+  const result = await fn(t);
+  await finished;
+  return result;
 }
 
 /** A transaction on the database of account `p`. */
