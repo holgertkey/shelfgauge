@@ -53,9 +53,6 @@ let wasm = null;
 // { cat, generation, entries, key } of the catalog shown.
 let shown = null;
 let p = null;
-// The account asked for with `?lib=` (a card opened from a shelf of every library),
-// kept in the Showcase's own links; null for the account shown.
-let lib = null;
 let status = "";
 // Book ids (hex) on the person's shelf → publication id.
 let shelved = new Map();
@@ -196,9 +193,9 @@ async function keptCatalog(account, library) {
   return kept.ready;
 }
 
-/** The card of a shelf item of account `account` in Explore, in the catalog it came from. */
-export async function cardUrl(account, item) {
-  const q = new URLSearchParams({ book: await bookId(c.unbase64url(item.content_key)), lib: account.account });
+/** The card of a shelf item of the active account in Explore, in the catalog it came from. */
+export async function cardUrl(item) {
+  const q = new URLSearchParams({ book: await bookId(c.unbase64url(item.content_key)) });
   const library = lender(item);
   if (library) {
     q.set("from", library);
@@ -552,9 +549,6 @@ function params() {
 /** The Showcase URL with `fields` (null values left out). */
 function url(fields = {}) {
   const q = new URLSearchParams();
-  if (lib || other) {
-    q.set("lib", p.account);
-  }
   if (other) {
     q.set("from", other.library);
   }
@@ -1021,16 +1015,13 @@ function heading() {
     nodes.push(switchNode);
   }
   // Find a library: the way to other libraries' catalogs, which open here (in the
-  // switch once one granted access). Looked up as the current account, so only on
-  // its own Explore.
-  if (!lib) {
-    const find = ui.el("a", { class: "hub-find-tab", href: `${base}/to`, title: "Look a library up by its address" }, "+ Find a library");
-    if (switchNode) {
-      switchNode.querySelector(".hub-find-tab")?.remove();
-      switchNode.append(find);
-    } else {
-      nodes.push(ui.el("p", { class: "muted hub-find-link" }, find, " by its address"));
-    }
+  // switch once one granted access).
+  const find = ui.el("a", { class: "hub-find-tab", href: `${base}/to`, title: "Look a library up by its address" }, "+ Find a library");
+  if (switchNode) {
+    switchNode.querySelector(".hub-find-tab")?.remove();
+    switchNode.append(find);
+  } else {
+    nodes.push(ui.el("p", { class: "muted hub-find-link" }, find, " by its address"));
   }
   if (other) {
     nodes.push(ui.el("p", { class: "muted" }, `The books ${other.name} `, ui.el("span", { class: "muted" }, `<${other.address}>`), ` shows to other libraries.${updated}`));
@@ -1061,14 +1052,14 @@ function librarySwitch(grants) {
     return null;
   }
   const nav = ui.el("nav", { class: "hub-showcase-tabs hub-library-switch", "aria-label": "Libraries" });
-  const home = ui.el("a", { href: `${base}/showcase?${new URLSearchParams({ lib: p.account })}` }, ui.libraryName(p));
+  const home = ui.el("a", { href: `${base}/showcase` }, ui.libraryName(p));
   if (!other) {
     home.className = "active";
     home.setAttribute("aria-current", "page");
   }
   nav.append(home);
   for (const value of grants) {
-    const a = ui.el("a", { href: access.otherCatalogUrl(p, value), title: value.address }, value.name || value.address);
+    const a = ui.el("a", { href: access.otherCatalogUrl(value), title: value.address }, value.name || value.address);
     if (other && other.library === value.library) {
       a.className = "active";
       a.setAttribute("aria-current", "page");
@@ -1239,7 +1230,7 @@ function waitingForAnswers() {
  */
 function poll() {
   clearTimeout(pollTimer);
-  if (pollAbort || document.hidden || !waitingForAnswers()) {
+  if (pollAbort || document.hidden || store.replaced() || !waitingForAnswers()) {
     return;
   }
   const controller = new AbortController();
@@ -1287,15 +1278,11 @@ function watchVisibility() {
 
 /**
  * The Showcase page; `helpers` are the shelf page's (`el`, `icon`, `show`, `notice`,
- * `syncAccount`, `libraryName`, `unreachable`, `signedOut`).
+ * `syncAccount`, `libraryName`, `unreachable`, `signedOut`, `dropAccount`).
  */
 export async function showcasePage(helpers) {
   ui = helpers;
-  const asked = params().get("lib");
-  const chosen = asked ? await store.account(asked) : null;
-  p = chosen || await store.current();
-  const current = await store.current();
-  lib = chosen && current && chosen.account !== current.account ? chosen.account : null;
+  p = await store.current();
   if (!p) {
     ui.show(...ui.signedOut());
     return;
@@ -1337,7 +1324,7 @@ export async function showcasePage(helpers) {
     p = await ui.syncAccount(p);
   } catch (e) {
     if (e instanceof store.Unpaired) {
-      ui.show(...ui.signedOut());
+      await ui.dropAccount(p);
       return;
     }
   }

@@ -67,7 +67,9 @@ export async function all(p) {
 
 /** Keeps `value` and pushes it (to the person's other devices). */
 async function keep(p, value) {
-  value.updated_at = nowS();
+  // Always newer than the version before it, also within one second: between equal
+  // times the bytes decide (store.js `newer`), and a request sent could be "sending" again.
+  value.updated_at = Math.max(nowS(), Number(value.updated_at || 0) + 1);
   await store.write(p, KIND, value.library, value);
   store.push(p).catch(() => {});
 }
@@ -444,9 +446,9 @@ export async function absorb(p) {
   return taken;
 }
 
-/** Explore with the catalog of the library of `value`, as account `p`. */
-export function otherCatalogUrl(p, value) {
-  return `${store.base}/showcase?${new URLSearchParams({ lib: p.account, from: value.library })}`;
+/** Explore with the catalog of the library of `value`. */
+export function otherCatalogUrl(value) {
+  return `${store.base}/showcase?${new URLSearchParams({ from: value.library })}`;
 }
 
 /** The libraries account `p` has access to (their `access` records). */
@@ -528,7 +530,7 @@ export async function panel(p, ui, library, keys, redraw) {
       }, line));
     }
     if (state === "granted") {
-      actions.append(el("a", { class: "button primary", href: otherCatalogUrl(p, value) }, "Open its catalog"), " ");
+      actions.append(el("a", { class: "button primary", href: otherCatalogUrl(value) }, "Open its catalog"), " ");
       // When it is usually online: only once access is granted (S7), from its
       // catalog kept here.
       const kept = await store.catalogGet(p, `x/${value.library}/index`).catch(() => null);
@@ -616,7 +618,7 @@ export async function listSection(p, ui) {
       el("span", { class: "muted" }, `<${value.address}>`), el("br"),
       el("span", {}, stateText(value, name)));
     if (stateOf(value) === "granted") {
-      item.append(" ", el("a", { href: otherCatalogUrl(p, value) }, "Open its catalog"));
+      item.append(" ", el("a", { href: otherCatalogUrl(value) }, "Open its catalog"));
     }
     list.append(item);
   }

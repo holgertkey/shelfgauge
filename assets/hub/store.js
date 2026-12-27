@@ -1,11 +1,12 @@
 // The hub reader's state in this browser and its calls to the hub.
 //
-// A browser holds the accounts of one person, one per library (Phase 30): the
-// registry database "shelfgauge-reader" has
+// A browser holds the accounts of one person, of one library or several (Phase 30);
+// one of them is active (V3 Phase 53.3). The registry database "shelfgauge-reader" has
 // - "accounts": { account, library, library_name, handle, name, role, device, token,
 //   aes, mac, personal: { key_id, aes, mac } | null, older: [{ key_id, aes, mac }],
 //   ring: { iv, sealed }, keys:
-//   { <key_id>: AES CryptoKey }, devices_seen, password_seen, device_label, added_at }
+//   { <key_id>: AES CryptoKey }, devices_seen, password_seen, device_label, added_at,
+//   used_at }
 //   — device_label this device's name from the last device list (opened; "" without
 //   one, absent before the first list); aes and mac
 //   are non-extractable CryptoKeys of the account key, personal those of the newest
@@ -13,8 +14,9 @@
 //   reset), older the other generations this device holds (V3 Phase 43: their
 //   records are read and moved to the newest), ring the account's key slots (crypto.js encodeSlots)
 //   sealed under this browser's device key, opened only to reseal them (a new
-//   password, Add a device); keys the library key generations;
-// - "app": "current" → the account shown, "device_key" → this browser's device key
+//   password, Add a device); keys the library key generations; used_at when it was
+//   last active (ms; absent before V3 Phase 53.3);
+// - "app": "current" → the active account, "device_key" → this browser's device key
 //   (a non-extractable AES-GCM CryptoKey: the raw keys never rest here in clear).
 // Each account has its own database "shelfgauge-account-<account>":
 // - "state": "seq" → the cursor of the last pull, "synced_at" → when a pull last
@@ -310,24 +312,105 @@ async function reopenKept(p) {
 /** Thrown when a mark is made on a device that does not hold the personal key. */
 export class NoPersonalKey extends Error {}
 
-/** The account shown (the last chosen, else the oldest), or null without one. */
-export async function current() {
+/** When account `a` was last active here (ms), or came here. */
+export function usedAt(a) {
+  return a.used_at || a.added_at || 0;
+}
+
+/** The last used of `all`, or null. */
+function lastUsed(all) {
+  return all.reduce((best, a) => (!best || usedAt(a) > usedAt(best) ? a : best), null);
+}
+
+/** The active account of this browser (the last chosen, else the last used), or null. */
+async function active() {
   const all = await accounts();
   const chosen = await reg(["app"], "readonly", (t) => done(t.objectStore("app").get("current")));
-  return all.find((a) => a.account === chosen) || all[0] || null;
+  return all.find((a) => a.account === chosen) || lastUsed(all);
 }
 
-/** Shows account `id` from now on. */
-export function setCurrent(id) {
-  return reg(["app"], "readwrite", (t) => t.objectStore("app").put(id, "current"));
+// The account this page was opened with (V3 Phase 53.3): another tab may make another
+// one active, and what is done here still goes to this one.
+let pageAccount = null;
+// Whether another account is active by now (`onAccountChange`).
+let replacedHere = false;
+
+/**
+ * The account of this page: the active one when the page first asked, whatever other
+ * tabs switch to since; null without one.
+ */
+export async function current() {
+  const p = (pageAccount && await account(pageAccount)) || await active();
+  pageAccount = p ? p.account : null;
+  return p;
 }
 
-/** Stores account `p` (new or changed) and shows it. */
+/** Whether another tab switched accounts since this page was opened. */
+export function replaced() {
+  return replacedHere;
+}
+
+// Tells the other tabs that the active account may have changed.
+const changes = "BroadcastChannel" in self ? new BroadcastChannel("shelfgauge-account") : null;
+
+function announce() {
+  if (changes) {
+    changes.postMessage("changed");
+  }
+}
+
+/**
+ * Calls `fn(active, replaced, restored)` when another tab may have switched accounts:
+ * `active` the account active now (or null), `replaced` whether it is not this page's,
+ * `restored` for a page the browser kept and shows again (Back).
+ */
+export function onAccountChange(fn) {
+  const look = async (restored) => {
+    const now = await active();
+    replacedHere = (now ? now.account : null) !== pageAccount;
+    fn(now, replacedHere, restored);
+  };
+  if (changes) {
+    changes.addEventListener("message", () => look(false).catch((e) => console.error(e)));
+  }
+  addEventListener("pageshow", (event) => event.persisted && look(true).catch((e) => console.error(e)));
+}
+
+/** Makes account `id` active in the open registry transaction `t`. */
+async function activate(t, id) {
+  const all = t.objectStore("accounts");
+  const app = t.objectStore("app");
+  const before = await done(app.get("current"));
+  const at = Date.now();
+  // The one left was in use until now, the new one is the last used.
+  for (const [key, time] of [[before, at], [id, at + 1]]) {
+    const a = key && await done(all.get(key));
+    if (a) {
+      all.put(Object.assign({}, a, { used_at: time }));
+    }
+  }
+  app.put(id, "current");
+}
+
+/**
+ * Makes account `id` the active one. This page keeps its own account until it is left,
+ * so that it loads anew if the browser keeps it and shows it again (Back).
+ */
+export async function setCurrent(id) {
+  await reg(["accounts", "app"], "readwrite", (t) => activate(t, id));
+  replacedHere = id !== pageAccount;
+  announce();
+}
+
+/** Stores account `p` (new or signed in again) and makes it the active one. */
 export async function saveAccount(p) {
   await reg(["accounts", "app"], "readwrite", (t) => {
     t.objectStore("accounts").put(p);
-    t.objectStore("app").put(p.account, "current");
+    return activate(t, p.account);
   });
+  pageAccount = p.account;
+  replacedHere = false;
+  announce();
   return p;
 }
 
@@ -338,28 +421,58 @@ export async function updateAccount(p, fields) {
   return now;
 }
 
+/** The publications account `p` has here: its shelf, copies and books kept whole. */
+async function publicationsOf(p) {
+  const ids = new Set();
+  for (const item of await shelf(p)) {
+    ids.add(item.publication);
+  }
+  for (const copy of await copies(p)) {
+    ids.add(copy.publication);
+  }
+  // Earlier publications of shelf books kept here (hub.js `keptCopy`).
+  for (const id of (await offlineMarks(p)).keys()) {
+    ids.add(id);
+  }
+  return ids;
+}
+
 /**
  * Forgets account `p` here: its records, outbox, book file copies, downloaded
- * publications and keys. Other accounts stay.
+ * publications (but those another account here has too) and keys. Other accounts stay;
+ * if `p` was the active one, the last used of them becomes active.
  */
 export async function forget(p) {
-  const publications = new Set();
+  let publications = new Set();
   try {
-    for (const item of await shelf(p)) {
-      publications.add(item.publication);
-    }
-    for (const copy of await copies(p)) {
-      publications.add(copy.publication);
-    }
-    // Earlier publications of shelf books kept here (hub.js `keptCopy`).
-    for (const id of (await offlineMarks(p)).keys()) {
-      publications.add(id);
+    publications = await publicationsOf(p);
+    for (const a of await accounts()) {
+      if (a.account !== p.account) {
+        (await publicationsOf(a)).forEach((id) => publications.delete(id));
+      }
     }
   } catch (e) {
-    // Its database is broken or gone: only the registry row is left to delete.
+    // A database is broken or gone: no download is dropped that may be another
+    // account's (hub.js `dropUnshelved` drops what is on no shelf).
+    publications = new Set();
   }
   await dropBlobs((id) => publications.has(id));
-  await reg(["accounts"], "readwrite", (t) => t.objectStore("accounts").delete(p.account));
+  await reg(["accounts", "app"], "readwrite", async (t) => {
+    const app = t.objectStore("app");
+    t.objectStore("accounts").delete(p.account);
+    if ((await done(app.get("current"))) === p.account) {
+      const next = lastUsed((await done(t.objectStore("accounts").getAll())).filter(current_format));
+      if (next) {
+        app.put(next.account, "current");
+      } else {
+        app.delete("current");
+      }
+    }
+  });
+  if (pageAccount === p.account) {
+    pageAccount = null;
+  }
+  announce();
   const name = accountDbName(p.account);
   const opened = databases.get(name);
   databases.delete(name);

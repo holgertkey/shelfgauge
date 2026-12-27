@@ -182,32 +182,81 @@
   font-size: 0.85rem;
 }
 
-/* My account in the top bar: the account's initials on its color (hub.js,
-   showAccountAvatar), as the library's profile avatar; the button keeps the size it
-   has with the person icon. */
-.device-link:has(.avatar) {
-  padding: 2px;
+/* The avatar's menu (hub.js, showAccountMenu): the library's profile menu
+   (`.profile-menu`, style.css) with the accounts of this browser. */
+.account-menu > summary {
+  align-items: center;
+  color: var(--fg);
+}
+
+.account-menu .menu {
+  width: max-content;
+  max-width: min(22rem, calc(100vw - 1.5rem));
+  max-height: calc(100vh - var(--topbar-height) - 1rem);
+  max-height: calc(100dvh - var(--topbar-height) - 1rem);
+  overflow-y: auto;
+}
+
+.account-menu .menu .menu-account {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.5rem 0.9rem;
+}
+
+.account-menu .menu .menu-current,
+.account-menu .menu .menu-accounts {
+  border-bottom: 1px solid var(--border);
+}
+
+.account-menu .menu .menu-accounts {
+  border-top: 1px solid var(--border);
+}
+
+.account-menu .menu .avatar {
+  flex: none;
+}
+
+.menu-lines {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.menu-current .menu-person {
+  font-weight: 600;
+}
+
+.menu-lines .menu-library,
+.menu-lines .menu-expiry {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+/* Unread letters of an account that is not active, among those on this device. */
+.menu-unread {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  background: var(--accent);
   border-radius: 50%;
 }
 
-.device-link .avatar {
-  width: 26px;
-  height: 26px;
-}
-
-/* The top bar's way to My account, at its right end. */
+/* The avatar's menu at the right end of the top bar. */
 .topbar:not(:has(.search)) > .theme-select {
   margin-left: auto;
 }
 
 @media (max-width: 48rem) {
   /* The theme select is hidden there. */
-  .topbar:not(:has(.search)) > .device-link,
+  .topbar:not(:has(.search)) > .account-menu,
   .topbar:not(:has(.search)) > .hub-open-file {
     margin-left: auto;
   }
 
-  .topbar > .hub-open-file + .device-link {
+  .topbar > .hub-open-file + .account-menu {
     margin-left: 0;
   }
 
@@ -248,21 +297,13 @@
   display: none;
 }
 
-/* Phase 30: notices, the library switcher, small forms of sign-in, invites and My account. */
+/* Phase 30: notices, small forms of sign-in, invites and My account. */
 .hub-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   margin: 0.75rem 0;
-}
-
-.hub-libraries {
-  margin: 0.5rem 0 1rem;
-}
-
-.hub-book .hub-book-library {
-  font-size: 0.85em;
 }
 
 .hub-form {

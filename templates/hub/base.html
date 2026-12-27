@@ -54,11 +54,16 @@
     <option value="wine">Wine</option>
     <option value="custom">Custom</option>
   </select>
-  {%- block device %}
-  <a class="icon-button device-link" href="{{ base }}/device" title="My account" aria-label="My account">
-    <svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg>
-  </a>
-  {%- endblock %}
+  {#- The avatar's menu, on every page (V3 Phase 53.3): the library's profile menu
+      (app.js closes it); hub.js fills in the accounts of this browser. #}
+  <details class="profile-menu account-menu">
+    <summary class="avatar-button" title="My account" aria-label="My account">
+      <svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg>
+    </summary>
+    <div class="menu">
+      <a href="{{ base }}/device">My account</a>
+    </div>
+  </details>
 </header>
 {% block body %}{% endblock %}
 </body>

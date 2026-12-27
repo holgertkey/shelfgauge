@@ -2291,7 +2291,7 @@ function conversationNodes(conv) {
     const name = value.name || fullOf(conv.contact);
     const line = el("p", { class: "hint mail-access" }, access.stateText(value, name));
     if (access.stateOf(value) === "granted") {
-      line.append(" ", el("a", { href: access.otherCatalogUrl(p, value) }, "Open its catalog"));
+      line.append(" ", el("a", { href: access.otherCatalogUrl(value) }, "Open its catalog"));
     }
     nodes.push(line);
   }
@@ -4235,9 +4235,14 @@ function setupTopbar() {
   }
 }
 
+/** Whether a letter was begun on this page and not sent (asked about at a switch). */
+export function hasDraft() {
+  return [...page.drafts.values()].some((d) => (d.text || "").trim() || (d.to || "").trim());
+}
+
 /**
  * The page `/mail`: the letters kept here at once, then the hub's new letters.
- * `helpers` are the app's (`el`, `show`, `signedOut`, `syncAccount`).
+ * `helpers` are the app's (`el`, `show`, `dropAccount`, `syncAccount`).
  */
 export async function mailPage(helpers) {
   ui = helpers;
@@ -4291,7 +4296,7 @@ export async function mailPage(helpers) {
     refreshTab();
   } catch (e) {
     if (e instanceof store.Unpaired) {
-      ui.show(...ui.signedOut());
+      await ui.dropAccount(p);
     }
   }
 }

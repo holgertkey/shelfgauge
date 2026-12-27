@@ -2225,10 +2225,38 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   **Sign out**), notices of a new device and of a password changed elsewhere. Several
   accounts per browser: the registry database `shelfgauge-reader` and one database
   `shelfgauge-account-<id>` per account (keys non-extractable, records, outbox,
-  copies); a library switcher and **All shelves** when there are two or more. A link
-  or book file finds its account by the library id in the manifest header and opens
-  the book key with that library key generation (an unknown generation pulls once,
-  then says a newer library key is needed). A `401` drops that account only.
+  copies). A book opens with the library key generation its manifest header names (an
+  unknown one pulls once, then says a newer library key is needed). A `401` drops that
+  account only.
+- **One account is active** (V3 Phase 53.3): all accounts in a browser are one person's
+  (switching asks for no password), several of one library too, and every page shows the
+  active one alone. The avatar's menu (`details.account-menu` in `hub/base.html`, on every
+  page; `showAccountMenu` in `hub.js`) lists them; `switchTo` asks about a letter begun
+  (`mail.hasDraft`), pushes what waits (2 s at most), makes the account active and opens
+  the start of the same tab. The registry keeps `current` and each account's `used_at`:
+  when the active one is signed out or dropped, the last used of the others follows
+  (`store.forget`). Accounts are named by `name.handle` with the library's name.
+  - *A page keeps its account.* `store.current()` is the account active when the page
+    first asked; a switch in another tab arrives over the `BroadcastChannel`
+    `shelfgauge-account` (`store.onAccountChange`): the page says "Now as …" with
+    **Reload**, writes on to its own account, and no longer pulls or downloads ahead. A
+    page the browser kept and shows again (Back) reloads. Each history entry of an open
+    book names the account it was shown as (`sgAccount`); loaded as another one it loses
+    its part and place (`dropOthersPlace`), which would become that account's.
+  - *Accounts not active are not synced*, so that the hub is not shown at every visit
+    that they are one person's. Only what waits in their outbox is pushed, after the
+    active account's sync (`sendOthers`); a push the hub refuses as older pulls that
+    account (Phase 53.6). A letter not sent waits for **Send again** in its own account.
+    The menu's dot counts letters already here; with `expiry_days` on, the menu says when
+    an account was not used here for longer than half of it.
+  - *Books of another account* (`findAccount`): what the active account has here, then the
+    hub asked as the active account, then what the others have here, which offers
+    **Switch and open**. The hub is never asked as another account by itself; a book no
+    account here is known to have offers to try as those of other libraries. A book
+    file of another account's library asks alike (`bookfile.OtherAccount`).
+  - *Signing out* keeps the cached blobs of books another account here has. Sign out of
+    all runs on a fresh `/device`, where no open book writes into an account just
+    forgotten; it names the accounts whose marks could not be sent and asks once more.
 - **Pairing** (`/pair#<secret>.<account key>`; since 0.21.0 only the owner's phone,
   also through `/r/<id>#pair=…`): the fragment is removed from the
   address and the history (`history.replaceState`) before anything else; only the
@@ -2241,13 +2269,13 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   asked for. A `401` forgets the pairing and the records.
 - **Unpaired** browsers make no API call: the shelf and `/r/<id>` say "This device is
   not paired" with instructions, never content.
-- **This device** (`/device`, 0.19.1; the top bar's `device-link`: a person icon in
-  the shared shell, replaced by `hub.js` with the current account's initials on a
+- **This device** (`/device`, 0.19.1; in the avatar's menu, whose button is a person icon
+  in the shared shell, replaced by `hub.js` with the active account's initials on a
   palette color picked by a hash of the account id, `.avatar` of the library; cached by the
-  worker like the other pages; the reading view has not it; its home link, the outline
+  worker like the other pages; the reading view's home link, the outline
   logo shown on a phone, leads back, and so does its sidebar's book link when the
   catalog kept here lacks the book: `linkBookCard` in `hub.js` points it at the book's
-  card in Explore otherwise): the library names (the accounts' library names, else
+  card in Explore otherwise): the active account's address and library name (else
   `@handle`),
   the device name (`GET /api/devices`, the `current` entry, opened with the account
   key), last sync (`state["synced_at"]`, written when a pull reaches the hub's newest

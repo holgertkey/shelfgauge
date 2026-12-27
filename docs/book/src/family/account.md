@@ -1,7 +1,8 @@
 # Your hub account
 
 This chapter is for everyone who reads through a hub. Your account is in the hub reader
-under **My account**, the button at the right of the top bar.
+under **My account**, in the menu of the button with your initials, at the right of the
+top bar.
 
 Your **address**, such as `olga.smiths`, is what you sign in with and what others write
 to. It stays the same for good. How your name is shown can be changed at any time.
@@ -51,16 +52,28 @@ admin's password reset then brings the notes back too, but the admin could also 
 bookmarks, places, letters and contacts in one file. **Import** adds such a file to an
 account, in this library or another. The file is not encrypted.
 
-## In more than one library
+## More than one account
 
-**Another library** in My account signs you in to a second one on the same device. The
-Bookshelf then shows the books of both.
+You can keep several accounts in one browser, of different libraries or of the same one.
+Press the button with your initials at the right of the top bar and choose **Add account**,
+then sign in with that account's address and password. An invite link opened in the same
+browser adds its account too.
 
-One browser is for one person. Before you hand a device to someone else, use **Sign out of
-all**.
+The same menu lists your accounts; press one to switch to it. One account is active at a
+time: the Bookshelf, Explore, Mail, bookmarks, notes and My account are the active
+account's only. A dot beside an account means unread letters that are already on this
+device. New letters come only after you switch.
+
+- Bookmarks and notes you made without a connection are sent later, also after you switch.
+- A link to a book that only another of your accounts has asks first: **Switch and open**.
+- Other open tabs tell you that you switched. What you began there stays in the account it
+  belongs to.
+
+One browser is for one person: switching asks for no password. Before you hand a device to
+someone else, use **Sign out of all**, in the same menu.
 
 ## Leaving
 
-**Sign out of this library** sends what is still waiting and removes the books and keys from
+**Sign out of this account** sends what is still waiting and removes the books and keys from
 this device; the account stays. **Leave the library**, under *Name, password, leaving*,
 deletes your account and everything in it on the hub at once. Export first.

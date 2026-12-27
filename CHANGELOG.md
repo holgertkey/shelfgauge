@@ -16,9 +16,19 @@ Build numbers (`+NNN`) do not get their own sections.
   with them.
 - In a book in the hub reader an envelope at the left edge of the status line, shown with
   the page numbers, means unread letters. Pressing it opens Mail.
+- **Several accounts in one browser** of the hub reader, of different libraries or of the
+  same one. The button with your initials, now also in a book and in Mail, opens a menu
+  with your accounts: press one to switch to it, **Add account** to add one. A dot marks an
+  account with unread letters on this device. Marks made as one account are sent also
+  after you switch to another. A link to a book of another account, or its book file, asks
+  first: **Switch and open**. Other open tabs say that you switched and keep what you began
+  there in the account it belongs to.
 
 ### Changed
 
+- One account at a time in the hub reader: the Bookshelf, Explore, Mail and My account show
+  the active account only. **All shelves** and the list of libraries above the Bookshelf
+  are gone; the menu of the button with your initials takes their place.
 - **Delete** for the selected conversations in Mail is in the **⋯** menu, beside **Block**.
 - Explore in the hub reader: the marks **on your shelf**, **asked** and **refused** have
   an icon each and stand at the right edge of the book's last line; the book card shows
@@ -56,6 +66,14 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- A request for another library's catalog could say **Not sent yet: this device was
+  offline** although it was sent.
+- With two accounts of one library in a browser, a book opened as the older one, so the
+  place and the bookmarks could go to the wrong account. It opens as the active one.
+- Signing out of one account deleted the downloaded books that another account in the
+  same browser also has.
+- **Sign out of all** lost marks that could not be sent without saying so. It names the
+  accounts and asks once more now.
 - In the hub reader installed on a phone the bars above and below the page stayed white
   under every theme. The status bar has the theme's background now, and the navigation
   bar is always dark, so it is never bright under a dark theme. An app installed before

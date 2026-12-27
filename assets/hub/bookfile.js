@@ -94,12 +94,21 @@ function checkFields(sg) {
   }
 }
 
+/** The book file is of another account here: `account` (V3 Phase 53.3). */
+export class OtherAccount extends Error {
+  constructor(account) {
+    super("This book file is for another account on this device.");
+    this.account = account;
+  }
+}
+
 /**
- * Checks book file `file` (a File or Blob), finds the account of its library here and
- * keeps a copy for it on this device. Returns `{ publication, contentKey }`. Throws a
- * BookFileError with a message for the reader.
+ * Checks book file `file` (a File or Blob) and keeps a copy for account `p` on this
+ * device. Returns `{ publication, contentKey }`. Throws an OtherAccount when only
+ * another account here is of the file's library (the one it was made for, else the last
+ * used), or a BookFileError with a message for the reader.
  */
-export async function importFile(file) {
+export async function importFile(file, p) {
   const { entries, sg } = await layout(file);
   if (sg && Number.isInteger(sg.format) && sg.format <= OLD_CONTAINER_VERSION) {
     throw new BookFileError("This book file was made by an older shelfgauge; get it again from your library.");
@@ -111,8 +120,13 @@ export async function importFile(file) {
   if (sg.mime !== MIME) {
     throw new BookFileError("The book file is damaged (another media type).");
   }
-  let p = (await store.accounts()).find((a) => a.library === sg.library);
-  if (!p) {
+  if (p.library !== sg.library) {
+    const others = (await store.accounts())
+      .filter((a) => a.library === sg.library)
+      .sort((a, b) => (b.account === sg.account) - (a.account === sg.account) || store.usedAt(b) - store.usedAt(a));
+    if (others.length) {
+      throw new OtherAccount(others[0]);
+    }
     throw new BookFileError("This book file is from a library this device is not signed in to. Sign in with the address your library's admin gave you.");
   }
   if (!store.libraryKey(p, sg.key_id)) {
@@ -180,7 +194,6 @@ export async function importFile(file) {
   // One copy per book: an earlier file of the same book (still openable by opening
   // it again) gives way to this one.
   await store.dropCopies(p, (copy) => copy.content_key === contentKey && copy.publication !== id);
-  await store.setCurrent(p.account);
   await store.navigatorPersist();
 
   // The marks at export time, then the book on the shelf if it is not there (opening

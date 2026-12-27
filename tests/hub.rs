@@ -3805,13 +3805,9 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         let theme = String::from_utf8(theme.body).unwrap();
         assert!(theme.contains("applyCustom();\n    paintStatusBar();"));
         assert!(theme.contains(r#"meta[name="theme-color"]"#));
-        // The shelf's top bar leads to This device; the reading view has not that, but
-        // its home link, the outline logo (a phone only), leads to the Bookshelf.
+        // The avatar's menu is on every page, also without hub.js a way to My account
+        // (V3 Phase 53.3). The reading view's home link, the outline logo (a phone only), leads to the Bookshelf.
         assert!(page.contains(r#"class="icon-button home-link""#), "{page}");
-        assert!(
-            page.contains(r#"class="icon-button device-link""#),
-            "{page}"
-        );
         let read = hub
             .get(&format!("{prefix}/r/{}", "0".repeat(32)), None)
             .await;
@@ -3832,8 +3828,77 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
             )),
             "{read}"
         );
-        assert!(!read.contains("device-link"), "{read}");
+        let mail = String::from_utf8(hub.get(&format!("{prefix}/mail"), None).await.body).unwrap();
+        for html in [&page, &read, &mail] {
+            assert!(
+                html.contains(r#"<details class="profile-menu account-menu">"#)
+                    && html.contains(&format!(r#"<a href="{prefix}/device">My account</a>"#)),
+                "{html}"
+            );
+        }
     }
+}
+
+/// The states of a request for a catalog follow each other within a second: each
+/// version kept is newer than the one before, or the sync may bring the older back.
+#[test]
+fn a_request_kept_again_is_newer() {
+    let access = include_str!("../assets/hub/access.js");
+    assert!(
+        access.contains("value.updated_at = Math.max(nowS(), Number(value.updated_at || 0) + 1);")
+    );
+}
+
+/// Several accounts in one browser, one of them active (V3 Phase 53.3): nothing of the
+/// others is mixed in, nothing of theirs is lost, and the hub is not told more than
+/// needed. The behaviour itself is checked in a browser (`accounts_smoke.mjs`).
+#[test]
+fn one_account_is_active_in_a_browser() {
+    let hub = include_str!("../assets/hub/hub.js").replace("\r\n", "\n");
+    let store = include_str!("../assets/hub/store.js").replace("\r\n", "\n");
+    let bookfile = include_str!("../assets/hub/bookfile.js");
+    let showcase = include_str!("../assets/hub/showcase.js");
+    let access = include_str!("../assets/hub/access.js");
+    // No page mixes accounts or takes one from its address.
+    for gone in ["All shelves", "?all=1", "showLibrary", "hub-library-switch"] {
+        assert!(!hub.contains(gone), "{gone} is still in hub.js");
+    }
+    for js in [showcase, access] {
+        assert!(!js.contains("lib:") && !js.contains(r#"get("lib")"#));
+    }
+    // A page keeps the account it was opened with, whatever another tab switches to.
+    assert!(store.contains("(pageAccount && await account(pageAccount)) || await active()"));
+    assert!(store.contains(r#"new BroadcastChannel("shelfgauge-account")"#));
+    // Nor does a page left by a switch take the new one (Back shows it again), and an
+    // address shown as another account loses that account's place.
+    assert!(store.contains("replacedHere = id !== pageAccount;"));
+    assert!(hub.contains("{ sgAccount: v.p.account }"));
+    assert!(hub.contains("await dropOthersPlace();\n    let found = await findAccount(id);"));
+    // Forgetting one account keeps the downloads another one has, and the last used of
+    // the others becomes active.
+    assert!(store.contains("(await publicationsOf(a)).forEach((id) => publications.delete(id));"));
+    assert!(store.contains("const next = lastUsed("));
+    // A book or a book file of another account opens only after a switch asked for; the
+    // hub is asked as the active account alone.
+    let find = hub
+        .split_once("async function findAccount(id) {")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .expect("findAccount in hub.js")
+        .0;
+    assert!(find.contains("return { elsewhere: other };"), "{find}");
+    assert!(!find.contains("store.blob(other"), "{find}");
+    assert!(bookfile.contains("throw new OtherAccount(others[0]);"));
+    assert!(!bookfile.contains("setCurrent"));
+    // The accounts not active are only sent for, and only when something waits.
+    let send = hub
+        .split_once("async function sendOthers(p) {")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .expect("sendOthers in hub.js")
+        .0;
+    assert!(send.contains("await store.waiting(a)") && send.contains("await store.push(a)"));
+    assert!(!send.contains("pull") && !send.contains("syncAccount"));
+    // Sign out of all loses no marks without naming them and asking.
+    assert!(hub.contains("Sign out anyway and lose it?"));
 }
 
 #[tokio::test]
@@ -5570,7 +5635,7 @@ async fn the_reader_recovers_without_handing_the_key_to_a_reset_password() {
         r#"smallForm("Start my notes anew", [current, pw], "Start anew","#,
         r#"el("button", { type: "button", class: "danger" }, "Forget old data")"#,
         r#"el("button", { type: "button" }, "Export personal data")"#,
-        "will delete your account on ${deviceDate(info.delete_at)}",
+        "will delete your account ${shortAddress(p)} on ${deviceDate(info.delete_at)}",
     ] {
         assert!(reader.contains(part), "{part} missing in hub.js");
     }

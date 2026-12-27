@@ -1,8 +1,8 @@
 // The hub's reader app: signing in (`/signin`, an address `name.library` and a
 // password), redeeming an invite (`/invite#<secret>.<one-time key>`), pairing the
 // owner's phone (`/pair#<secret>.<account key>`, or a book link with
-// `#pair=<secret>.<key>`), the shelf of each library this browser is signed in to
-// (`/`, with a switcher, All shelves and "Open file" for book files), the library's
+// `#pair=<secret>.<key>`), the shelf of the active account (`/`, with "Open file" for
+// book files; the avatar's menu switches accounts, V3 Phase 53.3), the library's
 // Showcase (`/showcase`, showcase.js), Find a library (`/to#<address>`, lookup.js),
 // My account (`/device`) and the reading view (`/r/<publication id>?part=<n>`) of a hub
 // publication or of a book file's copy kept on this device (bookfile.js).
@@ -56,25 +56,53 @@ function signedOutHelp() {
   ];
 }
 
-// A message shown once on the next page (an account was dropped).
+// A message shown once on the next page (another account is active, one was dropped).
 const FLASH = "shelfgauge-flash";
 
-function setFlash(text) {
+function setFlash(text, { error = false } = {}) {
   try {
-    sessionStorage.setItem(FLASH, text);
+    sessionStorage.setItem(FLASH, JSON.stringify({ text, error }));
   } catch (e) {
     // Not shown then.
   }
 }
 
-function takeFlash() {
+// How long a message left for a page stays over it.
+const FLASH_MS = 8000;
+
+/**
+ * Shows the message left for this page: for a while at the bottom, an error above the
+ * app until it is dismissed.
+ */
+function showFlash() {
+  let flash = null;
   try {
-    const text = sessionStorage.getItem(FLASH);
+    flash = JSON.parse(sessionStorage.getItem(FLASH));
     sessionStorage.removeItem(FLASH);
-    return text;
   } catch (e) {
-    return null;
+    // Nothing to show.
   }
+  if (!flash) {
+    return;
+  }
+  const app = document.getElementById("hub-app");
+  if (flash.error && app) {
+    app.before(notice(flash.text, { error: true, dismiss: () => {} }));
+    return;
+  }
+  const box = floatingNotice(flash.text);
+  if (!flash.error) {
+    setTimeout(() => box.remove(), FLASH_MS);
+  }
+}
+
+/** A message at the bottom over the page, with `action` (a button) and a dismiss. */
+function floatingNotice(text, { action = null, cls = "" } = {}) {
+  const close = el("button", { type: "button", class: "hub-continue-close", title: "Dismiss", "aria-label": "Dismiss" }, "✕");
+  const box = el("div", { class: `hub-continue ${cls}`.trim(), role: "status", lang: "en" }, el("span", {}, text), ...(action ? [action] : []), close);
+  close.addEventListener("click", () => box.remove());
+  document.body.append(box);
+  return box;
 }
 
 /** The library's name of account `p` for the person (its short address if unknown). */
@@ -83,14 +111,40 @@ function libraryName(p) {
   return p.library_name || `@${p.handle}`;
 }
 
+/** The address of account `p` as people read it: `olga.smiths`. */
+function shortAddress(p) {
+  return `${p.name}.${p.handle}`;
+}
+
+/**
+ * How account `p` is named in questions and notices: its address with the library's
+ * name (never the name alone: a browser may hold two accounts of one library).
+ */
+function accountName(p) {
+  return p.library_name ? `${shortAddress(p)} (${p.library_name})` : shortAddress(p);
+}
+
+/** Leaves a line for the next page naming account `p`, added beside others. */
+async function sayAdded(p) {
+  if ((await store.accounts()).length > 1) {
+    setFlash(`Now as ${shortAddress(p)}`);
+  }
+}
+
+/** " Now as olga.smiths." for the account active after another one went, or "". */
+async function nowAs() {
+  const p = await store.current().catch(() => null);
+  return p ? ` Now as ${shortAddress(p)}.` : "";
+}
+
 /**
  * Forgets account `p` here because the hub no longer knows its token (signed out,
  * removed, left or expired: the hub does not say which), with the one message, and
- * reloads.
+ * reloads as the last used of the other accounts.
  */
 async function dropAccount(p) {
   await store.forget(p).catch((e) => console.error(e));
-  setFlash(`This device is no longer signed in to ${libraryName(p)}: it was signed out, or the account was removed or expired. Sign in again if you still belong to it.`);
+  setFlash(`This device is no longer signed in as ${accountName(p)}: it was signed out, or the account was removed or expired. Sign in again if you still belong to it.${await nowAs()}`, { error: true });
   location.reload();
 }
 
@@ -220,6 +274,7 @@ async function pairPage() {
     // Asks the browser to keep the books and keys when space runs low.
     navigator.storage.persist().catch(() => {});
   }
+  await sayAdded(await store.current());
   location.replace(`${base}/`);
 }
 
@@ -374,47 +429,15 @@ function notice(text, { error = false, action = null, dismiss = null } = {}) {
   return node;
 }
 
-/** The library switcher (shown with two or more accounts) and All shelves. */
-function switcher(all, p, showingAll) {
-  if (all.length < 2) {
-    return null;
-  }
-  const select = el("select", { class: "hub-library-switch", "aria-label": "Library" });
-  for (const a of all) {
-    const option = el("option", { value: a.account }, libraryName(a));
-    if (!showingAll && p && a.account === p.account) {
-      option.selected = true;
-    }
-    select.append(option);
-  }
-  const allOption = el("option", { value: "all" }, "All shelves");
-  allOption.selected = showingAll;
-  select.append(allOption);
-  select.addEventListener("change", async () => {
-    if (select.value === "all") {
-      location.assign(`${base}/?all=1`);
-    } else {
-      await store.setCurrent(select.value);
-      location.assign(`${base}/`);
-    }
-  });
-  return el("div", { class: "hub-libraries" }, select);
-}
-
 /**
  * The page's title for screen readers and the tabs Bookshelf | Showcase above the
  * page (styled as the library's Authors | Folders switch, `.modes`). `current` is
- * "shelf" or "showcase"; without `showcase` (all shelves at once: the Showcase is a
- * library's) only Bookshelf. `title` null leaves the title out (a page with its own).
+ * "shelf" or "showcase". `title` null leaves the title out (a page with its own).
  */
-function pageTabs(current, { showcase = true, title = current === "shelf" ? "Bookshelf" : "Explore" } = {}) {
+function pageTabs(current, { title = current === "shelf" ? "Bookshelf" : "Explore" } = {}) {
   const nav = el("nav", { class: "modes hub-tabs", "aria-label": "Pages" });
-  const tabs = [["shelf", "Bookshelf", `${base}/`]];
-  if (showcase) {
-    tabs.push(["showcase", "Explore", `${base}/showcase`]);
-  }
-  // Letters (V3 Phase 53), with the number not read yet from what is kept here.
-  tabs.push(["mail", "Mail", `${base}/mail`]);
+  // Mail (V3 Phase 53) with the number not read yet from what is kept here.
+  const tabs = [["shelf", "Bookshelf", `${base}/`], ["showcase", "Explore", `${base}/showcase`], ["mail", "Mail", `${base}/mail`]];
   for (const [name, text, href] of tabs) {
     const a = el("a", { href }, text);
     if (name === "mail") {
@@ -446,14 +469,14 @@ function shelfList(name, title, books) {
  * "On the shelf". `changed(p)` runs after a book's finished mark or removal changed
  * account `p` here.
  */
-function renderShelf(items, status, { head = [], showLibrary = false, changed = () => {} } = {}) {
+function renderShelf(items, status, { head = [], changed = () => {} } = {}) {
   const reading = items
     .filter((i) => i.position && finishedAt(i.position) === null)
     .sort((a, b) => b.position.updated_at - a.position.updated_at);
   const rest = items
     .filter((i) => !reading.includes(i))
     .sort((a, b) => (a.title || "").localeCompare(b.title || ""));
-  const nodes = [...pageTabs("shelf", { showcase: !showLibrary }), ...head.filter(Boolean)];
+  const nodes = [...pageTabs("shelf"), ...head];
   if (status) {
     nodes.push(el("p", { class: "muted hub-sync", role: "status" }, status));
   }
@@ -465,9 +488,6 @@ function renderShelf(items, status, { head = [], showLibrary = false, changed = 
   const fromLabels = [];
   const item = (i) => {
     const li = bookItem(i);
-    if (showLibrary && i.library) {
-      li.append(el("span", { class: "muted hub-book-library" }, i.library));
-    }
     // The library it came from (at the left), the percentage and the buttons (at the
     // right): a line of their own, whatever the length of the title.
     const row = el("div", { class: "hub-book-row" });
@@ -517,7 +537,7 @@ async function linkCatalogBooks(labels) {
       const found = await inCatalog(account, list.map(([item]) => item));
       for (const [item, label] of list) {
         if (found.has(item.content_key) && label.isConnected) {
-          const a = el("a", { class: "hub-book-from", href: await cardUrl(account, item), title: "This book in Explore" }, label.textContent);
+          const a = el("a", { class: "hub-book-from", href: await cardUrl(item), title: "This book in Explore" }, label.textContent);
           label.replaceWith(a);
         }
       }
@@ -552,7 +572,8 @@ async function shelfItems(p) {
 
 /**
  * Brings account `p` up to date: pushes, pulls, takes new library keys, drops the
- * copies of books that left its shelf. The account as stored now.
+ * copies of books that left its shelf; then what waits of the other accounts goes out
+ * (`sendOthers`). The account as stored now.
  */
 async function syncAccount(p) {
   try {
@@ -576,7 +597,26 @@ async function syncAccount(p) {
   p = await store.takeLibraryKeys(p);
   const shelved = new Set((await store.shelf(p)).map((i) => i.content_key));
   await store.dropCopies(p, (copy) => !shelved.has(copy.content_key)).catch((e) => console.error(e));
+  sendOthers(p).catch((e) => console.error(e));
   return p;
+}
+
+/**
+ * Sends what waits here of the accounts other than `p` (marks made offline before a
+ * switch, V3 Phase 53.3). Only sending, and only when something waits: an account that
+ * is not active is not synced, so that the hub is not shown at every visit that the
+ * accounts are one person's. An account the hub no longer knows stays until it is
+ * switched to.
+ */
+async function sendOthers(p) {
+  if (store.replaced()) {
+    return; // The tab of the active account does it.
+  }
+  for (const a of await store.accounts()) {
+    if (a.account !== p.account && await store.waiting(a).catch(() => 0)) {
+      await store.push(a).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -630,7 +670,7 @@ async function accountNotices(p) {
   const nodes = [];
   try {
     for (const d of await account.newDevices(p)) {
-      nodes.push(notice(`New device added to your account at ${libraryName(p)}: ${d.name || "an unnamed device"} — not you? Remove it in My account.`, {
+      nodes.push(notice(`New device added to your account ${accountName(p)}: ${d.name || "an unnamed device"} — not you? Remove it in My account.`, {
         error: true,
         action: el("a", { href: `${base}/device#devices-${p.account}` }, "My account"),
         dismiss: () => account.seeDevices(p),
@@ -643,7 +683,7 @@ async function accountNotices(p) {
   }
   const info = await store.api("account", {}, p.token).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (info && Number.isFinite(info.delete_at)) {
-    nodes.push(notice(`${libraryName(p)} will delete your account on ${deviceDate(info.delete_at)}: export your data before then.`, {
+    nodes.push(notice(`${libraryName(p)} will delete your account ${shortAddress(p)} on ${deviceDate(info.delete_at)}: export your data before then.`, {
       error: true,
       action: el("a", { href: `${base}/device#keys-${p.account}` }, "My account"),
     }));
@@ -663,13 +703,13 @@ async function accountNotices(p) {
     }));
   }
   if (afterReset) {
-    nodes.push(notice(`Your password at ${libraryName(p)} was reset. Set a new password on this device, so that your notes are sealed under a password only you know.`, {
+    nodes.push(notice(`The password of ${accountName(p)} was reset. Set a new password on this device, so that your notes are sealed under a password only you know.`, {
       error: true,
       action: el("a", { href: `${base}/device#keys-${p.account}` }, "Set a new password"),
     }));
   } else if (changed) {
     const how = changed.via === "reset" ? `with a link from ${libraryName(p)}` : changed.via === "library" ? "on the library's computer" : changed.via === "recovery" ? "with your recovery code" : "on another device";
-    nodes.push(notice(`Your password at ${libraryName(p)} was changed ${how} — not you? Ask the library's admin to reset it and sign out all devices.`, {
+    nodes.push(notice(`The password of ${accountName(p)} was changed ${how} — not you? Ask the library's admin to reset it and sign out all devices.`, {
       error: true,
       dismiss: () => account.seePasswordChange(p),
     }));
@@ -679,26 +719,13 @@ async function accountNotices(p) {
 
 async function shelfPage() {
   acceptDrops();
-  const flash = takeFlash();
   const all = await store.accounts();
-  const showingAll = new URLSearchParams(location.search).has("all") && all.length > 1;
   const head = [];
-  if (flash) {
-    head.push(notice(flash, { error: true }));
-  }
   if (!all.length) {
-    show(...head, ...signedOutHelp());
+    show(...signedOutHelp());
     return;
   }
   let p = await store.current();
-  head.push(switcher(all, p, showingAll));
-  const items = async () => {
-    if (!showingAll) {
-      return shelfItems(p);
-    }
-    const lists = await Promise.all(all.map((a) => shelfItems(a)));
-    return lists.flat();
-  };
   let status = "Updating…";
   // A finished mark or a removal made here: drawn at once, pushed in the background
   // (kept in the outbox while offline), the removed book's downloaded blobs dropped.
@@ -711,7 +738,7 @@ async function shelfPage() {
       }
     });
   };
-  const redraw = async () => renderShelf(await items(), status, { head, showLibrary: showingAll, changed });
+  const redraw = async () => renderShelf(await shelfItems(p), status, { head, changed });
   await redraw();
   // Back from a book (the page kept by the browser): the positions read meanwhile.
   addEventListener("pageshow", (event) => {
@@ -720,22 +747,17 @@ async function shelfPage() {
     }
   });
   status = "";
-  for (const a of showingAll ? all : [p]) {
-    try {
-      const synced = await syncAccount(a);
-      if (!showingAll) {
-        p = synced;
-        head.push(...await accountNotices(p));
-      }
-    } catch (e) {
-      if (e instanceof store.Unpaired) {
-        await dropAccount(a);
-        return;
-      }
-      if (e instanceof store.HubFull) {
-        status = "The hub is full: your marks wait on this device.";
-        continue;
-      }
+  try {
+    p = await syncAccount(p);
+    head.push(...await accountNotices(p));
+  } catch (e) {
+    if (e instanceof store.Unpaired) {
+      await dropAccount(p);
+      return;
+    }
+    if (e instanceof store.HubFull) {
+      status = "The hub is full: your marks wait on this device.";
+    } else {
       if (!unreachable(e)) {
         console.error(e);
       }
@@ -755,7 +777,7 @@ async function shelfPage() {
 let fileStatus = null;
 
 /**
- * "Open file": a button in the top bar of the Bookshelf, next to My account, for the
+ * "Open file": a button in the top bar of the Bookshelf, next to the avatar, for the
  * file picker (and drag and drop on the page); on the page the picker's input and the
  * status line of opening a file (empty, so hidden, until a file is opened).
  */
@@ -767,7 +789,7 @@ function openFileForm() {
     }
     input.value = "";
   });
-  const account = document.querySelector(".topbar .device-link");
+  const account = document.querySelector(".topbar .account-menu");
   if (account && !document.querySelector(".topbar .hub-open-file")) {
     const title = "Open file: a book file (.sgbook) downloaded from your library";
     const button = el("button", { type: "button", class: "icon-button hub-open-file", title, "aria-label": "Open file" });
@@ -777,10 +799,7 @@ function openFileForm() {
     account.before(button);
   }
   const status = el("p", { class: "hub-file-status", role: "status" });
-  if (fileStatus) {
-    status.textContent = fileStatus.text;
-    status.classList.toggle("error", fileStatus.error);
-  }
+  drawFileStatus(status);
   return el("div", { class: "hub-open" }, input, status);
 }
 
@@ -802,31 +821,65 @@ function checkMark() {
   return svg;
 }
 
-function setFileStatus(text, error = false) {
-  fileStatus = text ? { text, error } : null;
+function setFileStatus(text, error = false, action = null) {
+  fileStatus = text ? { text, error, action } : null;
   const status = document.querySelector(".hub-file-status");
   if (status) {
-    status.textContent = text;
-    status.classList.toggle("error", error);
+    drawFileStatus(status);
   }
 }
 
-/** Opens a book file: keeps a copy here and opens the book. */
-async function openBookFile(file) {
-  if (!(await store.accounts()).length) {
+/** Draws `fileStatus` into its line on the page. */
+function drawFileStatus(status) {
+  const { text, error, action } = fileStatus || { text: "", error: false, action: null };
+  // Without a text empty, so hidden (hub.css).
+  status.replaceChildren(...(text ? [text] : []), ...(action ? [" ", action] : []));
+  status.classList.toggle("error", error);
+}
+
+/**
+ * Opens a book file: keeps a copy here for this page's account and opens the book. A
+ * file of another account's library opens only after a switch the person asks for (V3
+ * Phase 53.3): `switched` is the account then.
+ */
+async function openBookFile(file, switched = null) {
+  const p = switched || await store.current();
+  if (!p) {
     show(...signedOutHelp());
     return;
   }
   setFileStatus(`Opening ${file.name}…`);
   try {
-    const { publication } = await bookfile.importFile(file);
+    const { publication } = await bookfile.importFile(file, p);
     setFileStatus("");
     location.assign(`${base}/r/${publication}`);
   } catch (e) {
+    if (e instanceof bookfile.OtherAccount) {
+      const other = e.account;
+      const open = el("button", { type: "button" }, "Switch and open");
+      open.addEventListener("click", async () => {
+        open.disabled = true;
+        const next = await makeActive(other.account);
+        open.disabled = false;
+        if (next) {
+          setFlash(`Now as ${shortAddress(next)}`);
+          await openBookFile(file, next);
+        }
+      });
+      setFileStatus(`This book file is for ${accountName(other)}.`, false, open);
+      return;
+    }
     if (!(e instanceof bookfile.BookFileError)) {
       console.error(e);
     }
-    setFileStatus(e instanceof bookfile.BookFileError ? e.message : "The book file could not be opened.", true);
+    const text = e instanceof bookfile.BookFileError ? e.message : "The book file could not be opened.";
+    if (switched) {
+      // This page still shows the shelf of the account left.
+      setFlash(`${text} Now as ${shortAddress(switched)}.`, { error: true });
+      location.assign(`${base}/`);
+      return;
+    }
+    setFileStatus(text, true);
   }
 }
 
@@ -941,7 +994,7 @@ function foldSection(id, heading, title, nodes, cls = "") {
 
 /**
  * Opens the section a link to this page names, once it is drawn: `/device#keys-3`, or
- * `/device#mail` for the first account's.
+ * `/device#mail` whatever the account.
  */
 function openNamedSection() {
   const name = location.hash.slice(1);
@@ -1163,7 +1216,7 @@ function deviceList(p, devices, refresh, hasPassword = true) {
     const others = picked.filter((r) => !r.d.current);
     remove.disabled = owner || !others.length || others.length !== picked.length;
     named(remove, owner ? "The library's own devices are removed on the library's computer"
-      : others.length !== picked.length ? "To remove this device, sign out of this library below"
+      : others.length !== picked.length ? "To remove this device, sign out of this account below"
         : others.length ? `Remove ${others.length === 1 ? "the selected device" : `${others.length} devices`}` : "Remove (select devices)");
   };
   list.addEventListener("change", sync);
@@ -1295,7 +1348,7 @@ async function keysSection(p, refresh, tell) {
     box.append(el("p", { class: "hint" }, `This hub deletes an account none of whose devices is used for ${expiry} days; opening this reader online keeps yours.`));
   }
   if (info && Number.isFinite(info.delete_at)) {
-    box.append(notice(`${libraryName(p)} will delete your account on ${deviceDate(info.delete_at)}. Until then you can read and export your data (below); new marks stay on this device.`, { error: true }));
+    box.append(notice(`${libraryName(p)} will delete your account ${shortAddress(p)} on ${deviceDate(info.delete_at)}. Until then you can read and export your data (below); new marks stay on this device.`, { error: true }));
   }
   const changed = await account.passwordNotice(p);
   const afterReset = Boolean(changed && changed.via === "reset" && store.hasPersonal(p));
@@ -1447,11 +1500,11 @@ async function keysSection(p, refresh, tell) {
   return box;
 }
 
-/** My account for account `p`: the address, devices, name, password, leaving. */
+/** My account for account `p`, the active one: address, devices, name, password, leaving. */
 async function accountSection(p) {
   const section = el("section", { class: "hub-account" },
-    el("h2", {}, libraryName(p)),
-    facts([["Your address", `${fullAddress(p.name, p.handle)}`], ["This device", thisDeviceName(p)]]));
+    el("h2", {}, shortAddress(p)),
+    facts([["Library", libraryName(p)], ["Your address", `${fullAddress(p.name, p.handle)}`], ["This device", thisDeviceName(p)]]));
   const suspended = await suspension(p);
   if (suspended) {
     section.append(notice(suspended === "library"
@@ -1530,19 +1583,20 @@ async function accountSection(p) {
         return "Your password is changed; your other devices stay signed in and are told.";
       }, { username: `${fullAddress(p.name, p.handle)}` }),
       smallForm("Leave the library", [leavePw], "Leave library", async () => {
-        if (!confirm(`Leave ${libraryName(p)}? Your account there is deleted with your marks on the hub, and this device forgets the library's books. Your address there is then not given to anyone for a long time, not to you either. Export your personal data first (Your notes and keys) to keep it.`)) {
+        if (!confirm(`Leave ${libraryName(p)}? Your account ${shortAddress(p)} is deleted with your marks on the hub, and this device forgets the library's books. Your address there is then not given to anyone for a long time, not to you either. Export your personal data first (Your notes and keys) to keep it.`)) {
           return "Not left.";
         }
         await account.leave(p, leavePw.input.value);
+        setFlash(`You left ${libraryName(p)}: the account ${shortAddress(p)} is deleted.${await nowAs()}`);
         location.assign(`${base}/device`);
         return "Left.";
       }, { danger: true, username: `${fullAddress(p.name, p.handle)}` }),
     ]);
     section.append(own.section);
   }
-  const signOut = el("button", { type: "button" }, "Sign out of this library");
+  const signOut = el("button", { type: "button" }, "Sign out of this account");
   signOut.addEventListener("click", async () => {
-    if (!confirm(`Sign this device out of ${libraryName(p)}? Its books and marks are removed from this device; your account stays. Marks made here are sent first.`)) {
+    if (!confirm(`Sign this device out as ${accountName(p)}? Its books and marks are removed from this device; your account stays. Marks made here are sent first.`)) {
       return;
     }
     try {
@@ -1555,6 +1609,7 @@ async function accountSection(p) {
       }
       await store.forgetDevice(p, { offline: true });
     }
+    setFlash(`Signed out as ${accountName(p)}.${await nowAs()}`);
     location.assign(`${base}/device`);
   });
   section.append(el("div", { class: "hub-device-actions" }, signOut));
@@ -1562,8 +1617,13 @@ async function accountSection(p) {
   return section;
 }
 
-/** `/device`: My account per library, this device's storage, the hub. */
+/** `/device`: My account (the active one), this device's storage, the hub. */
 async function devicePage() {
+  if (takeSignOutAll()) {
+    show(el("h1", {}, "Signing out…"));
+    await signOutAll();
+    return;
+  }
   const info = await store.api("info").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const all = await store.accounts();
   const offlineBooks = el("span");
@@ -1578,14 +1638,16 @@ async function devicePage() {
   const aheadStatus = el("p", { class: "muted hub-ahead-status", role: "status" });
   const unsent = el("p", { class: "muted hub-unsent" });
   const refreshLocal = async () => {
-    let offline = 0;
+    // The browser's, whatever the account: a book two accounts have counts once.
+    const books = new Set();
     let files = 0;
     let waiting = 0;
     for (const a of all) {
-      offline += (await store.offline(a).catch(() => new Set())).size;
+      (await store.offline(a).catch(() => new Set())).forEach((id) => books.add(id));
       files += (await store.copies(a).catch(() => [])).length;
       waiting += await store.waiting(a).catch(() => 0);
     }
+    const offline = books.size;
     unsent.textContent = waiting ? "Marks and places saved on this device are sent when online." : "";
     unsent.hidden = !waiting;
     offlineBooks.textContent = String(offline);
@@ -1637,28 +1699,17 @@ async function devicePage() {
     localStatus.textContent = "Downloaded books removed.";
     await refreshLocal();
   });
-  const sections = [];
-  for (const a of all) {
-    sections.push(await accountSection(a));
-  }
-  const signOutAll = el("button", { type: "button", class: "danger" }, "Sign out of all");
-  signOutAll.addEventListener("click", async () => {
-    if (!confirm("Sign this device out of every library? Hand it over only after this: one browser is one person.")) {
-      return;
-    }
-    for (const a of all) {
-      await store.forgetDevice(a).catch(() => store.forgetDevice(a, { offline: true }));
-    }
-    location.assign(`${base}/`);
-  });
+  const p = await store.current();
+  const leaveAll = el("button", { type: "button", class: "danger" }, "Sign out of all");
+  leaveAll.addEventListener("click", askSignOutAll);
   show(
     el("h1", {}, "My account"),
-    ...(all.length ? sections : signedOutHelp()),
-    foldSection("another", "h2", "Another library", [
-      el("p", { class: "muted" }, "In another library too? Sign in with that library's address; this device then holds both. One browser is one person: sign out of all before handing it over."),
+    ...(p ? [await accountSection(p)] : signedOutHelp()),
+    foldSection("another", "h2", "Another account", [
+      el("p", { class: "muted" }, `In another library too, or another account in this one? Add it, and switch between them from the button at the right of the top bar. ${ONE_PERSON}`),
       el("div", { class: "hub-device-actions" },
-        el("a", { class: "button", href: `${base}/signin` }, "Add a library"),
-        ...(all.length ? [signOutAll] : [])),
+        el("a", { class: "button", href: `${base}/signin` }, "Add account"),
+        ...(p ? [leaveAll] : [])),
     ], "hub-add-library").section,
     local.section,
     hubSection(info),
@@ -1669,6 +1720,9 @@ async function devicePage() {
     startAhead();
   }
 }
+
+/** Why accounts of several people do not belong in one browser. */
+const ONE_PERSON = "One browser is one person: switching asks for no password, so whoever holds this device reads every account in it. Sign out of all before you hand it over.";
 
 /** Where the browser runs inside a messenger (its storage is not the browser's own). */
 function inAppBrowser() {
@@ -1683,7 +1737,8 @@ function inAppNotice() {
 }
 
 /** `/signin`: an address and a password; at the device limit, a device to remove. */
-function signinPage(after = null) {
+async function signinPage(after = null) {
+  const others = (await store.accounts().catch(() => [])).length > 0;
   const address = textField("Your address", "", { autocomplete: "username", placeholder: `grandma.smiths@${account.hubName()}`, inputmode: "email" });
   const pw = passwordField("Password");
   const choice = el("div", { class: "hub-device-choice" });
@@ -1712,13 +1767,15 @@ function signinPage(after = null) {
     }
     await syncAccount(p).catch(() => p);
     navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {});
+    await sayAdded(p);
     location.assign(after || `${base}/`);
     return "Signed in.";
   });
   form.insertBefore(choice, form.querySelector("button"));
   show(
-    el("h1", {}, "Sign in"),
+    el("h1", {}, others ? "Add account" : "Sign in"),
     ...[inAppNotice()].filter(Boolean),
+    ...(others ? [el("p", {}, ONE_PERSON)] : []),
     el("p", {}, `With the address your library's admin gave you, like grandma.smiths@${account.hubName()}, and your password.`),
     form,
     el("p", { class: "muted" }, "Forgot your password? ", el("a", { href: `${base}/recover` }, "Use your recovery code"),
@@ -1766,6 +1823,7 @@ async function recoverPage() {
     code.input.value = "";
     await syncAccount(p).catch(() => p);
     navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {});
+    await sayAdded(p);
     location.assign(`${base}/`);
     return "Done.";
   });
@@ -1820,6 +1878,7 @@ async function invitePage() {
         check();
         const p = await account.redeemInvite(preview, { password: pw.input.value });
         await syncAccount(p).catch(() => p);
+        await sayAdded(p);
         location.assign(`${base}/`);
         return "Done.";
       }, { username: `${fullAddress(preview.name, preview.handle)}` }),
@@ -1867,6 +1926,7 @@ async function invitePage() {
         // Made later in My account.
       }
       await syncAccount(p).catch(() => p);
+      await sayAdded(p);
       if (!code) {
         location.assign(`${base}/`);
         return "Done.";
@@ -1979,6 +2039,10 @@ function visible() {
  */
 async function waitForChange(p) {
   await visible();
+  while (store.replaced()) {
+    // Another tab made another account active: this one is not asked about.
+    await after(REQUEST_POLL_MS);
+  }
   const controller = new AbortController();
   const hidden = () => {
     if (document.hidden) {
@@ -2345,30 +2409,28 @@ function startAhead({ idle = false } = {}) {
   return ahead.running;
 }
 
-/** The shelf books to download ahead now, newest first: `[{ p, item }]`. */
-async function aheadBooks(all) {
+/** The shelf books of account `p` to download ahead now, newest first. */
+async function aheadBooks(p) {
   const setting = aheadSetting();
   const wanted = localSet(AHEAD_WANTED);
   const large = localSet(AHEAD_LARGE);
   const list = [];
-  for (const p of all) {
-    const offline = await store.offline(p).catch(() => new Set());
-    const copies = await store.copies(p).catch(() => []);
-    for (const item of await store.shelf(p).catch(() => [])) {
-      const id = item.publication;
-      if (item.kind === "file" || offline.has(id) || large.has(id) || ahead.skip.has(id)) {
-        continue;
-      }
-      // A book file's copy, or an earlier publication kept whole, opens instead.
-      if (copies.some((x) => x.content_key === item.content_key) || await keptCopy(p, item)) {
-        continue;
-      }
-      if (wanted.has(id) || setting === "all" || (setting === "reading" && item.position)) {
-        list.push({ p, item });
-      }
+  const offline = await store.offline(p).catch(() => new Set());
+  const copies = await store.copies(p).catch(() => []);
+  for (const item of await store.shelf(p).catch(() => [])) {
+    const id = item.publication;
+    if (item.kind === "file" || offline.has(id) || large.has(id) || ahead.skip.has(id)) {
+      continue;
+    }
+    // A book file's copy, or an earlier publication kept whole, opens instead.
+    if (copies.some((x) => x.content_key === item.content_key) || await keptCopy(p, item)) {
+      continue;
+    }
+    if (wanted.has(id) || setting === "all" || (setting === "reading" && item.position)) {
+      list.push(item);
     }
   }
-  list.sort((a, b) => (Number(b.item.updated_at) || 0) - (Number(a.item.updated_at) || 0));
+  list.sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
   return list;
 }
 
@@ -2427,14 +2489,17 @@ async function runAhead(idle) {
   if (!(await controlled())) {
     return;
   }
-  const all = await store.accounts();
+  const p = await store.current();
   for (;;) {
+    if (!p || store.replaced()) {
+      return; // Another tab made another account active.
+    }
     if (savingData()) {
       aheadState("data");
       return;
     }
     await visible();
-    const list = await aheadBooks(all);
+    const list = await aheadBooks(p);
     if (!list.length) {
       break;
     }
@@ -2445,7 +2510,7 @@ async function runAhead(idle) {
     }
     ahead.total = ahead.done + list.length;
     aheadState("downloading");
-    const { p, item } = list[0];
+    const item = list[0];
     const failure = await aheadOne(p, item, idle);
     const id = item.publication;
     if (failure === null) {
@@ -2643,7 +2708,7 @@ async function linkBookCard(p, item) {
     if (!item.content_key || !(await inCatalog(p, [item])).has(item.content_key)) {
       return;
     }
-    document.querySelector(".toc-book-link").href = await cardUrl(p, item);
+    document.querySelector(".toc-book-link").href = await cardUrl(item);
   } catch (e) {
     console.error(e);
   }
@@ -2802,6 +2867,13 @@ class Sync {
     if (!this.running) {
       this.running = (async () => {
         try {
+          if (store.replaced()) {
+            // Another tab made another account active: this one only sends.
+            if (await store.waiting(this.p)) {
+              await this.push();
+            }
+            return;
+          }
           let changed = 0;
           try {
             const sent = await store.push(this.p);
@@ -3035,7 +3107,10 @@ async function showFind(book, raw, hit) {
 function prepareReader(book, item, p) {
   const sync = new Sync(p, () => document.dispatchEvent(new Event("shelfgauge:lists")));
   // Books ahead while reading, in the reader's idle moments.
-  sync.onSynced = () => startAhead({ idle: true });
+  sync.onSynced = () => {
+    startAhead({ idle: true });
+    sendOthers(p).catch((e) => console.error(e));
+  };
   window.shelfgaugeSource = deviceSource(book, item, p, sync);
   // Unread letters in the status line, from what is kept here; again on coming back
   // to the page, when they may have been read.
@@ -3229,6 +3304,8 @@ async function renderPart(v, { stop }) {
   // again: just opening the book here must not overwrite a newer position from
   // another device), the search results of the address, reader.js loaded.
   const saved = await store.get(v.p, "position", c.contentId(c.unbase64url(book.summary.content_key)));
+  // Whose place this history entry names (`dropOthersPlace`).
+  history.replaceState(Object.assign({}, history.state, { sgAccount: v.p.account }), "");
   const raw = params.get("find");
   if (raw && raw.trim() && count) {
     await showFind(book, raw, Number(params.get("hit")));
@@ -3249,45 +3326,87 @@ async function renderPart(v, { stop }) {
   }
 }
 
-/** The account here whose book file copy, shelf item or library has publication `id`. */
-async function findAccount(id) {
-  const all = await store.accounts();
-  for (const p of all) {
-    const copy = await store.copy(p, id).catch(() => null);
-    if (copy) {
-      return { p, copy, sealed: await store.copyBlob(p, id, "manifest") };
-    }
+/** What account `p` has here of publication `id` (`{ copy }`, `{ kept }` or `{}`), or null. */
+async function bookHere(p, id) {
+  const copy = await store.copy(p, id).catch(() => null);
+  if (copy) {
+    return { copy };
   }
-  // A book on the device: the Service Worker serves its kept manifest at once.
-  for (const p of all) {
-    if ((await store.shelf(p).catch(() => [])).some((i) => i.publication === id)) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest") };
-    }
+  if ((await store.shelf(p).catch(() => [])).some((i) => i.publication === id)) {
+    return {};
   }
   // An earlier publication of a shelf book, kept whole here (`keptCopy`).
-  for (const p of all) {
-    const key = (await store.offlineMarks(p).catch(() => new Map())).get(id);
-    if (key) {
-      return { p, copy: null, sealed: await store.blob(p, id, "manifest"), kept: key };
-    }
+  const key = (await store.offlineMarks(p).catch(() => new Map())).get(id);
+  return key ? { kept: key } : null;
+}
+
+/** Whether the manifest `sealed` may be account `p`'s: of its library, or not told. */
+function mayOpen(p, sealed) {
+  try {
+    const header = c.keyHeader(sealed);
+    return header.key_scope !== c.LIBRARY_SCOPE || header.library === p.library;
+  } catch (e) {
+    return true; // `bookKey` says what is wrong with it.
   }
-  // A link of a book not on the shelf yet: the hub answers only the library's members.
-  for (const p of all) {
-    try {
-      const sealed = await store.blob(p, id, "manifest");
-      if (sealed) {
-        return { p, copy: null, sealed };
-      }
-    } catch (e) {
-      if (e instanceof store.Unpaired) {
-        await store.forget(p);
-        continue;
-      }
+}
+
+/**
+ * Where publication `id` opens (V3 Phase 53.3): the active account's `{ p, copy,
+ * sealed, kept }`; `{ elsewhere }` when only another account here has the book (it
+ * never opens as that one by itself); null when no account here is known to have it.
+ * The hub is asked as the active account only.
+ */
+async function findAccount(id) {
+  const p = await store.current();
+  if (!p) {
+    return null;
+  }
+  const here = await bookHere(p, id);
+  if (here && here.copy) {
+    return { p, copy: here.copy, sealed: await store.copyBlob(p, id, "manifest") };
+  }
+  if (here) {
+    // A book on the device: the Service Worker serves its kept manifest at once.
+    return { p, copy: null, sealed: await store.blob(p, id, "manifest"), kept: here.kept };
+  }
+  // A link of a book not on the shelf yet: the hub answers only the library's members
+  // (the worker answers with a manifest another account keeps here).
+  let failure = null;
+  try {
+    const sealed = await store.blob(p, id, "manifest");
+    if (sealed && mayOpen(p, sealed)) {
+      return { p, copy: null, sealed };
+    }
+  } catch (e) {
+    if (e instanceof store.Unpaired) {
       throw e;
     }
+    failure = e;
+  }
+  for (const other of await otherAccounts(p)) {
+    if (await bookHere(other, id)) {
+      return { elsewhere: other };
+    }
+  }
+  if (failure) {
+    throw failure;
   }
   return null;
 }
+
+/**
+ * Under the message of a book the active account cannot open: a button for each other
+ * account here of another library, to try as that one. The hub is not asked as them
+ * before the person does.
+ */
+async function offerOthers() {
+  const p = await store.current();
+  const others = (await otherAccounts(p)).filter((a) => a.library !== p.library);
+  const text = document.querySelector("article.reader .text");
+  text.lastElementChild.before(...others.map((a) => el("p", {}, switchButton(a, `Try as ${accountName(a)}`))));
+}
+
+// ---- The avatar's menu: several accounts, one active (V3 Phase 53.3) ----
 
 /** The profile colors of style.css (`.avatar.pc-0` …). */
 const AVATAR_COLORS = 8;
@@ -3316,20 +3435,229 @@ function avatarColor(account) {
   return hash % AVATAR_COLORS;
 }
 
+/** The avatar of account `p`: its initials on its color. */
+function avatarNode(p) {
+  return el("span", { class: `avatar pc-${avatarColor(p.account)}`, "aria-hidden": "true" }, initials(p.name));
+}
+
+/** The accounts here other than `p`, the last used first. */
+async function otherAccounts(p) {
+  return (await store.accounts())
+    .filter((a) => !p || a.account !== p.account)
+    .sort((a, b) => store.usedAt(b) - store.usedAt(a));
+}
+
+/** What `GET /api/info` said to this page (`checkProtocol`), or null. */
+let hubInfo = null;
+
 /**
- * The top bar's link to My account: the person icon of the page (the shell is the
- * same for everyone) becomes the initials of the current account on its color.
+ * Fills the avatar's menu (the shell is the same for everyone, with a person icon and
+ * My account): the active account, the others to switch to, Add account, Sign out of
+ * all.
  */
-async function showAccountAvatar() {
-  const link = document.querySelector(".device-link");
-  const p = link && await store.current();
-  if (!p) {
+async function showAccountMenu() {
+  const menu = document.querySelector(".account-menu");
+  if (!menu) {
     return;
   }
-  const label = `My account: ${fullAddress(p.name, p.handle)}`;
-  link.title = label;
-  link.setAttribute("aria-label", label);
-  link.replaceChildren(el("span", { class: `avatar pc-${avatarColor(p.account)}`, "aria-hidden": "true" }, initials(p.name)));
+  const box = menu.querySelector(".menu");
+  const p = await store.current();
+  if (!p) {
+    box.replaceChildren(el("a", { href: `${base}/signin` }, "Sign in"), el("a", { href: `${base}/device` }, "This device"));
+    return;
+  }
+  const summary = menu.querySelector("summary");
+  const label = `Account: ${accountName(p)}`;
+  summary.title = label;
+  summary.setAttribute("aria-label", label);
+  summary.replaceChildren(avatarNode(p));
+  const profile = await store.get(p, "profile", "profile").catch(() => null);
+  const lines = (a, name) => el("span", { class: "menu-lines" },
+    ...(name ? [el("span", { class: "menu-person" }, name)] : []),
+    el("span", { class: "menu-address" }, shortAddress(a)),
+    ...(a.library_name ? [el("span", { class: "menu-library" }, a.library_name)] : []));
+  const rows = new Map();
+  for (const a of await otherAccounts(p)) {
+    const row = el("button", { type: "button", class: "menu-account", title: `Switch to ${accountName(a)}` }, avatarNode(a), lines(a));
+    row.addEventListener("click", () => switchTo(a.account).catch((e) => console.error(e)));
+    rows.set(a, row);
+  }
+  const leaveAll = el("button", { type: "button" }, "Sign out of all");
+  leaveAll.addEventListener("click", askSignOutAll);
+  box.replaceChildren(
+    el("div", { class: "menu-account menu-current" }, avatarNode(p), lines(p, (profile && profile.display_name) || p.name)),
+    el("a", { href: `${base}/device` }, "My account"),
+    ...(rows.size ? [el("div", { class: "menu-accounts", role: "group", "aria-label": "Other accounts" }, ...rows.values())] : []),
+    el("a", { href: `${base}/signin` }, "Add account"),
+    leaveAll);
+  menu.ontoggle = () => {
+    if (menu.open) {
+      markRows(rows).catch((e) => console.error(e));
+    }
+  };
+}
+
+/**
+ * When the menu opens: a dot at an account with unread letters among those already on
+ * this device (the hub is not asked), and a line at one not used here for longer than
+ * half the days after which this hub deletes an unused account.
+ */
+async function markRows(rows) {
+  const expiry = hubInfo && hubInfo.limits && Number(hubInfo.limits.expiry_days);
+  for (const [a, row] of rows) {
+    row.querySelectorAll(".menu-unread, .menu-expiry").forEach((node) => node.remove());
+    if (await mail.unread(a).catch(() => 0)) {
+      row.append(el("span", { class: "menu-unread", role: "img", "aria-label": "Unread letters", title: "Unread letters" }));
+    }
+    const days = Math.floor((Date.now() - store.usedAt(a)) / 86400000);
+    if (expiry > 0 && a.role !== "owner" && days > expiry / 2) {
+      row.querySelector(".menu-lines").append(el("span", { class: "menu-expiry" },
+        `Not used here for ${days} days; this hub deletes accounts unused for ${expiry}.`));
+    }
+  }
+}
+
+// How long a switch waits for what this account has not sent yet; the rest goes later
+// (`sendOthers`).
+const SWITCH_SEND_MS = 2000;
+
+/**
+ * Makes account `id` active: asks about a letter being written, sends what waits of
+ * the account left. The account, or null (not switched).
+ */
+async function makeActive(id) {
+  const next = await store.account(id);
+  if (!next) {
+    await showAccountMenu(); // Signed out in another tab meanwhile.
+    return null;
+  }
+  if (mail.hasDraft() && !confirm("You began a letter. Drop it and switch?")) {
+    return null;
+  }
+  const p = await store.current();
+  if (p && navigator.onLine && await store.waiting(p).catch(() => 0)) {
+    await Promise.race([store.push(p).catch(() => {}), after(SWITCH_SEND_MS)]);
+  }
+  await store.setCurrent(id);
+  return next;
+}
+
+/**
+ * Switches to account `id`: the start of the same tab (the Bookshelf from a book or
+ * another page), or with `stay` this very address again.
+ */
+async function switchTo(id, { stay = false } = {}) {
+  const next = await makeActive(id);
+  if (!next) {
+    return;
+  }
+  setFlash(`Now as ${shortAddress(next)}`);
+  if (stay) {
+    location.reload();
+    return;
+  }
+  const tab = route === "/mail" ? "/mail" : route === "/showcase" || route === "/to" ? "/showcase" : "/";
+  leaveTo(tab);
+}
+
+/**
+ * Goes to `path` through a link: an open book saves its place first (reader.js), to
+ * the account the page was opened with.
+ */
+function leaveTo(path) {
+  const link = el("a", { href: `${base}${path}`, hidden: "" });
+  document.body.append(link);
+  link.click();
+}
+
+/** A button that switches to account `a` and opens this page's address again. */
+function switchButton(a, text) {
+  const button = el("button", { type: "button", class: "primary" }, text);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    await switchTo(a.account, { stay: true }).catch((e) => console.error(e));
+    button.disabled = false;
+  });
+  return button;
+}
+
+// Set for the next `/device`: sign out of all, asked and answered.
+const SIGN_OUT_ALL = "shelfgauge-sign-out-all";
+
+/**
+ * Sign out of all, from any page: asks, then does it on a fresh `/device`, where no
+ * open book saves its place or syncs into an account just forgotten.
+ */
+function askSignOutAll() {
+  if (mail.hasDraft() && !confirm("You began a letter. Drop it and sign out?")) {
+    return;
+  }
+  if (!confirm("Sign this device out of every account? Their books and marks are removed from this device; the accounts stay. Marks made here are sent first.")) {
+    return;
+  }
+  sessionStorage.setItem(SIGN_OUT_ALL, "1");
+  leaveTo("/device");
+}
+
+/** Whether `askSignOutAll` led to this page (once). */
+function takeSignOutAll() {
+  try {
+    const asked = sessionStorage.getItem(SIGN_OUT_ALL) === "1";
+    sessionStorage.removeItem(SIGN_OUT_ALL);
+    return asked;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Signs every account out as one is; those whose marks could not be sent are named and
+ * asked about once more, and stay if the person says no.
+ */
+async function signOutAll() {
+  const unsent = [];
+  for (const a of await store.accounts()) {
+    try {
+      await store.forgetDevice(a);
+    } catch (e) {
+      const n = await store.waiting(a).catch(() => 0);
+      if (n) {
+        unsent.push([a, n]);
+      } else {
+        await store.forgetDevice(a, { offline: true });
+      }
+    }
+  }
+  if (unsent.length) {
+    const list = unsent.map(([a, n]) => `${accountName(a)}: ${n} ${n === 1 ? "change" : "changes"}`).join("\n");
+    if (confirm(`Not everything made here could be sent:\n${list}\nSign out anyway and lose it?`)) {
+      for (const [a] of unsent) {
+        await store.forgetDevice(a, { offline: true });
+      }
+    } else {
+      setFlash(`Still signed in, with marks to send: ${unsent.map(([a]) => shortAddress(a)).join(", ")}.${await nowAs()}`);
+    }
+  }
+  location.assign(`${base}/`);
+}
+
+/**
+ * Another tab switched accounts: this page goes on as the account it was opened with
+ * (what was begun here is saved there) and says so; a page the browser kept and shows
+ * again (Back) loads anew.
+ */
+function accountChanged(now, replaced, restored) {
+  document.querySelector(".hub-other-account")?.remove();
+  if (replaced && restored) {
+    location.reload();
+    return;
+  }
+  if (replaced) {
+    const reload = el("button", { type: "button" }, "Reload");
+    reload.addEventListener("click", () => location.reload());
+    floatingNotice(now ? `Now as ${shortAddress(now)}` : "Signed out on this device", { action: reload, cls: "hub-other-account" });
+  }
+  showAccountMenu().catch((e) => console.error(e));
 }
 
 /** The book key of a manifest of account `p` from its header, syncing once for a newer key. */
@@ -3372,6 +3700,19 @@ async function bookKey(p, id, sealed) {
   return { p, key: await c.bookKeyFromHeader(header, key, id) };
 }
 
+/**
+ * An address this tab showed as another account (Reload or Back after a switch, a page
+ * the phone dropped) names that account's place: only the book stays of it, so that
+ * the place never becomes the active account's. `renderPart` marks each history entry.
+ */
+async function dropOthersPlace() {
+  const shownAs = history.state && history.state.sgAccount;
+  const p = shownAs && await store.current();
+  if (p && p.account !== shownAs) {
+    history.replaceState(null, "", location.pathname);
+  }
+}
+
 async function readerPage(id) {
   // `#pair=<secret>.<one-time key>`: the owner's QR code that also pairs a new phone.
   const pairing = location.hash.startsWith("#pair=") ? location.hash.slice(6) : null;
@@ -3379,6 +3720,7 @@ async function readerPage(id) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   try {
+    await dropOthersPlace();
     let found = await findAccount(id);
     if (!found && pairing && !(await newestApp(`pair=${pairing}`, (title, text) => readerMessage(title, ...(text ? [text] : []))))) {
       return;
@@ -3402,8 +3744,16 @@ async function readerPage(id) {
         // The hub answers alike for a deleted book and another library's (it tells
         // nothing about publications a device may not read).
         readerMessage("This book does not open here",
-          "Its library may have deleted it, or it is from a library this device is not signed in to. In that case sign in with the address your library's admin gave you: My account → Add a library.");
+          "Its library may have deleted it, or it is from a library this account does not belong to. In that case sign in with the address your library's admin gave you: Add account, in the menu at the right of the top bar.");
+        await offerOthers();
       }
+      return;
+    }
+    if (found.elsewhere) {
+      const other = found.elsewhere;
+      readerMessage(`This book is in ${shortAddress(other)}`,
+        `You are reading as ${accountName(await store.current())}. The book is on the shelf of ${accountName(other)}, also on this device.`);
+      document.querySelector("article.reader .text").lastElementChild.before(el("p", {}, switchButton(other, "Switch and open")));
       return;
     }
     if (!found.sealed) {
@@ -3589,6 +3939,7 @@ async function takeShared() {
  */
 async function checkProtocol() {
   const info = await store.api("info").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  hubInfo = info;
   const range = info && info.protocol;
   if (!range || (range.min <= store.PROTOCOL && store.PROTOCOL <= range.max)) {
     await hubMessages(info);
@@ -3656,7 +4007,9 @@ async function hubMessages(info) {
   app.before(notice(text, { action: link, dismiss: () => keepLocal(SEEN_TERMS, version) }));
 }
 
-showAccountAvatar().catch((e) => console.error(e));
+showFlash();
+showAccountMenu().catch((e) => console.error(e));
+store.onAccountChange(accountChanged);
 if (route === "/pair") {
   pairPage();
 } else if (route === "/recover") {
@@ -3666,7 +4019,7 @@ if (route === "/pair") {
   const then = new URLSearchParams(location.search).get("then");
   signinPage(then && /^\/to(#[^\s]*)?$/.test(then) ? `${base}${then}` : null);
 } else if (route === "/to") {
-  findPage({ el, show, signedOut: signedOutHelp, pageTabs });
+  findPage({ el, show, dropAccount, pageTabs });
 } else if (route === "/invite") {
   invitePage();
 } else if (route.startsWith("/r/")) {
@@ -3674,9 +4027,9 @@ if (route === "/pair") {
 } else if (route === "/device") {
   devicePage();
 } else if (route === "/mail") {
-  mail.mailPage({ el, show, syncAccount, signedOut: signedOutHelp });
+  mail.mailPage({ el, show, syncAccount, dropAccount });
 } else if (route === "/showcase") {
-  showcasePage({ el, icon, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, pageTabs });
+  showcasePage({ el, icon, show, notice, syncAccount, libraryName, unreachable, signedOut: signedOutHelp, dropAccount, pageTabs });
 } else if (route === "/open" || new URLSearchParams(location.search).has("shared")) {
   openPage();
 } else {
