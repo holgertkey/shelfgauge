@@ -2437,8 +2437,12 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   forgetting the pairing deletes all. `manifest.webmanifest` (standalone,
   start URL and scope = the base path) makes the reader installable; `theme.js` keeps
   `<meta name="theme-color">` at the background of the theme shown, for the phone's
-  status bar, and the manifest has no `theme_color`, since Chrome would paint the
-  navigation bar with it under every theme — on iOS a home
+  status bar, and names the theme in the manifest's address (`?theme=sepia`), which
+  then has that background as its `theme_color`: Chrome paints the installed app's
+  navigation bar with nothing else, and takes a new color when it next checks the
+  manifest (about once a day). Custom goes as `light` or `dark`, so the hub never sees
+  its colors; Auto names no theme, and without a `theme_color` the bar follows the
+  phone — on iOS a home
   screen app escapes Safari's 7-day eviction of unused sites; the unpaired page says
   that cleared data means pairing again. The shell answers at the base path with and
   without a trailing slash.

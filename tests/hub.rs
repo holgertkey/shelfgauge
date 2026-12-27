@@ -3753,7 +3753,7 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         assert_eq!(json["start_url"], format!("{prefix}/"));
         assert_eq!(json["scope"], format!("{prefix}/"));
         assert_eq!(json["display"], "standalone");
-        // It would paint the navigation bar in one color under every theme.
+        // Without a theme named (Auto) the navigation bar follows the phone.
         assert!(json.get("theme_color").is_none(), "{json}");
         // Chrome refuses to install without 192 and 512 pixel raster icons.
         for size in ["192x192", "512x512"] {
@@ -3777,7 +3777,7 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         let page = String::from_utf8(hub.get(&format!("{prefix}/"), None).await.body).unwrap();
         assert!(
             page.contains(&format!(
-                r#"<link rel="manifest" href="{prefix}/manifest.webmanifest">"#
+                r#"<link rel="manifest" data-href="{prefix}/manifest.webmanifest">"#
             )),
             "{page}"
         );
@@ -3796,8 +3796,9 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         }
         let theme = hub.get(&format!("{prefix}/assets/theme.js"), None).await;
         let theme = String::from_utf8(theme.body).unwrap();
-        assert!(theme.contains("applyCustom();\n    paintStatusBar();"));
+        assert!(theme.contains("applyCustom();\n    paintStatusBar();\n    linkManifest();"));
         assert!(theme.contains(r#"meta[name="theme-color"]"#));
+        assert!(theme.contains("const path = link.dataset.href;"));
         // The shelf's top bar leads to This device; the reading view has not that, but
         // its home link, the outline logo (a phone only), leads to the Bookshelf.
         assert!(page.contains(r#"class="icon-button home-link""#), "{page}");
@@ -3826,6 +3827,44 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
             "{read}"
         );
         assert!(!read.contains("device-link"), "{read}");
+    }
+}
+
+/// The installed app's navigation bar: the manifest named with a theme has the
+/// background style.css gives that theme, and nothing else of it changes.
+#[tokio::test]
+async fn the_manifest_has_the_background_of_the_theme_named() {
+    async fn manifest(hub: &TestHub, query: &str) -> serde_json::Value {
+        let response = hub
+            .get(&format!("/manifest.webmanifest{query}"), None)
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{query}");
+        serde_json::from_slice(&response.body).unwrap()
+    }
+    let hub = TestHub::new(|_| {});
+    let plain = manifest(&hub, "").await;
+    let style = hub.get("/assets/style.css", None).await.body;
+    let style = String::from_utf8(style).unwrap();
+    for theme in [
+        "light", "sepia", "mist", "sage", "dark", "navy", "forest", "wine",
+    ] {
+        // Light is the plain `:root`, the first rule of the file.
+        let rule = match theme {
+            "light" => 0,
+            _ => style
+                .find(&format!(":root[data-theme=\"{theme}\"] {{"))
+                .unwrap(),
+        };
+        let bg = style[rule..].split("--bg: ").nth(1).unwrap();
+        let bg = bg.split(';').next().unwrap();
+        let mut json = manifest(&hub, &format!("?theme={theme}")).await;
+        assert_eq!(json["theme_color"], bg, "{theme}");
+        json.as_object_mut().unwrap().remove("theme_color");
+        assert_eq!(json, plain, "{theme}");
+    }
+    // Custom's own colors never come here; anything unknown is as no theme.
+    for query in ["?theme=custom", "?theme=%23123456", "?theme=", "?x=1"] {
+        assert_eq!(manifest(&hub, query).await, plain, "{query}");
     }
 }
 

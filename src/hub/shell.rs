@@ -10,7 +10,7 @@
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -289,7 +289,10 @@ async fn service_worker(State(state): State<HubState>) -> Response {
 
 /// `GET /manifest.webmanifest`: the web app manifest, so the reader can be installed
 /// (on iOS, a home screen app keeps its data longer than a Safari tab).
-async fn web_manifest(State(state): State<HubState>) -> Response {
+async fn web_manifest(
+    State(state): State<HubState>,
+    Query(query): Query<ManifestQuery>,
+) -> Response {
     (
         [
             (
@@ -298,14 +301,37 @@ async fn web_manifest(State(state): State<HubState>) -> Response {
             ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
         ],
-        manifest_text(&state.path("")),
+        manifest_text(&state.path(""), query.theme.as_deref()),
     )
         .into_response()
 }
 
-/// The web app manifest for the base path `base`.
-fn manifest_text(base: &str) -> String {
-    let manifest = serde_json::json!({
+/// The query of `GET /manifest.webmanifest`.
+#[derive(serde::Deserialize)]
+struct ManifestQuery {
+    /// The theme chosen in the reader app (theme.js); none with Auto.
+    theme: Option<String>,
+}
+
+/// The background of a ready-made theme (`--bg` in style.css), `None` for any other name.
+fn theme_background(theme: &str) -> Option<&'static str> {
+    Some(match theme {
+        "light" => "#ffffff",
+        "sepia" => "#f6efe2",
+        "mist" => "#e6e7e3",
+        "sage" => "#dde8d8",
+        "dark" => "#0d1117",
+        "navy" => "#161f30",
+        "forest" => "#15261d",
+        "wine" => "#2a171b",
+        _ => return None,
+    })
+}
+
+/// The web app manifest for the base path `base`, with the background of `theme` as its
+/// `theme_color`.
+fn manifest_text(base: &str, theme: Option<&str>) -> String {
+    let mut manifest = serde_json::json!({
         "name": "shelfgauge",
         "short_name": "shelfgauge",
         "description": "Your books from your shelfgauge library, also offline.",
@@ -313,9 +339,6 @@ fn manifest_text(base: &str) -> String {
         "scope": format!("{base}/"),
         "display": "standalone",
         "background_color": "#ffffff",
-        // No `theme_color`: Chrome paints the installed app's navigation bar with it
-        // whatever theme is chosen; without it the bar follows the phone's dark mode.
-        // The status bar gets the theme's color from the page (theme.js).
         // Chrome installs the app only with 192 and 512 pixel raster icons; the
         // padded PNGs also serve as maskable icons on Android.
         "icons": [
@@ -358,6 +381,12 @@ fn manifest_text(base: &str) -> String {
             },
         },
     });
+    // Chrome paints the installed app's navigation bar with `theme_color`; without it
+    // the bar follows the phone's dark mode. The status bar gets the theme's color from
+    // the page (theme.js).
+    if let Some(color) = theme.and_then(theme_background) {
+        manifest["theme_color"] = color.into();
+    }
     manifest.to_string()
 }
 
@@ -386,7 +415,7 @@ pub(crate) fn expected_files(base: &str) -> Vec<(String, Vec<u8>)> {
         ("/sw.js".to_owned(), service_worker_text(base).into_bytes()),
         (
             "/manifest.webmanifest".to_owned(),
-            manifest_text(base).into_bytes(),
+            manifest_text(base, None).into_bytes(),
         ),
     ];
     for name in &shell_files().0 {
