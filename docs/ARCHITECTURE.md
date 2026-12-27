@@ -2230,7 +2230,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   account only.
 - **One account is active** (V3 Phase 53.3): all accounts in a browser are one person's
   (switching asks for no password), several of one library too, and every page shows the
-  active one alone. The avatar in the top bar (`hub/base.html`, on every page) is a link to My
+  active one alone. The avatar in the top bar (`hub/base.html`; not in the reading view) is a link to My
   account (`a.account-link`; it asks about a letter begun, `mail.hasDraft`); on My account
   itself it opens the menu (`details.account-menu`, `showAccountMenu` in `hub.js`): the
   other accounts, **Add account**, **Sign out**, **Sign out of all accounts** (with more

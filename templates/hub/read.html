@@ -28,6 +28,8 @@
 {% block search %}
   {% include "partials/reader_search.html" %}
 {%- endblock %}
+{#- No avatar while reading. #}
+{% block account %}{% endblock %}
 {% block topbar %}
   {% include "partials/reader_tools.html" %}
 {%- endblock %}

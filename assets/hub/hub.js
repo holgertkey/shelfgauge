@@ -3451,7 +3451,8 @@ function unreadDot(text) {
 }
 
 /**
- * The avatar in the top bar (the shell is the same for everyone, with a person icon):
+ * The avatar in the top bar (the shell is the same for everyone, with a person icon;
+ * the reading view has none):
  * a link to My account, with a dot while another account here has unread letters. On My
  * account itself it opens the menu: the other accounts to switch to, Add account, Sign
  * out, Sign out of all accounts.

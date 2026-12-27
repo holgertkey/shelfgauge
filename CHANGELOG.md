@@ -17,7 +17,7 @@ Build numbers (`+NNN`) do not get their own sections.
 - In a book in the hub reader an envelope at the left edge of the status line, shown with
   the page numbers, means unread letters. Pressing it opens Mail.
 - **Several accounts in one browser** of the hub reader, of different libraries or of the
-  same one. The button with your initials, now also in a book and in Mail, opens My
+  same one. The button with your initials, now also in Mail, opens My
   account; pressed there, it opens a menu with your other accounts to switch to, **Add
   account**, **Sign out** and **Sign out of all accounts**. A dot on the button means unread
   letters of another account on this device. Marks made as one account are sent also

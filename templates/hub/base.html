@@ -54,7 +54,8 @@
     <option value="wine">Wine</option>
     <option value="custom">Custom</option>
   </select>
-  {#- The avatar, on every page (V3 Phase 53.3), leads to My account; there hub.js shows
+  {%- block account %}
+  {#- The avatar (V3 Phase 53.3; not in the reading view) leads to My account; there hub.js shows
       the menu of this browser's accounts in its place (the library's profile menu,
       app.js closes it). #}
   <a class="avatar-button account-link" href="{{ base }}/device" title="My account" aria-label="My account">
@@ -64,6 +65,7 @@
     <summary class="avatar-button"></summary>
     <div class="menu"></div>
   </details>
+  {%- endblock %}
 </header>
 {% block body %}{% endblock %}
 </body>

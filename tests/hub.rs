@@ -3829,7 +3829,9 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
             "{read}"
         );
         let mail = String::from_utf8(hub.get(&format!("{prefix}/mail"), None).await.body).unwrap();
-        for html in [&page, &read, &mail] {
+        // No avatar while reading.
+        assert!(!read.contains("account-link") && !read.contains("account-menu"));
+        for html in [&page, &mail] {
             assert!(
                 html.contains(&format!(
                     r#"<a class="avatar-button account-link" href="{prefix}/device""#
