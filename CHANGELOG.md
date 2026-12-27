@@ -57,9 +57,9 @@ Build numbers (`+NNN`) do not get their own sections.
 ### Fixed
 
 - In the hub reader installed on a phone the bars above and below the page stayed white
-  under every theme. Both have the theme's background now. The navigation bar gets it
-  later, when Chrome next checks the app (about once a day); with the Custom theme it is
-  white or dark, and with Auto it follows the phone's own light or dark mode.
+  under every theme. The status bar has the theme's background now, and the navigation
+  bar is always dark, so it is never bright under a dark theme. An app installed before
+  gets the dark bar when Chrome next updates it, or at once when installed again.
 - After a page turn in focus mode, the lowest parts of the letters of the line before the
   page (as in **p** and **y**) showed under the running head, most of all with Merriweather.
 - A book another library shared said **from** the person's own library on the Bookshelf,

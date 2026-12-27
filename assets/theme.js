@@ -342,7 +342,6 @@ const shelfgaugeReader = (() => {
     }
     applyCustom();
     paintStatusBar();
-    linkManifest();
   }
 
   // Gives the phone's status bar the background of the theme shown, on the pages with
@@ -351,24 +350,6 @@ const shelfgaugeReader = (() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       meta.content = getComputedStyle(root).getPropertyValue("--bg").trim();
-    }
-  }
-
-  // Names the theme shown in the address of the web app manifest (the hub's reader
-  // app): Chrome paints the installed app's navigation bar with the manifest's
-  // `theme_color` only, and takes a new one when it next checks the manifest, about once
-  // a day. Custom goes as Light or Dark, so its colors stay on the device. Auto names
-  // none: a manifest has one color, and without it the bar follows the phone.
-  function linkManifest() {
-    const link = document.querySelector('link[rel="manifest"]');
-    if (!link) {
-      return;
-    }
-    const theme = root.dataset.theme === "custom" ? root.dataset.cscheme : root.dataset.theme;
-    const path = link.dataset.href;
-    const href = "auto" in root.dataset || !theme ? path : `${path}?theme=${theme}`;
-    if (link.getAttribute("href") !== href) {
-      link.setAttribute("href", href);
     }
   }
 
