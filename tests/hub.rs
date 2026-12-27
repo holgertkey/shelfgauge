@@ -3831,8 +3831,9 @@ async fn the_service_worker_and_manifest_make_the_reader_installable() {
         let mail = String::from_utf8(hub.get(&format!("{prefix}/mail"), None).await.body).unwrap();
         for html in [&page, &read, &mail] {
             assert!(
-                html.contains(r#"<details class="profile-menu account-menu">"#)
-                    && html.contains(&format!(r#"<a href="{prefix}/device">My account</a>"#)),
+                html.contains(&format!(
+                    r#"<a class="avatar-button account-link" href="{prefix}/device""#
+                )) && html.contains(r#"<details class="profile-menu account-menu" hidden>"#),
                 "{html}"
             );
         }
@@ -3897,7 +3898,10 @@ fn one_account_is_active_in_a_browser() {
         .0;
     assert!(send.contains("await store.waiting(a)") && send.contains("await store.push(a)"));
     assert!(!send.contains("pull") && !send.contains("syncAccount"));
-    // Sign out of all loses no marks without naming them and asking.
+    // The avatar leads to My account; only there it opens the menu.
+    assert!(hub.contains(r#"if (route !== "/device") {"#));
+    assert!(hub.contains("Sign out of all accounts"));
+    // Sign out of all accounts loses no marks without naming them and asking.
     assert!(hub.contains("Sign out anyway and lose it?"));
 }
 

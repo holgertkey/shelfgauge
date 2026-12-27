@@ -182,11 +182,30 @@
   font-size: 0.85rem;
 }
 
-/* The avatar's menu (hub.js, showAccountMenu): the library's profile menu
-   (`.profile-menu`, style.css) with the accounts of this browser. */
+/* The avatar in the top bar (hub.js, showAccountMenu): a link to My account, there the
+   menu of this browser's accounts (`.profile-menu`, style.css). */
+.account-link,
 .account-menu > summary {
+  position: relative;
+  display: flex;
   align-items: center;
+  padding: 0.2rem;
   color: var(--fg);
+  border-radius: 50%;
+}
+
+.account-link:hover {
+  background: var(--hover);
+}
+
+/* Unread letters of another account, at the avatar's corner. */
+.account-link > .menu-unread,
+.account-menu > summary > .menu-unread {
+  position: absolute;
+  top: 0.1rem;
+  right: 0.1rem;
+  border: 1px solid var(--bg);
+  box-sizing: content-box;
 }
 
 .account-menu .menu {
@@ -204,13 +223,8 @@
   padding: 0.5rem 0.9rem;
 }
 
-.account-menu .menu .menu-current,
 .account-menu .menu .menu-accounts {
   border-bottom: 1px solid var(--border);
-}
-
-.account-menu .menu .menu-accounts {
-  border-top: 1px solid var(--border);
 }
 
 .account-menu .menu .avatar {
@@ -223,10 +237,6 @@
   min-width: 0;
   line-height: 1.35;
   overflow-wrap: anywhere;
-}
-
-.menu-current .menu-person {
-  font-weight: 600;
 }
 
 .menu-lines .menu-library,
@@ -244,19 +254,20 @@
   border-radius: 50%;
 }
 
-/* The avatar's menu at the right end of the top bar. */
+/* The avatar at the right end of the top bar. */
 .topbar:not(:has(.search)) > .theme-select {
   margin-left: auto;
 }
 
 @media (max-width: 48rem) {
   /* The theme select is hidden there. */
+  .topbar:not(:has(.search)) > .account-link,
   .topbar:not(:has(.search)) > .account-menu,
   .topbar:not(:has(.search)) > .hub-open-file {
     margin-left: auto;
   }
 
-  .topbar > .hub-open-file + .account-menu {
+  .topbar > .hub-open-file + .account-link {
     margin-left: 0;
   }
 

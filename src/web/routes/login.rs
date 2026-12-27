@@ -59,7 +59,7 @@ pub(crate) async fn picker(
         return Ok(Redirect::to(&urls.login_profile(only.id.0, Some(&next))).into_response());
     }
     let page = PickerPage {
-        layout: Layout::without_profile(&state, "Log in"),
+        layout: Layout::without_profile(&state, "Sign in"),
         profiles: profiles.iter().map(ProfileView::new).collect(),
         next,
     };
@@ -97,7 +97,7 @@ async fn form_page(
     .await?;
     let profile = profile.ok_or(AppError::NotFound)?;
     Ok(FormPage {
-        layout: Layout::without_profile(state, "Log in"),
+        layout: Layout::without_profile(state, "Sign in"),
         action: state.urls().login_profile(id.0, None),
         disabled: locked || !profile.has_password,
         profile: ProfileView::new(&profile),

@@ -27,7 +27,7 @@ Hub** can be changed only at the computer with the library.
 | `server.port` | `8742` | The port. If it is taken, shelfgauge stops with an error and does not pick another, because the port is part of the address you bookmark. |
 | `server.allowed_hosts` | `[]` | Other names and addresses this library is opened under, such as `["books.example.org"]`. A name without a port fits any port. |
 | `server.base_path` | `"/"` | The path in front of every address behind another web server, such as `"/books"`. Only in the file. |
-| `server.auth` | `"none"` | `"password"` lets people log in from other devices with their profile's password. See [Reading over your own network](../family/remote.md). |
+| `server.auth` | `"none"` | `"password"` lets people sign in from other devices with their profile's password. See [Reading over your own network](../family/remote.md). |
 | `server.remote_admin` | `false` | Whether admins may change settings and profiles from other devices. |
 
 ## `[scan]`

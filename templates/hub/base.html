@@ -54,15 +54,15 @@
     <option value="wine">Wine</option>
     <option value="custom">Custom</option>
   </select>
-  {#- The avatar's menu, on every page (V3 Phase 53.3): the library's profile menu
-      (app.js closes it); hub.js fills in the accounts of this browser. #}
-  <details class="profile-menu account-menu">
-    <summary class="avatar-button" title="My account" aria-label="My account">
-      <svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg>
-    </summary>
-    <div class="menu">
-      <a href="{{ base }}/device">My account</a>
-    </div>
+  {#- The avatar, on every page (V3 Phase 53.3), leads to My account; there hub.js shows
+      the menu of this browser's accounts in its place (the library's profile menu,
+      app.js closes it). #}
+  <a class="avatar-button account-link" href="{{ base }}/device" title="My account" aria-label="My account">
+    <svg class="icon" aria-hidden="true"><use href="#i-author"></use></svg>
+  </a>
+  <details class="profile-menu account-menu" hidden>
+    <summary class="avatar-button"></summary>
+    <div class="menu"></div>
   </details>
 </header>
 {% block body %}{% endblock %}

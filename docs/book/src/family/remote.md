@@ -21,7 +21,7 @@ It is off at first: shelfgauge answers only the computer it runs on.
    - **Other names of this computer**: its address in the network, such as `192.168.1.20`.
    - **Other devices**: *Each person logs in with their profile's password*.
 3. Press **Save and restart**.
-4. On the other device open `http://192.168.1.20:8742/`, choose your profile and log in.
+4. On the other device open `http://192.168.1.20:8742/`, choose your profile and sign in.
 
 `hostname -I` on Linux and `ipconfig` on Windows show the address. If the page does not
 open, allow port 8742 in the computer's firewall.
@@ -31,7 +31,7 @@ open, allow port 8742 in the computer's firewall.
 
 At the computer itself nothing changes: `http://127.0.0.1:8742/` asks for no password.
 
-**Remember this device** keeps you logged in for more than a year. **Sign out on other
+**Remember this device** keeps you signed in for more than a year. **Sign out on other
 browsers** on My profile ends it everywhere. Settings and profiles can be changed from
 other devices only if you allow it on **Settings → Server**.
 

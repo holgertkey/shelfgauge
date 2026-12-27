@@ -17,9 +17,10 @@ Build numbers (`+NNN`) do not get their own sections.
 - In a book in the hub reader an envelope at the left edge of the status line, shown with
   the page numbers, means unread letters. Pressing it opens Mail.
 - **Several accounts in one browser** of the hub reader, of different libraries or of the
-  same one. The button with your initials, now also in a book and in Mail, opens a menu
-  with your accounts: press one to switch to it, **Add account** to add one. A dot marks an
-  account with unread letters on this device. Marks made as one account are sent also
+  same one. The button with your initials, now also in a book and in Mail, opens My
+  account; pressed there, it opens a menu with your other accounts to switch to, **Add
+  account**, **Sign out** and **Sign out of all accounts**. A dot on the button means unread
+  letters of another account on this device. Marks made as one account are sent also
   after you switch to another. A link to a book of another account, or its book file, asks
   first: **Switch and open**. Other open tabs say that you switched and keep what you began
   there in the account it belongs to.
@@ -28,7 +29,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 - One account at a time in the hub reader: the Bookshelf, Explore, Mail and My account show
   the active account only. **All shelves** and the list of libraries above the Bookshelf
-  are gone; the menu of the button with your initials takes their place.
+  are gone; the menu in My account takes their place.
+- The library's page for other devices says **Sign in** instead of **Log in**, as the hub
+  reader does.
 - **Delete** for the selected conversations in Mail is in the **⋯** menu, beside **Block**.
 - Explore in the hub reader: the marks **on your shelf**, **asked** and **refused** have
   an icon each and stand at the right edge of the book's last line; the book card shows
@@ -72,7 +75,8 @@ Build numbers (`+NNN`) do not get their own sections.
   place and the bookmarks could go to the wrong account. It opens as the active one.
 - Signing out of one account deleted the downloaded books that another account in the
   same browser also has.
-- **Sign out of all** lost marks that could not be sent without saying so. It names the
+- **Sign out of all accounts** (before **Sign out of all**) lost marks that could not be
+  sent without saying so. It names the
   accounts and asks once more now.
 - In the hub reader installed on a phone the bars above and below the page stayed white
   under every theme. The status bar has the theme's background now, and the navigation

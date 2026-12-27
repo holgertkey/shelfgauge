@@ -84,7 +84,7 @@
 
 <details class="settings-section fold" id="password"{% if self.is_open("password") %} open{% endif %}>
   <summary><h2>Password</h2> <span class="fold-state">{% if profile.has_password %}set{% else %}none{% endif %}</span></summary>
-  <p class="muted">The password is for other devices: with it you log into this profile from a phone or another computer{% if !auth %}, once remote access is turned on (<code>auth = "password"</code> in config.toml){% endif %}. On the computer with the library it is not asked; the PIN is.{% if !profile.has_password %} Without a password this profile can be used only on this computer.{% endif %}</p>
+  <p class="muted">The password is for other devices: with it you sign in to this profile from a phone or another computer{% if !auth %}, once remote access is turned on (<code>auth = "password"</code> in config.toml){% endif %}. On the computer with the library it is not asked; the PIN is.{% if !profile.has_password %} Without a password this profile can be used only on this computer.{% endif %}</p>
   <form class="settings-form" action="{{ action }}" method="post">
     {#- A username field for password managers: the profile name. #}
     <input type="text" name="username" value="{{ profile.name }}" autocomplete="username" hidden>
@@ -108,7 +108,7 @@
       {%- if let Some(error) = self.error("new_password") %}
       <p class="field-error">{{ error }}</p>
       {%- endif %}
-      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other browsers log in again.</p>
+      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other browsers sign in again.</p>
     </div>
     <div class="field{% if self.error("confirm_password").is_some() %} invalid{% endif %}">
       <label for="confirm-password">Repeat the password</label>

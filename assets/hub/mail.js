@@ -4235,7 +4235,7 @@ function setupTopbar() {
   }
 }
 
-/** Whether a letter was begun on this page and not sent (asked about at a switch). */
+/** Whether a letter was begun on this page and not sent (the avatar's link asks). */
 export function hasDraft() {
   return [...page.drafts.values()].some((d) => (d.text || "").trim() || (d.to || "").trim());
 }

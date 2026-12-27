@@ -2230,10 +2230,12 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   account only.
 - **One account is active** (V3 Phase 53.3): all accounts in a browser are one person's
   (switching asks for no password), several of one library too, and every page shows the
-  active one alone. The avatar's menu (`details.account-menu` in `hub/base.html`, on every
-  page; `showAccountMenu` in `hub.js`) lists them; `switchTo` asks about a letter begun
-  (`mail.hasDraft`), pushes what waits (2 s at most), makes the account active and opens
-  the start of the same tab. The registry keeps `current` and each account's `used_at`:
+  active one alone. The avatar in the top bar (`hub/base.html`, on every page) is a link to My
+  account (`a.account-link`; it asks about a letter begun, `mail.hasDraft`); on My account
+  itself it opens the menu (`details.account-menu`, `showAccountMenu` in `hub.js`): the
+  other accounts, **Add account**, **Sign out**, **Sign out of all accounts** (with more
+  than one). `switchTo` pushes what waits (2 s at most), makes the account active and opens
+  its Bookshelf. The registry keeps `current` and each account's `used_at`:
   when the active one is signed out or dropped, the last used of the others follows
   (`store.forget`). Accounts are named by `name.handle` with the library's name.
   - *A page keeps its account.* `store.current()` is the account active when the page
@@ -2247,7 +2249,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
     that they are one person's. Only what waits in their outbox is pushed, after the
     active account's sync (`sendOthers`); a push the hub refuses as older pulls that
     account (Phase 53.6). A letter not sent waits for **Send again** in its own account.
-    The menu's dot counts letters already here; with `expiry_days` on, the menu says when
+    The dot, on the avatar and in the menu, counts letters already here; with `expiry_days` on, the menu says when
     an account was not used here for longer than half of it.
   - *Books of another account* (`findAccount`): what the active account has here, then the
     hub asked as the active account, then what the others have here, which offers
@@ -2255,7 +2257,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
     account here is known to have offers to try as those of other libraries. A book
     file of another account's library asks alike (`bookfile.OtherAccount`).
   - *Signing out* keeps the cached blobs of books another account here has. Sign out of
-    all runs on a fresh `/device`, where no open book writes into an account just
+    all accounts runs on a fresh `/device`, where nothing writes into an account just
     forgotten; it names the accounts whose marks could not be sent and asks once more.
 - **Pairing** (`/pair#<secret>.<account key>`; since 0.21.0 only the owner's phone,
   also through `/r/<id>#pair=…`): the fragment is removed from the
@@ -2269,7 +2271,7 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   asked for. A `401` forgets the pairing and the records.
 - **Unpaired** browsers make no API call: the shelf and `/r/<id>` say "This device is
   not paired" with instructions, never content.
-- **This device** (`/device`, 0.19.1; in the avatar's menu, whose button is a person icon
+- **This device** (`/device`, 0.19.1; behind the avatar, a person icon
   in the shared shell, replaced by `hub.js` with the active account's initials on a
   palette color picked by a hash of the account id, `.avatar` of the library; cached by the
   worker like the other pages; the reading view's home link, the outline
