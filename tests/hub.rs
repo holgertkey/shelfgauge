@@ -3850,6 +3850,27 @@ fn a_request_kept_again_is_newer() {
     );
 }
 
+/// Signing in opens the Bookshelf at once: the first sync goes on there, where it is
+/// seen, not behind the form's "Working…". Notes started anew pull first: the number of
+/// their key comes after every one the records name.
+#[test]
+fn signing_in_does_not_wait_for_a_sync() {
+    let body = |js: &str, name: &str| {
+        js.replace("\r\n", "\n")
+            .split_once(name)
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .expect(name)
+            .0
+            .to_owned()
+    };
+    let hub = include_str!("../assets/hub/hub.js");
+    assert!(!body(hub, "async function signinPage(").contains("syncAccount"));
+    let account = include_str!("../assets/hub/account.js");
+    let anew = body(account, "async function startAnew(");
+    let pull = anew.find("await store.pull(p);").expect("a pull");
+    assert!(pull < anew.find("store.olderData(p)").expect("the records"));
+}
+
 /// Several accounts in one browser, one of them active (V3 Phase 53.3): nothing of the
 /// others is mixed in, nothing of theirs is lost, and the hub is not told more than
 /// needed. The behaviour itself is checked in a browser (`accounts_smoke.mjs`).
@@ -4837,23 +4858,29 @@ async fn shutting_down_answers_the_held_calls() {
     assert!(took < AT_ONCE, "{took:?}");
 }
 
-/// A debug build (the tests are one) takes the reading view's log lines: the page
-/// loads `debuglog.js`, and `POST /debug/log` writes each line of the body into the
+/// A debug build (the tests are one) takes the reader app's log lines: its pages
+/// load `debuglog.js`, and `POST /debug/log` writes each line of the body into the
 /// hub's log, control characters dropped. A release build has neither.
 #[tokio::test]
-async fn debug_builds_log_the_reading_views_lines() {
+async fn debug_builds_log_the_reader_apps_lines() {
     let hub = TestHub::open();
-    let page = hub.get(&format!("/r/{}", pub_id(1)), None).await;
-    let html = String::from_utf8(page.body).unwrap();
-    assert_eq!(
-        html.contains(r#"<meta name="sg-log" content="/debug/log">"#),
-        cfg!(debug_assertions),
-        "{html}"
-    );
-    assert_eq!(
-        html.contains(r#"<script src="/assets/debuglog.js"></script>"#),
-        cfg!(debug_assertions)
-    );
+    for path in [
+        format!("/r/{}", pub_id(1)),
+        "/signin".into(),
+        "/mail".into(),
+    ] {
+        let page = hub.get(&path, None).await;
+        let html = String::from_utf8(page.body).unwrap();
+        assert_eq!(
+            html.contains(r#"<meta name="sg-log" content="/debug/log">"#),
+            cfg!(debug_assertions),
+            "{html}"
+        );
+        assert_eq!(
+            html.contains(r#"<script src="/assets/debuglog.js"></script>"#),
+            cfg!(debug_assertions)
+        );
+    }
 
     let capture = common::Capture::default();
     let _log = tracing::dispatcher::set_default(&capture.dispatch(

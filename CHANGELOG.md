@@ -30,6 +30,8 @@ Build numbers (`+NNN`) do not get their own sections.
 - One account at a time in the hub reader: the Bookshelf, Explore, Mail and My account show
   the active account only. **All shelves** and the list of libraries above the Bookshelf
   are gone; the menu in My account takes their place.
+- After signing in, the hub reader opens the Bookshelf at once; its books come while it is
+  open. Before, the form said **Working…** until everything had come.
 - The library's page for other devices says **Sign in** instead of **Log in**, as the hub
   reader does.
 - **Delete** for the selected conversations in Mail is in the **⋯** menu, beside **Block**.

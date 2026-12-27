@@ -1,5 +1,11 @@
 {% extends "hub/base.html" %}
 {#- `/` (the shelf), `/pair`, `/signin`, `/invite`, `/recover`, `/device`, `/showcase` and `/open`: the reader app fills them in. #}
+{% block head %}
+{%- if client_log %}
+<meta name="sg-log" content="{{ base }}/debug/log">
+<script src="{{ base }}/assets/debuglog.js"></script>
+{%- endif %}
+{% endblock %}
 {% block body %}
 <main class="hub-page" id="hub-app" aria-live="polite">
   <noscript><p>The shelfgauge reader needs JavaScript.</p></noscript>

@@ -1060,9 +1060,12 @@ function smallForm(title, fields, button, action, { danger = false, username = n
     status.classList.remove("error");
     status.textContent = "Working…";
     // Argon2 blocks this page for a moment on a phone: paint first.
+    window.sgLog?.("form", button);
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    window.sgLog?.("form painted");
     try {
       status.textContent = (await action()) || "Done.";
+      window.sgLog?.("form done");
     } catch (e) {
       if (!(e instanceof account.Refused) && !unreachable(e)) {
         console.error(e);
@@ -1757,7 +1760,7 @@ async function signinPage(after = null) {
       }
       throw e;
     }
-    await syncAccount(p).catch(() => p);
+    // The page opened next syncs and shows what it has meanwhile: nothing to wait for.
     navigator.storage && navigator.storage.persist && navigator.storage.persist().catch(() => {});
     await sayAdded(p);
     location.assign(after || `${base}/`);

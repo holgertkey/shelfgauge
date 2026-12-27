@@ -81,6 +81,8 @@ fn font_files() -> &'static [(String, String)] {
 #[template(path = "hub/home.html")]
 struct HomePage {
     base: String,
+    /// Debug builds: the page sends the app's log lines to the hub.
+    client_log: bool,
 }
 
 /// `/terms`.
@@ -247,6 +249,7 @@ fn shell_files() -> &'static (Vec<String>, String) {
         hasher.update(
             HomePage {
                 base: String::new(),
+                client_log: super::client_log::ENABLED,
             }
             .render()
             .unwrap_or_default(),
@@ -378,6 +381,7 @@ pub(crate) fn expected_files(base: &str) -> Vec<(String, Vec<u8>)> {
             "/".to_owned(),
             page(&HomePage {
                 base: base.to_owned(),
+                client_log: super::client_log::ENABLED,
             }),
         ),
         (
@@ -425,6 +429,7 @@ fn shell(page: &impl Template) -> Response {
 async fn page(State(state): State<HubState>) -> Response {
     shell(&HomePage {
         base: state.path(""),
+        client_log: super::client_log::ENABLED,
     })
 }
 

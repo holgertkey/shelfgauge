@@ -1,8 +1,9 @@
-// Debug builds only (the reading view includes this script then): `window.sgLog(...)`
+// Debug builds only (the app's pages include this script then): `window.sgLog(...)`
 // sends lines to the hub's log (`POST /debug/log`, `src/hub/client_log.rs`), for checks
 // of intermediate builds on a phone through the staging hub. Lines are batched for
 // half a second; each starts with this page's random tag and the seconds since it
-// loaded. Errors and unhandled rejections are logged too.
+// loaded. Errors, unhandled rejections, taps (not where) and the page going hidden or
+// shown are logged too.
 (() => {
   "use strict";
   const meta = document.querySelector('meta[name="sg-log"]');
@@ -57,7 +58,9 @@
     window.sgLog("rejection", String(event.reason && (event.reason.stack || event.reason)));
   });
   window.addEventListener("pagehide", flush);
+  document.addEventListener("pointerdown", () => window.sgLog("tap"), true);
   document.addEventListener("visibilitychange", () => {
+    window.sgLog(document.visibilityState);
     if (document.visibilityState === "hidden") {
       flush();
     }

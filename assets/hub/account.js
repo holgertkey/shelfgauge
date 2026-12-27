@@ -418,6 +418,9 @@ export async function setPasswordAfterReset(p, fresh) {
  * stay on the hub until a device that holds them comes back or **Forget old data**.
  */
 export async function startAnew(p, current, fresh) {
+  // After a reset only the records tell the generations there were: without them the
+  // new key could take the number of an older one.
+  await store.pull(p);
   const { newest } = await store.olderData(p);
   const info = await store.api("bundle", {}, p.token).then((r) => (r.ok ? r.json() : {}));
   const seen = Math.max(newest, ...(info.generations || [0]), ...store.generations(p));

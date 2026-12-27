@@ -2,7 +2,7 @@
 //! device into the hub's own log (target `shelfgauge::client`), for checks of
 //! intermediate builds on a phone through the staging hub (`journalctl` there).
 //!
-//! The reading view loads `assets/hub/debuglog.js` only in a debug build
+//! The app's pages load `assets/hub/debuglog.js` only in a debug build
 //! ([`ENABLED`]); a release build has neither the route nor the script, so production
 //! never takes these lines.
 

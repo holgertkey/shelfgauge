@@ -146,15 +146,21 @@ function done(request) {
 }
 
 async function run(database, stores, mode, fn) {
+  // Debug builds: a transaction another tab holds up.
+  const slow = self.sgLog && setTimeout(() => self.sgLog("database waits", mode, stores.join()), 1000);
   const t = (await database).transaction(stores, mode);
   const finished = new Promise((resolve, reject) => {
     t.oncomplete = resolve;
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error("aborted"));
   });
-  const result = await fn(t);
-  await finished;
-  return result;
+  try {
+    const result = await fn(t);
+    await finished;
+    return result;
+  } finally {
+    clearTimeout(slow);
+  }
 }
 
 /** A transaction on the database of account `p`. */
@@ -520,7 +526,11 @@ export async function api(path, options = {}, token) {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
+  // Debug builds: what a phone waits for (the route alone, never a body or an id).
+  const call = `${options.method || "GET"} ${path.split("?")[0].replace(/[0-9a-f]{32}|\d+/g, "…")}`;
+  self.sgLog?.("api", call);
   const response = await fetch(`${base}/api/${path}`, Object.assign({}, options, { headers, cache: "no-store" }));
+  self.sgLog?.("api", call, response.status);
   if ((response.headers.get("Content-Type") || "").startsWith("text/html")) {
     // The app's own pages come from the worker's cache, so the person is sent to one
     // it does not keep, where such a page can show.
