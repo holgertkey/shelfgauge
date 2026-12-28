@@ -131,7 +131,7 @@ async fn loopback_hosts_are_served() {
     let server = server("/");
     for host in ["127.0.0.1:8742", "localhost:8742", "[::1]:8742"] {
         let reply = server
-            .send(request(Method::GET, "/", &[("host", host)]))
+            .send(request(Method::GET, "/bookshelf", &[("host", host)]))
             .await;
         assert_eq!(reply.status, StatusCode::OK, "{host}");
     }
@@ -175,7 +175,11 @@ async fn allowed_hosts_need_password_auth() {
     assert_eq!(header(&reply, header::LOCATION), "/login?next=/");
     // This computer is unchanged.
     let reply = server
-        .send(request(Method::GET, "/", &[("host", "127.0.0.1:8742")]))
+        .send(request(
+            Method::GET,
+            "/bookshelf",
+            &[("host", "127.0.0.1:8742")],
+        ))
         .await;
     assert_eq!(reply.status, StatusCode::OK);
 }
@@ -257,7 +261,7 @@ async fn get_requests_need_no_origin() {
     let reply = server
         .send(request(
             Method::GET,
-            "/",
+            "/bookshelf",
             &[("origin", "http://evil.example")],
         ))
         .await;
@@ -267,7 +271,7 @@ async fn get_requests_need_no_origin() {
 #[tokio::test]
 async fn base_path_prefixes_routes_and_links() {
     let server = server("/library/books/");
-    let reply = server.get("/library/books/").await;
+    let reply = server.get("/library/books/bookshelf").await;
     assert_eq!(reply.status, StatusCode::OK);
     for part in [
         "href=\"/library/books/assets/style.css?v=",
@@ -339,7 +343,7 @@ async fn wrong_method_is_not_allowed() {
 #[tokio::test]
 async fn assets_have_type_and_cache_headers() {
     let server = server("/");
-    let page = server.get("/").await;
+    let page = server.get("/bookshelf").await;
     let css_url = page
         .body
         .split("href=\"")
@@ -497,7 +501,7 @@ async fn serves_over_tcp_until_shutdown() {
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(
             stream,
-            "GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+            "GET /bookshelf HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
         )
         .unwrap();
         let mut response = String::new();

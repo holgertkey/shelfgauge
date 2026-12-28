@@ -36,6 +36,7 @@ use crate::config::{AnnotationsConfig, Config, ConfigOverrides, LiveConfig, Serv
 use crate::container::ReadLimits;
 use crate::format::Registry;
 use crate::format::model::BookContent;
+use crate::hub::AccountId;
 use crate::library::Library;
 use crate::logging::in_current_span;
 use crate::profiles::password::AddressLimiter;
@@ -170,6 +171,9 @@ struct Inner {
     /// A restore of the library from its recovery code that someone started on the
     /// hub, as the last round saw it (V3 Phase 48.1): every admin page shows it.
     library_recovery: Mutex<Option<crate::hub_client::PendingRecovery>>,
+    /// Which secrets the people's hub accounts have, as the hub last told this computer
+    /// as their device: the marks of Explore's Next steps (V3 Phase 56.10).
+    hub_secrets: Mutex<std::collections::HashMap<AccountId, crate::hub_client::AccountSecrets>>,
     /// The library as its hub last described it, for the Dashboard (V3 Phase 56.2).
     kept_hub: Mutex<hub_state::KeptHub>,
     /// The people waiting for the admin: the number on the Dashboard's tab.
@@ -347,6 +351,7 @@ impl AppState {
             hub_client: Mutex::new(None),
             registering: Mutex::default(),
             library_recovery: Mutex::new(None),
+            hub_secrets: Mutex::default(),
             kept_hub: Mutex::default(),
             waiting: std::sync::atomic::AtomicUsize::new(0),
             restart: Arc::default(),
@@ -515,6 +520,23 @@ impl AppState {
             );
         }
         *kept = pending;
+    }
+
+    /// Which secrets the hub account `account` has, as far as is known here.
+    pub(crate) fn hub_secrets(&self, account: AccountId) -> crate::hub_client::AccountSecrets {
+        let kept = (self.0.hub_secrets.lock()).unwrap_or_else(|e| e.into_inner());
+        kept.get(&account).copied().unwrap_or_default()
+    }
+
+    /// Changes what is known of the secrets of the hub account `account`.
+    pub(crate) fn note_hub_secrets(
+        &self,
+        account: Option<AccountId>,
+        change: impl FnOnce(&mut crate::hub_client::AccountSecrets),
+    ) {
+        let Some(account) = account else { return };
+        let mut kept = (self.0.hub_secrets.lock()).unwrap_or_else(|e| e.into_inner());
+        change(kept.entry(account).or_default());
     }
 
     /// The library's registration on its hub.
@@ -930,6 +952,7 @@ pub fn router(state: AppState) -> Router {
         );
     let read = Router::new()
         .route(&urls.home(), get(routes::library::home))
+        .route(&urls.bookshelf(), get(routes::library::bookshelf))
         .route(&urls.explore(), get(routes::library::explore))
         .route(&urls.path("/authors"), get(routes::library::authors))
         .route(&urls.path("/author/{id}"), get(routes::library::author))

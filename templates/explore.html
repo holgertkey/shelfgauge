@@ -34,5 +34,20 @@
 <p class="attention">{% for (text, href) in attention %}{% if !loop.first %} · {% endif %}<a href="{{ href }}">{{ text }}</a>{% endfor %} ›</p>
 {%- endif %}
 {%- endif %}
+{%- if let Some(steps) = steps %}
+{#- Never gone by itself: an admin can always see what is not set up yet (V3 Phase 56.10). #}
+<details class="keys next-steps" data-fold="steps" open>
+  <summary>Next steps: {{ steps.done() }} of {{ steps.steps.len() }} done</summary>
+  <p>Reading on this computer needs none of them. They are for your phone and for keeping your notes safe.</p>
+  <ol>
+    {%- for step in steps.steps %}
+    <li>
+      <span>{% if step.done %}<span aria-hidden="true">✓</span><span class="visually-hidden">Done:</span>{% else %}<span aria-hidden="true">○</span><span class="visually-hidden">To do:</span>{% endif %}</span>
+      <span><a href="{{ step.href }}">{{ step.title }}</a>: {{ step.text }}</span>
+    </li>
+    {%- endfor %}
+  </ol>
+</details>
+{%- endif %}
 {% include "partials/keys.html" %}
 {% endblock %}

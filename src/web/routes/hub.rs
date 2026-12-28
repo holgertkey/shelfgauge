@@ -541,6 +541,7 @@ pub(crate) async fn save(
         }
         ("password", Some(library)) if here.is_some() => {
             let (account, (_, token)) = here.expect("checked");
+            let public = account.account;
             if let Err(text) = super::hub_here::check_new(&form.password, &form.repeat) {
                 return refused_secret(&state, &current, mode, "hub-password", text).await;
             }
@@ -553,6 +554,7 @@ pub(crate) async fn save(
             {
                 Ok(()) => {
                     tracing::info!(profile = id.0, "hub password set");
+                    state.note_hub_secrets(public, |kept| kept.has_password = Some(true));
                     return Ok(Redirect::to(&format!(
                         "{}?done=hub-password",
                         state.urls().my_profile()
@@ -566,6 +568,7 @@ pub(crate) async fn save(
         }
         ("recovery", Some(library)) if here.is_some() => {
             let (account, (_, token)) = here.expect("checked");
+            let public = account.account;
             let client = state.hub_client(&library.hub_url);
             let current_password = form.current.clone();
             match blocking(move || {
@@ -575,6 +578,7 @@ pub(crate) async fn save(
             {
                 Ok(code) => {
                     tracing::info!(profile = id.0, "a new personal recovery code was made");
+                    state.note_hub_secrets(public, |kept| kept.has_recovery = Some(true));
                     let shown = Shown {
                         notice: Some(
                             "Your new recovery code: keep it now, it is shown only this once. \

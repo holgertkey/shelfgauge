@@ -3,7 +3,7 @@
 ## The pages
 
 - **Bookshelf** is yours: the books you are reading and, if the library is on a hub, the
-  books you sent to your phone.
+  books you sent to your phone. While it is empty, the library opens on Explore.
 - **Explore** is what the library has: recently added books, the totals and the
   statistics.
 - **Dashboard** is for admins: what needs attention and [how the library is

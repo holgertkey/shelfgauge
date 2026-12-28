@@ -396,7 +396,7 @@ async fn an_invited_member_opens_the_librarys_books_by_their_links() {
 
     let (grandma, secret, one_time) = lib.invite_someone(&hub, "Grandma").await;
     // Not in the picker: one profile is still read on this computer.
-    assert_eq!(lib.get("/").await.status, StatusCode::OK);
+    assert_eq!(lib.get("/bookshelf").await.status, StatusCode::OK);
     let settings = lib.get("/settings/profiles").await;
     assert!(
         settings.body.contains("Invited, until"),
@@ -1025,9 +1025,9 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
     let lib = Lib::registered(&hub).await;
     let book = lib.book("book.txt");
     let link = format!("href=\"/book/{book}\"");
-    assert!(!lib.get("/").await.body.contains("On the shelf"));
+    assert!(!lib.get("/bookshelf").await.body.contains("On the shelf"));
     assert_eq!(lib.publish(book).await, "published");
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(
         page.contains("On the shelf") && page.contains(&link),
         "{page}"
@@ -1046,11 +1046,11 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
         ("expired", "No longer on the hub"),
     ] {
         set(&format!("UPDATE hub_shelf SET state = '{state}'"));
-        let page = lib.get("/").await.body;
+        let page = lib.get("/bookshelf").await.body;
         assert!(page.contains(note), "{state}: {page}");
     }
     set("UPDATE hub_shelf SET state = 'removing'");
-    assert!(!lib.get("/").await.body.contains("On the shelf"));
+    assert!(!lib.get("/bookshelf").await.body.contains("On the shelf"));
     set("UPDATE hub_shelf SET state = 'published'");
 
     // Being read: under Currently reading only, and back on the shelf once finished.
@@ -1059,12 +1059,12 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
         serde_json::json!({ "block": "b3" }),
     )
     .await;
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(page.contains("Currently reading"), "{page}");
     assert!(!page.contains("On the shelf"), "{page}");
     lib.post(&format!("/book/{book}/finished"), &[("finished", "1")])
         .await;
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(!page.contains("Currently reading"), "{page}");
     assert!(
         page.contains("On the shelf") && page.contains(&link),
@@ -1076,7 +1076,7 @@ async fn the_bookshelf_lists_the_books_on_the_shelf() {
         "PRAGMA foreign_keys = OFF; UPDATE hub_shelf SET profile_id = 99; \
          PRAGMA foreign_keys = ON;",
     );
-    assert!(!lib.get("/").await.body.contains("On the shelf"));
+    assert!(!lib.get("/bookshelf").await.body.contains("On the shelf"));
 }
 
 /// A book read only at the computer is not on the phone's Bookshelf: Currently reading
@@ -1093,11 +1093,11 @@ async fn currently_reading_says_what_is_not_on_the_phone() {
     .await;
     let only = "Only on this computer";
     let send = format!("action=\"/book/{book}/hub\" data-upload-progress");
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(page.contains(only) && page.contains(&send), "{page}");
 
     assert_eq!(lib.publish(book).await, "published");
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(page.contains("Currently reading"), "{page}");
     assert!(
         !page.contains("phone-note") && !page.contains(&send),
@@ -1116,19 +1116,19 @@ async fn currently_reading_says_what_is_not_on_the_phone() {
         ),
     ] {
         set(&format!("UPDATE hub_shelf SET {sql}"));
-        let page = lib.get("/").await.body;
+        let page = lib.get("/bookshelf").await.body;
         assert!(page.contains(note), "{sql}: {page}");
         assert_eq!(page.contains(&send), sendable, "{sql}");
     }
 
     // A reader sees the note alone: only admins send books.
     set("DELETE FROM hub_shelf; UPDATE profiles SET role = 'reader'");
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(page.contains(only) && !page.contains(&send), "{page}");
 
     // Without an account on the hub there is no phone to speak of.
     set("UPDATE hub_accounts SET gone_at = 1");
-    assert!(!lib.get("/").await.body.contains("phone-note"));
+    assert!(!lib.get("/bookshelf").await.body.contains("phone-note"));
 }
 
 #[tokio::test]
@@ -1646,7 +1646,12 @@ async fn the_finished_mark_travels_between_the_phone_and_the_library() {
     let card = lib.get(&format!("/book/{book}")).await;
     assert!(card.body.contains("aria-pressed=\"true\""), "{}", card.body);
     assert!(card.body.contains("read 42 %"), "the progress stays");
-    assert!(!lib.get("/").await.body.contains("Currently reading"));
+    assert!(
+        !lib.get("/bookshelf")
+            .await
+            .body
+            .contains("Currently reading")
+    );
 
     // A 0.22 reader's record without the field keeps the mark.
     phone
@@ -1669,7 +1674,12 @@ async fn the_finished_mark_travels_between_the_phone_and_the_library() {
     let record = phone.record(&hub, "position", &position_id).await;
     assert_eq!(record["finished_at"], serde_json::Value::Null);
     assert_eq!(record["progress"], 420);
-    assert!(lib.get("/").await.body.contains("Currently reading"));
+    assert!(
+        lib.get("/bookshelf")
+            .await
+            .body
+            .contains("Currently reading")
+    );
 }
 
 #[tokio::test]
@@ -1705,7 +1715,7 @@ async fn records_of_a_book_this_library_lacks_are_kept_for_later() {
         "the shelf lists the book from Elsewhere"
     );
     // On the Bookshelf without a link: there is no page for it here.
-    let page = lib.get("/").await.body;
+    let page = lib.get("/bookshelf").await.body;
     assert!(
         page.contains("On the shelf") && page.contains("Far book"),
         "{page}"
@@ -6323,6 +6333,15 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
     let lib = Lib::registered(&hub).await;
     let before = lib.account().unwrap();
     let personal = before.personal.clone().expect("made at the registration");
+    // Explore's Next steps (V3 Phase 56.10) follow what is done.
+    let done = async |n: u8| {
+        let page = lib.get("/explore").await.body;
+        assert!(
+            page.contains(&format!("Next steps: {n} of 5 done")),
+            "{page}"
+        );
+    };
+    done(1).await;
     let page = lib.get("/profile/devices").await;
     assert!(page.body.contains("(this computer)"), "{}", page.body);
     assert!(!page.body.contains("hub-pair-current"), "{}", page.body);
@@ -6363,6 +6382,7 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
         "{}",
         wrong.body
     );
+    done(2).await;
     // The first password is set once: then only with the current one.
     let device_token = before.device.as_ref().unwrap().1.as_str().to_owned();
     let (status, _) = hub
@@ -6454,6 +6474,21 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
         code.body.contains("Your new recovery code"),
         "{}",
         code.body
+    );
+    done(3).await;
+    // After a restart the hub says it with the next sync, to this device alone.
+    let account = lib.account().unwrap();
+    let url = shelfgauge::hub_client::HubUrl::parse(&hub.url).unwrap();
+    let token = account.device.unwrap().1;
+    let told = tokio::task::spawn_blocking(move || {
+        shelfgauge::hub_client::HubClient::new(url).account_secrets(&token)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (told.has_password, told.has_recovery),
+        (Some(true), Some(true))
     );
     let changed = lib
         .post(
@@ -7542,7 +7577,7 @@ async fn the_admins_decisions_go_out_at_a_tick_without_a_check() {
 
 /// The number on the Dashboard's tab, as the Bookshelf shows it.
 async fn tab_count(lib: &Lib) -> Option<usize> {
-    let body = lib.get("/").await.body;
+    let body = lib.get("/bookshelf").await.body;
     assert!(body.contains("<a href=\"/dashboard\">Dashboard"), "{body}");
     let (_, rest) = body.split_once("class=\"tab-count\"")?;
     let (_, rest) = rest.split_once(">(")?;

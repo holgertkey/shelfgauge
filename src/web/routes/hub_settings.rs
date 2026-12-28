@@ -229,8 +229,9 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "registering" => REGISTERING_TEXT,
             "created" => {
                 "The library is on the hub. Pair your phone on My profile → Phone and \
-                 devices, or with Read on phone on a book’s page; Settings → Profiles \
-                 invites the others."
+                 devices, and set your hub password and make your recovery code on My \
+                 profile: without them your notes are lost with your devices. What is still \
+                 to do is at the end of Explore, under Next steps."
             }
             "handle" => {
                 "The handle changed: every member's address ends in the new one now. Tell \

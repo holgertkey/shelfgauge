@@ -843,7 +843,7 @@ async fn reader_settings_panel_is_on_read_pages_only() {
         assert!(read.body.contains(part), "{part} missing");
     }
     // Neither the panel nor the reader assets on library pages.
-    for uri in ["/".to_owned(), format!("/book/{id}")] {
+    for uri in ["/bookshelf".to_owned(), format!("/book/{id}")] {
         let page = server.ok(&uri).await;
         for part in ["reader-settings", "focus-button", "reader.css", "reader.js"] {
             assert!(!page.body.contains(part), "{part} on {uri}");

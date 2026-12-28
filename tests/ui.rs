@@ -420,7 +420,7 @@ async fn both_pages_of_an_empty_library_welcome() {
     let lib = TestLibrary::new();
     lib.scan();
     let server = lib.server("/", 100);
-    for page in ["/", "/explore"] {
+    for page in ["/bookshelf", "/explore"] {
         let reply = server.ok(page).await;
         let main = reply.main();
         for part in [
@@ -446,15 +446,17 @@ async fn both_pages_of_an_empty_library_welcome() {
 async fn the_bookshelf_leads_to_explore_in_the_same_frame() {
     let lib = library();
     let server = lib.server("/", 100);
-    let reply = server.ok("/").await;
+    let reply = server.ok("/bookshelf").await;
     let main = reply.main();
     assert!(
-        main.contains("<a href=\"/\" class=\"active\" aria-current=\"true\">Bookshelf</a>"),
+        main.contains(
+            "<a href=\"/bookshelf\" class=\"active\" aria-current=\"true\">Bookshelf</a>"
+        ),
         "{main}"
     );
     assert!(main.contains("<a href=\"/explore\">Explore</a>"));
     for cookies in [&[][..], &[FOLDERS][..]] {
-        let shelf = server.get_with("/", cookies).await;
+        let shelf = server.get_with("/bookshelf", cookies).await;
         let explore = server.get_with("/explore", cookies).await;
         assert!(shelf.body.contains("sidebar-toggle"));
         assert!(shelf.body.contains("sidebar-resizer"));
@@ -510,7 +512,10 @@ async fn pages_show_the_section_they_belong_to() {
         let main = reply.main();
         assert!(main.contains("class=\"page-tabs\""), "{page}");
         assert!(main.contains("<a href=\"/explore\">Explore</a>"), "{page}");
-        assert!(main.contains("<a href=\"/\">Bookshelf</a>"), "{page}");
+        assert!(
+            main.contains("<a href=\"/bookshelf\">Bookshelf</a>"),
+            "{page}"
+        );
     }
     let read = server.ok(&format!("/book/{id}/read")).await;
     assert!(!read.body.contains("page-tabs"));

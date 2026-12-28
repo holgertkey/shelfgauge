@@ -250,10 +250,17 @@ Key design points to keep in mind when implementing:
     no recursion, so levels are rendered bottom-up into strings). Main area shows the
     book card; every page also works without JavaScript.
   - The pages are divided as the hub reader's are (V3 Phase 53.7), by the tabs above
-    them (`Section` in `web/layout.rs`, `.page-tabs`): the **Bookshelf** (`/`) is what
-    the person reads (Currently reading, On the shelf, Family is reading); **Explore** (`/explore`) is what the library has (recently added, the
+    them (`Section` in `web/layout.rs`, `.page-tabs`): the **Bookshelf**
+    (`/bookshelf`; `/` shows it too, or leads to Explore while it is empty, V3 Phase
+    56.10) is what the person reads (Currently reading, On the shelf, Family is reading); **Explore** (`/explore`) is what the library has (recently added, the
     figures), with the lists, book cards, search and statistics
-    under it. Both are there with or without a hub account. The **Dashboard**
+    under it. Both are there with or without a hub account. At the end of Explore admins
+    have **Next steps** (`NextSteps` in `routes/library.rs`): the hub, the phone, the hub
+    password, both recovery codes, each marked once done; it folds like the Bookshelf's
+    lists (`details[data-fold]`) and never goes by itself. The page asks no hub: whether
+    there is a password and an own code the hub tells this computer as the person's device
+    after a sync (`has_password`, `has_recovery` of `GET /api/account`, never told to the
+    library's token), kept in memory (`AppState::hub_secrets`). The **Dashboard**
     (`/dashboard`, V3 Phase 56.2, below) is for admins. The settings and My profile
     show the tabs with none current; the reading view has none. The frame (the sidebar,
     its button, the column) is the same under every tab, so nothing moves between them. **On the shelf** comes

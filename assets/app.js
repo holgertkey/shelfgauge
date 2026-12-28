@@ -141,7 +141,7 @@ function setupFolds() {
   });
 }
 
-// Which lists of the Bookshelf are folded, remembered in this browser (the names of
+// Which lists of the Bookshelf (and Explore's Next steps) are folded, remembered in this browser (the names of
 // `data-fold`, separated by commas). The hub reader draws its lists itself and reads the
 // same key (hub.js, `shelfList`); what is pressed is kept here for both.
 const FOLDED_KEY = "shelfgauge-folded";
@@ -149,13 +149,13 @@ const FOLDED_KEY = "shelfgauge-folded";
 function setupShelfFolds() {
   const folded = () => new Set((storageGet(localStorage, FOLDED_KEY) || "").split(",").filter(Boolean));
   const kept = folded();
-  for (const list of document.querySelectorAll("details.shelf-fold")) {
+  for (const list of document.querySelectorAll("details[data-fold]")) {
     list.open = !kept.has(list.dataset.fold);
   }
   // `toggle` does not bubble.
   document.addEventListener("toggle", (event) => {
     const list = event.target;
-    if (!(list instanceof HTMLDetailsElement) || !list.matches(".shelf-fold")) {
+    if (!(list instanceof HTMLDetailsElement) || !list.matches("[data-fold]")) {
       return;
     }
     const names = folded();

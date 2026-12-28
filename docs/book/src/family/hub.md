@@ -35,8 +35,13 @@ This is done at the computer with the library, by an admin.
 4. Enter the **invite code** if the hub asks for one, and press **Put the library on the
    hub**. This may take a few seconds or, on a busy hub, longer; the page shows how it goes.
 
-If you ticked the box, the hub now shows your **recovery code** once. Keep it: it brings
-your notes back if you forget your password and lose your devices.
+No password is asked: this computer is your first device, and your phone is paired from it.
+But if you lose all your devices, only a password or a code opens your notes again. So if
+you ticked the box, do two things now on **My profile**, under **Sign-in**:
+
+- set your **Hub password**, to sign in on any device;
+- press **Make my recovery code** and keep the code. It brings your notes back even if you
+  forget the password. It is shown only once.
 
 > Handles and names are chosen for good. A handle can be corrected only until the library
 > is first used, that is until someone signs in on a device or a book is sent.
@@ -49,8 +54,11 @@ first days, so pair your phone or send a book soon.
 
 ## After that
 
-- **Make the library's recovery code** on the same page, and store it away from this
-  computer. See [Copies and recovery](../safety/copies.md).
+**Next steps**, at the end of **Explore**, shows what is done and what is not yet.
+
+- **Make the library's recovery code** in **Settings → Hub**, and store it away from this
+  computer. It is not your own code: it brings back the library's place on the hub, not
+  your notes. See [Copies and recovery](../safety/copies.md).
 - **On the devices** sets how the library appears on phones, whether members see that this
   computer is online, and how large pictures in books may be.
 - A new library may be on probation for a while, with less room and fewer invites.

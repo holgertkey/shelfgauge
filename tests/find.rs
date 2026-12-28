@@ -455,7 +455,7 @@ async fn the_read_page_lists_results_without_scripts() {
             .contains("aria-label=\"Search results\" hidden><svg")
     );
     // Library pages have no Search tab, and their field searches the library.
-    for page in ["/".to_owned(), format!("/book/{id}")] {
+    for page in ["/bookshelf".to_owned(), format!("/book/{id}")] {
         let reply = server.ok(&page).await;
         assert!(!reply.body.contains("tab-find"), "{page}");
         assert!(reply.body.contains("title=\"Search (/ or s)\""), "{page}");

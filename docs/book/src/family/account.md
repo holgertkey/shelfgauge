@@ -30,9 +30,10 @@ the notes you make there. **This computer is no longer my device** takes the key
 Your password opens your notes, and neither the hub nor the library knows it. So nobody can
 look it up for you.
 
-- **Your recovery code** was shown when the account was made. With it, **Sign in → Forgot
-  your password → Use your recovery code** sets a new password and brings your notes back,
-  even if you have lost every device.
+- **Your recovery code** was shown when you opened your invite. If you put the library on
+  the hub yourself, nothing was shown: make the code at the library's computer, on
+  **My profile → Sign-in**. With it, **Sign in → Forgot your password → Use your recovery
+  code** sets a new password and brings your notes back, even if you have lost every device.
 - No code, or you lost it? **My account → Your notes and keys → New recovery code**. The old
   one stops working.
 - Without a code, ask your library's admin for **Reset hub password**. You get back into your

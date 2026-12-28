@@ -4,11 +4,14 @@ use askama::Template;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
-use axum::response::{Html, Redirect};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 
 use super::figures::{count, file_size};
 use super::{BookRow, Params, Row, parse_id, render};
 use crate::cache::covers;
+use crate::hub_client::store::{self as hub_store, HubAccount};
+use crate::hub_client::vault;
+use crate::profiles::ProfileId;
 use crate::storage::authors::{
     AuthorSummary, author_by_id, books_by_author, count_authors, list_authors,
 };
@@ -50,6 +53,83 @@ struct ExplorePage {
     recent: Vec<RecentCard>,
     /// The parts of the notice about books that need attention: text and link.
     attention: Vec<(String, String)>,
+    /// What an admin sets up for reading elsewhere.
+    steps: Option<NextSteps>,
+}
+
+/// Next steps, at the end of Explore for admins (V3 Phase 56.10).
+struct NextSteps {
+    steps: Vec<Step>,
+}
+
+/// One of the next steps.
+struct Step {
+    done: bool,
+    title: &'static str,
+    text: &'static str,
+    href: String,
+}
+
+impl NextSteps {
+    fn done(&self) -> usize {
+        self.steps.iter().filter(|s| s.done).count()
+    }
+
+    /// The steps with what this library knows of them; the hub is not asked.
+    fn load(state: &AppState, profile: ProfileId) -> Result<Self, AppError> {
+        let (on_hub, account, code) = {
+            let user = state.userdata().lock();
+            (
+                hub_store::library(&user)?.is_some(),
+                hub_store::account(&user, profile)?.filter(HubAccount::on_hub),
+                vault::made_at(&user)?.is_some(),
+            )
+        };
+        let urls = state.urls();
+        let known = (account.as_ref().and_then(|a| a.account))
+            .map(|id| state.hub_secrets(id))
+            .unwrap_or_default();
+        let here = account.as_ref().is_some_and(|a| a.device.is_some());
+        let phone = (account.as_ref()).is_some_and(|a| a.devices > u32::from(here));
+        Ok(Self {
+            steps: vec![
+                Step {
+                    done: on_hub,
+                    title: "Put the library on a hub",
+                    text: "your phone gets books and notes through it, also when this computer \
+                           is off. Books go there encrypted, and only when you send them.",
+                    href: urls.settings_hub(),
+                },
+                Step {
+                    done: phone,
+                    title: "Pair your phone",
+                    text: "scan a code with its camera.",
+                    href: urls.profile_devices(),
+                },
+                Step {
+                    // An account that does not live on this computer came with an invite,
+                    // which asks for a password.
+                    done: known.has_password == Some(true) || (account.is_some() && !here),
+                    title: "Set your hub password",
+                    text: "with it you sign in on any other device.",
+                    href: format!("{}#hub-password", urls.my_profile()),
+                },
+                Step {
+                    done: known.has_recovery == Some(true),
+                    title: "Make your recovery code",
+                    text: "it brings your notes back if you forget the password or lose every \
+                           device.",
+                    href: format!("{}#hub-recovery", urls.my_profile()),
+                },
+                Step {
+                    done: on_hub && code,
+                    title: "Make the library's recovery code",
+                    text: "it brings the library back on the hub if this computer is lost.",
+                    href: format!("{}#hub-recovery", urls.settings_hub()),
+                },
+            ],
+        })
+    }
 }
 
 /// A book in the "Recently added" row.
@@ -60,13 +140,36 @@ struct RecentCard {
     cover: Option<String>,
 }
 
-/// `GET /`: the Bookshelf, what the person reads (V3 Phase 53.7).
+/// `GET /`: the Bookshelf, or `303` to Explore while it is empty: a new library opens
+/// on what it has (V3 Phase 56.10).
 pub(crate) async fn home(
     State(state): State<AppState>,
     current: CurrentProfile,
     headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let page = shelf_page(&state, &current, &headers).await?;
+    if page.reading.is_empty() && page.shelf.is_empty() && page.family.is_empty() {
+        return Ok(Redirect::to(&state.urls().explore()).into_response());
+    }
+    Ok(render(&page)?.into_response())
+}
+
+/// `GET /bookshelf`: the Bookshelf, also an empty one.
+pub(crate) async fn bookshelf(
+    State(state): State<AppState>,
+    current: CurrentProfile,
+    headers: HeaderMap,
 ) -> Result<Html<String>, AppError> {
-    let mode = SidebarMode::from_headers(&headers);
+    render(&shelf_page(&state, &current, &headers).await?)
+}
+
+/// The Bookshelf, what the person reads (V3 Phase 53.7).
+async fn shelf_page(
+    state: &AppState,
+    current: &CurrentProfile,
+    headers: &HeaderMap,
+) -> Result<HomePage, AppError> {
+    let mode = SidebarMode::from_headers(headers);
     let profile = current.id();
     let several = current.several();
     let viewer = current.clone();
@@ -84,8 +187,8 @@ pub(crate) async fn home(
             Ok((count_books(index)?, reading, shelf, family, sidebar))
         })
         .await?;
-    render(&HomePage {
-        layout: Layout::new(&state, &current, "Bookshelf", sidebar).in_section(Section::Bookshelf),
+    Ok(HomePage {
+        layout: Layout::new(state, current, "Bookshelf", sidebar).in_section(Section::Bookshelf),
         books,
         reading,
         shelf,
@@ -143,7 +246,8 @@ pub(crate) async fn explore(
     let s = state.clone();
     // Those with the Dashboard have it there.
     let dashboard = current.admin_here(&state);
-    let (books, authors, size, attention, recent, sidebar) = state
+    let profile = current.id();
+    let (books, authors, size, attention, recent, steps, sidebar) = state
         .db(move |conn| {
             let attention = if dashboard {
                 Vec::new()
@@ -156,6 +260,9 @@ pub(crate) async fn explore(
                 library_size(conn)?,
                 attention,
                 recent_books(conn, RECENT_BOOKS)?,
+                dashboard
+                    .then(|| NextSteps::load(&s, profile))
+                    .transpose()?,
                 sidebar::build(conn, &s, mode, &Focus::None)?,
             ))
         })
@@ -185,6 +292,7 @@ pub(crate) async fn explore(
             })
             .collect(),
         attention,
+        steps,
     })
 }
 

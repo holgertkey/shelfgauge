@@ -198,7 +198,7 @@ async fn a_restore_waits_and_the_running_library_cancels_it() {
     assert!(early.body.contains("come back then"), "{}", early.body);
     // The running library learns it at its round and shows it on every admin page.
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
-    let home = lib.get("/").await;
+    let home = lib.get("/bookshelf").await;
     assert!(
         home.body
             .contains("Someone started to restore this library"),
@@ -209,7 +209,7 @@ async fn a_restore_waits_and_the_running_library_cancels_it() {
         .post("/settings/hub", &[("action", "cancel_restore")])
         .await;
     assert_eq!(cancelled.location(), "/settings/hub?done=restore_cancelled");
-    let home = lib.get("/").await;
+    let home = lib.get("/bookshelf").await;
     assert!(!home.body.contains("Someone started to restore"));
     // The fresh library is told, and forgets its restore.
     let refused = fresh

@@ -2781,6 +2781,15 @@ pub fn bundle(conn: &Connection, account: i64) -> Result<(Prelogin, Bundle), Hub
     .ok_or(HubError::NotFound)
 }
 
+/// Whether the hub holds a copy of `account`'s keys under a recovery code.
+pub fn has_recovery(conn: &Connection, account: i64) -> Result<bool, HubError> {
+    Ok(conn.query_row(
+        "SELECT recovery IS NOT NULL FROM accounts WHERE id = ?1",
+        [account],
+        |r| r.get(0),
+    )?)
+}
+
 /// Replaces the password of `account`; `via` and `device` are told to its devices
 /// (see [`PasswordChange`]). With `rev`, only if the bundle is still at that revision
 /// (`BundleChanged` otherwise: another device wrote it since this one read it).

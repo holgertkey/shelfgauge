@@ -113,7 +113,7 @@ fn first_run_creates_config_and_serves() {
         shelfgauge::config::DEFAULT_CONFIG_TOML
     );
     assert_eq!(server.url, format!("http://127.0.0.1:{port}/"));
-    let response = server.get("/");
+    let response = server.get("/bookshelf");
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
     assert!(response.contains("No books yet."), "{response}");
     let err = server.stop();
@@ -154,7 +154,7 @@ fn cli_flags_override_config_file() {
     let server = Server::start(dir.path(), &["--no-scan"]);
     assert_eq!(server.url, format!("http://127.0.0.1:{file_port}/"));
     // The index opened without a running writer serves pages.
-    let response = server.get("/");
+    let response = server.get("/bookshelf");
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
     assert!(response.contains("No books yet."), "{response}");
     let err = server.stop();
@@ -575,7 +575,7 @@ fn password_login_setup() {
     }
 
     let server = Server::start(dir.path(), &[".", "--no-scan"]);
-    let local = server.get("/");
+    let local = server.get("/bookshelf");
     assert!(local.starts_with("HTTP/1.1 200"), "{local}");
     // The same loopback peer, but through the proxy's name: another device.
     let authority = &server.url["http://".len()..].trim_end_matches('/');

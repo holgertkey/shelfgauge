@@ -57,9 +57,14 @@ impl Urls {
         format!("{}{path}", self.prefix)
     }
 
-    /// The URL of the application root (the Bookshelf).
+    /// The URL of the application root: the Bookshelf, or Explore while it is empty.
     pub fn home(&self) -> String {
         self.path("/")
+    }
+
+    /// The Bookshelf, also an empty one.
+    pub fn bookshelf(&self) -> String {
+        self.path("/bookshelf")
     }
 
     /// Explore's front page: what the library has.

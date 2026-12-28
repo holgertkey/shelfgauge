@@ -454,10 +454,20 @@ async fn reading_list_size_applies_at_once() {
         ))
         .unwrap();
     assert_eq!(h.send(request).await.status, StatusCode::NO_CONTENT);
-    assert!(h.ok("/").await.main().contains("Currently reading"));
+    assert!(
+        h.ok("/bookshelf")
+            .await
+            .main()
+            .contains("Currently reading")
+    );
     let reply = h.save(|f| set(f, "library.reading_list_size", "0")).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-    assert!(!h.ok("/").await.main().contains("Currently reading"));
+    assert!(
+        !h.ok("/bookshelf")
+            .await
+            .main()
+            .contains("Currently reading")
+    );
     assert_eq!(h.config_file(), "[library]\nreading_list_size = 0\n");
 }
 
@@ -882,7 +892,7 @@ async fn maintenance_actions() {
     assert!(!settings.main().contains("Maintenance"));
     // The Bookshelf's Clear list.
     let reply = h.form("/reading/clear", &[]).await;
-    assert_eq!(reply.location(), "/");
+    assert_eq!(reply.location(), "/bookshelf");
 }
 
 #[tokio::test]

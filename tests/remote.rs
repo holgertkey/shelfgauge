@@ -251,7 +251,7 @@ async fn this_computer_is_unchanged() {
     let lib = Lib::new();
     lib.set_password(ProfileId::FIRST, OWNER_PASSWORD);
     // One profile: no login, and a menu with My profile only, even with a password.
-    let reply = lib.get(Via::Local, "/", None).await;
+    let reply = lib.get(Via::Local, "/bookshelf", None).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains("profile-menu"), "{}", reply.body);
     assert!(!reply.body.contains(">Sign out<"), "{}", reply.body);
@@ -400,7 +400,7 @@ async fn password_login_from_another_device() {
     .unwrap();
     assert_eq!((found.level, found.remote), (Level::Password, true));
 
-    let reply = lib.get(Via::Phone, "/", Some(&token)).await;
+    let reply = lib.get(Via::Phone, "/bookshelf", Some(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     // No path of this computer on the library page.
     assert!(
@@ -413,11 +413,11 @@ async fn password_login_from_another_device() {
     assert!(!reply.body.contains("Switch profile"));
     // The same session works through the proxy name and on this computer.
     assert_eq!(
-        lib.get(Via::Proxy, "/", Some(&token)).await.status,
+        lib.get(Via::Proxy, "/bookshelf", Some(&token)).await.status,
         StatusCode::OK
     );
     assert_eq!(
-        lib.get(Via::Local, "/", Some(&token)).await.status,
+        lib.get(Via::Local, "/bookshelf", Some(&token)).await.status,
         StatusCode::OK
     );
 
@@ -435,8 +435,8 @@ async fn password_login_from_another_device() {
     let reply = lib.post(Via::Phone, "/logout", Some(&token), "").await;
     assert_eq!(reply.location(), "/login");
     assert!(reply.set_cookie().contains("Max-Age=0"));
-    let reply = lib.get(Via::Phone, "/", Some(&token)).await;
-    assert_eq!(reply.location(), "/login?next=/");
+    let reply = lib.get(Via::Phone, "/bookshelf", Some(&token)).await;
+    assert_eq!(reply.location(), "/login?next=/bookshelf");
 }
 
 #[tokio::test]
@@ -456,10 +456,14 @@ async fn local_sessions_and_pins_never_work_remotely() {
         0,
     )
     .unwrap();
-    let reply = lib.get(Via::Phone, "/", Some(local.as_str())).await;
-    assert_eq!(reply.location(), "/login?next=/");
+    let reply = lib
+        .get(Via::Phone, "/bookshelf", Some(local.as_str()))
+        .await;
+    assert_eq!(reply.location(), "/login?next=/bookshelf");
     assert_eq!(
-        lib.get(Via::Local, "/", Some(local.as_str())).await.status,
+        lib.get(Via::Local, "/bookshelf", Some(local.as_str()))
+            .await
+            .status,
         StatusCode::OK
     );
 
@@ -543,27 +547,27 @@ async fn forwarded_headers_are_ignored() {
         ("x-real-ip", "127.0.0.1"),
     ];
     // Another device claiming to be this computer is still another device.
-    let mut request = Request::get("/").header(header::HOST, BIND_HOST);
+    let mut request = Request::get("/bookshelf").header(header::HOST, BIND_HOST);
     for (name, value) in spoof {
         request = request.header(name, value);
     }
     let reply = lib
         .send(Via::Phone, request.body(Body::empty()).unwrap())
         .await;
-    assert_eq!(reply.location(), "/login?next=/");
+    assert_eq!(reply.location(), "/login?next=/bookshelf");
     // A forwarded header only ever makes a request remote: a proxy on this computer
     // that rewrites `Host` to 127.0.0.1 (nginx's default) adds one of them.
     for name in web::security::PROXY_HEADERS {
-        let request = Request::get("/")
+        let request = Request::get("/bookshelf")
             .header(header::HOST, LOCAL_HOST)
             .header(*name, "203.0.113.9")
             .body(Body::empty())
             .unwrap();
         let reply = lib.send(Via::Local, request).await;
-        assert_eq!(reply.location(), "/login?next=/", "{name}");
+        assert_eq!(reply.location(), "/login?next=/bookshelf", "{name}");
     }
     // A header no proxy is known for changes nothing.
-    let request = Request::get("/")
+    let request = Request::get("/bookshelf")
         .header(header::HOST, LOCAL_HOST)
         .header("x-forwarded-proto", "https")
         .body(Body::empty())
@@ -610,7 +614,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(!lib.scan.is_running());
     // The gear, Rescan and the Dashboard are not offered there.
-    let home = lib.get(Via::Phone, "/", Some(&token)).await;
+    let home = lib.get(Via::Phone, "/bookshelf", Some(&token)).await;
     assert!(!home.body.contains("settings-link"), "{}", home.body);
     assert!(!home.body.contains("/dashboard"), "{}", home.body);
     for page in ["/dashboard", "/dashboard/hub", "/dashboard/log"] {
@@ -707,10 +711,10 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
             .has_password
     );
     assert_eq!(
-        lib.get(Via::Phone, "/", Some(&token)).await.status,
+        lib.get(Via::Phone, "/bookshelf", Some(&token)).await.status,
         StatusCode::OK
     );
-    let home = lib.get(Via::Phone, "/", Some(&token)).await;
+    let home = lib.get(Via::Phone, "/bookshelf", Some(&token)).await;
     assert!(home.body.contains("settings-link"), "{}", home.body);
     // A reader stays a reader.
     let anna = lib.add_profile("Anna", Role::Reader);
@@ -861,15 +865,17 @@ async fn password_changes_and_removal() {
     assert_eq!(reply.location(), "/profile?done=password-set");
     // This device stays logged in, the other one logs in again, the local session stays.
     assert_eq!(
-        lib.get(Via::Phone, "/", Some(&phone)).await.status,
+        lib.get(Via::Phone, "/bookshelf", Some(&phone)).await.status,
         StatusCode::OK
     );
     assert_eq!(
-        lib.get(Via::Phone, "/", Some(&laptop)).await.location(),
-        "/login?next=/"
+        lib.get(Via::Phone, "/bookshelf", Some(&laptop))
+            .await
+            .location(),
+        "/login?next=/bookshelf"
     );
     assert_eq!(
-        lib.get(Via::Local, "/", Some(at_home.as_str()))
+        lib.get(Via::Local, "/bookshelf", Some(at_home.as_str()))
             .await
             .status,
         StatusCode::OK
@@ -950,8 +956,10 @@ async fn password_changes_and_removal() {
             .has_password
     );
     assert_eq!(
-        lib.get(Via::Phone, "/", Some(&anna_token)).await.location(),
-        "/login?next=/"
+        lib.get(Via::Phone, "/bookshelf", Some(&anna_token))
+            .await
+            .location(),
+        "/login?next=/bookshelf"
     );
     // The owner's is now the only admin password, and logins with passwords are on: it
     // stays, or shelfgauge would not start.
@@ -997,8 +1005,10 @@ async fn password_changes_and_removal() {
         .await;
     assert_eq!(reply.location(), "/profile?done=password-removed");
     assert_eq!(
-        lib.get(Via::Phone, "/", Some(&phone)).await.location(),
-        "/login?next=/"
+        lib.get(Via::Phone, "/bookshelf", Some(&phone))
+            .await
+            .location(),
+        "/login?next=/bookshelf"
     );
 }
 

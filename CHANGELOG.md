@@ -10,6 +10,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Added
 
+- **Next steps** at the end of Explore, for admins: put the library on a hub, pair your
+  phone, set your hub password, make your recovery code and the library's, each with a mark
+  once it is done. The list folds and stays folded in this browser.
 - **People** in Mail: a button on the **Direct** tab lists everyone you have had letters or
   a group with, by name, also when the letters are deleted. Pressing someone opens your
   letters with them or starts one. Select several people and press the pen to start a group
@@ -27,6 +30,9 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- A new library opens on **Explore**, until there is something on your Bookshelf.
+- After the library is put on a hub, the page says to set a hub password and make a recovery
+  code: no password is asked before.
 - **My profile** has everything of your own in one place: you, the appearance, **Sign-in**
   and your devices. Sign-in lists the PIN, the **library password** and the **hub password**
   with its recovery code one under another, and says where each is asked. One that cannot be

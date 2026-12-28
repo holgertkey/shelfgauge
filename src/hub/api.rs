@@ -1240,7 +1240,7 @@ async fn account(
         },
     });
     if let Auth::Device(device) = auth {
-        let (id, name, role, has_password, delete_at) = state
+        let (id, name, role, has_password, has_recovery, delete_at) = state
             .read(move |conn| {
                 let (id, name, role) = store::account_ids(conn, device.account)?;
                 let has_password = store::bundle(conn, device.account).is_ok();
@@ -1249,6 +1249,7 @@ async fn account(
                     name,
                     role,
                     has_password,
+                    store::has_recovery(conn, device.account)?,
                     store::delete_at(conn, device.account)?,
                 ))
             })
@@ -1260,6 +1261,8 @@ async fn account(
         // When the library's computer last checked in, if it lets its members know.
         body["library_online_at"] = json!(state.online_at(library));
         body["has_password"] = json!(has_password);
+        // Told to the person's own devices only, never to the library.
+        body["has_recovery"] = json!(has_recovery);
         // The admin's deletion, pending until then (S5): the reader asks to export.
         body["delete_at"] = json!(delete_at);
     }

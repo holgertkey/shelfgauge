@@ -617,7 +617,7 @@ pub(crate) async fn finished(
     Ok(Redirect::to(&if back == "book" {
         urls.book(id)
     } else {
-        urls.home()
+        urls.bookshelf()
     }))
 }
 
@@ -633,7 +633,7 @@ pub(crate) async fn clear_reading(
             Ok(())
         })
         .await?;
-    Ok(Redirect::to(&state.urls().home()))
+    Ok(Redirect::to(&state.urls().bookshelf()))
 }
 
 /// A book on the "Currently reading" list.

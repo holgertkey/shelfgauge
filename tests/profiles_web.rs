@@ -221,7 +221,12 @@ fn html_tag(body: &str) -> &str {
 #[tokio::test]
 async fn one_profile_needs_no_cookie_and_shows_the_way_to_my_profile() {
     let lib = Lib::new();
-    for uri in ["/", &format!("/book/{}", lib.book), "/stats", "/settings"] {
+    for uri in [
+        "/bookshelf",
+        &format!("/book/{}", lib.book),
+        "/stats",
+        "/settings",
+    ] {
         let reply = lib.get(uri, None).await;
         assert_eq!(reply.status, StatusCode::OK, "{uri}");
         // The avatar menu with My profile, but nothing to switch to or sign out of
@@ -254,7 +259,7 @@ async fn one_profile_needs_no_cookie_and_shows_the_way_to_my_profile() {
         1
     );
     // The owner's settings were never saved: the page asks for the adoption.
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(tag.contains(" data-adopt"), "{tag}");
     assert!(!tag.contains("data-pcolor"), "{tag}");
@@ -292,7 +297,7 @@ async fn settings_are_stored_cleaned_and_rendered_on_html() {
         owner.settings.unwrap().to_json(),
         r#"{"font":"serif","size":"6","theme":"sepia"}"#
     );
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(tag.contains(r#"data-theme="sepia""#), "{tag}");
     assert!(tag.contains(r#"data-rfont="serif""#), "{tag}");
@@ -308,7 +313,7 @@ async fn settings_are_stored_cleaned_and_rendered_on_html() {
     // The reading-settings reset keeps the theme.
     let reply = lib.form("/profile", None, "action=reset-reading").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    let tag_page = lib.get("/", None).await.body;
+    let tag_page = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&tag_page);
     assert!(
         tag.contains(r#"data-theme="sepia""#) && !tag.contains("data-rfont"),
@@ -331,7 +336,7 @@ async fn custom_theme_colors_are_stored_and_rendered_on_html() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     for part in [
         r#"data-theme="custom""#,
@@ -352,7 +357,7 @@ async fn custom_theme_colors_are_stored_and_rendered_on_html() {
         r##"{"theme":"custom","cbg":"#f6efe2","caccent":"javascript:x"}"##,
     )
     .await;
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(tag.contains(r#"data-cscheme="light""#), "{tag}");
     assert!(
@@ -367,7 +372,7 @@ async fn custom_theme_colors_are_stored_and_rendered_on_html() {
         r##"{"theme":"navy","cbg":"#101010","caccent":"#ff8800","font":"serif"}"##,
     )
     .await;
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(tag.contains(r##"data-cbg="#101010""##), "{tag}");
     assert!(!tag.contains("data-cscheme"), "{tag}");
@@ -396,7 +401,7 @@ async fn auto_day_and_night_themes_are_rendered_on_html() {
         r#"{"theme":"","tlight":"sepia","tdark":"navy","size":"6"}"#,
     )
     .await;
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(
         tag.contains(r#"data-tlight="sepia""#) && tag.contains(r#"data-tdark="navy""#),
@@ -409,7 +414,7 @@ async fn auto_day_and_night_themes_are_rendered_on_html() {
         r#"{"theme":"wine","tlight":"light","tdark":"forest"}"#,
     )
     .await;
-    let home = lib.get("/", None).await.body;
+    let home = lib.get("/bookshelf", None).await.body;
     let tag = html_tag(&home);
     assert!(tag.contains(r#"data-theme="wine""#), "{tag}");
     assert!(tag.contains(r#"data-tdark="forest""#), "{tag}");
@@ -495,7 +500,7 @@ async fn keep_screen_on_is_stored_and_rendered_on_html() {
         let body = format!(r#"{{"awake":"{value}"}}"#);
         let reply = lib.json("/profile/settings", None, &body).await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-        let home = lib.get("/", None).await.body;
+        let home = lib.get("/bookshelf", None).await.body;
         let tag = html_tag(&home);
         match attr {
             Some(attr) => assert!(tag.contains(&format!(r#"data-rawake="{attr}""#)), "{tag}"),
@@ -518,7 +523,7 @@ async fn line_highlight_is_stored_and_rendered_on_html() {
         let body = format!(r#"{{"highlight":"{value}"}}"#);
         let reply = lib.json("/profile/settings", None, &body).await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-        let home = lib.get("/", None).await.body;
+        let home = lib.get("/bookshelf", None).await.body;
         let tag = html_tag(&home);
         match attr {
             Some(attr) => assert!(
@@ -543,7 +548,7 @@ async fn page_turn_is_stored_and_rendered_on_html() {
         let body = format!(r#"{{"turn":"{value}"}}"#);
         let reply = lib.json("/profile/settings", None, &body).await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
-        let home = lib.get("/", None).await.body;
+        let home = lib.get("/bookshelf", None).await.body;
         let tag = html_tag(&home);
         match attr {
             Some(attr) => assert!(tag.contains(&format!(r#"data-rturn="{attr}""#)), "{tag}"),
@@ -620,7 +625,7 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     // A forged or foreign token is no session.
     assert_eq!(
-        lib.get("/", Some("forged")).await.status,
+        lib.get("/bookshelf", Some("forged")).await.status,
         StatusCode::SEE_OTHER
     );
 
@@ -630,7 +635,7 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     assert!(picker.body.contains(r#"value="/stats""#));
     let token = lib.select(anna).await;
     assert_ne!(token, owner_token);
-    let page = lib.get("/", Some(&token)).await;
+    let page = lib.get("/bookshelf", Some(&token)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(html_tag(&page.body).contains(r#"data-pcolor="2""#));
     assert!(
@@ -644,7 +649,7 @@ async fn the_second_profile_keeps_the_admin_signed_in() {
     assert_eq!(reply.location(), "/profiles");
     assert_eq!(reply.cookie().as_deref(), Some(""));
     assert_eq!(
-        lib.get("/", Some(&token)).await.status,
+        lib.get("/bookshelf", Some(&token)).await.status,
         StatusCode::SEE_OTHER
     );
 }
@@ -719,13 +724,13 @@ async fn reading_is_separate_per_profile() {
         .await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     assert!(
-        lib.get("/", Some(&anna_token))
+        lib.get("/bookshelf", Some(&anna_token))
             .await
             .body
             .contains("Currently reading")
     );
     assert!(
-        !lib.get("/", Some(&owner_token))
+        !lib.get("/bookshelf", Some(&owner_token))
             .await
             .body
             .contains("Currently reading")
@@ -872,7 +877,7 @@ async fn pins_lock_out_and_changes_renew_sessions() {
             .has_pin
     );
     assert_eq!(
-        lib.get("/", Some(&first)).await.status,
+        lib.get("/bookshelf", Some(&first)).await.status,
         StatusCode::SEE_OTHER,
         "an admin's removal signs the profile out everywhere"
     );
@@ -891,17 +896,20 @@ async fn pins_lock_out_and_changes_renew_sessions() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let renewed = reply.cookie().expect("a renewed token");
     assert_ne!(renewed, token);
-    assert_eq!(lib.get("/", Some(&renewed)).await.status, StatusCode::OK);
     assert_eq!(
-        lib.get("/", Some(&token)).await.status,
+        lib.get("/bookshelf", Some(&renewed)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        lib.get("/bookshelf", Some(&token)).await.status,
         StatusCode::SEE_OTHER
     );
     assert_eq!(
-        lib.get("/", Some(other2.as_str())).await.status,
+        lib.get("/bookshelf", Some(other2.as_str())).await.status,
         StatusCode::SEE_OTHER
     );
     assert_eq!(
-        lib.get("/", Some(other.as_str())).await.status,
+        lib.get("/bookshelf", Some(other.as_str())).await.status,
         StatusCode::SEE_OTHER
     );
     // Wrong current PIN, bad format, different confirmation.
@@ -987,7 +995,7 @@ async fn the_first_profile_goes_when_another_admin_stays() {
             .is_none()
     );
     for uri in [
-        "/",
+        "/bookshelf",
         "/settings",
         "/settings/profiles",
         "/settings/server",
@@ -1028,11 +1036,11 @@ async fn readers_get_no_admin_pages_and_the_owner_stays() {
     let (anna, reply) = lib.add(None, "name=Anna&role=reader").await;
     let owner_token = reply.cookie().unwrap();
     let token = lib.select(anna).await;
-    let home = lib.get("/", Some(&token)).await.body;
+    let home = lib.get("/bookshelf", Some(&token)).await.body;
     assert!(!home.contains("settings-link") && !home.contains("Rescan the library"));
     assert!(home.contains("My profile") && !home.contains("/settings/profiles\""));
     assert!(home.contains(">Explore</a>") && !home.contains("/dashboard"));
-    let owner_home = lib.get("/", Some(&owner_token)).await.body;
+    let owner_home = lib.get("/bookshelf", Some(&owner_token)).await.body;
     assert!(owner_home.contains("<a href=\"/dashboard\">Dashboard</a>"));
     for (method, uri) in [
         ("GET", "/settings"),
@@ -1249,6 +1257,51 @@ fn open_sections(body: &str) -> Vec<&str> {
     .collect()
 }
 
+/// `/` leads to Explore while the person's Bookshelf is empty (V3 Phase 56.10); the
+/// Bookshelf itself opens at any time. Next steps are at the end of Explore for admins
+/// only.
+#[tokio::test]
+async fn an_empty_bookshelf_starts_on_explore() {
+    let lib = Lib::new();
+    let first = lib.get("/", None).await;
+    assert_eq!(first.status, StatusCode::SEE_OTHER);
+    assert_eq!(first.location(), "/explore");
+    let shelf = lib.get("/bookshelf", None).await;
+    assert!(
+        shelf.body.contains("No books on your Bookshelf yet"),
+        "{}",
+        shelf.body
+    );
+    let explore = lib.get("/explore", None).await.body;
+    assert!(explore.contains("Next steps: 0 of 5 done"), "{explore}");
+    assert!(explore.contains("data-fold=\"steps\" open"));
+    let (steps, keys) = (
+        explore.find("Next steps").unwrap(),
+        explore.find("Keyboard shortcuts").unwrap(),
+    );
+    assert!(explore.find("Recently added").unwrap() < steps && steps < keys);
+
+    // A book being read: the Bookshelf, for this person only.
+    let (anna, added) = lib.add(None, "name=Anna").await;
+    let owner = added.cookie().unwrap();
+    let saved = lib
+        .json(
+            &format!("/book/{}/position", lib.book),
+            Some(&owner),
+            r#"{"block":"b9"}"#,
+        )
+        .await;
+    assert!(saved.status.is_success(), "{}", saved.body);
+    let home = lib.get("/", Some(&owner)).await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.body.contains("Currently reading"), "{}", home.body);
+    let anna_token = lib.select(anna).await;
+    let home = lib.get("/", Some(&anna_token)).await;
+    assert_eq!(home.location(), "/explore");
+    let explore = lib.get("/explore", Some(&anna_token)).await.body;
+    assert!(!explore.contains("Next steps"), "a reader: {explore}");
+}
+
 /// The rows of My profile's Sign-in stay when a secret cannot be set, with the reason
 /// (V3 Phase 56.9): with one profile a PIN is explained and refused, and one left from
 /// a deleted second profile can only be removed.
@@ -1390,7 +1443,7 @@ async fn family_activity_is_opt_in_and_never_annotations() {
     .await;
     let card = format!("/book/{}", lib.book);
     assert!(
-        !lib.get("/", Some(&owner_token))
+        !lib.get("/bookshelf", Some(&owner_token))
             .await
             .body
             .contains("Family is reading")
@@ -1410,7 +1463,7 @@ async fn family_activity_is_opt_in_and_never_annotations() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    let home = lib.get("/", Some(&owner_token)).await.body;
+    let home = lib.get("/bookshelf", Some(&owner_token)).await.body;
     assert!(
         home.contains("Family is reading") && home.contains("Shared Book"),
         "{home}"
@@ -1421,7 +1474,7 @@ async fn family_activity_is_opt_in_and_never_annotations() {
     assert!(!page.contains("secret note"));
     // Her own pages do not list her as family.
     assert!(
-        !lib.get("/", Some(&anna_token))
+        !lib.get("/bookshelf", Some(&anna_token))
             .await
             .body
             .contains("Family is reading")

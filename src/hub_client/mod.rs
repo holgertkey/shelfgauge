@@ -986,6 +986,17 @@ pub struct VaultState {
     pub recovery: Option<PendingRecovery>,
 }
 
+/// Which secrets a person's account has on the hub, as it tells their device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct AccountSecrets {
+    /// Whether it has a password.
+    #[serde(default)]
+    pub has_password: Option<bool>,
+    /// Whether it has a recovery code (`None`: a hub before 0.29 does not say).
+    #[serde(default)]
+    pub has_recovery: Option<bool>,
+}
+
 /// The vault on the hub, without its bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct VaultInfo {
@@ -1713,6 +1724,17 @@ impl HubClient {
             .decode(&body.payload)
             .map_err(|_| ClientError::BadAnswer)?;
         Ok((body.issued.signed_in()?, payload))
+    }
+
+    /// `GET /api/account` with a device token: which secrets the account has.
+    pub fn account_secrets(&self, token: &Secret) -> Result<AccountSecrets, ClientError> {
+        let response = self
+            .agent()
+            .get(self.url.api("account"))
+            .header("Authorization", bearer(token))
+            .call()
+            .map_err(transport)?;
+        answer(response)
     }
 
     /// `GET /api/bundle` with a device token: the account's sealed key slots.

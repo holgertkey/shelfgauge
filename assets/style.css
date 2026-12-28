@@ -1513,6 +1513,24 @@ button.small.primary {
   margin: 0;
 }
 
+/* Explore's Next steps: as quiet as the keyboard shortcuts below it. */
+.next-steps ol {
+  max-width: 44rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.next-steps li {
+  display: grid;
+  grid-template-columns: 1.25rem 1fr;
+  margin: 0 0 0.4rem;
+}
+
+.next-steps + .keys {
+  margin-top: 0.75rem;
+}
+
 /* The books that could not be read. */
 .unreadable li {
   display: flex;

@@ -15,12 +15,18 @@ page shows how far it is.
 
 ## Open a book
 
-1. Go to **Explore**. **Recently added** shows the newest books.
+1. A new library opens on **Explore**. **Recently added** shows the newest books.
 2. Pick one, or find another in the list on the left, by **Authors** or **Folders**.
 3. The book's page shows the cover, series, genres and description. Press **Read**.
 
-When you come back, the book is on the **Bookshelf**, the first page, under **Currently
-reading**. **Continue** takes you to where you stopped.
+When you come back, the book is on the **Bookshelf**, which is the first page from now on,
+under **Currently reading**. **Continue** takes you to where you stopped.
+
+## Next steps
+
+At the end of **Explore** an admin finds **Next steps**: what to set up for reading on a
+phone and for keeping your notes safe, with a mark at each step that is done. Reading on
+this computer needs none of them. Fold the list when you do not need it; it stays there.
 
 ## Stop and start again
 

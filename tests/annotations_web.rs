@@ -1115,7 +1115,7 @@ async fn reading_position_keeps_the_line() {
         )),
         "{card}"
     );
-    let home = server.ok("/").await;
+    let home = server.ok("/bookshelf").await;
     assert!(
         home.contains(&format!(
             "read?at={p21}&#38;o=7\" data-reading-place>Continue"
@@ -1627,7 +1627,7 @@ async fn currently_reading_cards_show_cover_progress_and_escape() {
             .await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT);
     }
-    let home = server.ok("/").await;
+    let home = server.ok("/bookshelf").await;
     let list = &home[home.find("class=\"reading-cards\"").expect("the cards")..];
     let list = &list[..list.find("</ul>").unwrap()];
     assert_eq!(
@@ -1666,7 +1666,7 @@ async fn currently_reading_list() {
         .map(|n| lib.id_of(&format!("{n}.fb2")))
         .collect();
     let server = lib.server(|c| c.library.reading_list_size = 2);
-    let home = server.ok("/").await;
+    let home = server.ok("/bookshelf").await;
     assert!(!home.contains("Currently reading"), "no positions, no list");
 
     // Positions through the route, then made older or newer in the store.
@@ -1690,7 +1690,7 @@ async fn currently_reading_list() {
     std::fs::remove_file(lib.path("gone.fb2")).unwrap();
     lib.scan_only(); // Removed from the index (its position is not cleaned up yet).
 
-    let home = server.ok("/").await;
+    let home = server.ok("/bookshelf").await;
     assert!(home.contains("Currently reading"), "{home}");
     let at = |title: &str| home.find(&format!(">{title}</a>"));
     // Most recent first, limited to 2; the removed book is not listed.
@@ -1712,8 +1712,8 @@ async fn currently_reading_list() {
         .form(&format!("/book/{}/finished", ids[1]), &[("finished", "1")])
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    assert_eq!(reply.location(), "/");
-    let home = server.ok("/").await;
+    assert_eq!(reply.location(), "/bookshelf");
+    let home = server.ok("/bookshelf").await;
     assert!(
         !home.contains(">Book b</a>") && home.contains(">Book a</a>"),
         "{home}"
@@ -1728,8 +1728,8 @@ async fn currently_reading_list() {
     let reply = server
         .form(&format!("/book/{}/finished", ids[1]), &[])
         .await;
-    assert_eq!(reply.location(), "/");
-    assert!(!server.ok("/").await.contains(">Book b</a>"));
+    assert_eq!(reply.location(), "/bookshelf");
+    assert!(!server.ok("/bookshelf").await.contains(">Book b</a>"));
 
     // Unmark from the card: back on the list, back to the card.
     let reply = server
@@ -1740,7 +1740,7 @@ async fn currently_reading_list() {
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(reply.location(), format!("/book/{}", ids[1]));
-    assert!(server.ok("/").await.contains(">Book b</a>"));
+    assert!(server.ok("/bookshelf").await.contains(">Book b</a>"));
     let card = server.ok(&format!("/book/{}", ids[1])).await;
     assert!(card.contains("aria-pressed=\"false\""), "{card}");
     assert!(!card.contains("#i-done-all"), "{card}");
@@ -1755,7 +1755,7 @@ async fn currently_reading_list() {
             serde_json::json!({"block": p1}),
         )
         .await;
-    assert!(!server.ok("/").await.contains(">Book b</a>"));
+    assert!(!server.ok("/bookshelf").await.contains(">Book b</a>"));
     assert!(
         server
             .ok(&format!("/book/{}", ids[1]))
@@ -1766,7 +1766,7 @@ async fn currently_reading_list() {
     // Clear the list: the positions stay on the cards.
     let reply = server.form("/reading/clear", &[]).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
-    assert!(!server.ok("/").await.contains("Currently reading"));
+    assert!(!server.ok("/bookshelf").await.contains("Currently reading"));
     let card = server.ok(&format!("/book/{}", ids[2])).await;
     assert!(card.contains("Continue reading"), "{card}");
     // Reading again puts the book back.
@@ -1777,7 +1777,7 @@ async fn currently_reading_list() {
             serde_json::json!({"block": p2}),
         )
         .await;
-    assert!(server.ok("/").await.contains(">Book c</a>"));
+    assert!(server.ok("/bookshelf").await.contains(">Book c</a>"));
 
     // Writes need the Origin check.
     for uri in [
@@ -1794,13 +1794,13 @@ async fn currently_reading_list() {
             .await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
     }
-    assert!(server.ok("/").await.contains(">Book c</a>"));
+    assert!(server.ok("/bookshelf").await.contains(">Book c</a>"));
 
     // Turned off: by size 0 or by not remembering positions.
     let none = lib.server(|c| c.library.reading_list_size = 0);
-    assert!(!none.ok("/").await.contains("Currently reading"));
+    assert!(!none.ok("/bookshelf").await.contains("Currently reading"));
     let off = lib.server(|c| c.reader.remember_position = false);
-    assert!(!off.ok("/").await.contains("Currently reading"));
+    assert!(!off.ok("/bookshelf").await.contains("Currently reading"));
 }
 
 #[tokio::test]

@@ -207,6 +207,18 @@ pub(crate) async fn sync_account(
         if let Ok(report) = &report {
             export_annotated(&state, report);
         }
+        // What Explore's Next steps marks, until both are there.
+        if report.is_ok()
+            && let (Some((_, token)), Some(id)) = (&account.device, account.account)
+        {
+            let known = state.hub_secrets(id);
+            if known.has_password != Some(true) || known.has_recovery != Some(true) {
+                match client.account_secrets(token) {
+                    Ok(told) => state.note_hub_secrets(Some(id), |kept| *kept = told),
+                    Err(e) => tracing::info!(error = %e, "the account's secrets are not known"),
+                }
+            }
+        }
         if let Ok(report) = &report
             && report.pushed + report.merged > 0
         {
