@@ -70,6 +70,16 @@ async fn without_a_hub_the_pages_lead_to_the_address() {
         "{}",
         page.body
     );
+    // Every hint for the address names the public hub, the restore's form too.
+    assert_eq!(
+        page.body
+            .matches("placeholder=\"https://hub.shelfgauge.org\"")
+            .count(),
+        2,
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("example.org"), "{}", page.body);
     let reply = lib.post("/settings/hub", &[("action", "create")]).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(reply.body.contains("No hub is set"));

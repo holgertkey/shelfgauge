@@ -10,7 +10,7 @@ devices of your people. What it does see is in [What a hub sees](../safety/priva
 
 ## Which hub
 
-- **Someone's hub.** You need its address, such as `https://hub.example.org`, and often an
+- **Someone's hub.** You need its address, such as `https://hub.shelfgauge.org`, and often an
   invite code from the person who runs it. Look at its terms: they say how much you may
   store and how long books stay.
 - **Your own hub.** The same program runs it: `shelfgauge hub`. It needs a server with a

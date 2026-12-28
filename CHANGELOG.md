@@ -31,6 +31,8 @@ Build numbers (`+NNN`) do not get their own sections.
 ### Changed
 
 - A new library opens on **Explore**, until there is something on your Bookshelf.
+- The hints for a hub's address, in **Settings → Hub**, the command line help, `config.toml`
+  and the guide, all name the public hub, `https://hub.shelfgauge.org`.
 - After the library is put on a hub, the page says to set a hub password and make a recovery
   code: no password is asked before.
 - **My profile** has everything of your own in one place: you, the appearance, **Sign-in**

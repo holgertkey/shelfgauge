@@ -32,7 +32,7 @@ library**.
   trust, or your own. Anyone can compare a hub's reader with the released one:
 
   ```sh
-  shelfgauge hub check https://hub.example.org
+  shelfgauge hub check https://hub.shelfgauge.org
   ```
 
   This shows what the hub sends to you now, not what it sends to others.

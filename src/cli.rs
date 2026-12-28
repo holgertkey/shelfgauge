@@ -257,7 +257,7 @@ pub enum HubCommand {
     /// the hub at URL serves exactly this build's reader app (run it with the hub's
     /// version; needs no data directory).
     Check {
-        /// The hub's address, e.g. https://hub.example.org.
+        /// The hub's address, e.g. https://hub.shelfgauge.org.
         url: Option<String>,
     },
     /// Make the hub serving the data directory read its hub.toml and terms file again
@@ -658,7 +658,7 @@ pub enum RecoveryCommand {
     /// echo, or read as one line from standard input. The hub hands the library out
     /// after its delay: run the same command again then to finish.
     Restore {
-        /// The hub's address, e.g. https://hub.example.org.
+        /// The hub's address, e.g. https://hub.shelfgauge.org.
         hub: String,
         /// The library's handle on it (its address without the hub).
         handle: String,

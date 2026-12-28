@@ -28,7 +28,7 @@
     <fieldset class="plain-fieldset"{% if remote || hub_locked %} disabled{% endif %}>
     <div class="field">
       <label for="hub-url">Address</label>
-      <input type="url" id="hub-url" name="hub_url" value="{{ hub_url }}" placeholder="https://hub.example.org" aria-describedby="hub-url-hint">
+      <input type="url" id="hub-url" name="hub_url" value="{{ hub_url }}" placeholder="https://hub.shelfgauge.org" aria-describedby="hub-url-hint">
       {%- if hub_locked %}
       <p class="hint" id="hub-url-hint">The library is on this hub. To use another one, first <a href="#hub-delete">delete the library on this hub</a>: every member is invited again on the new one.</p>
       {%- else %}
@@ -306,7 +306,7 @@
     <input type="hidden" name="rev" value="{{ rev }}">
     <div class="field">
       <label for="restore-hub">The hub's address</label>
-      <input type="url" id="restore-hub" name="hub_url" value="{{ restore.hub_url }}" placeholder="https://hub.example.org" required>
+      <input type="url" id="restore-hub" name="hub_url" value="{{ restore.hub_url }}" placeholder="https://hub.shelfgauge.org" required>
     </div>
     <div class="field">
       <label for="restore-handle">The library's handle</label>

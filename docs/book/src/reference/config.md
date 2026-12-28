@@ -68,7 +68,7 @@ Changing these does not move your notes or places.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `hub.url` | `""` | The [hub](../family/hub.md)'s address, such as `"https://hub.example.org"`; empty means no hub. It cannot be changed while the library is on it. |
+| `hub.url` | `""` | The [hub](../family/hub.md)'s address, such as `"https://hub.shelfgauge.org"`; empty means no hub. It cannot be changed while the library is on it. |
 | `hub.instance_name` | `""` | The library's name on phones; empty shows its handle. |
 | `hub.sync_interval_minutes` | `5` | Minutes between syncs, from 1 to 1440. Changes are also sent soon after they are made. |
 | `hub.show_online` | `true` | Whether members see that this computer is online, and when it usually is. |
