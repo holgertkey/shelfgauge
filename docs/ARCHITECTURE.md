@@ -801,7 +801,15 @@ password (`[server] auth = "password"`, 0.16.0):
   are open (`?sections=`), a refused form opens those with an error, and since one Save
   serves them all, `app.js` marks a section with unsaved values `changed` and opens one
   the browser refuses to send (`invalid`); the links to the other settings pages are
-  above the form. My profile folds its sections but the first and Phone and devices.
+  above the form. My profile (`profile.html`, V3 Phase 56.9) has everything of the
+  person's own in four sections: Me, Appearance, Sign-in, Phone and devices; the rows of
+  Appearance and Sign-in fold (`details.profile-fold`). **Sign-in** has the three secrets
+  one under another, each saying where it is asked: the PIN, the library password and the
+  hub password with its recovery code. A row whose secret cannot be set now stays and
+  says why (one profile, another device, not signed in to the hub here); the server
+  refuses the same posts. What the hub knows is not asked for the page
+  (`HubSecrets`), so it opens also when the hub does not answer: whether there is a hub
+  password is left to the person (an empty current one).
   The lists of the Bookshelf (`details.shelf-fold`, the program's and the hub reader's)
   are open unless folded on this device: `app.js` keeps the folded ones in
   `localStorage` (`shelfgauge-folded`) and restores them, `hub.js` reads the same key. My account in
@@ -939,7 +947,8 @@ person, not authentication.
   devices: `/login` lists the profiles (without a password: disabled, "On this computer
   only"; with one profile it goes to the form directly), `/login/{id}` checks it and
   starts a password session. The two are independent; a remote request can neither
-  change the PIN nor remove its own password (also not through the admin route). A
+  change the PIN nor remove its own password. The admin route changes neither the PIN nor
+  the password of the admin who asks (`own-secret`): My profile does, with the current one. A
   wrong password counts like a wrong PIN (its own `PinLimiter`), and a non-loopback
   client also has `password::AddressLimiter`: 20 failed logins per 15 minutes per
   address, then every login from it is refused. Setting or changing a password ends the
@@ -953,7 +962,8 @@ person, not authentication.
   and `remove-password` of `POST /profile`, like the PIN's.
 - **Roles**: `admin` sees the Dashboard, Settings, Rescan and Settings → Profiles (add,
   rename, recolor, role, remove PIN, delete with typed-name confirmation and "Export
-  first"); `reader` sees neither the gear nor Rescan. Everyone edits their own name,
+  first"; the admin's own row, marked **You**, has only the role, the hub's buttons and the
+  deletion); `reader` sees neither the gear nor Rescan. Everyone edits their own name,
   color, PIN, activity sharing and settings on My profile (`/profile`). Adding the
   second profile starts an owner session in the admin's browser.
 - **Look**: on every page with a profile (since V3 Phase 44.1 also with one profile:
@@ -1145,7 +1155,7 @@ otherwise.
   **Change library key** makes a new generation for new publications; old books keep
   theirs.
 - **Invites** (`<hub>/invite#<secret>.<one-time key>`): Settings → Profiles → **Invite
-  someone** (a new `hub_only` profile, role `reader`), **Reset password** (the existing
+  someone** (a new `hub_only` profile, role `reader`), **Reset hub password** (the existing
   account keeps its address, shelf and notes) or **Invite again** (the account left or
   expired). The library stores with the invite the account key, the current library key
   generation, the library's name and the name the admin gave, sealed under the one-time
@@ -1277,7 +1287,7 @@ otherwise.
   recovery`); an unknown address, an account without a code and a wrong code answer
   alike, rate limited as sign-in. **Trust the code to the library** writes the code
   under the account key as `recovery_code` (devices write, the library reads,
-  `hub_accounts.recovery_code`, userdata v15); **Reset password** puts it into the
+  `hub_accounts.recovery_code`, userdata v15); **Reset hub password** puts it into the
   invite payload and the redeeming device opens the copy with it. After a reset a
   device made before it may write the bundle with its token alone, once
   (`POST /api/password/after-reset`, S3); the reset link's own device may not. Every
@@ -2531,7 +2541,8 @@ card's shelf section and the sync worker
 - **Page** (0.18–0.20; since 0.21.0 the library with its handle and the owner's
   account is created, its key changed and it is deleted on Settings → Hub, since V3
   Phase 44.1; **My profile → Phone and devices**, `/profile/devices`, pairs the owner's
-  phone, lists its devices, sets its name and optional password and syncs now, and
+  phone, lists its devices and syncs now (the hub password and the recovery code are on
+  My profile since V3 Phase 56.9; their forms still post here), and
   the old `/profile/hub` redirects there with its query; Settings → Profiles invites,
   resets, signs out and removes members):
   create an account (with the invite code when the hub's `/api/info` says

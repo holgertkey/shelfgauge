@@ -394,7 +394,7 @@ fn profiles_list_add_remove_reset_pin_and_export() {
     assert!(run(dir.path(), &["scan", "."]).status.success());
 
     let out = stdout(&run(dir.path(), &["profiles", "list"]));
-    assert_eq!(out.trim(), "1  Me  admin  no PIN  no password");
+    assert_eq!(out.trim(), "1  Me  admin  no PIN  no library password");
     let output = run(dir.path(), &["profiles", "add", "Anna", "--admin"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("Added the profile Anna (admin)"));
@@ -414,12 +414,12 @@ fn profiles_list_add_remove_reset_pin_and_export() {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
         lines[1].trim(),
-        "2  Anna  admin  no PIN  no password",
+        "2  Anna  admin  no PIN  no library password",
         "{out}"
     );
     assert_eq!(
         lines[2].trim(),
-        "3  Ben  reader  no PIN  no password",
+        "3  Ben  reader  no PIN  no library password",
         "{out}"
     );
 
@@ -545,13 +545,13 @@ fn password_login_setup() {
     );
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
-        stdout(&output).contains("Set the password of Me"),
+        stdout(&output).contains("Set the library password of Me"),
         "{}",
         stdout(&output)
     );
     assert_eq!(
         stdout(&run(dir.path(), &["profiles", "list"])).trim(),
-        "1  Me  admin  no PIN  password"
+        "1  Me  admin  no PIN  library password"
     );
     {
         let data = shelfgauge::annotations::store::UserData::open(
@@ -620,7 +620,8 @@ fn password_login_setup() {
     let output = run(dir.path(), &["profiles", "remove-password", "Me"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(
-        stdout(&run(dir.path(), &["profiles", "list"])).contains("Me  admin  no PIN  no password")
+        stdout(&run(dir.path(), &["profiles", "list"]))
+            .contains("Me  admin  no PIN  no library password")
     );
     let output = run(dir.path(), &["profiles", "remove", "Bea", "--yes"]);
     assert!(!output.status.success());

@@ -39,7 +39,7 @@
     <fieldset class="field">
       <legend>Other devices</legend>
       <label class="check"><input type="radio" name="auth" value="none"{% if !auth_password %} checked{% endif %}> Not served <span class="muted">(only this computer)</span></label>
-      <label class="check"><input type="radio" name="auth" value="password"{% if auth_password %} checked{% endif %}> Each person logs in with their profile's password</label>
+      <label class="check"><input type="radio" name="auth" value="password"{% if auth_password %} checked{% endif %}> Each person signs in with their library password</label>
       <label class="check"><input type="checkbox" name="remote_admin" value="1"{% if remote_admin %} checked{% endif %}> Admins may use the admin pages from other devices</label>
     </fieldset>
   </section>

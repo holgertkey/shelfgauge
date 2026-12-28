@@ -2196,6 +2196,26 @@ button.small.primary {
   border-radius: var(--radius);
 }
 
+/* The rows of a section of My profile: each folds, with its state on its line. */
+.profile-fold {
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+  scroll-margin-top: calc(var(--topbar-height) + 1rem);
+}
+
+.profile-fold > summary {
+  padding: 0.6rem 0.75rem;
+}
+
+.profile-fold[open] {
+  padding-bottom: 1rem;
+}
+
+.profile-fold > :not(summary) {
+  margin-left: 0.75rem;
+  margin-right: 0.75rem;
+}
+
 .settings-section > .muted {
   margin: 0 0 1rem;
   font-size: 0.9rem;

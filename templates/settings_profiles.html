@@ -7,7 +7,7 @@
 {%- endif %}
 <section class="settings-section" id="profiles">
 <h2>On this computer</h2>
-<p class="muted">Profiles that open the library itself: chosen under Who is reading? on this computer, or with a password from another device. With one profile nobody is asked. A profile’s PIN is asked only on this computer and is not a password protection; its password is the login from other devices.</p>
+<p class="muted">Profiles that open the library itself: chosen under Who is reading? on this computer, or with a password from another device. With one profile nobody is asked. A profile’s PIN is asked only on this computer and is not a password protection; its library password is the sign-in from other devices. Your own name, color, PIN and passwords are on <a href="{{ layout.urls.my_profile() }}">My profile</a>.</p>
 <ul class="profile-rows">
   {%- for profile in profiles.local %}
   {%- include "partials/profile_row.html" %}

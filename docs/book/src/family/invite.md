@@ -40,7 +40,7 @@ Everything is in **Settings → Profiles**, on the person's profile.
 
 | Problem | Do this |
 |---|---|
-| They forgot their password | If they have their recovery code, they do not need you. Otherwise choose **Reset password** and send the new link. Address and books stay; their notes come back from a device that is still signed in. |
+| They forgot their password | If they have their recovery code, they do not need you. Otherwise choose **Reset hub password** and send the new link. Address and books stay; their notes come back from a device that is still signed in. |
 | A phone was lost | They remove it under **My account → Your devices**. If they cannot, choose **Sign out all devices**. |
 | Someone should not have access any more | Delete the profile. Their account becomes read-only and is deleted after some days, so that they can export their notes. Until then you can cancel it. |
 | Someone may have kept the library's key | **Settings → Hub → Change library key**. Books sent from then on use the new one; members get it by themselves. |

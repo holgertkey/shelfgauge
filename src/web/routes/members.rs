@@ -1,6 +1,6 @@
 //! The library's members on the hub, for the admin in Settings → Profiles (Phase 30):
 //! each profile's account status, **Invite someone** and **Invite again** (a new
-//! account), **Reset password** (a new password for an existing account), **Sign out
+//! account), **Reset hub password** (a new password for an existing account), **Sign out
 //! all devices**, and the removal of a deleted profile's account.
 //!
 //! An invite link is `<hub>/invite#<secret>.<one-time key>`: the hub keeps, with the
@@ -30,7 +30,7 @@ pub(crate) struct HubStatus {
     pub(crate) text: String,
     /// Whether **Invite** (a first invite, or **Invite again**) applies.
     pub(crate) can_invite: bool,
-    /// Whether **Reset password** and **Sign out all devices** apply.
+    /// Whether **Reset hub password** and **Sign out all devices** apply.
     pub(crate) on_hub: bool,
     /// Whether an invite was made and not used yet (a new one takes its place).
     pub(crate) invited: bool,
@@ -144,7 +144,7 @@ struct InvitePage {
 pub(crate) enum Refusal {
     /// The library is not on the hub yet.
     NoLibrary,
-    /// The profile has an account on the hub already (use Reset password).
+    /// The profile has an account on the hub already (use Reset hub password).
     HasAccount,
     /// The profile has no account on the hub to reset.
     NoAccount,

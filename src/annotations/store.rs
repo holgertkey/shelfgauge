@@ -622,7 +622,7 @@ SELECT r.profile_id, 'position', r.book_key FROM reading_positions r
 ///   then (read only until; the person exports meanwhile); `delete_profile`: the
 ///   profile goes here too once the hub's account is gone.
 /// - `hub_accounts.recovery_code`: a member's recovery code they trusted to the
-///   library (off by default), handed over with **Reset password**.
+///   library (off by default), handed over with **Reset hub password**.
 const V15: &str = r#"
 ALTER TABLE hub_accounts ADD COLUMN expires_at INTEGER;
 ALTER TABLE hub_accounts ADD COLUMN expiry_warning_at INTEGER;

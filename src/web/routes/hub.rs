@@ -5,9 +5,9 @@
 //! Any profile with an account sees its address and the last sync, and syncs now. A
 //! person may make this computer one of their devices (**Sign in to the hub on this
 //! computer**, V3 Phase 53.4, [`super::hub_here`]); then they pair their phone, see
-//! and remove their devices, change the name part of their address, their hub
-//! password (derived on this computer, [`shelfgauge_core::password`]) and their
-//! recovery code here. Before the library is on a hub an admin gets the way to
+//! and remove their devices here. Their hub password (derived on this computer,
+//! [`shelfgauge_core::password`]) and their recovery code are on My profile, whose forms
+//! post here (V3 Phase 56.9). Before the library is on a hub an admin gets the way to
 //! Settings → Hub.
 //!
 //! Hub calls are blocking HTTP and run on a blocking thread. The pairing link (which
@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
+use super::profiles::{Shown, my_profile_response};
 use super::{date, date_time, render};
 use crate::hub::address::normalize_label;
 use crate::hub_client::keys;
@@ -87,12 +88,9 @@ struct HubPage {
     devices: Vec<DeviceView>,
     /// Why the device list is missing.
     devices_error: Option<String>,
-    min_password: usize,
     action: String,
     profile_action: String,
     settings_hub_action: String,
-    /// A recovery code just made, shown once.
-    code: Option<String>,
 }
 
 #[derive(Template)]
@@ -119,7 +117,6 @@ fn done_text(done: Option<&str>) -> Option<String> {
         match done? {
             "synced" => "Synced with the hub.",
             "removed" => "The device was removed from your hub account.",
-            "password" => "Your hub password is set: sign in with it in the hub reader.",
             "here" => {
                 "This computer is one of your devices now: your marks and reading \
                        positions made here reach your other devices."
@@ -223,8 +220,7 @@ fn pending_text(account: &HubAccount) -> Option<String> {
     })
 }
 
-/// The page with `notice` or `error` (and a recovery `code` just made), answered with
-/// `status`.
+/// The page with `notice` or `error`, answered with `status`.
 async fn page_response(
     state: &AppState,
     current: &CurrentProfile,
@@ -232,7 +228,6 @@ async fn page_response(
     notice: Option<String>,
     error: Option<String>,
     status: StatusCode,
-    code: Option<String>,
 ) -> Result<Response, AppError> {
     let library = hub_library(state).await?;
     let mut account = hub_account(state, current.id()).await?;
@@ -315,11 +310,9 @@ async fn page_response(
         }),
         devices,
         devices_error,
-        min_password: shelfgauge_core::password::MIN_PASSWORD_CHARS,
         action: urls.profile_devices(),
         profile_action: urls.my_profile(),
         settings_hub_action: urls.settings_hub(),
-        code,
     };
     Ok((
         status,
@@ -355,7 +348,6 @@ pub(crate) async fn page(
         done_text(done.done.as_deref()),
         None,
         StatusCode::OK,
-        None,
     )
     .await
 }
@@ -404,8 +396,8 @@ pub(crate) struct HubForm {
 /// library); `here` (sign in to the hub on this computer with the hub password) or
 /// `here_link` (with a pairing link); and while this computer is the person's device
 /// `pair` (shows a pairing link and its QR code), `remove` (a device), `name` (the
-/// address's name part), `password` (the hub password), `recovery` (a new recovery
-/// code, shown once) and `leave` (this computer is no longer their device). Refusals
+/// address's name part), `password` (the hub password) and `recovery` (a new recovery
+/// code, shown once), both forms of My profile and answered there, and `leave` (this computer is no longer their device). Refusals
 /// show the page again with the reason.
 pub(crate) async fn save(
     State(state): State<AppState>,
@@ -550,7 +542,7 @@ pub(crate) async fn save(
         ("password", Some(library)) if here.is_some() => {
             let (account, (_, token)) = here.expect("checked");
             if let Err(text) = super::hub_here::check_new(&form.password, &form.repeat) {
-                return refused(&state, &current, mode, text).await;
+                return refused_secret(&state, &current, mode, "hub-password", text).await;
             }
             let client = state.hub_client(&library.hub_url);
             let (current_password, new) = (form.current.clone(), form.password.clone());
@@ -561,9 +553,15 @@ pub(crate) async fn save(
             {
                 Ok(()) => {
                     tracing::info!(profile = id.0, "hub password set");
-                    Outcome::Done("password")
+                    return Ok(Redirect::to(&format!(
+                        "{}?done=hub-password",
+                        state.urls().my_profile()
+                    ))
+                    .into_response());
                 }
-                Err(text) => Outcome::Refused(text),
+                Err(text) => {
+                    return refused_secret(&state, &current, mode, "hub-password", text).await;
+                }
             }
         }
         ("recovery", Some(library)) if here.is_some() => {
@@ -577,22 +575,22 @@ pub(crate) async fn save(
             {
                 Ok(code) => {
                     tracing::info!(profile = id.0, "a new personal recovery code was made");
-                    return page_response(
-                        &state,
-                        &current,
-                        mode,
-                        Some(
+                    let shown = Shown {
+                        notice: Some(
                             "Your new recovery code: keep it now, it is shown only this once. \
                              The old one, if any, no longer opens anything."
                                 .to_owned(),
                         ),
-                        None,
-                        StatusCode::OK,
-                        Some(code.grouped()),
-                    )
-                    .await;
+                        section: Some("hub-recovery"),
+                        code: Some(code.grouped()),
+                        ..Shown::default()
+                    };
+                    return my_profile_response(&state, &current, mode, StatusCode::OK, shown)
+                        .await;
                 }
-                Err(text) => Outcome::Refused(text),
+                Err(text) => {
+                    return refused_secret(&state, &current, mode, "hub-recovery", text).await;
+                }
             }
         }
         ("leave", Some(library)) if account.as_ref().is_some_and(|a| a.on_this_computer) => {
@@ -720,7 +718,29 @@ async fn refused(
         None,
         Some(error),
         StatusCode::UNPROCESSABLE_ENTITY,
-        None,
+    )
+    .await
+}
+
+/// My profile with the reason why its row `row` (the hub password or the recovery
+/// code) was not changed.
+async fn refused_secret(
+    state: &AppState,
+    current: &CurrentProfile,
+    mode: SidebarMode,
+    row: &'static str,
+    error: String,
+) -> Result<Response, AppError> {
+    let shown = Shown {
+        errors: vec![(row, error)],
+        ..Shown::default()
+    };
+    my_profile_response(
+        state,
+        current,
+        mode,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        shown,
     )
     .await
 }

@@ -1212,9 +1212,9 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
                     profile.role.as_str(),
                     if profile.has_pin { "PIN" } else { "no PIN" },
                     if profile.has_password {
-                        "password"
+                        "library password"
                     } else {
-                        "no password"
+                        "no library password"
                     }
                 );
             }
@@ -1324,7 +1324,7 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
             profile_store::set_password_hash(&conn, profile.id, Some(&hash), now)?;
             let ended = session::end_password_sessions(&conn, profile.id, None)?;
             println!(
-                "Set the password of {}; signed out {ended} devices that logged in with \
+                "Set the library password of {}; signed out {ended} devices that logged in with \
                  the old one.",
                 profile.name
             );
@@ -1336,7 +1336,7 @@ fn profiles(library: &Library, config: &Config, action: ProfilesAction) -> anyho
             profile_store::set_password_hash(&conn, profile.id, None, now)?;
             let ended = session::end_password_sessions(&conn, profile.id, None)?;
             println!(
-                "Removed the password of {}; signed out {ended} devices. The profile can be \
+                "Removed the library password of {}; signed out {ended} devices. The profile can be \
                  used only on this computer now.",
                 profile.name
             );
@@ -1628,7 +1628,7 @@ fn set_hub_address(library: &Library, url: &shelfgauge::hub_client::HubUrl) -> a
 fn read_new_password(name: &str) -> anyhow::Result<String> {
     let entered = if std::io::stdin().is_terminal() {
         let first = rpassword::prompt_password(format!(
-            "New password of {name} (at least {} characters): ",
+            "New library password of {name} (at least {} characters): ",
             password::MIN_CHARS
         ))?;
         password::check_format(&first).map_err(|e| anyhow::anyhow!("{e}"))?;

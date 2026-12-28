@@ -1,11 +1,12 @@
 {#- One person of Settings -> Profiles: a profile of this computer, or (`hub_only`) someone
-    who reads only through the hub: no role, PIN or password here. #}
+    who reads only through the hub: no role, PIN or library password here. The row of the
+    admin who looks (`you`) leaves what is on My profile to it. #}
   <li class="profile-row">
     <span class="avatar pc-{{ profile.color }}" aria-hidden="true">{{ profile.initials }}</span>
     <div class="profile-facts">
-      <strong>{{ profile.name }}</strong>
+      <strong>{{ profile.name }}{% if profile.you %} (You){% endif %}</strong>
       {%- if !profile.hub_only %}
-      <span class="muted">{% if profile.admin %}admin{% else %}reader{% endif %} · {% if profile.has_pin %}PIN{% else %}no PIN{% endif %}{% if profile.has_password %} · password{% else if profiles.auth %} · on this computer only{% endif %} · last seen {{ profile.last_seen }}</span>
+      <span class="muted">{% if profile.admin %}admin{% else %}reader{% endif %} · {% if profile.has_pin %}PIN{% else %}no PIN{% endif %}{% if profile.has_password %} · library password{% else if profiles.auth %} · on this computer only{% endif %} · last seen {{ profile.last_seen }}</span>
       {%- endif %}
       {%- if let Some(hub) = profile.hub %}
       <span class="muted">{% if !profile.hub_only %}Hub: {% endif %}{{ hub.text }}</span>
@@ -20,7 +21,7 @@
       {%- endif %}
       {%- if hub.on_hub %}
       <form action="{{ layout.urls.manage_profile(profile.id, "reset") }}" method="post" class="inline-form">
-        <button type="submit">Reset password</button>
+        <button type="submit">Reset hub password</button>
       </form>
       <form action="{{ layout.urls.manage_profile(profile.id, "sign-out") }}" method="post" class="inline-form">
         <button type="submit">Sign out all devices</button>
@@ -36,6 +37,9 @@
     <details class="profile-edit">
       <summary>Edit</summary>
       <div class="profile-actions">
+        {%- if profile.you %}
+        <p>Your name, color, PIN and passwords are on <a href="{{ layout.urls.my_profile() }}">My profile</a>.</p>
+        {%- else %}
         <form action="{{ layout.urls.manage_profile(profile.id, "rename") }}" method="post" class="inline-form">
           <label for="rename-{{ profile.id }}" class="visually-hidden">Name</label>
           <input type="text" id="rename-{{ profile.id }}" name="name" value="{{ profile.name }}" maxlength="32" required autocomplete="off">
@@ -50,6 +54,7 @@
           </select>
           <button type="submit">Change color</button>
         </form>
+        {%- endif %}
         {%- if !profile.hub_only %}
         <form action="{{ layout.urls.manage_profile(profile.id, "role") }}" method="post" class="inline-form">
           <label for="role-{{ profile.id }}" class="visually-hidden">Role</label>
@@ -60,14 +65,14 @@
           <button type="submit">Change role</button>
         </form>
         {%- endif %}
-        {%- if profile.has_pin %}
+        {%- if profile.has_pin && !profile.you %}
         <form action="{{ layout.urls.manage_profile(profile.id, "remove-pin") }}" method="post" class="inline-form">
           <button type="submit">Remove PIN</button>
         </form>
         {%- endif %}
-        {%- if profile.has_password && !profile.last_admin_password %}
+        {%- if profile.has_password && !profile.you && !profile.last_admin_password %}
         <form action="{{ layout.urls.manage_profile(profile.id, "remove-password") }}" method="post" class="inline-form">
-          <button type="submit">Remove password</button>
+          <button type="submit">Remove library password</button>
         </form>
         {%- endif %}
         {%- if !profile.hub_deleting() %}

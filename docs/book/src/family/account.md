@@ -35,7 +35,7 @@ look it up for you.
   even if you have lost every device.
 - No code, or you lost it? **My account → Your notes and keys → New recovery code**. The old
   one stops working.
-- Without a code, ask your library's admin for **Reset password**. You get back into your
+- Without a code, ask your library's admin for **Reset hub password**. You get back into your
   account. Your notes return only from a device that is still signed in: it asks you to
   **Set a new password on this device**.
 

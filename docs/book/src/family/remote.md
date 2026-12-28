@@ -14,12 +14,12 @@ It is off at first: shelfgauge answers only the computer it runs on.
 
 ## At home
 
-1. Give an admin a password: **My profile → Password**. Everyone who will read from another
-   device sets one too.
+1. Give an admin a library password: **My profile → Library password**. Everyone who will
+   read from another device sets one too.
 2. Open **Settings → Server** at the computer with the library.
    - **Listen on**: *The home network too*.
    - **Other names of this computer**: its address in the network, such as `192.168.1.20`.
-   - **Other devices**: *Each person logs in with their profile's password*.
+   - **Other devices**: *Each person signs in with their library password*.
 3. Press **Save and restart**.
 4. On the other device open `http://192.168.1.20:8742/`, choose your profile and sign in.
 

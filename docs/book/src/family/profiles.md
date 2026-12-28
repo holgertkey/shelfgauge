@@ -19,6 +19,9 @@ profile** in the menu under your picture.
 - **Through the hub**: people who read only on their own phone or computer, at home or far
   away. See [Inviting people](invite.md).
 
+Your own name, color, PIN and passwords are on **My profile**, in the menu under your
+picture; your row in the list is marked **You**.
+
 ## Admins and readers
 
 An **admin** can change settings, rescan, manage profiles and see the Dashboard. A
@@ -32,27 +35,34 @@ If no admin can get in any more, change a role at the computer:
 shelfgauge profiles set-role Olga admin ~/Books
 ```
 
-## PIN and password
+## PIN and passwords
 
-They are for different places:
+There are three, for three different places. All are on **My profile**, under **Sign-in**:
 
-| | PIN | Password |
-|---|---|---|
-| Asked | on the computer with the library | on [other devices in your network](remote.md) |
-| Form | 4 to 8 digits | at least 10 characters |
-| Set on | **My profile** → PIN | **My profile** → Password |
+| | PIN | Library password | Hub password |
+|---|---|---|---|
+| Asked | on the computer with the library, when choosing who is reading | when you open the library from [another device in your network](remote.md) | in the hub reader, on a phone or away from home |
+| Form | 4 to 8 digits | at least 10 characters | at least 10 characters |
+| Needed when | there is a second profile | you read over your own network | you read [through a hub](account.md) |
 
-After five wrong tries a profile is locked for 30 seconds, then longer each time.
+One that cannot be set now is still listed and says why:
+
+- A **PIN** can be set once there is a second profile, and only at the computer with the
+  library.
+- The **hub password** and its **recovery code** can be changed there while that computer is
+  [one of your devices](account.md#the-librarys-computer-as-your-device). You can always
+  change them in the hub reader, under **My account**.
+
+After five wrong tries of the PIN or the library password a profile is locked for 30 seconds,
+then longer each time.
 
 > A PIN keeps family members out of each other's profiles. It does not protect against
 > someone with full access to the computer: they can read the library's files.
 
-A forgotten PIN or password can be removed by another admin in **Settings → Profiles**, or
-at the computer with `shelfgauge profiles reset-pin NAME` and `shelfgauge profiles
-set-password NAME`.
-
-The password for reading through a hub is a third thing: it belongs to your
-[hub account](account.md).
+A forgotten PIN or library password can be removed by another admin in **Settings →
+Profiles**, or at the computer: `shelfgauge profiles reset-pin NAME` removes the PIN,
+`shelfgauge profiles set-password NAME` sets a new library password. For a forgotten hub
+password see [Password and recovery code](account.md#password-and-recovery-code).
 
 ## Showing what you read
 

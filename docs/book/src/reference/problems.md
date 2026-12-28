@@ -36,11 +36,11 @@ scans look only at what changed.
 **"Forbidden: unknown Host header".** You open the library under a name it does not know. Add
 the name on **Settings → Server**, under other names of this computer.
 
-**shelfgauge does not start after I turned on logins.** An admin must have a password first:
+**shelfgauge does not start after I turned on logins.** An admin must have a library password first:
 `shelfgauge profiles set-password NAME ~/Books`.
 
-**My profile says "On this computer only".** It has no password. Set one on **My profile** at
-the computer.
+**My profile says "On this computer only".** It has no library password. Set one on **My
+profile** at the computer.
 
 ## Through a hub
 
@@ -58,7 +58,7 @@ Take books off with **Delete for everyone**, or ask the hub's operator for more.
 
 **The library says the hub is too old.** The hub must be updated first. Ask its operator.
 
-**I forgot my password.** See [Password and recovery
+**I forgot my hub password.** See [Password and recovery
 code](../family/account.md#password-and-recovery-code).
 
 ## Getting help

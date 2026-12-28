@@ -1774,7 +1774,7 @@ async function signinPage(after = null) {
     el("p", {}, `With the address your library's admin gave you, like grandma.smiths@${account.hubName()}, and your password.`),
     form,
     el("p", { class: "muted" }, "Forgot your password? ", el("a", { href: `${base}/recover` }, "Use your recovery code"),
-      ", or ask your library's admin for a new link (Reset password): your notes stay on the devices you are signed in on."),
+      ", or ask your library's admin for a new link (Reset hub password): your notes stay on the devices you are signed in on."),
   );
 }
 
@@ -1828,7 +1828,7 @@ async function recoverPage() {
     ...[inAppNotice()].filter(Boolean),
     el("p", {}, "With the recovery code you were shown when your account was made (or made later in My account), set a new password here. Your notes stay; your other devices stay signed in and are told."),
     form,
-    el("p", { class: "muted" }, "No code? Ask your library's admin for a new link (Reset password); your notes then come back from a device you are still signed in on."),
+    el("p", { class: "muted" }, "No code? Ask your library's admin for a new link (Reset hub password); your notes then come back from a device you are still signed in on."),
   );
 }
 

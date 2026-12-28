@@ -27,6 +27,14 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- **My profile** has everything of your own in one place: you, the appearance, **Sign-in**
+  and your devices. Sign-in lists the PIN, the **library password** and the **hub password**
+  with its recovery code one under another, and says where each is asked. One that cannot be
+  set now stays there and says why: a PIN, for example, needs a second profile. The hub
+  password and the recovery code moved there from Phone and devices.
+- **Profiles** is about the other people: your own row is marked **You** and leads to My
+  profile. The buttons name what they change: **Remove library password**, **Reset hub
+  password**.
 - One account at a time in the hub reader: the Bookshelf, Explore, Mail and My account show
   the active account only. **All shelves** and the list of libraries above the Bookshelf
   are gone; the menu in My account takes their place.

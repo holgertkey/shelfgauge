@@ -516,11 +516,19 @@ async fn local_sessions_and_pins_never_work_remotely() {
     let reply = lib
         .get(Via::Phone, &format!("/login/{}", anna.0), None)
         .await;
-    assert!(reply.body.contains("has no password"), "{}", reply.body);
+    assert!(
+        reply.body.contains("has no library password"),
+        "{}",
+        reply.body
+    );
     // Logging in without a password fails (and counts) like a wrong password.
     let reply = lib.login(Via::Phone, anna, "anything at all", false).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(reply.body.contains("has no password"), "{}", reply.body);
+    assert!(
+        reply.body.contains("has no library password"),
+        "{}",
+        reply.body
+    );
     assert_eq!(reply.token(), None);
 }
 
@@ -691,7 +699,7 @@ async fn admin_pages_from_other_devices_follow_remote_admin() {
             "",
         )
         .await;
-    assert_eq!(reply.location(), "/settings/profiles?profile=own-password");
+    assert_eq!(reply.location(), "/settings/profiles?profile=own-secret");
     assert!(
         profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
             .unwrap()
@@ -909,8 +917,10 @@ async fn password_changes_and_removal() {
         page.body
     );
     assert!(
-        !page.body.contains(r#"id="pin""#),
-        "no PIN section remotely"
+        !page.body.contains(r#"name="new_pin""#)
+            && (page.body).contains("It can be changed only on the computer with the library."),
+        "the PIN row says why: {}",
+        page.body
     );
 
     // An admin on this computer removes another profile's password and its logins.

@@ -447,7 +447,7 @@ async fn my_profile_sets_auto_and_custom() {
         .form(
             "/profile",
             None,
-            "action=details&name=me&theme=navy&tlight=sepia&tdark=wine&cbg=%23ffffff&caccent=%230969da",
+            "action=theme&theme=navy&tlight=sepia&tdark=wine&cbg=%23ffffff&caccent=%230969da",
         )
         .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
@@ -474,7 +474,7 @@ async fn my_profile_sets_auto_and_custom() {
     lib.form(
         "/profile",
         None,
-        "action=details&name=me&theme=custom&tlight=light&tdark=sepia&cbg=%2320303A&caccent=bad",
+        "action=theme&theme=custom&tlight=light&tdark=sepia&cbg=%2320303A&caccent=bad",
     )
     .await;
     assert_eq!(settings(), r##"{"cbg":"#20303a","theme":"custom"}"##);
@@ -924,12 +924,12 @@ async fn pins_lock_out_and_changes_renew_sessions() {
         assert!(reply.body.contains(text), "{form}: {}", reply.body);
         assert_eq!(open_sections(&reply.body), ["pin"], "{form}");
     }
-    // My profile is folded but for the first section; the one just used is open.
+    // The rows of My profile are folded; the one just used is open.
     let page = lib.get("/profile", Some(&renewed)).await.body;
     assert_eq!(open_sections(&page), Vec::<&str>::new(), "{page}");
     for line in [
-        "<h2>Password</h2> <span class=\"fold-state\">none</span>",
-        "<h2>PIN</h2> <span class=\"fold-state\">set</span>",
+        "<h3>Library password</h3> <span class=\"fold-state\">none</span>",
+        "<h3>PIN</h3> <span class=\"fold-state\">set</span>",
     ] {
         assert!(page.contains(line), "{line}: {page}");
     }
@@ -937,6 +937,8 @@ async fn pins_lock_out_and_changes_renew_sessions() {
         ("pin-set", "pin"),
         ("password-removed", "password"),
         ("reading", "reading"),
+        ("theme", "theme"),
+        ("hub-password", "hub-password"),
         ("signed-out", "browsers"),
     ] {
         let uri = format!("/profile?done={done}");
@@ -1241,10 +1243,102 @@ async fn the_last_admin_password_stays_while_the_next_start_needs_it() {
 /// The ids of the folded sections of a page that are open.
 fn open_sections(body: &str) -> Vec<&str> {
     (body
-        .split("<details class=\"settings-section fold\" id=\"")
+        .split("<details class=\"fold profile-fold\" id=\"")
         .skip(1))
     .filter_map(|s| s.split_once('>')?.0.strip_suffix("\" open"))
     .collect()
+}
+
+/// The rows of My profile's Sign-in stay when a secret cannot be set, with the reason
+/// (V3 Phase 56.9): with one profile a PIN is explained and refused, and one left from
+/// a deleted second profile can only be removed.
+#[tokio::test]
+async fn my_profile_says_why_a_secret_cannot_be_set() {
+    let lib = Lib::new();
+    let has_pin = || {
+        profiles::get(&lib.userdata.lock(), ProfileId::FIRST)
+            .unwrap()
+            .unwrap()
+            .has_pin
+    };
+    let page = lib.get("/profile", None).await.body;
+    let rows = [
+        "pin",
+        "password",
+        "hub-password",
+        "hub-recovery",
+        "browsers",
+    ];
+    let at: Vec<usize> = rows
+        .iter()
+        .map(|id| {
+            page.find(&format!("<details class=\"fold profile-fold\" id=\"{id}\""))
+                .unwrap_or_else(|| panic!("no row {id}: {page}"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "{at:?}");
+    for part in [
+        "You can set a PIN once there is a second profile.",
+        "href=\"/settings/profiles\">Add a profile</a>",
+        "This library is not on a hub yet.",
+        "Role: <strong>admin</strong>",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+    assert!(!page.contains("name=\"new_pin\""), "{page}");
+    assert!(!page.contains("id=\"hub-password-input\""), "{page}");
+    let set = "action=set-pin&new_pin=1357&confirm_pin=1357";
+    let reply = lib.form("/profile", None, set).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(open_sections(&reply.body), ["pin"]);
+    assert!(reply.body.contains("once there is a second profile"));
+    assert!(!has_pin());
+
+    // With a second profile the form is there and works.
+    let (anna, added) = lib.add(None, "name=Anna").await;
+    let token = added.cookie().unwrap();
+    let page = lib.get("/profile", Some(&token)).await.body;
+    assert!(page.contains("name=\"new_pin\""), "{page}");
+    let reply = lib.form("/profile", Some(&token), set).await;
+    assert_eq!(reply.location(), "/profile?done=pin-set");
+    let token = reply.cookie().unwrap();
+    assert!(has_pin());
+
+    // The own row in Profiles leaves the own things to My profile, also in a post.
+    let page = lib.get("/settings/profiles", Some(&token)).await.body;
+    assert!(page.contains("(You)"), "{page}");
+    for (action, own) in [("rename", false), ("remove-pin", false), ("role", true)] {
+        let url = format!("/settings/profiles/1/{action}\"");
+        assert_eq!(page.contains(&url), own, "{action}: {page}");
+    }
+    assert!(page.contains(&format!("/settings/profiles/{anna}/rename\"")));
+    let reply = lib
+        .form("/settings/profiles/1/remove-pin", Some(&token), "")
+        .await;
+    assert_eq!(reply.location(), "/settings/profiles?profile=own-secret");
+    assert!(has_pin());
+
+    // The second profile goes: the PIN left can be removed, not changed.
+    let reply = lib
+        .form(
+            &format!("/settings/profiles/{anna}/delete"),
+            Some(&token),
+            "name=Anna",
+        )
+        .await;
+    assert_eq!(reply.location(), "/settings/profiles?profile=deleted");
+    let page = lib.get("/profile", Some(&token)).await.body;
+    assert!(page.contains("Not asked now"), "{page}");
+    assert!(page.contains("value=\"remove-pin\"") && !page.contains("value=\"set-pin\""));
+    let reply = lib
+        .form(
+            "/profile",
+            Some(&token),
+            "action=remove-pin&current_pin=1357",
+        )
+        .await;
+    assert_eq!(reply.location(), "/profile?done=pin-removed");
+    assert!(!has_pin());
 }
 
 #[tokio::test]

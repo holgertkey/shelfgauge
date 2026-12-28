@@ -35,7 +35,7 @@ shelfgauge [OPTIONS] [PATH]
 | `shelfgauge profiles remove NAME [PATH] [--yes]` | delete a profile with its notes; `--yes` does not ask |
 | `shelfgauge profiles set-role NAME admin\|reader [PATH]` | change a role |
 | `shelfgauge profiles reset-pin NAME [PATH]` | remove a forgotten PIN |
-| `shelfgauge profiles set-password NAME [PATH]` | set the password for other devices |
+| `shelfgauge profiles set-password NAME [PATH]` | set the library password, for other devices |
 | `shelfgauge profiles remove-password NAME [PATH]` | remove it |
 | `shelfgauge profiles log [PATH]` | what the admins did in the last year |
 | `shelfgauge profiles restore-backup NAME [PATH]` | put a member's sealed notes back on the hub, if the hub lost them |

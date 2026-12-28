@@ -268,7 +268,7 @@ async fn the_library_goes_on_the_hub_with_its_handle_and_owner() {
             ],
         )
         .await;
-    assert_eq!(set.location(), "/profile/devices?done=password");
+    assert_eq!(set.location(), "/profile?done=hub-password");
     // The hub reader signs in with the keys derived from it.
     let (status, prelogin) = hub
         .api(
@@ -6325,7 +6325,14 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
     let personal = before.personal.clone().expect("made at the registration");
     let page = lib.get("/profile/devices").await;
     assert!(page.body.contains("(this computer)"), "{}", page.body);
-    assert!(!page.body.contains("A password is set"), "{}", page.body);
+    assert!(!page.body.contains("hub-pair-current"), "{}", page.body);
+    // The password and the code are on My profile (V3 Phase 56.9).
+    assert!(!page.body.contains("value=\"password\""), "{}", page.body);
+    assert!(page.body.contains("href=\"/profile#hub-password\""));
+    let page = lib.get("/profile").await;
+    for part in ["id=\"hub-password-input\"", "Make my recovery code"] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
 
     const PASSWORD: &str = "correct horse battery";
     let set = lib
@@ -6338,14 +6345,24 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
             ],
         )
         .await;
-    assert_eq!(
-        set.location(),
-        "/profile/devices?done=password",
-        "{}",
-        set.body
-    );
+    assert_eq!(set.location(), "/profile?done=hub-password", "{}", set.body);
     let page = lib.get("/profile/devices").await;
-    assert!(page.body.contains("A password is set"), "{}", page.body);
+    assert!(page.body.contains("hub-pair-current"), "{}", page.body);
+    // Refusals and the code open their row there.
+    let wrong = lib
+        .post(
+            "/profile/devices",
+            &[("action", "recovery"), ("current", "wrong horse")],
+        )
+        .await;
+    assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        wrong.body.contains("<h1>My profile</h1>")
+            && wrong.body.contains("id=\"hub-recovery\" open")
+            && wrong.body.contains("not your hub password"),
+        "{}",
+        wrong.body
+    );
     // The first password is set once: then only with the current one.
     let device_token = before.device.as_ref().unwrap().1.as_str().to_owned();
     let (status, _) = hub
@@ -6385,6 +6402,13 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
     let gone = lib.account().unwrap();
     assert!(!gone.on_this_computer && gone.device.is_none() && gone.personal.is_none());
     assert!(gone.on_hub(), "the account stays");
+    let page = lib.get("/profile").await;
+    assert!(
+        (page.body).contains("You are not signed in to the hub on this computer.")
+            && !page.body.contains("id=\"hub-password-input\""),
+        "{}",
+        page.body
+    );
     let page = lib.get("/profile/devices").await;
     assert!(
         page.body.contains("Sign in to the hub on this computer"),
@@ -6444,7 +6468,7 @@ async fn the_first_admin_leaves_this_computer_and_signs_in_again() {
         .await;
     assert_eq!(
         changed.location(),
-        "/profile/devices?done=password",
+        "/profile?done=hub-password",
         "{}",
         changed.body
     );

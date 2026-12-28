@@ -43,15 +43,8 @@
     <input type="hidden" name="action" value="sync">
     <button type="submit">Sync now</button>
   </form>
+  <p class="hint">Your hub password and your recovery code are on <a href="{{ profile_action }}#hub-password">My profile</a>, under Sign-in.</p>
 </section>
-
-{%- if let Some(code) = code %}
-<section class="settings-section" id="hub-new-code">
-  <h2>Your recovery code</h2>
-  <p class="secret-text"><code>{{ code }}</code></p>
-  <p class="hint">Write it down or keep it with your passwords. With it you get your account back on any device if you lose them all and forget your password. This library does not keep it.</p>
-</section>
-{%- endif %}
 
 {%- if account.here %}
 <section class="settings-section" id="hub-pair">
@@ -98,49 +91,6 @@
   </ul>
   <p class="hint">A removed device can no longer sync or fetch books; at its next connection it forgets this library’s books, marks and keys.</p>
   {%- endif %}
-</section>
-
-<section class="settings-section" id="hub-password">
-  <h2>Hub password</h2>
-  <p class="muted">With a password you sign in to the hub reader on any device. This library never keeps it.{% if account.has_password %} A password is set; a new one replaces it.{% endif %}</p>
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="password">
-    {%- if account.has_password %}
-    <div class="field">
-      <label for="hub-password-current">Current password</label>
-      <input type="password" id="hub-password-current" name="current" autocomplete="current-password" required>
-    </div>
-    {%- endif %}
-    <div class="field">
-      <label for="hub-password-input">New password</label>
-      <input type="password" id="hub-password-input" name="password" autocomplete="new-password" minlength="{{ min_password }}" required aria-describedby="hub-password-hint">
-      <p class="hint" id="hub-password-hint">At least {{ min_password }} characters; a few words are easy to remember.</p>
-    </div>
-    <div class="field">
-      <label for="hub-password-repeat">Repeat it</label>
-      <input type="password" id="hub-password-repeat" name="repeat" autocomplete="new-password" minlength="{{ min_password }}" required>
-    </div>
-    <div class="form-actions">
-      <button type="submit">Set password</button>
-    </div>
-  </form>
-</section>
-
-<section class="settings-section" id="hub-recovery">
-  <h2>Your recovery code</h2>
-  <p class="muted">Gets your account and your notes back if you lose every device and forget your password. A new code replaces the old one.</p>
-  <form class="settings-form" action="{{ action }}" method="post">
-    <input type="hidden" name="action" value="recovery">
-    {%- if account.has_password %}
-    <div class="field">
-      <label for="hub-recovery-current">Your hub password</label>
-      <input type="password" id="hub-recovery-current" name="current" autocomplete="current-password" required>
-    </div>
-    {%- endif %}
-    <div class="form-actions">
-      <button type="submit">Make my recovery code</button>
-    </div>
-  </form>
 </section>
 
 <section class="settings-section" id="hub-here">

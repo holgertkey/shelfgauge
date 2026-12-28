@@ -26,7 +26,7 @@ use super::server_settings::{LAST_ADMIN_PASSWORD, password_login};
 use super::{parse_id, render};
 use crate::annotations::attach;
 use crate::annotations::now;
-use crate::hub_client::store::InviteKind;
+use crate::hub_client::store::{HubAccount, InviteKind};
 use crate::profiles::admin_log;
 use crate::profiles::password;
 use crate::profiles::pin::{self, Failure};
@@ -75,6 +75,9 @@ pub(crate) struct ProfileView {
     pub(crate) hub_only: bool,
     /// Holds the only admin password while logins with passwords are on: it stays.
     pub(crate) last_admin_password: bool,
+    /// The profile of the admin who looks (Settings → Profiles): what is on My profile
+    /// is not offered there too.
+    pub(crate) you: bool,
 }
 
 impl ProfileView {
@@ -98,6 +101,7 @@ impl ProfileView {
             hub: None,
             hub_only: profile.hub_only,
             last_admin_password: false,
+            you: false,
         }
     }
 }
@@ -628,6 +632,8 @@ struct MyProfilePage {
     share: bool,
     colors: Vec<ColorChoice>,
     themes: Vec<ThemeChoice>,
+    /// The chosen theme's name.
+    theme_label: &'static str,
     /// Auto's day and night themes.
     day_themes: Vec<ThemeChoice>,
     night_themes: Vec<ThemeChoice>,
@@ -645,14 +651,63 @@ struct MyProfilePage {
     notice: Option<String>,
     /// Field errors: `(field, message)`.
     errors: Vec<(&'static str, String)>,
-    /// The folded section just used: it is open (V3 Phase 56.5).
+    /// The folded row just used: it is open (V3 Phase 56.5).
     section: Option<&'static str>,
+    /// Whether the hub password and the recovery code can be changed here.
+    hub: HubSecrets,
+    /// A recovery code just made, shown once.
+    code: Option<String>,
+    min_hub_password: usize,
     /// The submitted name (after an error) or the profile's.
     name: String,
     action: String,
     leave_action: String,
     logout_action: String,
-    hub_action: String,
+    devices_action: String,
+    profiles_action: String,
+    server_action: String,
+}
+
+/// The hub password and the recovery code on My profile, as far as this library knows
+/// without asking the hub: the page opens also when the hub does not answer.
+struct HubSecrets {
+    /// The state on the row's line.
+    state: &'static str,
+    /// Why they cannot be changed here now; `None`: they can.
+    reason: Option<&'static str>,
+}
+
+impl HubSecrets {
+    fn new(on_a_hub: bool, account: Option<&HubAccount>) -> Self {
+        let (state, reason) = match account {
+            _ if !on_a_hub => ("no hub", Some("This library is not on a hub yet.")),
+            None => (
+                "no account",
+                Some("You have no account on the hub yet: an admin invites you."),
+            ),
+            Some(a) if a.gone_at.is_some() => (
+                "no account",
+                Some("Your account is no longer on the hub: an admin can invite you again."),
+            ),
+            Some(a) if a.on_this_computer && a.device.is_some() => ("signed in here", None),
+            Some(a) if a.hub_owner => (
+                "not signed in here",
+                Some("This computer becomes one of your devices with the next sync."),
+            ),
+            Some(a) if !a.on_hub() => (
+                "invited",
+                Some("You choose it when you open your invite link."),
+            ),
+            Some(_) => (
+                "not signed in here",
+                Some(
+                    "You are not signed in to the hub on this computer. Change it in the hub \
+                     reader, under My account, or sign in here first.",
+                ),
+            ),
+        };
+        Self { state, reason }
+    }
 }
 
 impl MyProfilePage {
@@ -663,22 +718,24 @@ impl MyProfilePage {
             .map(|(_, m)| m.as_str())
     }
 
-    /// Whether the folded section `id` is open when the page is shown: the one just used,
+    /// Whether the folded row `id` is open when the page is shown: the one just used,
     /// and one with an error.
     fn is_open(&self, id: &str) -> bool {
         self.section == Some(id)
             || (self.errors.iter()).any(|(field, _)| match id {
                 "password" => field.ends_with("_password"),
                 "pin" => field.ends_with("_pin"),
-                _ => false,
+                _ => *field == id,
             })
     }
 }
 
-/// The folded section of My profile a `?done=` value belongs to.
+/// The folded row of My profile a `?done=` value belongs to.
 fn section_of_done(done: &str) -> Option<&'static str> {
     Some(match done {
+        "theme" => "theme",
         "reading" => "reading",
+        "hub-password" => "hub-password",
         "password-set" | "password-removed" => "password",
         "pin-set" | "pin-removed" => "pin",
         "signed-out" => "browsers",
@@ -696,16 +753,18 @@ fn done_text(done: Option<&str>) -> Option<String> {
     Some(
         match done? {
             "saved" => "Your profile was saved.",
+            "theme" => "The theme was saved.",
+            "hub-password" => "Your hub password is set: sign in with it in the hub reader.",
             "pin-set" => "Your PIN was saved. Your other browsers were signed out.",
             "pin-removed" => "Your PIN was removed. Your other browsers were signed out.",
             "reading" => "The reading settings are back to their defaults.",
             "signed-out" => "Your other browsers were signed out.",
             "password-set" => {
-                "Your password was saved. Your other browsers that logged in with it were \
+                "Your library password was saved. Your other browsers that logged in with it were \
                  signed out."
             }
             "password-removed" => {
-                "Your password was removed: this profile can be used only on the computer \
+                "Your library password was removed: this profile can be used only on the computer \
                  with the library."
             }
             _ => return None,
@@ -714,14 +773,46 @@ fn done_text(done: Option<&str>) -> Option<String> {
     )
 }
 
+/// What My profile shows besides the profile: what was just done or refused.
+#[derive(Default)]
+pub(super) struct Shown {
+    pub(super) notice: Option<String>,
+    /// Field errors: `(field, message)`.
+    pub(super) errors: Vec<(&'static str, String)>,
+    /// The submitted name (after an error).
+    pub(super) name: Option<String>,
+    /// The folded row to open.
+    pub(super) section: Option<&'static str>,
+    /// A recovery code just made.
+    pub(super) code: Option<String>,
+}
+
+/// My profile with `shown`, answered with `status`.
+pub(super) async fn my_profile_response(
+    state: &AppState,
+    current: &CurrentProfile,
+    mode: SidebarMode,
+    status: StatusCode,
+    shown: Shown,
+) -> Result<Response, AppError> {
+    let (s, current) = (state.clone(), current.clone());
+    let page = state
+        .db(move |conn| my_profile_page(&s, &current, conn, mode, shown))
+        .await?;
+    Ok((
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        render(&page)?,
+    )
+        .into_response())
+}
+
 fn my_profile_page(
     state: &AppState,
     current: &CurrentProfile,
     conn: &Connection,
     mode: SidebarMode,
-    notice: Option<String>,
-    errors: Vec<(&'static str, String)>,
-    name: Option<String>,
+    shown: Shown,
 ) -> Result<MyProfilePage, AppError> {
     let profile = &current.profile;
     let settings = profile.settings.clone().unwrap_or_default();
@@ -729,8 +820,15 @@ fn my_profile_page(
     let summary = reader_summary(&settings);
     let urls = state.urls();
     let mut view = ProfileView::new(profile);
-    view.last_admin_password = password_login(state)
-        && store::holds_last_admin_password(&state.userdata().lock(), profile.id)?;
+    let hub = {
+        let user = state.userdata().lock();
+        view.last_admin_password =
+            password_login(state) && store::holds_last_admin_password(&user, profile.id)?;
+        HubSecrets::new(
+            crate::hub_client::store::library(&user)?.is_some(),
+            crate::hub_client::store::account(&user, profile.id)?.as_ref(),
+        )
+    };
     Ok(MyProfilePage {
         layout: Layout::new(
             state,
@@ -750,6 +848,9 @@ fn my_profile_page(
                 selected: *value == theme,
             })
             .collect(),
+        theme_label: (THEMES.iter())
+            .find(|(value, _)| *value == theme)
+            .map_or("", |(_, label)| *label),
         day_themes: auto_choices(&settings, "tlight"),
         night_themes: auto_choices(&settings, "tdark"),
         custom_bg: custom_colors(&settings).0,
@@ -758,14 +859,19 @@ fn my_profile_page(
         reader_summary: summary,
         remote: current.remote,
         auth: state.auth().is_configured(),
-        notice,
-        errors,
-        section: None,
-        name: name.unwrap_or_else(|| profile.name.clone()),
+        notice: shown.notice,
+        errors: shown.errors,
+        section: shown.section,
+        hub,
+        code: shown.code,
+        min_hub_password: shelfgauge_core::password::MIN_PASSWORD_CHARS,
+        name: shown.name.unwrap_or_else(|| profile.name.clone()),
         action: urls.my_profile(),
         leave_action: urls.leave_profile(),
         logout_action: urls.logout(),
-        hub_action: urls.profile_hub(),
+        devices_action: urls.profile_devices(),
+        profiles_action: urls.manage_profiles(),
+        server_action: urls.settings_action("server"),
     })
 }
 
@@ -778,16 +884,12 @@ pub(crate) async fn my_profile(
 ) -> Result<Response, AppError> {
     let done = query.map(|Query(d)| d).unwrap_or_default();
     let mode = SidebarMode::from_headers(&headers);
-    let s = state.clone();
-    let page = state
-        .db(move |conn| {
-            let notice = done_text(done.done.as_deref());
-            let mut page = my_profile_page(&s, &current, conn, mode, notice, Vec::new(), None)?;
-            page.section = done.done.as_deref().and_then(section_of_done);
-            Ok(page)
-        })
-        .await?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], render(&page)?).into_response())
+    let shown = Shown {
+        notice: done_text(done.done.as_deref()),
+        section: done.done.as_deref().and_then(section_of_done),
+        ..Shown::default()
+    };
+    my_profile_response(&state, &current, mode, StatusCode::OK, shown).await
 }
 
 /// The form of `POST /profile`; `action` says which part. PINs are never logged.
@@ -826,8 +928,8 @@ enum Saved {
     Refused(StatusCode, Vec<(&'static str, String)>),
 }
 
-/// `POST /profile` (form): saves the name, color, sharing and theme
-/// (`action=details`), sets, changes or removes the PIN (`set-pin`, `remove-pin`; the
+/// `POST /profile` (form): saves the name, color and sharing (`action=details`) or the
+/// theme with its choices (`theme`), sets, changes or removes the PIN (`set-pin`, `remove-pin`; the
 /// current PIN is needed when there is one) or the password (`set-password`,
 /// `remove-password`; the current password is needed when there is one, and it cannot
 /// be removed from another device), resets the reading settings (`reset-reading`) or
@@ -843,6 +945,7 @@ pub(crate) async fn save_my_profile(
     let id = current.id();
     let saved = match form.action.as_str() {
         "details" => save_details(&state, &current, &form).await?,
+        "theme" => save_theme(&state, &current, &form).await?,
         // A PIN is never checked from another device: its tries would count against
         // the person at the computer.
         "set-pin" | "remove-pin" if current.remote => Saved::Refused(
@@ -850,6 +953,15 @@ pub(crate) async fn save_my_profile(
             vec![(
                 "new_pin",
                 "The PIN can be changed only on the computer with the library.".to_owned(),
+            )],
+        ),
+        // With one profile nobody is asked: a PIN would promise a lock that is not
+        // there. One left from before can be removed.
+        "set-pin" if !current.several() => Saved::Refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec![(
+                "new_pin",
+                "A PIN can be set once there is a second profile.".to_owned(),
             )],
         ),
         "set-pin" | "remove-pin" => save_pin(&state, &current, &form).await?,
@@ -895,13 +1007,13 @@ pub(crate) async fn save_my_profile(
         }
         Saved::Refused(status, errors) => {
             let mode = SidebarMode::from_headers(&headers);
-            let s = state.clone();
-            // The profile as it is now (a rename may have failed after nothing changed).
-            let name = form.name.clone();
-            let page = state
-                .db(move |conn| my_profile_page(&s, &current, conn, mode, None, errors, Some(name)))
-                .await?;
-            Ok((status, render(&page)?).into_response())
+            let shown = Shown {
+                errors,
+                // Only the form of the name sends one; the others show the profile's.
+                name: (form.action == "details").then(|| form.name.clone()),
+                ..Shown::default()
+            };
+            my_profile_response(&state, &current, mode, status, shown).await
         }
     }
 }
@@ -923,31 +1035,6 @@ async fn save_details(
     let name = form.name.clone();
     let color = parse_color(form.color.as_deref());
     let share = form.share.is_some();
-    let theme = form.theme.clone();
-    let mut settings = current.profile.settings.clone().unwrap_or_default();
-    if let Some(theme) = &theme {
-        let mut value = serde_json::Map::new();
-        for (k, v) in settings.iter() {
-            value.insert(k.to_owned(), v.into());
-        }
-        value.insert("theme".to_owned(), theme.as_str().into());
-        // Auto's day and night themes (a default drops the saved one).
-        for (name, chosen) in [("tlight", &form.tlight), ("tdark", &form.tdark)] {
-            if let Some(chosen) = chosen {
-                value.insert(name.to_owned(), chosen.as_str().into());
-            }
-        }
-        // A color field always sends a color, touched or not: kept only with Custom,
-        // so another theme leaves the panel's first Custom to copy the theme shown.
-        if theme == "custom" {
-            for (name, color) in [("cbg", &form.cbg), ("caccent", &form.caccent)] {
-                if let Some(color) = color {
-                    value.insert(name.to_owned(), color.as_str().into());
-                }
-            }
-        }
-        settings = ProfileSettings::from_json(&serde_json::Value::Object(value));
-    }
     let several = current.several();
     let result = user(state, move |state, conn| {
         let mut errors = Vec::new();
@@ -966,9 +1053,6 @@ async fn save_details(
             if several {
                 store::set_sharing(conn, id, share).map_err(profile_error)?;
             }
-            if theme.is_some() {
-                store::save_settings(conn, id, &settings).map_err(profile_error)?;
-            }
             if let Some(new_name) = &new_name {
                 state.exporter().rename_profile(id, &old_name, new_name);
             }
@@ -981,6 +1065,45 @@ async fn save_details(
     } else {
         Saved::Refused(StatusCode::UNPROCESSABLE_ENTITY, result)
     })
+}
+
+/// Saves the theme, Auto's day and night themes and Custom's colors.
+async fn save_theme(
+    state: &AppState,
+    current: &CurrentProfile,
+    form: &MyProfileForm,
+) -> Result<Saved, AppError> {
+    let id = current.id();
+    let settings = current.profile.settings.clone().unwrap_or_default();
+    let mut value = serde_json::Map::new();
+    for (k, v) in settings.iter() {
+        value.insert(k.to_owned(), v.into());
+    }
+    value.insert(
+        "theme".to_owned(),
+        form.theme.as_deref().unwrap_or_default().into(),
+    );
+    // Auto's day and night themes (a default drops the saved one).
+    for (name, chosen) in [("tlight", &form.tlight), ("tdark", &form.tdark)] {
+        if let Some(chosen) = chosen {
+            value.insert(name.to_owned(), chosen.as_str().into());
+        }
+    }
+    // A color field always sends a color, touched or not: kept only with Custom,
+    // so another theme leaves the panel's first Custom to copy the theme shown.
+    if form.theme.as_deref() == Some("custom") {
+        for (name, color) in [("cbg", &form.cbg), ("caccent", &form.caccent)] {
+            if let Some(color) = color {
+                value.insert(name.to_owned(), color.as_str().into());
+            }
+        }
+    }
+    let settings = ProfileSettings::from_json(&serde_json::Value::Object(value));
+    user(state, move |_, conn| {
+        store::save_settings(conn, id, &settings).map_err(profile_error)
+    })
+    .await?;
+    Ok(Saved::Done("theme", None))
 }
 
 async fn save_pin(
@@ -1132,7 +1255,8 @@ async fn save_password(
             StatusCode::UNPROCESSABLE_ENTITY,
             vec![(
                 "current_password",
-                "The password can be removed only on the computer with the library.".to_owned(),
+                "The library password can be removed only on the computer with the library."
+                    .to_owned(),
             )],
         ));
     }
@@ -1231,7 +1355,11 @@ pub(crate) struct ProfilesSection {
 
 impl ProfilesSection {
     /// The list with the notice for the page's `profile` query value.
-    pub(crate) fn load(state: &AppState, done: Option<&str>) -> Result<Self, AppError> {
+    pub(crate) fn load(
+        state: &AppState,
+        current: ProfileId,
+        done: Option<&str>,
+    ) -> Result<Self, AppError> {
         let (profiles, library, accounts) = {
             let conn = state.userdata().lock();
             (
@@ -1248,8 +1376,8 @@ impl ProfilesSection {
                 ),
                 "hub-has-account" => (
                     "error",
-                    "This profile has an account on the hub already: Reset password gives \
-                     them a new password."
+                    "This profile has an account on the hub already: Reset hub password \
+                     gives them a new password."
                         .to_owned(),
                 ),
                 "hub-no-account" => (
@@ -1276,7 +1404,7 @@ impl ProfilesSection {
                 ),
                 "password-removed" => (
                     "ok",
-                    "The password was removed; the profile's other browsers were signed out."
+                    "The library password was removed; the profile's other browsers were signed out."
                         .to_owned(),
                 ),
                 "deleted" if library.is_some() => (
@@ -1317,10 +1445,9 @@ impl ProfilesSection {
                      `shelfgauge profiles add NAME --admin` on the computer)."
                         .to_owned(),
                 ),
-                "own-password" => (
+                "own-secret" => (
                     "error",
-                    "Your own password can be removed only on the computer with the library."
-                        .to_owned(),
+                    "Your own PIN and library password are changed on My profile.".to_owned(),
                 ),
                 "last-admin-password" => ("error", LAST_ADMIN_PASSWORD.to_owned()),
                 "hub-role" => (
@@ -1347,6 +1474,7 @@ impl ProfilesSection {
             .map(|p| {
                 let mut view = ProfileView::new(p);
                 view.last_admin_password = last == Some(p.id);
+                view.you = p.id == current;
                 view.hub = library.as_ref().map(|l| {
                     super::members::status(accounts.iter().find(|a| a.profile == p.id), l)
                 });
@@ -1402,7 +1530,7 @@ pub(crate) async fn page(
                     "Profiles",
                     sidebar::build(conn, &s, mode, &Focus::None)?,
                 ),
-                profiles: ProfilesSection::load(&s, done.profile.as_deref())?,
+                profiles: ProfilesSection::load(&s, current.id(), done.profile.as_deref())?,
                 settings_action: s.urls().settings(),
             })
         })
@@ -1608,7 +1736,7 @@ pub(crate) struct ManageForm {
 /// `remove-pin`, `remove-password` (ends the profile's password sessions), `export`
 /// (the profile's Markdown export), `delete` (needs the profile's name typed in
 /// `name`; its hub account is removed too), and for the hub `invite` (a first invite
-/// or **Invite again**), `reset` (**Reset password**) and `sign-out` (**Sign out all
+/// or **Invite again**), `reset` (**Reset hub password**) and `sign-out` (**Sign out all
 /// devices**); `invite` and `reset` answer with the link's page.
 pub(crate) async fn manage(
     State(state): State<AppState>,
@@ -1704,6 +1832,8 @@ pub(crate) async fn manage(
             })
             .await?
         }
+        // The own secrets only on My profile, which asks for the current one.
+        "remove-pin" | "remove-password" if id == current.id() => "own-secret",
         "remove-pin" => {
             user(&state, move |_, conn| {
                 store::set_pin_hash(conn, id, None).map_err(profile_error)?;
@@ -1715,8 +1845,6 @@ pub(crate) async fn manage(
             tracing::info!(profile = id.0, "pin removed by an admin");
             "pin-removed"
         }
-        // As on My profile: not the password of this very login.
-        "remove-password" if current.remote && id == current.id() => "own-password",
         "remove-password" => {
             let removed = user(&state, move |_, conn| {
                 if last(conn)? {

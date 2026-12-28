@@ -5,11 +5,11 @@
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
 {%- if !errors.is_empty() %}
-<div class="notice settings-notice error" role="alert"><span>Some values are invalid; nothing was saved.</span></div>
+<div class="notice settings-notice error" role="alert"><span>Nothing was saved; the reason is below.</span></div>
 {%- endif %}
 
 <section class="settings-section" id="details">
-  <h2>{% if several %}Name and color{% else %}Look{% endif %}</h2>
+  <h2>Me</h2>
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="details">
     <div class="field{% if self.error("name").is_some() %} invalid{% endif %}">
@@ -28,6 +28,28 @@
         {%- endfor %}
       </div>
     </fieldset>
+    <div class="field">
+      <p>Role: <strong>{% if profile.admin %}admin{% else %}reader{% endif %}</strong></p>
+      <p class="hint">{% if profile.admin %}An admin also changes the settings, rescans and manages the profiles.{% if layout.profile.admin %} Roles are changed in <a href="{{ profiles_action }}">Profiles</a>.{% endif %}{% else %}A reader reads and annotates. An admin can change the role.{% endif %}</p>
+    </div>
+    {%- if several %}
+    <div class="field">
+      <label class="check"><input type="checkbox" name="share" value="on"{% if share %} checked{% endif %} aria-describedby="share-hint"> Show my reading to the other profiles</label>
+      <p class="hint" id="share-hint">They see the books you are reading and how far you are; never your bookmarks, quotes or notes.</p>
+    </div>
+    {%- endif %}
+    <div class="form-actions">
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</section>
+
+<section class="settings-section" id="appearance">
+<h2>Appearance</h2>
+<details class="fold profile-fold" id="theme"{% if self.is_open("theme") %} open{% endif %}>
+  <summary><h3>Theme</h3> <span class="fold-state">{{ theme_label }}</span></summary>
+  <form class="settings-form" action="{{ action }}" method="post">
+    <input type="hidden" name="action" value="theme">
     <div class="field">
       <label for="profile-theme">Theme</label>
       <select id="profile-theme" name="theme">
@@ -60,20 +82,13 @@
       <label class="color-field"><input type="color" name="caccent" value="{{ custom_accent }}"> Accent</label>
       <p class="hint">Used by the Custom theme; the rest of the theme is made from them. Colors that would be hard to read are adjusted for contrast.</p>
     </fieldset>
-    {%- if several %}
-    <div class="field">
-      <label class="check"><input type="checkbox" name="share" value="on"{% if share %} checked{% endif %} aria-describedby="share-hint"> Show my reading to the other profiles</label>
-      <p class="hint" id="share-hint">They see the books you are reading and how far you are; never your bookmarks, quotes or notes.</p>
-    </div>
-    {%- endif %}
     <div class="form-actions">
       <button type="submit" class="primary">Save</button>
     </div>
   </form>
-</section>
-
-<details class="settings-section fold" id="reading"{% if self.is_open("reading") %} open{% endif %}>
-  <summary><h2>Reading settings</h2> <span class="fold-state">{% if reader_default %}the defaults{% else %}your own{% endif %}</span></summary>
+</details>
+<details class="fold profile-fold" id="reading"{% if self.is_open("reading") %} open{% endif %}>
+  <summary><h3>Reading settings</h3> <span class="fold-state">{% if reader_default %}the defaults{% else %}your own{% endif %}</span></summary>
   <p><strong>Now</strong>: {{ reader_summary }}</p>
   <p class="hint">Font, size, width and spacing of the text, set with the Aa button in reading mode. Saved in your profile.</p>
   <form action="{{ action }}" method="post">
@@ -81,64 +96,30 @@
     <button type="submit"{% if reader_default %} disabled{% endif %}>Reset reading settings</button>
   </form>
 </details>
-
-<details class="settings-section fold" id="password"{% if self.is_open("password") %} open{% endif %}>
-  <summary><h2>Password</h2> <span class="fold-state">{% if profile.has_password %}set{% else %}none{% endif %}</span></summary>
-  <p class="muted">The password is for other devices: with it you sign in to this profile from a phone or another computer{% if !auth %}, once remote access is turned on (<code>auth = "password"</code> in config.toml){% endif %}. On the computer with the library it is not asked; the PIN is.{% if !profile.has_password %} Without a password this profile can be used only on this computer.{% endif %}</p>
-  <form class="settings-form" action="{{ action }}" method="post">
-    {#- A username field for password managers: the profile name. #}
-    <input type="text" name="username" value="{{ profile.name }}" autocomplete="username" hidden>
-    {%- if profile.has_password %}
-    <div class="field{% if self.error("current_password").is_some() %} invalid{% endif %}">
-      <label for="current-password">Current password</label>
-      <input type="password" id="current-password" name="current_password" autocomplete="current-password" maxlength="1024"{% if self.error("current_password").is_some() %} aria-invalid="true" aria-describedby="current-password-error"{% endif %}>
-      {%- if let Some(error) = self.error("current_password") %}
-      <p class="field-error" id="current-password-error">{{ error }}</p>
-      {%- endif %}
-      {%- if profile.admin %}
-      <p class="hint">Forgot it? Another admin can remove it in Settings → Profiles, or run <code>shelfgauge profiles set-password &lt;name&gt;</code> on the computer with the library.</p>
-      {%- else %}
-      <p class="hint">Forgot it? An admin can remove it in Settings → Profiles.</p>
-      {%- endif %}
-    </div>
-    {%- endif %}
-    <div class="field{% if self.error("new_password").is_some() %} invalid{% endif %}">
-      <label for="new-password">{% if profile.has_password %}New password{% else %}Password{% endif %}</label>
-      <input type="password" id="new-password" name="new_password" autocomplete="new-password" minlength="10" maxlength="1024" aria-describedby="new-password-hint">
-      {%- if let Some(error) = self.error("new_password") %}
-      <p class="field-error">{{ error }}</p>
-      {%- endif %}
-      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other browsers sign in again.</p>
-    </div>
-    <div class="field{% if self.error("confirm_password").is_some() %} invalid{% endif %}">
-      <label for="confirm-password">Repeat the password</label>
-      <input type="password" id="confirm-password" name="confirm_password" autocomplete="new-password" minlength="10" maxlength="1024">
-      {%- if let Some(error) = self.error("confirm_password") %}
-      <p class="field-error">{{ error }}</p>
-      {%- endif %}
-    </div>
-    <div class="form-actions">
-      <button type="submit" class="primary" name="action" value="set-password">{% if profile.has_password %}Change password{% else %}Set password{% endif %}</button>
-      {%- if profile.has_password && !remote && !profile.last_admin_password %}
-      <button type="submit" name="action" value="remove-password">Remove password</button>
-      {%- endif %}
-    </div>
-    {%- if profile.last_admin_password %}
-    <p class="hint">This is the only admin password, and logins with passwords are on: it can be changed but not removed, or shelfgauge would not start. To remove it, give another admin a password first, or turn logins with passwords off (Settings → Server).</p>
-    {%- endif %}
-  </form>
-</details>
-
-<section class="settings-section" id="hub">
-  <h2>Phone and devices</h2>
-  <p class="muted">Read your books on a phone, also when this computer is off, with your marks and positions kept in step through the library’s hub: pair your phone, see your devices, your address and your hub password.</p>
-  <p><a href="{{ hub_action }}">Phone and devices</a></p>
 </section>
 
-{%- if several && !remote %}
-<details class="settings-section fold" id="pin"{% if self.is_open("pin") %} open{% endif %}>
-  <summary><h2>PIN</h2> <span class="fold-state">{% if profile.has_pin %}set{% else %}none{% endif %}</span></summary>
-  <p class="muted">A PIN keeps the other people at this computer out of your profile. It is asked only here, never on other devices (they use the password). It is not a password protection: anyone with access to the computer can read the library’s files.</p>
+{#- The three secrets one under another, each saying where it is asked; one that cannot
+    be set now stays, with the reason (V3 Phase 56.9). #}
+<section class="settings-section" id="sign-in">
+<h2>Sign-in</h2>
+<p class="muted">Three secrets for three places: the PIN on this library’s computer, the library password when you open this library from another device, the hub password in the hub reader.</p>
+<details class="fold profile-fold" id="pin"{% if self.is_open("pin") %} open{% endif %}>
+  <summary><h3>PIN</h3> <span class="fold-state">{% if profile.has_pin %}set{% else %}none{% endif %}</span></summary>
+  <p class="muted">Asked on the computer with the library, when choosing who is reading. It keeps the other people at this computer out of your profile. It is not a password protection: anyone with access to the computer can read the library’s files.</p>
+  {%- if remote %}
+  <p>It can be changed only on the computer with the library.</p>
+  {%- if let Some(error) = self.error("new_pin") %}
+  <p class="field-error">{{ error }}</p>
+  {%- endif %}
+  {%- else if !several && !profile.has_pin %}
+  <p>Not needed yet: with one profile nobody is asked who is reading. You can set a PIN once there is a second profile.{% if layout.profile.admin %} <a href="{{ profiles_action }}">Add a profile</a>{% endif %}</p>
+  {%- if let Some(error) = self.error("new_pin") %}
+  <p class="field-error">{{ error }}</p>
+  {%- endif %}
+  {%- else %}
+  {%- if !several %}
+  <p>Not asked now: with one profile nobody is asked who is reading.</p>
+  {%- endif %}
   <form class="settings-form" action="{{ action }}" method="post">
     {%- if profile.has_pin %}
     <div class="field{% if self.error("current_pin").is_some() %} invalid{% endif %}">
@@ -154,6 +135,7 @@
       {%- endif %}
     </div>
     {%- endif %}
+    {%- if several %}
     <div class="field{% if self.error("new_pin").is_some() %} invalid{% endif %}">
       <label for="new-pin">{% if profile.has_pin %}New PIN{% else %}PIN{% endif %}</label>
       <input type="password" id="new-pin" name="new_pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" minlength="4" maxlength="8" aria-describedby="new-pin-hint">
@@ -169,19 +151,128 @@
       <p class="field-error">{{ error }}</p>
       {%- endif %}
     </div>
+    {%- endif %}
     <div class="form-actions">
+      {%- if several %}
       <button type="submit" class="primary" name="action" value="set-pin">{% if profile.has_pin %}Change PIN{% else %}Set PIN{% endif %}</button>
+      {%- endif %}
       {%- if profile.has_pin %}
       <button type="submit" name="action" value="remove-pin">Remove PIN</button>
       {%- endif %}
     </div>
   </form>
+  {%- endif %}
 </details>
-{%- endif %}
-
-{%- if several || remote %}
-<details class="settings-section fold" id="browsers"{% if self.is_open("browsers") %} open{% endif %}>
-  <summary><h2>Other browsers</h2> <span class="fold-state">sign out{% if !remote %}, switch profile{% endif %}</span></summary>
+<details class="fold profile-fold" id="password"{% if self.is_open("password") %} open{% endif %}>
+  <summary><h3>Library password</h3> <span class="fold-state">{% if profile.has_password %}set{% else %}none{% endif %}</span></summary>
+  <p class="muted">Asked when you open this library from another device, such as a phone or another computer in your network. On the computer with the library it is not asked; the PIN is.{% if !profile.has_password %} Without it this profile can be used only on this computer.{% endif %}</p>
+  {%- if !auth %}
+  <p>Not asked yet: this library does not let other devices sign in (<code>auth = "password"</code> in config.toml{% if layout.profile.admin %}, or <a href="{{ server_action }}">Settings → Server</a>{% endif %}).</p>
+  {%- endif %}
+  <form class="settings-form" action="{{ action }}" method="post">
+    {#- A username field for password managers: the profile name. #}
+    <input type="text" name="username" value="{{ profile.name }}" autocomplete="username" hidden>
+    {%- if profile.has_password %}
+    <div class="field{% if self.error("current_password").is_some() %} invalid{% endif %}">
+      <label for="current-password">Current library password</label>
+      <input type="password" id="current-password" name="current_password" autocomplete="current-password" maxlength="1024"{% if self.error("current_password").is_some() %} aria-invalid="true" aria-describedby="current-password-error"{% endif %}>
+      {%- if let Some(error) = self.error("current_password") %}
+      <p class="field-error" id="current-password-error">{{ error }}</p>
+      {%- endif %}
+      {%- if profile.admin %}
+      <p class="hint">Forgot it? Another admin can remove it in Settings → Profiles, or run <code>shelfgauge profiles set-password &lt;name&gt;</code> on the computer with the library.</p>
+      {%- else %}
+      <p class="hint">Forgot it? An admin can remove it in Settings → Profiles.</p>
+      {%- endif %}
+    </div>
+    {%- endif %}
+    <div class="field{% if self.error("new_password").is_some() %} invalid{% endif %}">
+      <label for="new-password">{% if profile.has_password %}New library password{% else %}Library password{% endif %}</label>
+      <input type="password" id="new-password" name="new_password" autocomplete="new-password" minlength="10" maxlength="1024" aria-describedby="new-password-hint">
+      {%- if let Some(error) = self.error("new_password") %}
+      <p class="field-error">{{ error }}</p>
+      {%- endif %}
+      <p class="hint" id="new-password-hint">At least 10 characters; a few words are easier to type than a jumble. Your other browsers sign in again.</p>
+    </div>
+    <div class="field{% if self.error("confirm_password").is_some() %} invalid{% endif %}">
+      <label for="confirm-password">Repeat the password</label>
+      <input type="password" id="confirm-password" name="confirm_password" autocomplete="new-password" minlength="10" maxlength="1024">
+      {%- if let Some(error) = self.error("confirm_password") %}
+      <p class="field-error">{{ error }}</p>
+      {%- endif %}
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary" name="action" value="set-password">{% if profile.has_password %}Change library password{% else %}Set library password{% endif %}</button>
+      {%- if profile.has_password && !remote && !profile.last_admin_password %}
+      <button type="submit" name="action" value="remove-password">Remove library password</button>
+      {%- endif %}
+    </div>
+    {%- if profile.last_admin_password %}
+    <p class="hint">This is the only admin password, and logins with passwords are on: it can be changed but not removed, or shelfgauge would not start. To remove it, give another admin a password first, or turn logins with passwords off (Settings → Server).</p>
+    {%- endif %}
+  </form>
+</details>
+<details class="fold profile-fold" id="hub-password"{% if self.is_open("hub-password") %} open{% endif %}>
+  <summary><h3>Hub password</h3> <span class="fold-state">{{ hub.state }}</span></summary>
+  <p class="muted">Asked in the hub reader, on a phone or away from home, together with your address. This library never keeps it: it opens your notes on the hub.</p>
+  {%- if let Some(reason) = hub.reason %}
+  <p>{{ reason }} <a href="{{ devices_action }}">Phone and devices</a></p>
+  {%- endif %}
+  {%- if let Some(error) = self.error("hub-password") %}
+  <p class="field-error">{{ error }}</p>
+  {%- endif %}
+  {%- if hub.reason.is_none() %}
+  <form class="settings-form" action="{{ devices_action }}" method="post">
+    <input type="hidden" name="action" value="password">
+    <div class="field">
+      <label for="hub-password-current">Current hub password</label>
+      <input type="password" id="hub-password-current" name="current" autocomplete="current-password" aria-describedby="hub-password-current-hint">
+      <p class="hint" id="hub-password-current-hint">Leave it empty if you have not set one yet.</p>
+    </div>
+    <div class="field">
+      <label for="hub-password-input">New hub password</label>
+      <input type="password" id="hub-password-input" name="password" autocomplete="new-password" minlength="{{ min_hub_password }}" required aria-describedby="hub-password-hint">
+      <p class="hint" id="hub-password-hint">At least {{ min_hub_password }} characters; a few words are easy to remember.</p>
+    </div>
+    <div class="field">
+      <label for="hub-password-repeat">Repeat it</label>
+      <input type="password" id="hub-password-repeat" name="repeat" autocomplete="new-password" minlength="{{ min_hub_password }}" required>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="primary">Set hub password</button>
+    </div>
+  </form>
+  {%- endif %}
+</details>
+<details class="fold profile-fold" id="hub-recovery"{% if self.is_open("hub-recovery") %} open{% endif %}>
+  <summary><h3>Recovery code</h3> <span class="fold-state">for the hub password</span></summary>
+  <p class="muted">Gets your hub account and your notes back if you lose every device and forget your hub password. A new code replaces the old one.</p>
+  {%- if let Some(code) = code %}
+  <p class="secret-text"><code>{{ code }}</code></p>
+  <p class="hint">Write it down or keep it with your passwords. This library does not keep it.</p>
+  {%- endif %}
+  {%- if let Some(reason) = hub.reason %}
+  <p>{{ reason }} <a href="{{ devices_action }}">Phone and devices</a></p>
+  {%- endif %}
+  {%- if let Some(error) = self.error("hub-recovery") %}
+  <p class="field-error">{{ error }}</p>
+  {%- endif %}
+  {%- if hub.reason.is_none() %}
+  <form class="settings-form" action="{{ devices_action }}" method="post">
+    <input type="hidden" name="action" value="recovery">
+    <div class="field">
+      <label for="hub-recovery-current">Your hub password</label>
+      <input type="password" id="hub-recovery-current" name="current" autocomplete="current-password" aria-describedby="hub-recovery-hint">
+      <p class="hint" id="hub-recovery-hint">Leave it empty if you have not set one yet.</p>
+    </div>
+    <div class="form-actions">
+      <button type="submit">Make my recovery code</button>
+    </div>
+  </form>
+  {%- endif %}
+</details>
+<details class="fold profile-fold" id="browsers"{% if self.is_open("browsers") %} open{% endif %}>
+  <summary><h3>Other browsers</h3> <span class="fold-state">sign out{% if several && !remote %}, switch profile{% endif %}</span></summary>
   <div class="actions">
     <div class="action">
       <form action="{{ action }}" method="post">
@@ -196,7 +287,7 @@
         <button type="submit">Sign out</button>
       </form>
       <p class="hint">Signs out in this browser; the next visit asks for the password.</p>
-      {%- else %}
+      {%- else if several %}
       <form action="{{ leave_action }}" method="post">
         <button type="submit">Switch profile</button>
       </form>
@@ -205,5 +296,11 @@
     </div>
   </div>
 </details>
-{%- endif %}
+</section>
+
+<section class="settings-section" id="hub">
+  <h2>Phone and devices</h2>
+  <p class="muted">Read your books on a phone, also when this computer is off, with your marks and positions kept in step through the library’s hub: pair your phone, see your devices and your address.</p>
+  <p><a href="{{ devices_action }}">Phone and devices</a></p>
+</section>
 {%- endblock %}
