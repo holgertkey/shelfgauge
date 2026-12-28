@@ -362,7 +362,9 @@ function announce() {
 /**
  * Calls `fn(active, replaced, restored)` when another tab may have switched accounts:
  * `active` the account active now (or null), `replaced` whether it is not this page's,
- * `restored` for a page the browser kept and shows again (Back).
+ * `restored` for a page the browser kept and shows again (Back). A hidden page looks
+ * when it is shown: a phone freezes it, and a read begun then stays open and holds up
+ * every other page of the reader.
  */
 export function onAccountChange(fn) {
   const look = async (restored) => {
@@ -370,9 +372,17 @@ export function onAccountChange(fn) {
     replacedHere = (now ? now.account : null) !== pageAccount;
     fn(now, replacedHere, restored);
   };
+  let missed = false;
+  const told = () => {
+    missed = document.visibilityState === "hidden";
+    if (!missed) {
+      look(false).catch((e) => console.error(e));
+    }
+  };
   if (changes) {
-    changes.addEventListener("message", () => look(false).catch((e) => console.error(e)));
+    changes.addEventListener("message", told);
   }
+  document.addEventListener("visibilitychange", () => missed && told());
   addEventListener("pageshow", (event) => event.persisted && look(true).catch((e) => console.error(e)));
 }
 

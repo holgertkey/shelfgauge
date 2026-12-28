@@ -3893,6 +3893,10 @@ fn one_account_is_active_in_a_browser() {
     // A page keeps the account it was opened with, whatever another tab switches to.
     assert!(store.contains("(pageAccount && await account(pageAccount)) || await active()"));
     assert!(store.contains(r#"new BroadcastChannel("shelfgauge-account")"#));
+    // A hidden page reads nothing when told of a switch: frozen by the phone, it would
+    // hold up the database for every other page.
+    assert!(store.contains("missed = document.visibilityState === \"hidden\";"));
+    assert!(store.contains("changes.addEventListener(\"message\", told);"));
     // Nor does a page left by a switch take the new one (Back shows it again), and an
     // address shown as another account loses that account's place.
     assert!(store.contains("replacedHere = id !== pageAccount;"));

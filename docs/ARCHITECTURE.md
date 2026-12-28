@@ -2242,7 +2242,9 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
     first asked; a switch in another tab arrives over the `BroadcastChannel`
     `shelfgauge-account` (`store.onAccountChange`): the page says "Now as …" with
     **Reload**, writes on to its own account, and no longer pulls or downloads ahead. A
-    page the browser kept and shows again (Back) reloads. Each history entry of an open
+    page the browser kept and shows again (Back) reloads. A hidden page looks only when
+    it is shown: a phone freezes hidden pages, and a read begun there would hold up the
+    database for every other page. Each history entry of an open
     book names the account it was shown as (`sgAccount`); loaded as another one it loses
     its part and place (`dropOthersPlace`), which would become that account's.
   - *Accounts not active are not synced*, so that the hub is not shown at every visit
