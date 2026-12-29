@@ -244,6 +244,13 @@ pub enum HubCommand {
         #[command(subcommand)]
         change: Option<DenyCommand>,
     },
+    /// List the other hubs this one knows (the key pinned, the calls sent and accepted),
+    /// or change with which it exchanges (`[network] exchange` in hub.toml).
+    Peers {
+        /// What to do; list them when omitted.
+        #[command(subcommand)]
+        change: Option<PeersCommand>,
+    },
     /// End a library's probation now, or extend it (the number from `hub libraries`).
     Probation {
         /// The library's internal number.
@@ -393,6 +400,37 @@ pub enum MailCommand {
     },
     /// Lift a pause.
     Resume {
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+/// The actions of `shelfgauge hub peers`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum PeersCommand {
+    /// Exchange with a hub, also when `[network] exchange` is "listed".
+    Allow {
+        /// The hub's name (e.g. hub.example.org).
+        hub: String,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Exchange nothing with a hub.
+    Deny {
+        /// The hub's name.
+        hub: String,
+        /// Why (kept in the operator log).
+        #[arg(long)]
+        reason: String,
+    },
+    /// Forget a hub's pinned key: the next contact pins the one it publishes then. Only
+    /// after its operator confirmed the new key: whoever holds the name then is taken
+    /// for that hub, with everything its people were given here.
+    ForgetKey {
+        /// The hub's name.
+        hub: String,
         /// Why (kept in the operator log).
         #[arg(long)]
         reason: String,
@@ -805,6 +843,11 @@ pub enum HubAction {
         /// The change, if any.
         change: Option<DenyCommand>,
     },
+    /// List the other hubs, or change the exchange with one.
+    Peers {
+        /// The change, if any.
+        change: Option<PeersCommand>,
+    },
     /// End or extend a library's probation.
     Probation {
         /// The internal id.
@@ -1022,6 +1065,7 @@ impl Cli {
                     Some(HubCommand::Registration { change }) => HubAction::Registration { change },
                     Some(HubCommand::Mail { change }) => HubAction::Mail { change },
                     Some(HubCommand::Deny { change }) => HubAction::Deny { change },
+                    Some(HubCommand::Peers { change }) => HubAction::Peers { change },
                     Some(HubCommand::Probation { library, change }) => {
                         HubAction::Probation { library, change }
                     }
@@ -1359,6 +1403,26 @@ mod tests {
         assert!(
             parse(&["hub", "registration", "closed"]).is_err(),
             "a reason is needed"
+        );
+        assert_eq!(
+            mode(&[
+                "hub",
+                "peers",
+                "forget-key",
+                "one.example",
+                "--reason",
+                "moved"
+            ]),
+            Mode::Hub(HubAction::Peers {
+                change: Some(PeersCommand::ForgetKey {
+                    hub: "one.example".into(),
+                    reason: "moved".into(),
+                }),
+            })
+        );
+        assert_eq!(
+            mode(&["hub", "peers"]),
+            Mode::Hub(HubAction::Peers { change: None })
         );
         assert_eq!(
             mode(&["hub", "deny", "add", "192.0.2.0/24", "--reason", "spam"]),

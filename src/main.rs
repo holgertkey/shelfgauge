@@ -21,7 +21,7 @@ use shelfgauge::scanner::{BackgroundScan, ScanPhase, ScanProgress, Scanner};
 use shelfgauge::web;
 
 use cli::{
-    AccountCommand, Cli, DenyCommand, HubAction, MailCommand, Mode, ProbationCommand,
+    AccountCommand, Cli, DenyCommand, HubAction, MailCommand, Mode, PeersCommand, ProbationCommand,
     ProfilesAction, RecoveryAction, RegistrationCommand, StateCommand,
 };
 
@@ -580,6 +580,64 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
                 (false, false) => println!("{network} is not on the deny list."),
             }
         }
+        HubAction::Peers { change: None } => {
+            match hub.config().network_name() {
+                Some(name) => println!(
+                    "This hub is {name}, its key {}.",
+                    key_text(&hub.network_public()?)
+                ),
+                None => println!("This hub exchanges nothing with other hubs (`[network]`)."),
+            }
+            for p in hub.peers()? {
+                println!(
+                    "{}  {}  key {}  sent {}, accepted {}{}{}",
+                    p.name,
+                    p.rule.map_or("no rule", |rule| rule.as_str()),
+                    p.public.map_or("none".to_owned(), |key| key_text(&key)),
+                    p.sent,
+                    p.received,
+                    p.last_at
+                        .map(|at| format!(", last {}", unix_time_text(at)))
+                        .unwrap_or_default(),
+                    p.changed_at
+                        .map(|at| format!(
+                            "  STOPPED: publishes the key {} since {}",
+                            p.seen.map_or("?".to_owned(), |key| key_text(&key)),
+                            unix_time_text(at)
+                        ))
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        HubAction::Peers {
+            change: Some(change),
+        } => {
+            use hub::network::Rule;
+            let (text, rule, reason) = match change {
+                PeersCommand::Allow { hub, reason } => (hub, Some(Rule::Allow), reason),
+                PeersCommand::Deny { hub, reason } => (hub, Some(Rule::Deny), reason),
+                PeersCommand::ForgetKey { hub, reason } => (hub, None, reason),
+            };
+            let reason = reason_text(&reason)?;
+            let Some(name) = hub::network::hub_name(&text) else {
+                anyhow::bail!("{text:?} is not a hub's name (e.g. hub.example.org)");
+            };
+            match rule {
+                Some(rule) => {
+                    let changed = hub.set_peer_rule(&name, rule, &reason, now)?;
+                    match (rule, changed) {
+                        (Rule::Allow, true) => println!("This hub exchanges with {name}."),
+                        (Rule::Allow, false) => println!("{name} is allowed already."),
+                        (Rule::Deny, true) => println!("This hub exchanges nothing with {name}."),
+                        (Rule::Deny, false) => println!("{name} is denied already."),
+                    }
+                }
+                None if hub.forget_peer_key(&name, &reason, now)? => println!(
+                    "The key of {name} is forgotten: the next contact pins the one it publishes."
+                ),
+                None => println!("No key of {name} is pinned."),
+            }
+        }
         HubAction::Probation { library, change } => {
             let (days, reason) = match change {
                 ProbationCommand::End { reason } => (None, reason),
@@ -835,6 +893,10 @@ fn check_hub(url: &str) -> anyhow::Result<()> {
         "The hub at {url} runs shelfgauge {}; this is {version}.",
         report.hub_version
     );
+    match &report.network {
+        Some(name) => println!("It exchanges with other hubs as {name}."),
+        None => println!("It exchanges nothing with other hubs (`[network]` in hub.toml)."),
+    }
     for path in &report.differing {
         println!("  differs: {path}");
     }
@@ -994,6 +1056,11 @@ fn standing_text(standing: &shelfgauge::hub::Standing, now: i64) -> String {
         text.push_str(&format!("  from {network}"));
     }
     text
+}
+
+/// The start of a hub's public key, enough to compare it with its operator.
+fn key_text(key: &[u8; 32]) -> String {
+    key[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// One line of the operator log.

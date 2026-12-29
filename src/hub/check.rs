@@ -28,6 +28,8 @@ pub struct CheckReport {
     pub hub_version: String,
     /// The reader app version of this build (the Service Worker's `VERSION`).
     pub app_version: String,
+    /// The hub's name for other hubs (`None`: it exchanges nothing with them).
+    pub network: Option<String>,
     /// How many files were compared.
     pub checked: usize,
     /// Files whose bytes differ from this build's.
@@ -67,6 +69,7 @@ pub fn check(url: &HubUrl) -> Result<CheckReport, ClientError> {
     let mut report = CheckReport {
         hub_version: info.version,
         app_version: super::shell::app_version().to_owned(),
+        network: info.network.map(|n| n.name),
         checked: 0,
         differing: Vec::new(),
         missing: Vec::new(),

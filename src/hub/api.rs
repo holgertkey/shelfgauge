@@ -158,6 +158,13 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
     let blob_limit = usize::try_from(state.config().limits.max_blob_bytes).unwrap_or(usize::MAX);
 
     let open = Router::new().route(&state.path("/api/info"), get(info));
+    let hubs = Router::new()
+        .route(
+            &state.path(super::network::FORWARD_PATH),
+            post(super::network::receive),
+        )
+        .layer(from_fn_with_state(state.clone(), name_client))
+        .layer(DefaultBodyLimit::max(super::network::FORWARD_BODY_LIMIT));
     let unauthenticated = Router::new()
         .route(&state.path("/api/libraries"), post(create_library))
         .route(
@@ -338,6 +345,7 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .route_layer(token());
     open.merge(unauthenticated)
         .merge(authenticated)
+        .merge(hubs)
         .merge(reply)
         .merge(read)
 }
@@ -488,14 +496,7 @@ const X_FORWARDED_FOR: &str = "x-forwarded-for";
 /// Middleware: the per-address budget of the routes without a token, keyed by
 /// [`client_key`] (never logged).
 async fn limit_public(State(state): State<HubState>, mut req: Request, next: Next) -> Response {
-    let forwarded: Option<Vec<&str>> = (req.headers().get_all(X_FORWARDED_FOR).iter())
-        .map(|value| value.to_str().ok())
-        .collect();
-    let address = client_key(
-        peer_addr(&req).map(|a| a.ip()),
-        forwarded.as_deref(),
-        &state.0.trusted_proxies,
-    );
+    let address = client_of(&state, &req);
     if let Err(wait) = state.0.public.begin(address, Instant::now()) {
         tracing::debug!("rate limited a request without a token");
         return HubError::RateLimited(wait).into_response();
@@ -504,10 +505,30 @@ async fn limit_public(State(state): State<HubState>, mut req: Request, next: Nex
     next.run(req).await
 }
 
+/// Middleware: only the [`ClientKey`], for the calls between hubs, which have limits of
+/// their own ([`super::network`]).
+async fn name_client(State(state): State<HubState>, mut req: Request, next: Next) -> Response {
+    let address = client_of(&state, &req);
+    req.extensions_mut().insert(ClientKey(address));
+    next.run(req).await
+}
+
+/// The key of the client of `req` for the per-address limits.
+fn client_of(state: &HubState, req: &Request) -> Option<std::net::IpAddr> {
+    let forwarded: Option<Vec<&str>> = (req.headers().get_all(X_FORWARDED_FOR).iter())
+        .map(|value| value.to_str().ok())
+        .collect();
+    client_key(
+        peer_addr(req).map(|a| a.ip()),
+        forwarded.as_deref(),
+        &state.0.trusted_proxies,
+    )
+}
+
 /// The key of the request's client for the per-address limits (set by
 /// [`limit_public`]).
 #[derive(Debug, Clone, Copy)]
-struct ClientKey(Option<std::net::IpAddr>);
+pub(super) struct ClientKey(pub(super) Option<std::net::IpAddr>);
 
 /// The token of an `Authorization: Bearer <token>` header.
 fn bearer(headers: &HeaderMap) -> Option<Secret> {
@@ -636,6 +657,7 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
         "service": "shelfgauge-hub",
         "version": crate::VERSION,
         "protocol": super::PROTOCOLS,
+        "network": super::network::info(&state).await?,
         "formats": SUPPORTED_VERSIONS,
         "catalog_formats": catalog::CATALOG_SUPPORTED_VERSIONS,
         "registration": config.libraries.registration.as_str(),
@@ -2179,9 +2201,13 @@ async fn lookup(
     let host = own_host(&headers, &uri);
     let here = Here { hub: &host };
     let (handle, name) = match parse(&body.address, here) {
-        Ok(Address::Library { hub, .. }) if hub != host => return Err(HubError::OtherHub),
+        Ok(Address::Library { hub, handle }) if !is_own_hub(&state, &host, &hub) => {
+            return lookup_elsewhere(&state, device, &hub, handle, body.since).await;
+        }
         Ok(Address::Library { handle, .. }) => (handle, None),
-        Ok(Address::Person { hub, .. } | Address::Pattern { hub, .. }) if hub != host => {
+        Ok(Address::Person { hub, .. } | Address::Pattern { hub, .. })
+            if !is_own_hub(&state, &host, &hub) =>
+        {
             return Err(HubError::OtherHub);
         }
         // A person (V3 Phase 53): their mail key, for a letter.
@@ -2229,6 +2255,99 @@ async fn lookup(
             ))
         }
         Err(held) => unknown(held),
+    }
+}
+
+/// Whether the hub `hub` of an address is this one: the `host` the request names, or
+/// the hub's name for other hubs.
+fn is_own_hub(state: &HubState, host: &str, hub: &str) -> bool {
+    hub == host || state.config().network_name().as_deref() == Some(hub)
+}
+
+/// [`lookup`] of the library `handle` of another hub, through that hub (V3 Phase 58):
+/// the same answer, which the reader judges by its signatures. Counted as a lookup and
+/// as a request to other hubs; a library in probation reaches none.
+async fn lookup_elsewhere(
+    state: &HubState,
+    device: DeviceAuth,
+    hub: &str,
+    handle: String,
+    since: Option<u32>,
+) -> Result<Json<serde_json::Value>, HubError> {
+    let config = state.config();
+    if config.network_name().is_none() {
+        return Err(HubError::OtherHub);
+    }
+    let (library, now) = (device.library, state.now());
+    let standing = state
+        .read(move |conn| store::standing(conn, library, &config.libraries))
+        .await?
+        .ok_or(HubError::NotFound)?;
+    if standing.in_probation(now) {
+        return Err(HubError::Probation);
+    }
+    begin_lookup(state, device.account)?;
+    (state.0.network.by_account)
+        .begin(device.account, Instant::now())
+        .map_err(HubError::RateLimited)?;
+    let op = super::network::LookupOp {
+        handle: handle.clone(),
+        since,
+    };
+    match state
+        .forward(hub, device.account, super::network::LOOKUP, op)
+        .await
+    {
+        Ok(found) => {
+            let found: shelfgauge_core::card::Found =
+                serde_json::from_value(found).map_err(|_| HubError::PeerUnreachable)?;
+            if found.handle != handle || found.library.parse::<AccountId>().is_err() {
+                return Err(HubError::PeerUnreachable);
+            }
+            tracing::debug!("library of another hub looked up");
+            Ok(Json(json!(found)))
+        }
+        Err(e @ (HubError::NoSuchAddress | HubError::AddressGone)) => {
+            state.0.unknown_lookups.count(device.account);
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The library `op` names, looked up for another hub ([`super::network::receive`]);
+/// `own` is this hub's name. A library whose card names another host (it uses the hub
+/// by a second name) is refused: elsewhere its card would look like changed keys.
+pub(super) async fn lookup_for_peer(
+    state: &HubState,
+    own: &str,
+    op: super::network::LookupOp,
+) -> Result<serde_json::Value, HubError> {
+    let handle = normalize_label(&op.handle)
+        .filter(|h| *h == op.handle)
+        .ok_or(HubError::BadRequest("invalid handle"))?;
+    let found = state
+        .read(move |conn| {
+            Ok(
+                match super::library_keys::lookup(conn, &handle, op.since)? {
+                    Some(looked) => Ok(looked.found),
+                    None => Err(store::address_held(conn, &handle, None)?),
+                },
+            )
+        })
+        .await?;
+    match found {
+        Ok(found) => {
+            let named = (found.card.as_ref())
+                .and_then(|c| c.decode(shelfgauge_core::card::MAX_DOCUMENT_BYTES).ok())
+                .and_then(|signed| shelfgauge_core::card::Card::read(&signed).ok());
+            if named.is_some_and(|card| card.hub != own) {
+                return Err(HubError::NoExchange);
+            }
+            Ok(json!(found))
+        }
+        Err(true) => Err(HubError::AddressGone),
+        Err(false) => Err(HubError::NoSuchAddress),
     }
 }
 

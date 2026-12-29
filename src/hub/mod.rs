@@ -23,6 +23,7 @@
 pub mod check;
 pub mod config;
 pub mod machine;
+pub mod network;
 pub mod operator;
 pub mod registration;
 pub mod shed;
@@ -269,9 +270,37 @@ pub enum HubError {
     /// The address is a person's or a pattern: only libraries are looked up for now.
     #[error("only a library's address can be looked up")]
     NotALibrary,
-    /// The address is on another hub (not looked up before Stage 3).
+    /// The address is on another hub, and this one does not reach it.
     #[error("the address is on another hub")]
     OtherHub,
+    /// This hub exchanges nothing with other hubs (`[network]`, V3 Phase 58).
+    #[error("this hub exchanges nothing with other hubs")]
+    NoExchange,
+    /// The operator does not let this hub exchange with that one.
+    #[error("this hub does not exchange with that hub")]
+    PeerDenied,
+    /// The other hub publishes another key than before: nothing is exchanged with it
+    /// until the operator looked at it.
+    #[error("the other hub's key changed; its exchange with this hub is stopped for now")]
+    PeerKeyChanged,
+    /// The other hub gave no usable answer: whether it did what was asked is unknown.
+    #[error("the other hub does not answer; try again later")]
+    PeerUnreachable,
+    /// The other hub refused the call of this hub.
+    #[error("the other hub refused the request")]
+    PeerRefused,
+    /// A call between hubs whose signature is missing or not of the hub it names.
+    #[error("the call is not signed by the hub it names")]
+    BadStamp,
+    /// A call between hubs for a hub of another name.
+    #[error("the call is for another hub")]
+    WrongHub,
+    /// A call between hubs whose time is far from this hub's clock.
+    #[error("the call's time is too far from this hub's clock")]
+    WrongClock,
+    /// A call between hubs of a version or operation this hub does not know.
+    #[error("this hub does not know this kind of call")]
+    Unsupported,
     /// New keys of a library refused (unsigned, not following the current ones).
     #[error("{0}")]
     KeyChange(&'static str),
@@ -391,6 +420,16 @@ impl HubError {
             Self::AddressGone => (StatusCode::GONE, "gone"),
             Self::NotALibrary => (StatusCode::BAD_REQUEST, "not_a_library"),
             Self::OtherHub => (StatusCode::BAD_REQUEST, "other_hub"),
+            // Never 401 (a person's token) nor 5xx (this hub does not work).
+            Self::NoExchange => (StatusCode::FORBIDDEN, "no_exchange"),
+            Self::PeerDenied => (StatusCode::FORBIDDEN, "hub_denied"),
+            Self::PeerKeyChanged => (StatusCode::FORBIDDEN, "hub_key_changed"),
+            Self::PeerUnreachable => (StatusCode::FAILED_DEPENDENCY, "peer_unreachable"),
+            Self::PeerRefused => (StatusCode::FAILED_DEPENDENCY, "peer_refused"),
+            Self::BadStamp => (StatusCode::FORBIDDEN, "bad_stamp"),
+            Self::WrongHub => (StatusCode::MISDIRECTED_REQUEST, "wrong_hub"),
+            Self::WrongClock => (StatusCode::BAD_REQUEST, "wrong_clock"),
+            Self::Unsupported => (StatusCode::BAD_REQUEST, "unsupported"),
             Self::KeyChange(_) => (StatusCode::CONFLICT, "key_change"),
             Self::InvalidCard(_) => (StatusCode::BAD_REQUEST, "invalid_card"),
             Self::OwnLibrary => (StatusCode::BAD_REQUEST, "own_library"),
@@ -1431,6 +1470,59 @@ impl Hub {
         Ok(changed)
     }
 
+    /// The public part of this hub's key, as other hubs pin it (V3 Phase 58).
+    pub fn network_public(&self) -> Result<[u8; 32], HubError> {
+        network::own_public(&self.lock())
+    }
+
+    /// The other hubs this one knows (V3 Phase 58), by name.
+    pub fn peers(&self) -> Result<Vec<network::Peer>, HubError> {
+        network::peers(&self.lock())
+    }
+
+    /// Sets the operator's `rule` for the hub `name` (normalized), logged with `reason`;
+    /// whether it changed.
+    pub fn set_peer_rule(
+        &self,
+        name: &str,
+        rule: network::Rule,
+        reason: &str,
+        now: i64,
+    ) -> Result<bool, HubError> {
+        let conn = self.lock();
+        let changed = network::set_rule(&conn, name, rule)?;
+        if changed {
+            let action = operator::Action {
+                action: match rule {
+                    network::Rule::Allow => "peer-allow",
+                    network::Rule::Deny => "peer-deny",
+                },
+                detail: name,
+                reason,
+                ..Default::default()
+            };
+            operator::log(&conn, &action, now)?;
+        }
+        Ok(changed)
+    }
+
+    /// Forgets the pinned key of the hub `name` (normalized), logged with `reason`: the
+    /// next contact pins the one it publishes then. Whether there was one.
+    pub fn forget_peer_key(&self, name: &str, reason: &str, now: i64) -> Result<bool, HubError> {
+        let conn = self.lock();
+        let forgotten = network::forget_key(&conn, name)?;
+        if forgotten {
+            let action = operator::Action {
+                action: "peer-forget-key",
+                detail: name,
+                reason,
+                ..Default::default()
+            };
+            operator::log(&conn, &action, now)?;
+        }
+        Ok(forgotten)
+    }
+
     /// Ends the probation of `library` now (`extend_days` `None`) or extends it by
     /// that many days, for the operator, logged with `reason` and told to the library;
     /// returns its new end (`None`: no such library).
@@ -1669,6 +1761,22 @@ fn build_report(
         config.lending.max_mailbox_bytes,
         config.watch.mailbox_percent,
     ));
+    for peer in hub.peers()?.iter().filter(|p| p.changed_at.is_some()) {
+        warnings.push(format!(
+            "the hub {} publishes another key than before, the exchange with it is stopped: \
+             ask its operator, then `shelfgauge hub peers forget-key {}`",
+            peer.name, peer.name
+        ));
+    }
+    if let Some(own) = config.network_name() {
+        let elsewhere = library_keys::cards_elsewhere(&*hub.reader()?, &own)?;
+        if elsewhere > 0 {
+            warnings.push(format!(
+                "{elsewhere} libraries use this hub by another name than {own} \
+                 (`network.name`): people of other hubs cannot reach them"
+            ));
+        }
+    }
     let today = hub.status_today(now)?;
     let max_libraries = config.libraries.max_libraries;
     if max_libraries > 0 && counts.libraries >= max_libraries {
@@ -1991,6 +2099,8 @@ struct Inner {
     /// Reads of shared copies per read token hash and minute (V3 Phase 52).
     shared_reads: WindowLimiter<[u8; 32]>,
     logins: LoginLimiter,
+    /// The calls to and from other hubs (V3 Phase 58).
+    network: network::Network,
     trusted_proxies: Vec<IpRange>,
     /// The `Host` names already logged as refused (`None`: no readable `Host`), at most
     /// [`MAX_LOGGED_HOSTS`].
@@ -2070,6 +2180,7 @@ impl HubState {
             audience_reads: WindowLimiter::new(config.lending.reads_per_minute, MINUTE),
             shared_reads: WindowLimiter::new(config.lending.book_reads_per_minute, MINUTE),
             logins: LoginLimiter::default(),
+            network: network::Network::new(&config),
             trusted_proxies,
             refused_hosts: Mutex::new(HashSet::new()),
             accepting: Mutex::new(None),
@@ -2126,6 +2237,7 @@ impl HubState {
         (self.0.new_correspondents).set_limit(config.mail.new_correspondents_per_day);
         (self.0.audience_reads).set_limit(config.lending.reads_per_minute);
         (self.0.shared_reads).set_limit(config.lending.book_reads_per_minute);
+        self.0.network.set_limits(&config);
         self.0.held.set_caps(
             limits.max_held_calls_per_token as usize,
             config.max_held_calls() as usize,

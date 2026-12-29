@@ -36,6 +36,13 @@ Build numbers (`+NNN`) do not get their own sections.
   first: **Switch and open**. Other open tabs say that you switched and keep what you began
   there in the account it belongs to.
 
+- Hub: exchange with other hubs. Hubs know each other by name and by a signing key, and a
+  signed-in device can look up a library of another hub by its address. The hub reader does
+  not use it yet. The new section `[network]` in `hub.toml` says with which hubs (`open` by
+  default, `listed` or `off`), this hub's name and the day's limits;
+  `shelfgauge hub peers` lists the other hubs and allows or denies one, and `hub status`
+  warns when a hub's key changed.
+
 ### Changed
 
 - A library may have up to 64 profiles (before 16), and a group in Mail up to 64 people

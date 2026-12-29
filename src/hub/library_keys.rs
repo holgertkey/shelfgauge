@@ -12,8 +12,10 @@
 //! - [`lookup`] answers a handle: the library, its keys, its card and the changes
 //!   after a generation.
 //!
-//! The hub does not know its own name, so it checks the hub named inside a change or
-//! card only for being well-formed; the reader checks it against the hub it talks to.
+//! A library may use the hub by any of its names, so the hub checks the one inside a
+//! change or card only for being well-formed; the reader checks it against the hub it
+//! talks to. Other hubs know this one by one name ([`super::network`]) and get no
+//! library whose card has another.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use shelfgauge_core::card::{
@@ -249,6 +251,29 @@ pub(crate) fn card(conn: &Connection, library: i64) -> Result<Option<Signed>, Hu
             signature: signature.try_into().ok()?,
         })
     }))
+}
+
+/// How many active libraries have a card that names another host than `own`: closed to
+/// other hubs ([`super::network`]).
+pub(crate) fn cards_elsewhere(conn: &Connection, own: &str) -> Result<usize, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT c.data, c.signature FROM library_cards c
+         JOIN libraries l ON l.id = c.library_id WHERE l.state = 'active'",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut count = 0;
+    for row in rows {
+        let (data, signature) = row?;
+        let Ok(signature) = signature.try_into() else {
+            continue;
+        };
+        if Card::read(&Signed { data, signature }).is_ok_and(|card| card.hub != own) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// A library found by [`lookup`]: its internal id and the answer.

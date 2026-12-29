@@ -25,6 +25,7 @@ pub mod group;
 pub mod keys;
 pub mod mail;
 pub mod mailbox;
+pub mod network;
 pub mod password;
 pub mod personal_export;
 pub mod pow;

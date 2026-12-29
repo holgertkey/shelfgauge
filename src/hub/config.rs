@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::network::hub_name;
 use super::store::MAX_LIBRARY_ACCOUNTS;
 use crate::config::{ConfigError, ServerConfig, normalize_base_path};
 use crate::error::{Error, Result};
@@ -253,6 +254,28 @@ max_blocks = 200
 group_members = 20
 groups_per_account = 50
 
+[network]
+# Exchange with other hubs, so that their people can find the libraries here and the
+# people here theirs: "open" (with every hub not denied by `shelfgauge hub peers deny`),
+# "listed" (only with those allowed by `shelfgauge hub peers allow`) or "off".
+exchange = "open"
+# This hub's name, the right part of its people's addresses (e.g. "hub.example.org").
+# Empty: the entry of `server.allowed_hosts` if there is exactly one; else nothing is
+# exchanged. Needs `server.base_path = "/"`. Do not change it later: other hubs know
+# this one by it.
+name = ""
+# Hubs that may be on a private address or another port than 443 (a home network, a
+# test): called whatever their address is, on this computer over plain HTTP. Every other
+# hub is called only over HTTPS at a public address.
+private_peers = []
+# Requests a day (0 = no limit): of one hub to this one, and of one person or library
+# here to other hubs.
+requests_per_peer_per_day = 1000
+requests_per_account_per_day = 50
+# Hubs met for the first time per day (0 = no limit), counted apart for those the people
+# here ask for and those that call.
+new_peers_per_day = 50
+
 [watch]
 # Thresholds of `shelfgauge hub status` (and so of shelfgauge-hub-watch): a warning
 # when the stored bytes reach this share of `limits.max_total_bytes`, in percent.
@@ -372,6 +395,8 @@ pub struct HubConfig {
     pub lending: LendingConfig,
     /// The `[mail]` section.
     pub mail: MailConfig,
+    /// The `[network]` section.
+    pub network: NetworkConfig,
     /// The `[watch]` section.
     pub watch: WatchConfig,
     /// The values of the machine limits set to `"auto"` on the server the hub runs
@@ -379,6 +404,58 @@ pub struct HubConfig {
     /// ([`super::machine::Resolved::default`]).
     #[serde(skip)]
     pub machine: Option<super::machine::Resolved>,
+}
+
+/// With which hubs a hub exchanges: `[network] exchange`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Exchange {
+    /// With every hub the operator does not deny.
+    #[default]
+    Open,
+    /// Only with the hubs the operator allows.
+    Listed,
+    /// With none.
+    Off,
+}
+
+/// The `[network]` section: exchange with other hubs (V3 Phase 58,
+/// [`super::network`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// With which hubs.
+    pub exchange: Exchange,
+    /// This hub's name; empty: see [`HubConfig::network_name`].
+    pub name: String,
+    /// Hubs that may have a private address or another port.
+    pub private_peers: Vec<String>,
+    /// Requests of one hub per day (0 = no limit).
+    pub requests_per_peer_per_day: u32,
+    /// Requests of one person or library to other hubs per day (0 = no limit).
+    pub requests_per_account_per_day: u32,
+    /// Hubs met for the first time per day (0 = no limit).
+    pub new_peers_per_day: u32,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            exchange: Exchange::default(),
+            name: String::new(),
+            private_peers: Vec::new(),
+            requests_per_peer_per_day: 1000,
+            requests_per_account_per_day: 50,
+            new_peers_per_day: 50,
+        }
+    }
+}
+
+impl NetworkConfig {
+    /// Whether the hub `name` (normalized) is one of `private_peers`.
+    pub fn is_private(&self, name: &str) -> bool {
+        self.private_peers.iter().any(|p| p == name)
+    }
 }
 
 /// The `[server]` section: where the hub listens.
@@ -1214,6 +1291,21 @@ impl HubConfig {
                 format!("must be one line of at most {MAX_TERMS_VERSION} characters"),
             ));
         }
+        let network = &mut self.network;
+        let names = std::iter::once(("network.name", &mut network.name))
+            .filter(|(_, name)| !name.is_empty())
+            .chain((network.private_peers.iter_mut()).map(|p| ("network.private_peers", p)));
+        for (key, name) in names {
+            *name = hub_name(name).ok_or_else(|| {
+                ConfigError::new(
+                    key,
+                    format!(
+                        "{name:?} is not a hub's name (`name` or `name:port`; the port 443 is \
+                         left out)"
+                    ),
+                )
+            })?;
+        }
         if !(1..=100).contains(&self.watch.storage_percent) {
             return Err(ConfigError::new(
                 "watch.storage_percent",
@@ -1340,6 +1432,27 @@ impl HubConfig {
                 );
             }
         }
+        // A hub nobody reaches by a name (no `allowed_hosts`) has nothing to exchange.
+        let named = !self.network.name.is_empty() || !self.server.allowed_hosts.is_empty();
+        if self.network.exchange != Exchange::Off && named && self.network_name().is_none() {
+            warnings.push(if self.server.base_path == "/" {
+                "nothing is exchanged with other hubs: `server.allowed_hosts` does not give \
+                 one clear name, set this hub's in `network.name` (or \
+                 `network.exchange = \"off\"`)"
+                    .to_owned()
+            } else {
+                "nothing is exchanged with other hubs: they reach a hub only at \
+                 `server.base_path = \"/\"` (or set `network.exchange = \"off\"`)"
+                    .to_owned()
+            });
+        }
+        let hosts = crate::web::HostAllowlist::new(&self.server.as_server_config());
+        if let Some(name) = self.network_name().filter(|name| !hosts.allows(name)) {
+            warnings.push(format!(
+                "other hubs cannot reach this one: `network.name` {name} is not in \
+                 `server.allowed_hosts`"
+            ));
+        }
         let auto = self.auto();
         if self.limits.max_held_calls == Auto::Auto
             && self.limits.max_held_calls_per_token > auto.max_held_calls
@@ -1361,6 +1474,33 @@ impl HubConfig {
             ));
         }
         warnings
+    }
+
+    /// This hub's name in addresses and for other hubs: `network.name`, else the only
+    /// entry of `server.allowed_hosts`; `None` when the hub exchanges nothing (switched
+    /// off, below a path, or without one clear name).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge::hub::config::HubConfig;
+    ///
+    /// let mut config = HubConfig::default();
+    /// assert_eq!(config.network_name(), None);
+    /// config.server.allowed_hosts = vec!["Hub.Example.org".into()];
+    /// assert_eq!(config.network_name().as_deref(), Some("hub.example.org"));
+    /// config.server.allowed_hosts.push("other.example.org".into());
+    /// assert_eq!(config.network_name(), None);
+    /// ```
+    pub fn network_name(&self) -> Option<String> {
+        if self.network.exchange == Exchange::Off || self.server.base_path != "/" {
+            return None;
+        }
+        match (self.network.name.as_str(), &self.server.allowed_hosts[..]) {
+            ("", [only]) => hub_name(only),
+            ("", _) => None,
+            (name, _) => hub_name(name),
+        }
     }
 
     /// The values of the machine limits on this machine (`auto`), or today's defaults
@@ -1543,6 +1683,57 @@ mod tests {
 
     fn parse(text: &str) -> Result<HubConfig> {
         HubConfig::from_toml(text, Path::new("hub.toml"))
+    }
+
+    /// V3 Phase 58: a hub has one name for other hubs, or exchanges nothing and says so.
+    #[test]
+    fn the_name_for_other_hubs_is_clear_or_nothing_is_exchanged() {
+        let warned = |config: &HubConfig, text: &str| {
+            let warnings = config.warnings();
+            assert_eq!(
+                warnings.iter().any(|w| w.contains(text)),
+                config.network_name().is_none() || text.contains("cannot reach"),
+                "{warnings:?}"
+            );
+        };
+        let nothing = "nothing is exchanged with other hubs";
+        for (text, name) in [
+            (
+                "[server]\nallowed_hosts = [\"Hub.Example.org\"]",
+                Some("hub.example.org"),
+            ),
+            (
+                "[server]\nallowed_hosts = [\"a.example\", \"b.example\"]",
+                None,
+            ),
+            (
+                "[server]\nallowed_hosts = [\"a.example\", \"b.example\"]\n[network]\nname = \"B.example\"",
+                Some("b.example"),
+            ),
+            (
+                "[server]\nallowed_hosts = [\"a.example\"]\nbase_path = \"/hub\"",
+                None,
+            ),
+            ("[server]\nallowed_hosts = [\"a.example:443\"]", None),
+        ] {
+            let config = parse(text).unwrap();
+            assert_eq!(config.network_name().as_deref(), name, "{text}");
+            warned(&config, nothing);
+        }
+        let off = "[server]\nallowed_hosts = [\"a.example\"]\n[network]\nexchange = \"off\"";
+        let off = parse(off).unwrap();
+        assert_eq!(off.network_name(), None);
+        assert!(!off.warnings().iter().any(|w| w.contains(nothing)));
+        assert_eq!(HubConfig::default().network_name(), None);
+        let other = "[server]\nallowed_hosts = [\"a.example\"]\n[network]\nname = \"b.example\"";
+        warned(&parse(other).unwrap(), "other hubs cannot reach this one");
+        for wrong in [
+            "name = \"a b\"",
+            "name = \"a.example:443\"",
+            "private_peers = [\"http://a\"]",
+        ] {
+            assert!(parse(&format!("[network]\n{wrong}")).is_err(), "{wrong}");
+        }
     }
 
     /// Phase A: a machine limit is a number or `"auto"` (the default).

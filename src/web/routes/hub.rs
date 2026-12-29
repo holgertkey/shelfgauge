@@ -806,6 +806,7 @@ mod tests {
             wait_max: None,
             protocol: Some(crate::hub::PROTOCOLS),
             notice: None,
+            network: None,
             lending: None,
             mail: None,
             library_limits: None,

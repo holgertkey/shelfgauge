@@ -663,6 +663,40 @@ library may look another one up too, to trust it, with the same numbers per libr
 is refused). 0 means no limit, except for the card. The journal never names what was
 looked up.
 
+**Other hubs** (`[network]`, since 0.29): this hub and others exchange signed calls, so
+that their people can find each other's libraries by the address (`smiths@other.example`).
+For now only the look-up of a library goes between hubs.
+
+- **The name.** Other hubs know this one by `network.name`, the right part of its people's
+  addresses. Empty means the entry of `server.allowed_hosts`, if there is exactly one. With
+  several names, or below a path (`base_path`), nothing is exchanged and `hub status` says
+  so. A library that uses the hub by another of its names cannot be found from other hubs.
+- **With whom.** `exchange = "open"` (the default) means every hub you did not deny,
+  `"listed"` only those you allowed, `"off"` none. `shelfgauge hub peers` lists the hubs
+  this one met; `hub peers allow|deny <hub> --reason` changes the list. `deny` holds in
+  every mode and for the names below the denied one too.
+- **Keys.** The hub makes a signing key once and keeps it in `hub.sqlite`, so your backup
+  holds it: whoever has the backup can speak in your hub's name. Another hub's key is read
+  from it over HTTPS at the first contact and kept. If that hub later publishes another
+  key, the exchange with it stops both ways and `hub status` (and the watch script) warns.
+  Ask its operator by another way than the hub, compare the start of the new key,
+  which `hub peers` shows here and on their hub, then run `hub peers forget-key <hub> --reason`. After that, whoever
+  holds that name is taken for the old hub, with everything its people were given here: if
+  the name changed hands, use `deny` instead.
+- **Outgoing calls.** The people here type the names of the hubs this one calls. It calls
+  only DNS names over HTTPS on port 443 at public addresses, takes no proxy from the
+  environment and follows no redirects. The server needs outgoing HTTPS. `private_peers`
+  names hubs exempt from this, for a home network; do not put a name there that you do not
+  run yourself.
+- **Limits.** `requests_per_peer_per_day` (1000) for one hub's calls to this one,
+  `requests_per_account_per_day` (50) for one person here, `new_peers_per_day` (50) for
+  hubs met for the first time, counted apart for your people and for strangers
+  (a hub you allowed is not counted). One person, and strangers at one address, meet at most
+  20 new hubs a day. New
+  libraries reach other hubs after their probation.
+- **What the other hub learns:** this hub's name and address, and the handle looked up, not
+  who asked.
+
 **Libraries' mailboxes** (`[lending]`): a signed-in reader writes to another library
 on this hub (for now a request for access to its catalog, sealed to the library's
 key; the hub stamps the sender from the device's token). `access_request_days` (30)

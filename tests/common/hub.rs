@@ -67,8 +67,20 @@ impl TestHub {
 
     /// A hub with `edit` applied to its config.
     pub async fn start_with(edit: impl FnOnce(&mut HubConfig)) -> Self {
+        Self::start_on(Self::listener(), edit).await
+    }
+
+    /// A free loopback port, taken before the hub starts: hubs that name each other.
+    pub fn listener() -> std::net::TcpListener {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+    }
+
+    /// [`TestHub::start_with`] on `listener`.
+    pub async fn start_on(
+        listener: std::net::TcpListener,
+        edit: impl FnOnce(&mut HubConfig),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut config = HubConfig::default();

@@ -2236,6 +2236,54 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
   served and a tampered hub) and `tests/logging.rs`
   (`hub_secrets_and_publication_ids_are_never_logged`).
 
+### Exchange between hubs (V3 Phase 58, for 0.29.0)
+
+`hub::network`; the core's part is `shelfgauge_core::network`. For now one operation goes
+between hubs, `lookup`; requests, answers and letters follow (Phases 58.1, 58.2).
+
+- **The name** (`HubConfig::network_name`): `[network] name`, else the only entry of
+  `allowed_hosts`; `None` (no exchange) with `exchange = "off"`, below a `base_path` or
+  without one clear name. A library whose card names another host is refused to other
+  hubs (`no_exchange`), where the card would look like changed keys; `hub status` counts
+  such libraries.
+- **The key:** Ed25519, made once (`network_key`, hub schema V20), published with the name
+  in `GET /api/info` (`network: { v, name, generation, public }`, `null` without
+  exchange). `generation` is 1 until there is a rotation.
+- **A call** is `POST /api/hub/forward`: the JSON `{ v, from, to, at, op, body }`, the
+  signature (label `hub_stamp`) over the raw body in `x-shelfgauge-signature`. The receiver
+  checks the version, `to`, `from`, the time (10 minutes), the operator's rule, the
+  signature against the pinned key, then the peer's day. There is no list of seen calls:
+  only the receiver could replay one, and every operation may be repeated.
+- **Pins** (`peers`): the key is read from the peer's `/api/info` at the first contact, whose
+  `name` must be the host asked. A bad signature refuses only that call and makes the hub
+  read the key again, at most hourly; before an outgoing call it is read again once a day.
+  Another key found **there** sets `changed_at` and `seen` (that key, for the operator): no exchange either way until
+  `hub peers forget-key`. So junk in a hub's name cannot cut it off.
+- **Outgoing calls** (`HubState::forward`) are guarded, since any signed-in person names the
+  host: `peer_url` (a DNS name, no port), the resolver `PublicOnly` (only public
+  addresses, and they are the ones connected to), no proxy, no redirects, 256 KB answers,
+  7 seconds, 16 at once and 2 per hub, one error for every failure
+  (`424 peer_unreachable`). A turn is held until the call ends, also when the asker is gone.
+  Reads of a stranger's `/api/info` have 4 turns of their own and take none of ours.
+- **Limits:** the hub-wide `new_peers_per_day` counts apart for our people and strangers,
+  below it 20 first contacts a day per account and per stranger's address; lookups from
+  other hubs that find nothing, 200 a day per address (a hub may have any number of
+  names); 60 first contacts and bad signatures an hour per address. A `deny` covers the
+  names below it.
+- **`[network] private_peers`** lifts the address and port rules for the hubs it names; on
+  loopback they are called over plain HTTP (`tests/network.rs`).
+- **No queue:** `peer_unreachable` means *unknown*; the caller repeats. No error between
+  hubs is `401`, which would sign a person's device out.
+- **Ids of another hub:** a hub makes up its ids, so it could claim any. What is kept or
+  compared about a party of another hub is its **network id**
+  (`shelfgauge_core::network::network_id`, a hash of the hub's name and the id); calls
+  carry the hub's name and the id itself, and each side works the network id out. The
+  context of a record sealed between hubs has both network ids and a mark of its own, so a
+  record within a hub never passes for one between hubs. The core has both; the first use
+  is in Phase 58.1. A lookup answers the library's own id, for which its card is signed.
+- **`POST /api/library/lookup`** still answers `other_hub`: a library trusts by id, and must
+  keep network ids first (Phase 58.1).
+
 ### Deployment of the public hub
 
 The hub serves the reader app that decrypts the books on every phone, so a deploy

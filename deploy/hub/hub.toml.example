@@ -181,6 +181,28 @@ max_blocks = 200
 group_members = 20
 groups_per_account = 50
 
+[network]
+# Exchange with other hubs, so that their people can find the libraries here and the
+# people here theirs: "open" (with every hub not denied by `shelfgauge hub peers deny`),
+# "listed" (only with those allowed by `shelfgauge hub peers allow`) or "off".
+exchange = "open"
+# This hub's name, the right part of its people's addresses (e.g. "hub.example.org").
+# Empty: the entry of `server.allowed_hosts` if there is exactly one; else nothing is
+# exchanged. Needs `server.base_path = "/"`. Do not change it later: other hubs know
+# this one by it.
+name = ""
+# Hubs that may be on a private address or another port than 443 (a home network, a
+# test): called whatever their address is, on this computer over plain HTTP. Every other
+# hub is called only over HTTPS at a public address.
+private_peers = []
+# Requests a day (0 = no limit): of one hub to this one, and of one person or library
+# here to other hubs.
+requests_per_peer_per_day = 1000
+requests_per_account_per_day = 50
+# Hubs met for the first time per day (0 = no limit), counted apart for those the people
+# here ask for and those that call.
+new_peers_per_day = 50
+
 [watch]
 # `shelfgauge hub status` (and shelfgauge-hub-watch) warn when the hub stores this
 # share of limits.max_total_bytes, in percent...

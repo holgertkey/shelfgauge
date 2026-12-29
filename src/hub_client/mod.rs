@@ -398,6 +398,13 @@ fn transport(e: ureq::Error) -> ClientError {
     ClientError::Unreachable(text)
 }
 
+/// `network` of [`HubInfo`]: how other hubs know a hub.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HubNetwork {
+    /// Its name, the right part of its people's addresses.
+    pub name: String,
+}
+
 /// What `GET /api/info` says.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct HubInfo {
@@ -436,6 +443,10 @@ pub struct HubInfo {
     /// The operator's message to everyone (`hub notice`), if any.
     #[serde(default)]
     pub notice: Option<HubNotice>,
+    /// The hub's name and key for other hubs (absent before V3 Phase 58, and while it
+    /// exchanges nothing with them).
+    #[serde(default)]
+    pub network: Option<HubNetwork>,
     /// The mailbox settings (absent before 0.27: no mailbox).
     #[serde(default)]
     pub lending: Option<HubLending>,
