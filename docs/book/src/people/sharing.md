@@ -25,7 +25,7 @@ who knows your address can see it, and so can the hub.
 |---|---|
 | **Closed** | only your own members (the default) |
 | **On request** | people may ask, and you decide on each |
-| **Automatic** | everyone who asks gets the catalog; books only after you allow them |
+| **Automatic** | everyone on your hub who asks gets the catalog; books only after you allow them |
 
 ## 4. Decide about books
 
@@ -51,6 +51,9 @@ books too, and **Remove access** ends it.
 If you know the admin of another library, **Trust their library** lets its people in without
 you. They still ask one by one, only a limited number get in this way, and you can remove
 any of them. Whoever you once declined, blocked or removed waits for you.
+
+You can also trust a library by its address, at the bottom of the page. It may be on another
+hub, such as `smiths@hub.example.org`, if your hub exchanges requests with that one.
 
 ## Letters to the library
 

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::http::{Method, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::hub::{Lib, TestHub, outsider};
+use common::hub::{Lib, TestHub, fb2_book, open_folder, outsider, read_audience, showcase_library};
 use shelfgauge::hub_client::keys::{self, AccountKey, PersonalKey};
 use shelfgauge::profiles::ProfileId;
 use shelfgauge::publication::format::{BlobPath, Envelope, KeyHeader, Manifest};
@@ -2422,47 +2422,6 @@ async fn typed_names_and_handles_may_keep_a_leading_mark() {
 
 // ---------- The library's catalog (Phase 31) ----------
 
-fn fb2_book(title: &str, author: &str) -> Vec<u8> {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<FictionBook><description><title-info><genre>sf</genre><author><first-name>{author}</first-name><last-name>Writer</last-name></author>
-<book-title>{title}</book-title><annotation><p>About {title}.</p></annotation></title-info></description><body><section><p>Text of {title}.</p></section></body></FictionBook>"#
-    )
-    .into_bytes()
-}
-
-/// A library on the hub with books in folders:
-///
-/// ```text
-/// sf/alpha.fb2          Alpha
-/// sf/inner/beta.fb2     Beta
-/// closed/gamma.fb2      Gamma
-/// closed/alpha.fb2      Alpha (the same bytes as sf/alpha.fb2)
-/// ```
-async fn showcase_library(hub: &TestHub) -> Lib {
-    let lib = Lib::with_books(
-        &hub.url,
-        "Home library",
-        &[
-            ("sf/alpha.fb2", fb2_book("Alpha", "Anna")),
-            ("sf/inner/beta.fb2", fb2_book("Beta", "Boris")),
-            ("closed/gamma.fb2", fb2_book("Gamma", "Gleb")),
-            ("closed/alpha.fb2", fb2_book("Alpha", "Anna")),
-        ],
-    );
-    lib.create_library(&hub.invite()).await;
-    lib
-}
-
-async fn open_folder(lib: &Lib, path: &str, open: bool) {
-    let mut form = vec![("path", path)];
-    if open {
-        form.push(("open", "1"));
-    }
-    let reply = lib.post("/showcase", &form).await;
-    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
-}
-
 /// The catalog as a member's device reads it with `token`: the catalog key from the
 /// index header with the library key, every chunk checked against the index. The
 /// index's raw blob, the index and the entries by title.
@@ -4555,6 +4514,7 @@ async fn the_library_opens_its_mailbox_in_its_session() {
             library: library.as_bytes(),
             sender: account.as_bytes(),
             record_id,
+            between_hubs: false,
         };
         let mut ephemeral = [0u8; 32];
         getrandom::fill(&mut ephemeral).unwrap();
@@ -4680,6 +4640,7 @@ impl Asker {
             library: library.as_bytes(),
             requester: self.account.as_bytes(),
             request_id: &self.request_id,
+            between_hubs: false,
         }
     }
 
@@ -4758,6 +4719,7 @@ impl Asker {
             library: library.as_bytes(),
             requester: self.account.as_bytes(),
             request_id: id,
+            between_hubs: false,
         };
         let mut ephemeral = [0u8; 32];
         getrandom::fill(&mut ephemeral).unwrap();
@@ -5029,9 +4991,7 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
         "removed at once: {reads}"
     );
     let none = (olga.inbox(&hub).await.iter())
-        .filter(|d| {
-            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).is_ok()
-        })
+        .filter(|d| open_message(&grant_key, &olga.binding(&library).ends(), d).is_ok())
         .count();
     assert_eq!(none, 0, "the message waits for the pause");
     assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 1);
@@ -5040,9 +5000,7 @@ async fn requests_for_the_catalog_are_decided_and_answered_in_the_librarys_round
     // After it: Olga gets `removed` under the grant key; the tokens go.
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
     let removed = (olga.inbox(&hub).await.iter())
-        .filter_map(|d| {
-            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
-        })
+        .filter_map(|d| open_message(&grant_key, &olga.binding(&library).ends(), d).ok())
         .collect::<Vec<_>>();
     assert_eq!(removed.len(), 1);
     assert_eq!((removed[0].kind.as_str(), removed[0].n), (REMOVED, 1));
@@ -5330,7 +5288,7 @@ async fn the_automatic_mode_gives_the_catalog_to_anyone_who_asks() {
     );
     assert!(page.contains("but this request waits for you"), "{page}");
     let dashboard = lib.get("/dashboard").await.body;
-    assert!(dashboard.contains("Gives the catalog to anyone who asks"));
+    assert!(dashboard.contains("Gives the catalog to anyone on its hub who asks"));
     // The card tells no one.
     let body = serde_json::json!({ "address": "home" });
     let (_, found) = hub
@@ -5435,7 +5393,10 @@ async fn a_library_is_trusted_by_its_address() {
     for (address, why) in [
         ("two@@ats", "This is not an address."),
         ("olga.brothers", "This is not a library’s address"),
-        ("brothers@other.example.org", "Only libraries on this hub"),
+        (
+            "brothers@other.example.org",
+            "does not pass requests on to other hubs",
+        ),
         ("home", "own address"),
         ("nobody", "There is no library at this address."),
         // The day's unknown answers are used up.
@@ -5504,58 +5465,6 @@ async fn an_allow_the_hub_has_no_room_for_goes_back_to_the_admin() {
     assert!(access::remove_access(&lib.userdata.lock(), &olga).unwrap());
     assert!(round_once(&lib.state).await);
     assert_eq!(accounts(), [ivan]);
-}
-
-/// The audience catalog as a person granted access reads it with the read token and
-/// the audience key generations they hold: the index's header, the index and the
-/// entries by title.
-async fn read_audience(
-    hub: &TestHub,
-    library: &shelfgauge::hub::AccountId,
-    read_token: &str,
-    keys: &[shelfgauge_core::access::AudienceKey],
-) -> (
-    shelfgauge_core::catalog::CatalogHeader,
-    shelfgauge_core::catalog::Index,
-    Vec<shelfgauge_core::catalog::Entry>,
-) {
-    use shelfgauge::hub_client::catalog::{open, open_catalog_key};
-    use shelfgauge::hub_client::keys::AccountKey;
-    use shelfgauge_core::catalog::{
-        AUDIENCE_SCOPE, CatalogHeader, CatalogPath, Chunk, Index, MAX_CHUNK_LEN, MAX_INDEX_LEN,
-        ScopedPath, parse_envelope,
-    };
-    let (status, blob) = hub.audience_blob(read_token, "index").await;
-    assert_eq!(status, StatusCode::OK);
-    let header = CatalogHeader::decode(parse_envelope(&blob).unwrap().header).unwrap();
-    assert_eq!(header.key_scope, AUDIENCE_SCOPE);
-    assert_eq!(header.library, library.to_string());
-    let audience = keys
-        .iter()
-        .find(|k| k.key_id == header.key_id)
-        .expect("the generation the index names");
-    let key = open_catalog_key(&header, &AccountKey::new(audience.bytes().unwrap())).unwrap();
-    let index_path = ScopedPath::audience(CatalogPath::Index);
-    let index =
-        Index::decode(&open(library, &key, index_path, &blob, MAX_INDEX_LEN).unwrap()).unwrap();
-    let mut entries = Vec::new();
-    for info in &index.chunks {
-        let path = CatalogPath::Chunk(info.number);
-        let (status, sealed) = hub.audience_blob(read_token, &path.to_string()).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        let plain = open(
-            library,
-            &key,
-            ScopedPath::audience(path),
-            &sealed,
-            MAX_CHUNK_LEN,
-        )
-        .unwrap();
-        index.check_chunk(info.number, &plain).unwrap();
-        entries.extend(Chunk::decode(&plain).unwrap().entries);
-    }
-    entries.sort_by(|a, b| a.title.cmp(&b.title));
-    (header, index, entries)
 }
 
 /// The audience catalog (V3 Phase 51): it appears with the first grant, from the
@@ -5657,9 +5566,7 @@ async fn the_audience_catalog_follows_the_grants_and_the_audience_key() {
     assert!(!audience::change_pending(&lib.userdata.lock()).unwrap());
     let grant_key = grant.key().unwrap();
     let messages: Vec<_> = (olga.inbox(&hub).await.iter())
-        .filter_map(|d| {
-            open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
-        })
+        .filter_map(|d| open_message(&grant_key, &olga.binding(&library).ends(), d).ok())
         .collect();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].kind, AUDIENCE_KEY);
@@ -5744,9 +5651,7 @@ async fn books_are_shared_with_people_granted_access() {
     let grant_key = grant.key().unwrap();
     let messages = |inbox: Vec<Vec<u8>>| -> Vec<Message> {
         let mut list: Vec<Message> = (inbox.iter())
-            .filter_map(|d| {
-                open_message(&grant_key, library.as_bytes(), olga_account.as_bytes(), d).ok()
-            })
+            .filter_map(|d| open_message(&grant_key, &olga.binding(&library).ends(), d).ok())
             .collect();
         list.sort_by_key(|m| m.n);
         list
@@ -8144,8 +8049,12 @@ async fn a_silent_hub_holds_up_only_its_own_people() {
             state("c1", "granted")
         ]
     );
-    // It answers again: the same answer goes.
+    // Not asked again at every round.
     silent.lock().unwrap().clear();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(states()[0], state("a1", "allowing"));
+    // It answers again: the same answer goes.
+    lib.sql("UPDATE hub_waits SET until = 0");
     assert!(round_once(&lib.state).await);
     assert_eq!(states()[0], state("a1", "granted"));
 
@@ -8173,6 +8082,7 @@ async fn a_silent_hub_holds_up_only_its_own_people() {
         (i64::from(before), i64::from(before) + 1)
     );
     silent.lock().unwrap().clear();
+    lib.sql("UPDATE hub_waits SET until = 0");
     assert!(round_once(&lib.state).await);
     assert_eq!(behind("a1"), i64::from(before) + 1);
 

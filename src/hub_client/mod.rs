@@ -19,6 +19,7 @@ pub mod backup;
 pub mod book_file;
 pub mod catalog;
 pub mod catalog_sync;
+pub mod elsewhere;
 pub mod keys;
 pub mod letters;
 pub mod library_keys;
@@ -2198,8 +2199,9 @@ impl HubClient {
             #[serde(default)]
             state: Option<String>,
         }
-        // This library reads letters (V3 Phase 53): the hub takes letters for it.
-        let mut query = vec!["letters=1".to_owned()];
+        // This library reads letters (V3 Phase 53) and records of other hubs (Phase 58.1):
+        // the hub takes them for it.
+        let mut query = vec!["letters=1".to_owned(), "remote=1".to_owned()];
         if online {
             query.push("online=1".to_owned());
         }
@@ -2357,27 +2359,36 @@ impl HubClient {
         })
     }
 
-    /// `POST /api/library/lookup` (V3 Phase 56.4): the public id and handle of the library
-    /// `handle` on this hub. A hub before 0.28 has no such call.
+    /// `POST /api/library/lookup` (V3 Phase 56.4): the public id on its hub and the handle
+    /// of the library at `address`, a handle of this hub or `handle@hub` of another one
+    /// (`hub`), with that hub; `None` for a library of this one, also when `hub` is another
+    /// of its names. A hub before 0.28 has no such call; one before 0.29, or without exchange,
+    /// answers `other_hub`.
     pub fn lookup_library(
         &self,
         token: &Secret,
-        handle: &str,
-    ) -> Result<(AccountId, String), ClientError> {
+        address: &str,
+        hub: Option<&str>,
+    ) -> Result<(AccountId, String, Option<String>), ClientError> {
         #[derive(Deserialize)]
         struct Body {
             library: String,
             handle: String,
+            #[serde(default)]
+            hub: Option<String>,
         }
         let response = self
             .agent()
             .post(self.url.api("library/lookup"))
             .header("Authorization", bearer(token))
-            .send_json(json!({ "address": handle }))
+            .send_json(json!({ "address": address, "remote": hub.is_some() }))
             .map_err(transport)?;
         let body: Body = answer(response)?;
         let id = body.library.parse().map_err(|_| ClientError::BadAnswer)?;
-        Ok((id, body.handle))
+        if body.hub.is_some() && body.hub.as_deref() != hub {
+            return Err(ClientError::BadAnswer);
+        }
+        Ok((id, body.handle, body.hub))
     }
 
     /// `GET /api/library/mailbox`: the library's mailbox records after `since`.
@@ -2389,6 +2400,8 @@ impl HubClient {
         }
         #[derive(Deserialize)]
         struct Sender {
+            #[serde(default)]
+            hub: Option<String>,
             account: String,
             library: String,
             address: String,
@@ -2426,6 +2439,7 @@ impl HubClient {
                     .map_err(|_| ClientError::BadAnswer)?;
                 let sender = match (r.sender, &data) {
                     (Some(s), Some(_)) => Some(MailboxSender {
+                        hub: s.hub,
                         account: s.account.parse().map_err(|_| ClientError::BadAnswer)?,
                         library: s.library.parse().map_err(|_| ClientError::BadAnswer)?,
                         address: s.address,
@@ -2662,10 +2676,16 @@ impl HubClient {
     }
 
     /// `PUT /api/library/blocks/{account}`: blocks an account of another library.
-    pub fn block(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
+    /// With `hub` the account is that hub's.
+    pub fn block(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+        hub: Option<&str>,
+    ) -> Result<(), ClientError> {
         let response = self
             .agent()
-            .put(self.url.api(&format!("library/blocks/{account}")))
+            .put(self.url.api(&block_path(account, hub)))
             .header("Authorization", bearer(token))
             .send_empty()
             .map_err(transport)?;
@@ -2673,15 +2693,28 @@ impl HubClient {
     }
 
     /// `DELETE /api/library/blocks/{account}`: no longer blocks the account (one not
-    /// blocked is no error).
-    pub fn unblock(&self, token: &Secret, account: &AccountId) -> Result<(), ClientError> {
+    /// blocked is no error). With `hub` the account is that hub's.
+    pub fn unblock(
+        &self,
+        token: &Secret,
+        account: &AccountId,
+        hub: Option<&str>,
+    ) -> Result<(), ClientError> {
         let response = self
             .agent()
-            .delete(self.url.api(&format!("library/blocks/{account}")))
+            .delete(self.url.api(&block_path(account, hub)))
             .header("Authorization", bearer(token))
             .call()
             .map_err(transport)?;
         gone_is_fine(empty(response))
+    }
+}
+
+/// The route of a block; a hub's name needs no escaping.
+fn block_path(account: &AccountId, hub: Option<&str>) -> String {
+    match hub {
+        Some(hub) => format!("library/blocks/{account}?hub={hub}"),
+        None => format!("library/blocks/{account}"),
     }
 }
 
@@ -2745,6 +2778,8 @@ pub struct MailboxPage {
 /// The sender of a mailbox record, as the hub stamped it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailboxSender {
+    /// Their hub when it is another one: the ids and the address are that hub's.
+    pub hub: Option<String>,
     /// The account's public id.
     pub account: AccountId,
     /// Its library's public id.

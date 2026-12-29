@@ -52,18 +52,27 @@
 //! (their account deleted, they left, the token expired) loses the grant; tokens
 //! running out within [`RENEW_DAYS`] are kept again.
 //!
+//! **People of other hubs** (V3 Phase 58.1, [`super::elsewhere`]) are kept by their
+//! network id, with their hub and their id there; the library of another hub is trusted by
+//! its network id too, and the Automatic mode is for the own hub only: the other hub says
+//! who its people are, so the cap of everyone else would be the only limit. Their reply
+//! tokens lie on their hub: kept again every [`KEEP_ELSEWHERE_DAYS`], so that an account
+//! deleted there ends the grant here. While their hub does not answer, what is for them
+//! waits ([`super::elsewhere::waits`]); a block and a removal do not.
+//!
 //! Never logged: tokens, keys, addresses, names, messages.
 
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use shelfgauge_core::access::{
-    self as core, Answer, Binding, DECLINED, GRANTED, Grant, Message, REMOVED, Request, token_hash,
+    self as core, Answer, DECLINED, GRANTED, Grant, Message, REMOVED, Request, token_hash,
     token_text,
 };
 
 use super::HubClient;
 use super::auto_letters::{self, Event, Recipient};
+use super::elsewhere;
 use super::letters;
 use super::mailbox;
 use super::store::HubLibrary;
@@ -75,6 +84,10 @@ use crate::storage::StorageError;
 /// Days before its expiry a granted reply token is kept again.
 pub const RENEW_DAYS: i64 = 30;
 
+/// Days after which a reply token of a person of another hub is kept again: the look
+/// whether it is still there.
+pub const KEEP_ELSEWHERE_DAYS: i64 = 3;
+
 /// Days an answered request's one-time key is remembered: the longest a request can
 /// wait on any hub (`[lending] access_request_days` is at most 365).
 pub const ANSWERED_KEEP_DAYS: i64 = 365;
@@ -83,6 +96,9 @@ pub const ANSWERED_KEEP_DAYS: i64 = 365;
 pub const RECONCILE_EVERY: i64 = 6 * 3600;
 
 const DAY: i64 = 86_400;
+
+/// Reply tokens kept in one call (the hub takes 500).
+const KEEP_AT_ONCE: usize = 200;
 
 /// The admin's decision on a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,9 +162,9 @@ impl Level {
 /// A trusted library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedRow {
-    /// The library (public id).
+    /// The library (public id; network id of one of another hub).
     pub library: AccountId,
-    /// Its handle when it was trusted.
+    /// Its handle when it was trusted, `handle@hub` of one of another hub.
     pub handle: String,
     /// What its people get.
     pub level: Level,
@@ -217,6 +233,8 @@ pub struct WaitingRequest {
     pub trusted: bool,
     /// Whether an admin removed, declined or blocked them before ([`waits_for_admin`]).
     pub turned_away: bool,
+    /// Whether they are of another hub (their address then names it).
+    pub elsewhere: bool,
 }
 
 /// A person granted access (or being granted, or losing it).
@@ -271,7 +289,8 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
         "SELECT record_id, sender_account, sender_address, plain, created_at, expires_at,
                 decision, sender_library,
                 EXISTS (SELECT 1 FROM hub_trusted WHERE library = sender_library),
-                EXISTS (SELECT 1 FROM hub_removed WHERE account = sender_account)
+                EXISTS (SELECT 1 FROM hub_removed WHERE account = sender_account),
+                hub IS NOT NULL
          FROM hub_mailbox WHERE kind = ?1 AND expires_at > ?2 ORDER BY created_at, record_id",
     )?;
     let rows = stmt.query_map(
@@ -285,14 +304,14 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, Option<String>>(6)?,
-                (r.get::<_, String>(7)?, r.get(8)?, r.get(9)?),
+                (r.get::<_, String>(7)?, r.get(8)?, r.get(9)?, r.get(10)?),
             ))
         },
     )?;
     let mut list = Vec::new();
     for row in rows {
         let (record_id, account, address, plain, created_at, expires_at, decision, from) = row?;
-        let (library, trusted, turned_away) = from;
+        let (library, trusted, turned_away, elsewhere) = from;
         let Ok(request) = core::read_plain_request(&plain) else {
             continue;
         };
@@ -310,18 +329,22 @@ pub fn waiting(conn: &Connection, now: i64) -> Result<Vec<WaitingRequest>, Stora
             library: account_id(library)?,
             trusted,
             turned_away,
+            elsewhere,
         });
     }
     Ok(list)
 }
 
-/// Records `decision` on the waiting request `record_id`; whether there was one.
+/// Records `decision` on the waiting request `record_id`; whether there was one. A Decline
+/// or a Block holds from now on, also while the person's hub does not take the answer:
+/// access on its way ([`remove_access`]) ends, and their next request waits for an admin.
 pub fn decide(
     conn: &Connection,
     record_id: &str,
     decision: Decision,
 ) -> Result<bool, StorageError> {
-    Ok(conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    let found = tx.execute(
         "UPDATE hub_mailbox SET decision = ?2, origin = 'manual'
          WHERE record_id = ?1 AND kind = ?3",
         params![
@@ -329,13 +352,43 @@ pub fn decide(
             decision.as_str(),
             shelfgauge_core::mailbox::ACCESS_REQUEST
         ],
-    )? > 0)
+    )? > 0;
+    if found && decision != Decision::Allow {
+        tx.execute(
+            "UPDATE hub_grants SET state = 'removing'
+             WHERE request_id = ?1 AND state = 'allowing'",
+            [record_id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO hub_removed (account, address, reason, at)
+             SELECT sender_account, sender_address, ?2, unixepoch() FROM hub_mailbox
+             WHERE record_id = ?1",
+            params![
+                record_id,
+                if decision == Decision::Block {
+                    "blocked"
+                } else {
+                    "declined"
+                }
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(found)
 }
 
-/// The handle in the address `name.handle` the hub stamps on a record.
-fn handle_of(address: &str) -> &str {
-    let local = address.split('@').next().unwrap_or(address);
-    local.rsplit('.').next().unwrap_or(local)
+/// The library's address in the address `name.handle` kept with a record: its handle, or
+/// `handle@hub` for `name.handle@hub`.
+fn library_of(address: &str) -> String {
+    let (local, hub) = match address.split_once('@') {
+        Some((local, hub)) => (local, Some(hub)),
+        None => (address, None),
+    };
+    let handle = local.rsplit('.').next().unwrap_or(local);
+    match hub {
+        Some(hub) => format!("{handle}@{hub}"),
+        None => handle.to_owned(),
+    }
 }
 
 /// Trusts `library` (its handle for the page) at `level` from `now` on; trusted already,
@@ -378,7 +431,7 @@ pub fn trust_request(
     let Some((library, address)) = sender else {
         return Ok(None);
     };
-    let handle = handle_of(&address).to_owned();
+    let handle = library_of(&address);
     trust(&tx, &account_id(library)?, &handle, level, now)?;
     tx.commit()?;
     Ok(Some(handle))
@@ -402,7 +455,7 @@ pub fn trust_reader(
     let Some((library, address)) = row else {
         return Ok(None);
     };
-    let handle = handle_of(&address).to_owned();
+    let handle = library_of(&address);
     trust(conn, &account_id(library)?, &handle, level, now)?;
     Ok(Some(handle))
 }
@@ -455,7 +508,8 @@ pub fn set_level(
 }
 
 /// Ends the trust in `library`: its people's next requests go as anyone's; with `remove`
-/// the access given because of it is removed too ([`remove_access`]). Its handle; `None`
+/// the access given because of it is removed too ([`remove_access`]). A request allowed
+/// because of it that no round has carried out goes back to the admin. Its handle; `None`
 /// when not trusted.
 pub fn end_trust(
     conn: &Connection,
@@ -482,6 +536,14 @@ pub fn end_trust(
         for account in accounts {
             remove_access(&tx, &account_id(account)?)?;
         }
+    }
+    if handle.is_some() {
+        tx.execute(
+            "UPDATE hub_mailbox SET decision = NULL, origin = 'manual'
+             WHERE sender_library = ?1 AND decision = 'allow' AND origin = 'trusted'
+               AND NOT EXISTS (SELECT 1 FROM hub_grants WHERE request_id = record_id)",
+            [&library],
+        )?;
     }
     tx.commit()?;
     Ok(handle)
@@ -581,25 +643,25 @@ fn given(
 
 /// Looks at the requests no round has seen yet, oldest first, and allows, unless
 /// [`waits_for_admin`] and within the [`Caps`], those of people of trusted libraries and,
-/// in the Automatic mode, of everyone else; leaves the rest to an admin. How many it
+/// in the Automatic mode, of everyone else on the library's hub; leaves the rest to an admin. How many it
 /// allowed.
 pub fn screen(conn: &Connection, now: i64) -> Result<usize, StorageError> {
     let tx = conn.unchecked_transaction()?;
     let (caps, automatic) = (caps(&tx)?, automatic(&tx)?);
-    let new: Vec<(String, String, String)> = {
+    let new: Vec<(String, String, String, bool)> = {
         let mut stmt = tx.prepare(
-            "SELECT record_id, sender_account, sender_library FROM hub_mailbox
+            "SELECT record_id, sender_account, sender_library, hub IS NOT NULL FROM hub_mailbox
              WHERE kind = ?1 AND expires_at > ?2 AND decision IS NULL AND origin IS NULL
              ORDER BY created_at, record_id",
         )?;
         let rows = stmt.query_map(
             params![shelfgauge_core::mailbox::ACCESS_REQUEST, now],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         rows.collect::<Result<_, _>>()?
     };
     let mut allowed = 0;
-    for (record_id, account, library) in new {
+    for (record_id, account, library, elsewhere) in new {
         let (turned_away, trusted): (bool, bool) = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM hub_removed WHERE account = ?1),
                     EXISTS (SELECT 1 FROM hub_trusted WHERE library = ?2)",
@@ -611,7 +673,7 @@ pub fn screen(conn: &Connection, now: i64) -> Result<usize, StorageError> {
             None
         } else if trusted {
             Some((Origin::Trusted, Some(library.as_str()), caps.trusted))
-        } else if automatic {
+        } else if automatic && !elsewhere {
             Some((Origin::Automatic, None, caps.others))
         } else {
             None
@@ -682,19 +744,28 @@ pub fn waits_for_admin(conn: &Connection, account: &AccountId) -> Result<bool, S
     )?)
 }
 
-/// Marks the access of `account` to be removed at the next round; whether it had one.
-/// Their next request waits for an admin ([`waits_for_admin`]).
+/// Marks the access of `account` to be removed at the next round, also one on its way
+/// (their read token may work already); whether it had one. A request of theirs being
+/// allowed is declined, and the next waits for an admin ([`waits_for_admin`]).
 pub fn remove_access(conn: &Connection, account: &AccountId) -> Result<bool, StorageError> {
     conn.execute(
         "INSERT OR REPLACE INTO hub_removed (account, address, reason, at)
          SELECT account, address, 'removed', unixepoch() FROM hub_grants
-         WHERE account = ?1 AND state = 'granted'",
+         WHERE account = ?1 AND state <> 'removing'",
         [account.to_string()],
     )?;
-    Ok(conn.execute(
-        "UPDATE hub_grants SET state = 'removing' WHERE account = ?1 AND state = 'granted'",
+    let had = conn.execute(
+        "UPDATE hub_grants SET state = 'removing' WHERE account = ?1 AND state <> 'removing'",
         [account.to_string()],
-    )? > 0)
+    )? > 0;
+    if had {
+        conn.execute(
+            "UPDATE hub_mailbox SET decision = 'decline', origin = 'manual'
+             WHERE sender_account = ?1 AND decision = 'allow'",
+            [account.to_string()],
+        )?;
+    }
+    Ok(had)
 }
 
 /// The accounts the library blocks, newest first.
@@ -778,6 +849,8 @@ struct Kept {
     account: String,
     sender_library: String,
     address: String,
+    /// The requester's hub when it is another one, and their id there.
+    elsewhere: Option<(String, AccountId)>,
     /// The request with its one-time key and the requester's id; `None` when it is
     /// not readable.
     request: Option<(Request, [u8; 32], AccountId)>,
@@ -787,6 +860,11 @@ struct Kept {
 }
 
 impl Kept {
+    /// The requester's hub when it is another one.
+    fn hub(&self) -> Option<&str> {
+        self.elsewhere.as_ref().map(|(hub, _)| hub.as_str())
+    }
+
     /// The requester, as a letter reaches them.
     fn recipient(&self, request: &Request) -> Recipient {
         Recipient {
@@ -808,7 +886,7 @@ fn readable(plain: &[u8], account: &str) -> Option<(Request, [u8; 32], AccountId
 fn kept_requests(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT record_id, sender_account, sender_library, sender_address, plain, decision,
-                origin
+                origin, hub, hub_account
          FROM hub_mailbox WHERE kind = ?1 AND expires_at > ?2 ORDER BY created_at, record_id",
     )?;
     let rows = stmt.query_map(
@@ -821,6 +899,7 @@ fn kept_requests(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError>
                 account,
                 sender_library: r.get(2)?,
                 address: r.get(3)?,
+                elsewhere: elsewhere::of_row(r, 7)?,
                 decision: r
                     .get::<_, Option<String>>(5)?
                     .as_deref()
@@ -872,6 +951,10 @@ fn finish(
 /// A grant row as the round needs it.
 struct GrantSecrets {
     account: String,
+    /// The person's hub when it is another one.
+    hub: Option<String>,
+    /// When that hub last said that the reply token is there.
+    kept_at: Option<i64>,
     request_id: String,
     grant_key: [u8; 32],
     read_token: String,
@@ -892,7 +975,7 @@ fn grant_secrets(
 ) -> Result<Vec<GrantSecrets>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT account, request_id, one_time, grant_key, read_token, reply_token,
-                reply_expires, n, state, granted_at, origin, books
+                reply_expires, n, state, granted_at, origin, books, hub, kept_at
          FROM hub_grants
          WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR account = ?2)
          ORDER BY account",
@@ -911,6 +994,8 @@ fn grant_secrets(
             granted_at: r.get(9)?,
             origin: Origin::from_name(&r.get::<_, String>(10)?).unwrap_or(Origin::Manual),
             books: r.get(11)?,
+            hub: r.get(12)?,
+            kept_at: r.get(13)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -996,8 +1081,9 @@ fn allow(
             conn.execute(
                 "INSERT OR REPLACE INTO hub_grants (account, sender_library, address, name,
                    message, request_id, one_time, grant_key, read_token, reply_token, state,
-                   created_at, origin, books)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'allowing', ?11, ?12, ?13)",
+                   created_at, origin, books, hub, hub_account)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'allowing', ?11, ?12, ?13,
+                   ?14, ?15)",
                 params![
                     kept.account,
                     kept.sender_library,
@@ -1011,11 +1097,15 @@ fn allow(
                     request_.reply,
                     now,
                     origin.as_str(),
-                    books
+                    books,
+                    kept.hub(),
+                    kept.elsewhere.as_ref().map(|(_, id)| id.to_string()),
                 ],
             )?;
             GrantSecrets {
                 account: kept.account.clone(),
+                hub: kept.hub().map(str::to_owned),
+                kept_at: None,
                 request_id: kept.record_id.clone(),
                 grant_key,
                 read_token,
@@ -1042,7 +1132,8 @@ fn allow(
                 [&grant.account],
             )?;
             tx.execute(
-                "UPDATE hub_mailbox SET decision = NULL, origin = 'manual' WHERE record_id = ?1",
+                "UPDATE hub_mailbox SET decision = NULL, origin = 'manual'
+                 WHERE record_id = ?1 AND decision = 'allow'",
                 [&kept.record_id],
             )?;
             tx.commit()?;
@@ -1058,11 +1149,8 @@ fn allow(
         super::audience::grant_keys(&conn)?
     };
     let audience_sent = audience.iter().map(|k| k.key_id).max().unwrap_or(0);
-    let binding = Binding {
-        library: library.library_id.as_bytes(),
-        requester: requester.as_bytes(),
-        request_id: &kept.record_id,
-    };
+    let bound = elsewhere::bound(library, requester, kept.hub());
+    let binding = bound.ends().about(&kept.record_id);
     let answer = Answer {
         answer: GRANTED.into(),
         at: now,
@@ -1114,9 +1202,21 @@ fn allow(
     {
         let conn = userdata.lock();
         let tx = conn.unchecked_transaction()?;
+        // Removed or declined while the answer was on its way: the next round ends it.
+        let recalled = tx.execute(
+            "UPDATE hub_grants SET state = 'removing' WHERE account = ?1
+               AND (state = 'removing' OR EXISTS (SELECT 1 FROM hub_mailbox
+                    WHERE record_id = ?2 AND decision IS NOT 'allow'))",
+            params![grant.account, kept.record_id],
+        )?;
+        if recalled > 0 {
+            tx.commit()?;
+            return Ok(());
+        }
         tx.execute(
             "UPDATE hub_grants SET state = 'granted', granted_at = coalesce(granted_at, ?2),
-                 reply_expires = ?3, audience_sent = max(audience_sent, ?4)
+                 reply_expires = ?3, audience_sent = max(audience_sent, ?4),
+                 kept_at = ?2
              WHERE account = ?1",
             params![grant.account, now, expires, audience_sent],
         )?;
@@ -1162,23 +1262,25 @@ fn decline(
     now: i64,
     done: &mut Done,
 ) -> Result<(), SyncError> {
-    let binding = Binding {
-        library: library.library_id.as_bytes(),
-        requester: requester.as_bytes(),
-        request_id: &kept.record_id,
-    };
+    let bound = elsewhere::bound(library, requester, kept.hub());
+    let binding = bound.ends().about(&kept.record_id);
     let answer = Answer {
         answer: DECLINED.into(),
         at: now,
         grant: None,
     };
+    // A block never waits for their hub.
+    let silent = block && elsewhere::waits(&userdata.lock(), kept.hub(), &kept.account, now)?;
     // A one-time key nothing can be sealed to gets no answer; the rest still holds.
-    if let Ok(sealed) = core::seal_answer(one_time, &binding, &answer, random::<32>()?) {
+    if let Ok(sealed) = core::seal_answer(one_time, &binding, &answer, random::<32>()?)
+        && !silent
+    {
         match client.reply_write(&request.reply, &kept.record_id, &sealed) {
             Ok(()) => {}
             Err(e) if e.is_unauthorized() => {}
-            // A block never waits for their hub.
-            Err(e) if block && e.is_other_hub() => {}
+            Err(e) if block && elsewhere::holds_up(kept.hub(), &e) => {
+                elsewhere::failed(&userdata.lock(), kept.hub(), &kept.account, &e, now)?;
+            }
             Err(e) => return Err(e.into()),
         }
     }
@@ -1197,16 +1299,24 @@ fn decline(
     }
     client.release_reply_tokens(&library.token, &[token_hash(&request.reply)])?;
     if block {
-        match client.block(&library.token, requester) {
+        let there = kept.elsewhere.as_ref().map_or(requester, |(_, id)| id);
+        match client.block(&library.token, there, kept.hub()) {
             Ok(()) => {}
             // The account is gone: nothing to block.
             Err(e) if e.status() == Some(404) => {}
             Err(e) => return Err(e.into()),
         }
         userdata.lock().execute(
-            "INSERT OR REPLACE INTO hub_blocks (account, address, state, created_at)
-             VALUES (?1, ?2, 'blocked', ?3)",
-            params![kept.account, kept.address, now],
+            "INSERT OR REPLACE INTO hub_blocks (account, address, state, created_at, hub,
+               hub_account)
+             VALUES (?1, ?2, 'blocked', ?3, ?4, ?5)",
+            params![
+                kept.account,
+                kept.address,
+                now,
+                kept.hub(),
+                kept.elsewhere.as_ref().map(|(_, id)| id.to_string()),
+            ],
         )?;
         done.blocked += 1;
     }
@@ -1269,7 +1379,16 @@ fn remove(
     now: i64,
 ) -> Result<(), SyncError> {
     client.delete_read_token(&library.token, &token_hash(&grant.read_token))?;
-    if grant.granted_at.is_some() {
+    // Still on its way: its request, declined now, is answered with the reply token (one
+    // nobody needs any more goes with the reconciliation).
+    if grant.granted_at.is_none() {
+        userdata.lock().execute(
+            "DELETE FROM hub_grants WHERE account = ?1",
+            [&grant.account],
+        )?;
+        return Ok(());
+    }
+    {
         let Ok(requester) = grant.account.parse::<AccountId>() else {
             return drop_grant(userdata, client, library, grant);
         };
@@ -1295,19 +1414,23 @@ fn remove(
             at: now,
             fields: Default::default(),
         };
-        let sealed = core::seal_message(
-            &grant.grant_key,
-            library.library_id.as_bytes(),
-            requester.as_bytes(),
-            &message,
-            random::<12>()?,
-        );
+        let hub = grant.hub.as_deref();
+        // Their hub does not answer: removed without the word, which their next look at
+        // the catalog gives them.
+        if elsewhere::waits(&userdata.lock(), hub, &grant.account, now)? {
+            return drop_grant(userdata, client, library, grant);
+        }
+        let bound = elsewhere::bound(library, &requester, hub);
+        let sealed = core::seal_message(&grant.grant_key, &bound.ends(), &message, random::<12>()?);
         match client.reply_write(&grant.reply_token, &format!("m{n}"), &sealed) {
             Ok(()) => {
                 userdata.lock().execute(
                     "UPDATE hub_grants SET n = ?2 WHERE account = ?1",
                     params![grant.account, n],
                 )?;
+            }
+            Err(e) if elsewhere::holds_up(hub, &e) => {
+                elsewhere::failed(&userdata.lock(), hub, &grant.account, &e, now)?;
             }
             // Gone already (left, deleted, expired), or no room: removed anyway.
             Err(e) if e.status().is_some_and(|s| (400..500).contains(&s)) => {}
@@ -1334,6 +1457,11 @@ pub fn carry_out(
         [now - ANSWERED_KEEP_DAYS * DAY],
     )?;
     auto_letters::sweep(&userdata.lock(), now)?;
+    // Nobody was asked for there for long: forgotten.
+    userdata.lock().execute(
+        "DELETE FROM hub_waits WHERE until <= ?1",
+        [now - RENEW_DAYS * DAY],
+    )?;
     screen(&userdata.lock(), now)?;
     // Removals first: nothing a request waits for holds them up.
     let removing = grant_secrets(&userdata.lock(), Some("removing"), None)?;
@@ -1341,15 +1469,19 @@ pub fn carry_out(
         remove(userdata, client, library, says, grant, now)?;
         done.removed += 1;
     }
-    let unblocking: Vec<String> = {
+    let unblocking: Vec<(String, Option<(String, AccountId)>)> = {
         let conn = userdata.lock();
-        let mut stmt = conn.prepare("SELECT account FROM hub_blocks WHERE state = 'unblocking'")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut stmt = conn.prepare(
+            "SELECT account, hub, hub_account FROM hub_blocks WHERE state = 'unblocking'",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, elsewhere::of_row(r, 1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
-    for account in unblocking {
-        if let Ok(id) = account.parse::<AccountId>() {
-            client.unblock(&library.token, &id)?;
+    for (account, there) in unblocking {
+        if let Some((hub, id)) = &there {
+            client.unblock(&library.token, id, Some(hub))?;
+        } else if let Ok(id) = account.parse::<AccountId>() {
+            client.unblock(&library.token, &id, None)?;
         }
         userdata
             .lock()
@@ -1381,6 +1513,12 @@ pub fn carry_out(
                 tx.commit()?;
             }
             Some(decision) => {
+                if decision != Decision::Block
+                    && elsewhere::waits(&userdata.lock(), k.hub(), &k.account, now)?
+                {
+                    waiting += 1;
+                    continue;
+                }
                 let carried = if decision == Decision::Allow {
                     allow(userdata, client, library, says, k, request, now, &mut done)
                 } else {
@@ -1391,7 +1529,13 @@ pub fn carry_out(
                 };
                 match carried {
                     // Their hub does not answer: this person waits for a later round.
-                    Err(e) if e.is_other_hub() => waiting += 1,
+                    Err(SyncError::Client(e)) if elsewhere::holds_up(k.hub(), &e) => {
+                        elsewhere::failed(&userdata.lock(), k.hub(), &k.account, &e, now)?;
+                        waiting += 1;
+                    }
+                    Ok(()) if decision != Decision::Block => {
+                        elsewhere::came_through(&userdata.lock(), k.hub(), &k.account)?;
+                    }
                     carried => carried?,
                 }
             }
@@ -1437,6 +1581,7 @@ pub fn reconcile(
         .filter_map(|k| k.request.as_ref())
         .map(|(r, _, _)| token_hash(&r.reply))
         .collect();
+    let mut expiring: Vec<([u8; 32], &str)> = Vec::new();
     let given_hashes: HashSet<[u8; 32]> = given.iter().map(|t| t.hash).collect();
     for grant in &grants {
         let hash = token_hash(&grant.reply_token);
@@ -1452,20 +1597,28 @@ pub fn reconcile(
             continue;
         }
         known.insert(hash);
-        let expiring = grant
+        let due = grant
             .reply_expires
-            .is_none_or(|at| at < now + RENEW_DAYS * DAY);
-        if grant.state == "granted" && expiring {
-            let kept = match client.keep_reply_tokens(&library.token, &[hash]) {
-                Ok(kept) => kept,
-                // Not known whether the token is there: asked again next time.
-                Err(e) if e.is_other_hub() => continue,
-                Err(e) => return Err(e.into()),
-            };
-            if let Some(t) = kept.first() {
-                userdata.lock().execute(
-                    "UPDATE hub_grants SET reply_expires = ?2 WHERE account = ?1",
-                    params![grant.account, t.expires_at],
+            .is_none_or(|at| at < now + RENEW_DAYS * DAY)
+            || grant.hub.is_some()
+                && (grant.kept_at).is_none_or(|at| at <= now - KEEP_ELSEWHERE_DAYS * DAY);
+        if grant.state == "granted" && due {
+            expiring.push((hash, &grant.account));
+        }
+    }
+    // Together, so that a silent hub is asked once, not once for each of its people.
+    for some in expiring.chunks(KEEP_AT_ONCE) {
+        let hashes: Vec<[u8; 32]> = some.iter().map(|(hash, _)| *hash).collect();
+        let kept = client.keep_reply_tokens(&library.token, &hashes)?;
+        let conn = userdata.lock();
+        for (hash, account) in some {
+            if let Some(t) = kept.iter().find(|t| t.hash == *hash) {
+                conn.execute(
+                    // A hub that gave no answer leaves the expiry as it was.
+                    "UPDATE hub_grants SET reply_expires = ?2,
+                         kept_at = CASE WHEN reply_expires IS ?2 THEN kept_at ELSE ?3 END
+                     WHERE account = ?1",
+                    params![account, t.expires_at, now],
                 )?;
             }
         }

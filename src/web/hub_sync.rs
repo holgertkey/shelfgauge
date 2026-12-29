@@ -1366,11 +1366,11 @@ pub(crate) async fn serve_shared(
                 continue;
             }
             Plan::Refuse(reason) => {
-                match send(asked.clone(), Outgoing::Refused(reason)).await? {
-                    // The person's own hub does not answer: this request waits.
-                    Err(e) if e.is_other_hub() => continue,
-                    sent => sent.map_err(sync_error)?,
-                };
+                let sent = send(asked.clone(), Outgoing::Refused(reason)).await?;
+                // The person's own hub does not answer: this request waits.
+                if sent.map_err(sync_error)? == Sent::Later {
+                    continue;
+                }
                 finish(asked, reason, &told).await?.map_err(sync_error)?;
                 done.answered += 1;
                 continue;
@@ -1378,19 +1378,20 @@ pub(crate) async fn serve_shared(
             Plan::Share(book) => book,
         };
         let Some((key_id, audience_key)) = audience else {
-            match send(asked.clone(), Outgoing::Refused("failed")).await? {
-                // The person's own hub does not answer: this request waits.
-                Err(e) if e.is_other_hub() => continue,
-                sent => sent.map_err(sync_error)?,
-            };
+            let sent = send(asked.clone(), Outgoing::Refused("failed")).await?;
+            // The person's own hub does not answer: this request waits.
+            if sent.map_err(sync_error)? == Sent::Later {
+                continue;
+            }
             finish(asked, "failed", &told).await?.map_err(sync_error)?;
             done.answered += 1;
             continue;
         };
-        let seen = match send(asked.clone(), Outgoing::Seen).await? {
-            Err(e) if e.is_other_hub() => continue,
-            seen => seen.map_err(sync_error)?,
-        };
+        let seen = send(asked.clone(), Outgoing::Seen).await?;
+        let seen = seen.map_err(sync_error)?;
+        if seen == Sent::Later {
+            continue;
+        }
         if seen == Sent::Unreachable {
             finish(asked, "unreachable", &told)
                 .await?
@@ -1463,11 +1464,11 @@ pub(crate) async fn serve_shared(
                             .find(|r| **r == code)
                             .copied()
                             .unwrap_or("failed");
-                        match send(asked.clone(), Outgoing::Refused(reason)).await? {
-                            // The person's own hub does not answer: this request waits.
-                            Err(e) if e.is_other_hub() => continue,
-                            sent => sent.map_err(sync_error)?,
-                        };
+                        let sent = send(asked.clone(), Outgoing::Refused(reason)).await?;
+                        // The person's own hub does not answer: this request waits.
+                        if sent.map_err(sync_error)? == Sent::Later {
+                            continue;
+                        }
                         finish(asked, reason, &told).await?.map_err(sync_error)?;
                         done.answered += 1;
                         continue;
@@ -1477,10 +1478,11 @@ pub(crate) async fn serve_shared(
         };
         told.title = Some(lent.title.clone());
         told.until = Some(lent.expires_at);
-        let sent = match send(asked.clone(), Outgoing::Book(Box::new(lent))).await? {
-            Err(e) if e.is_other_hub() => continue,
-            sent => sent.map_err(sync_error)?,
-        };
+        let sent = send(asked.clone(), Outgoing::Book(Box::new(lent))).await?;
+        let sent = sent.map_err(sync_error)?;
+        if sent == Sent::Later {
+            continue;
+        }
         let outcome = if sent == Sent::Written {
             done.shared += 1;
             "shared"

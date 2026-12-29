@@ -31,9 +31,11 @@ use serde::Deserialize;
 use super::{date, render};
 use crate::annotations::now;
 use crate::hub::AccountId;
+use crate::hub_client::ClientError;
 use crate::hub_client::access::{self, Decision, Level, Origin};
 use crate::hub_client::audience;
 use crate::hub_client::auto_letters;
+use crate::hub_client::elsewhere;
 use crate::hub_client::library_keys;
 use crate::hub_client::sharing;
 use crate::hub_client::store::HubLibrary;
@@ -62,6 +64,8 @@ struct RequestView {
     why: Option<&'static str>,
     /// The requester's library, offered for **Trust**; `None` when trusted.
     trust: Option<String>,
+    /// They are of another hub: no letter reaches them yet, so no **Tell us more**.
+    elsewhere: bool,
 }
 
 /// A person with access.
@@ -273,6 +277,10 @@ async fn show(
                      that, or the library has as many readers as it gets without you, or the \
                      hub had no room.",
                 ),
+                (None, false, false) if automatic && r.elsewhere => Some(
+                    "The library gives its catalog to anyone on its own hub who asks; people \
+                     of other hubs wait for you.",
+                ),
                 (None, false, false) if automatic => Some(
                     "The library gives its catalog to anyone who asks, but this request waits \
                      for you: it came before that, or as many people got in as may without \
@@ -282,6 +290,7 @@ async fn show(
             },
             trust: (!r.trusted).then(|| library_of(&full(r.address.clone()))),
             asked_more,
+            elsewhere: r.elsewhere,
             id: r.record_id,
             name: r.name,
             address: full(r.address),
@@ -296,13 +305,14 @@ async fn show(
             has_access: r.has_access,
         })
         .collect();
+    let has_readers = grants.iter().any(|g| g.state == "granted");
     let grants: Vec<GrantView> = grants
         .into_iter()
         .map(|g| GrantView {
             account: g.account.to_string(),
             trust: (g.state == "granted" && !is_trusted(&g.library))
                 .then(|| library_of(&full(g.address.clone()))),
-            removable: g.state == "granted",
+            removable: g.state != "removing",
             catalog_only: g.state == "granted" && !g.books,
             origin: match g.origin {
                 Origin::Manual => "allowed by an admin",
@@ -349,7 +359,7 @@ async fn show(
         .into_iter()
         .map(|(title, authors, until)| (title, authors, date(until)))
         .collect();
-    let audience_changeable = !audience_changing && grants.iter().any(|g| g.removable);
+    let audience_changeable = !audience_changing && has_readers;
     let suggest_change = done == Some("removed") && audience_changeable;
     let urls = state.urls();
     let s = state.clone();
@@ -437,9 +447,9 @@ fn trust_detail(handle: &str, level: Level) -> String {
     }
 }
 
-/// Finds the library at `address` on the hub of `library`, to trust it: its id and
-/// handle, or why not. The address is read here, so a slip costs no call, and the hub is
-/// asked for the handle alone.
+/// Finds the library at `address` for `library`, to trust it: the id it is kept by
+/// ([`elsewhere::key`]) and its handle, `handle@hub` on another hub, or why not. The
+/// address is read here, so a slip costs no call.
 async fn find_library(
     state: &AppState,
     library: &HubLibrary,
@@ -447,16 +457,14 @@ async fn find_library(
 ) -> Result<Result<(AccountId, String), String>, AppError> {
     use shelfgauge_core::address::{Address, Here, normalize_hub, parse};
     let host = normalize_hub(library.hub_url.address_host()).unwrap_or_default();
-    let handle = match parse(address, Here { hub: &host }) {
-        Ok(Address::Library { hub, .. }) if hub != host => {
-            return Ok(Err(format!(
-                "Only libraries on this hub can be trusted: their addresses end with @{host}."
-            )));
+    let (handle, hub) = match parse(address, Here { hub: &host }) {
+        Ok(Address::Library { handle, hub }) if hub != host => {
+            (format!("{handle}@{hub}"), Some(hub))
         }
         Ok(Address::Library { handle, .. }) if handle == library.handle => {
             return Ok(Err("This is this library’s own address.".to_owned()));
         }
-        Ok(Address::Library { handle, .. }) => handle,
+        Ok(Address::Library { handle, .. }) => (handle, None),
         Ok(_) => {
             return Ok(Err(format!(
                 "This is not a library’s address: that has no name and dot before it, as \
@@ -470,22 +478,51 @@ async fn find_library(
         }
     };
     let (token, client) = (library.token.clone(), state.hub_client(&library.hub_url));
-    let found = blocking(move || client.lookup_library(&token, &handle)).await?;
-    Ok(found.map_err(|e| match (e.code(), e.status()) {
-        (Some("no_such_address"), _) => "There is no library at this address.".to_owned(),
-        (Some("gone"), _) => "The library at this address was deleted.".to_owned(),
-        (Some("rate_limited"), _) => {
-            "The hub answers no more look-ups of this library for now; try again later.".to_owned()
-        }
-        // A hub before 0.28 has no such call.
-        (_, Some(404 | 405)) => {
-            "The hub runs an older shelfgauge and cannot look a library up for this one. \
+    let found = blocking(move || {
+        let (id, handle, hub) = client.lookup_library(&token, &handle, hub.as_deref())?;
+        Ok(match hub {
+            Some(hub) => (elsewhere::key(Some(&hub), &id), format!("{handle}@{hub}")),
+            None => (id, handle),
+        })
+    })
+    .await?;
+    Ok(
+        found.map_err(|e: ClientError| match (e.code(), e.status()) {
+            (Some("no_such_address"), _) => "There is no library at this address.".to_owned(),
+            (Some("other_hub"), _) => {
+                "This library’s hub does not pass requests on to other hubs, so nobody of that \
+             library can ask here."
+                    .to_owned()
+            }
+            (Some("hub_denied"), _) => {
+                "The two hubs do not exchange requests: an operator does not allow it.".to_owned()
+            }
+            (Some("hub_key_changed"), _) => {
+                "The other hub has a new key, and this library’s hub waits for its operator to \
+             accept it."
+                    .to_owned()
+            }
+            (Some("peer_refused"), _) => {
+                "The other hub refuses: it does not exchange requests with this library’s hub, \
+                 or not for that library."
+                    .to_owned()
+            }
+            (_, Some(424)) => "The other hub does not answer now; try again later.".to_owned(),
+            (Some("gone"), _) => "The library at this address was deleted.".to_owned(),
+            (Some("rate_limited"), _) => {
+                "The hub answers no more look-ups of this library for now; try again later."
+                    .to_owned()
+            }
+            // A hub before 0.28 has no such call.
+            (_, Some(404 | 405)) => {
+                "The hub runs an older shelfgauge and cannot look a library up for this one. \
              Trust a library beside a request from its people instead, or ask the hub’s \
              operator to upgrade it."
-                .to_owned()
-        }
-        _ => e.user_text(),
-    }))
+                    .to_owned()
+            }
+            _ => e.user_text(),
+        }),
+    )
 }
 
 /// Also `trust` (with `request` or `account`, and `level`), `trust-address` (with

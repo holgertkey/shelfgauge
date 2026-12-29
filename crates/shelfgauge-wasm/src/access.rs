@@ -66,6 +66,7 @@ pub fn seal_request_bytes(
         library: &library,
         requester: &requester,
         request_id,
+        between_hubs: false,
     };
     seal_request(
         &bytes32(library_key, "library key")?,
@@ -95,6 +96,7 @@ pub fn open_answer_json(
         library: &library,
         requester: &requester,
         request_id,
+        between_hubs: false,
     };
     let answer = open_answer(&key, &binding, sealed).map_err(|_| "open")?;
     Ok(serde_json::to_string(&answer).expect("serializable"))
@@ -110,8 +112,11 @@ pub fn open_message_json(
     let (library, requester) = (id16(library)?, id16(requester)?);
     let message = open_message(
         &bytes32(grant_key, "grant key")?,
-        &library,
-        &requester,
+        &core::Ends {
+            library: &library,
+            requester: &requester,
+            between_hubs: false,
+        },
         sealed,
     )
     .map_err(|_| "open")?;
@@ -160,6 +165,7 @@ pub fn seal_book_request_bytes(
         library: &library,
         requester: &requester,
         request_id,
+        between_hubs: false,
     };
     let request = BookRequest {
         book: book.to_owned(),
@@ -320,6 +326,7 @@ mod tests {
             library: &id16(LIB).unwrap(),
             requester: &id16(PERSON).unwrap(),
             request_id: "r1",
+            between_hubs: false,
         };
         let request = shelfgauge_core::access::open_request(&library, &binding, &sealed).unwrap();
         assert_eq!((request.name.as_str(), request.message), ("Olga", None));

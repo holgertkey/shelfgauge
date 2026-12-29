@@ -7642,6 +7642,7 @@ mod mailbox {
             library: &library,
             sender: &account,
             record_id: id,
+            between_hubs: false,
         };
         seal(
             &seal_key(seed).public(),
@@ -7750,6 +7751,7 @@ mod mailbox {
                 library: &library,
                 sender: &account,
                 record_id: record["id"].as_str().unwrap(),
+                between_hubs: false,
             };
             let sealed = URL_SAFE_NO_PAD
                 .decode(record["data"].as_str().unwrap())
@@ -8409,6 +8411,7 @@ mod mailbox {
             library: &library,
             sender: &account,
             record_id: id,
+            between_hubs: false,
         };
         let data = seal(&seal_key(seed).public(), 1, &envelope, &note(), [7; 32]).unwrap();
         let body = json!({
@@ -8525,6 +8528,7 @@ mod mailbox {
             library: &library,
             sender: &account,
             record_id: "b6",
+            between_hubs: false,
         };
         let data = seal(&seal_key(1).public(), 1, &envelope, &note(), [7; 32]).unwrap();
         let with_reply = hub

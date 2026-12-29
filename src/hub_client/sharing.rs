@@ -44,6 +44,7 @@ use shelfgauge_core::mailbox::BOOK_REQUEST;
 use shelfgauge_core::publication::{AUDIENCE_BOOK_KEY_KIND, AUDIENCE_SCOPE, KeyHeader};
 
 use super::auto_letters::{self, Event, Values};
+use super::elsewhere;
 use super::keys::{AccountKey, seal_record};
 use super::store::HubLibrary;
 use super::sync::SyncError;
@@ -136,7 +137,7 @@ impl Effective {
 pub struct Asked {
     /// The request's record id.
     pub record_id: String,
-    /// The sender's account (public id), as the hub stamped it.
+    /// The sender's account as the grants name it ([`super::elsewhere::key`]).
     pub account: AccountId,
     /// The request; `None` when it is not readable.
     pub request: Option<BookRequest>,
@@ -462,6 +463,8 @@ pub enum Sent {
     /// The person cannot be written to (they left, their account went, the token
     /// expired): the reconciliation ends the grant.
     Unreachable,
+    /// The person's own hub, another one, does not answer: the request waits.
+    Later,
 }
 
 /// The record id in the person's account of message `outgoing` about request
@@ -492,21 +495,25 @@ pub fn send(
     let Some(record_id) = reply_id(&asked.record_id, outgoing) else {
         return Ok(Sent::Unreachable);
     };
-    let grant: Option<(Vec<u8>, String, i64)> = userdata
+    let grant: Option<(Vec<u8>, String, i64, Option<String>)> = userdata
         .lock()
         .query_row(
-            "SELECT grant_key, reply_token, n FROM hub_grants
+            "SELECT grant_key, reply_token, n, hub FROM hub_grants
              WHERE account = ?1 AND state = 'granted'",
             [&account],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((grant_key, reply_token, n)) = grant else {
+    let Some((grant_key, reply_token, n, hub)) = grant else {
         return Ok(Sent::Unreachable);
     };
     let Ok(grant_key) = <[u8; 32]>::try_from(grant_key) else {
         return Ok(Sent::Unreachable);
     };
+    let hub = hub.as_deref();
+    if elsewhere::waits(&userdata.lock(), hub, &account, now)? {
+        return Ok(Sent::Later);
+    }
     let n = n + 1;
     let message = match outgoing {
         Outgoing::Seen | Outgoing::Refused(_) => Message::receipt(
@@ -556,15 +563,19 @@ pub fn send(
     getrandom::fill(&mut nonce).map_err(super::ClientError::from)?;
     let sealed = core::seal_message(
         &grant_key,
-        library.library_id.as_bytes(),
-        asked.account.as_bytes(),
+        &elsewhere::bound(library, &asked.account, hub).ends(),
         &message,
         nonce,
     );
     match client.reply_write(&reply_token, &record_id, &sealed) {
-        Ok(()) => Ok(Sent::Written),
-        // Their hub does not answer: the request waits.
-        Err(e) if e.is_other_hub() => Err(e.into()),
+        Ok(()) => {
+            elsewhere::came_through(&userdata.lock(), hub, &account)?;
+            Ok(Sent::Written)
+        }
+        Err(e) if elsewhere::holds_up(hub, &e) => {
+            elsewhere::failed(&userdata.lock(), hub, &account, &e, now)?;
+            Ok(Sent::Later)
+        }
         Err(e)
             if e.status()
                 .is_some_and(|s| (400..500).contains(&s) && s != 429) =>

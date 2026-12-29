@@ -12,12 +12,16 @@
 //! and here until handled (Phase 50), withdrawn by their sender or expired, so the
 //! hub's one open request per sender keeps working.
 //!
+//! A sender of another hub (V3 Phase 58.1) is kept by their network id
+//! ([`super::elsewhere`]).
+//!
 //! Never logged: record ids, senders, their addresses, the plaintexts.
 
 use rusqlite::{Connection, params};
 use shelfgauge_core::mailbox::{Envelope, open};
 
 use super::HubClient;
+use super::elsewhere;
 use super::library_keys;
 use super::store::HubLibrary;
 use super::sync::SyncError;
@@ -39,12 +43,15 @@ pub struct Kept {
     pub record_id: String,
     /// The kind (`access_request`).
     pub kind: String,
-    /// The sender's account (public id), as the hub stamped it.
+    /// The sender's account, as the hub stamped it: the public id, or the network id of
+    /// one of another hub.
     pub sender_account: AccountId,
-    /// The sender's library (public id).
+    /// The sender's library, likewise.
     pub sender_library: AccountId,
-    /// The sender's address at the pull.
+    /// The sender's address at the pull (with the hub, when it is another one).
     pub sender_address: String,
+    /// The sender's hub when it is another one, and their account's id there.
+    pub elsewhere: Option<(String, AccountId)>,
     /// The key generation it was sealed to.
     pub generation: u32,
     /// The opened record.
@@ -61,7 +68,7 @@ pub struct Kept {
 pub fn kept(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT record_id, kind, sender_account, sender_library, sender_address, generation,
-                plain, created_at, expires_at
+                plain, created_at, expires_at, hub, hub_account
          FROM hub_mailbox WHERE expires_at > ?1 ORDER BY created_at, record_id",
     )?;
     let id = |text: String| {
@@ -80,6 +87,7 @@ pub fn kept(conn: &Connection, now: i64) -> Result<Vec<Kept>, StorageError> {
             plain: r.get(6)?,
             created_at: r.get(7)?,
             expires_at: r.get(8)?,
+            elsewhere: elsewhere::of_row(r, 9)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -118,6 +126,11 @@ fn opened(
     }
     // A letter to the library (V3 Phase 53): sealed to its mail key, kept apart.
     if record.kind == shelfgauge_core::mailbox::LETTER {
+        // Letters between hubs come with V3 Phase 58.2: never one kept under the id that
+        // another hub gave.
+        if record.sender.as_ref().is_some_and(|s| s.hub.is_some()) {
+            return Ok(Pulled1::Refused(record.id));
+        }
         return Ok(match super::letters::open_letter(conn, library, &record)? {
             Some(opened) => Pulled1::Letter(Box::new(opened)),
             None => Pulled1::Refused(record.id),
@@ -132,19 +145,28 @@ fn opened(
     let Some(pairs) = library_keys::by_generation(conn, generation)? else {
         return Ok(Pulled1::Refused(record.id));
     };
+    let hub = sender.hub.as_deref();
+    let account = elsewhere::key(hub, &sender.account);
+    let bound = elsewhere::bound(library, &account, hub);
+    let ends = bound.ends();
     let envelope = Envelope {
         kind: &record.kind,
-        library: library.library_id.as_bytes(),
-        sender: sender.account.as_bytes(),
+        library: ends.library,
+        sender: ends.requester,
         record_id: &record.id,
+        between_hubs: ends.between_hubs,
     };
     match open(&pairs.seal, &envelope, &data) {
         Ok(plain) => Ok(Pulled1::Kept(Kept {
             record_id: record.id,
             kind: record.kind,
-            sender_account: sender.account,
-            sender_library: sender.library,
-            sender_address: sender.address,
+            sender_account: account,
+            sender_library: elsewhere::key(hub, &sender.library),
+            sender_address: match hub {
+                Some(hub) => format!("{}@{hub}", sender.address),
+                None => sender.address,
+            },
+            elsewhere: sender.hub.map(|hub| (hub, sender.account)),
             generation,
             plain,
             created_at: record.created_at,
@@ -199,11 +221,14 @@ pub fn pull(
         for record in records {
             match record {
                 Pulled1::Kept(k) => {
+                    if let Some((hub, _)) = &k.elsewhere {
+                        elsewhere::heard(&tx, hub)?;
+                    }
                     tx.execute(
                         "INSERT OR REPLACE INTO hub_mailbox (record_id, kind, sender_account,
                            sender_library, sender_address, generation, plain, created_at,
-                           expires_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                           expires_at, hub, hub_account)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             k.record_id,
                             k.kind,
@@ -214,6 +239,8 @@ pub fn pull(
                             k.plain,
                             k.created_at,
                             k.expires_at,
+                            k.elsewhere.as_ref().map(|(hub, _)| hub),
+                            k.elsewhere.as_ref().map(|(_, id)| id.to_string()),
                         ],
                     )?;
                     done.opened += 1;

@@ -43,8 +43,11 @@ Build numbers (`+NNN`) do not get their own sections.
   `shelfgauge hub peers` lists the other hubs and allows or denies one, and `hub status`
   warns when a hub's key changed.
 - Hub: a request to a library of another hub, for its catalog or for a book, and the
-  library's answers go through both hubs. Each hub vouches for its own people. No library
-  and no reader uses it yet.
+  library's answers go through both hubs. Each hub vouches for its own people.
+- **Readers from other libraries** takes requests from people of other hubs, with their full
+  address, and **Trust a library by its address** takes a library of another hub.
+  **Automatic** stays for people of your own hub. While another hub does not answer, only its
+  people wait. The hub reader cannot send such requests yet.
 
 ### Changed
 

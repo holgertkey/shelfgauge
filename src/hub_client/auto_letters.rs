@@ -612,10 +612,17 @@ pub struct Recipient {
     pub account: String,
     /// Its library (public id).
     pub library: String,
-    /// Its address, `name.handle`.
+    /// Its address, `name.handle`, or `name.handle@hub` of one of another hub.
     pub address: String,
     /// The name they gave.
     pub name: String,
+}
+
+impl Recipient {
+    /// Whether letters reach them: not yet in another hub (V3 Phase 58.2).
+    fn has_letters(&self) -> bool {
+        !self.address.contains('@')
+    }
 }
 
 /// The person `account` with a grant, as they gave their name.
@@ -651,13 +658,14 @@ fn everyone(conn: &Connection) -> Result<Vec<Recipient>, StorageError> {
 /// How many people have access (who a [`broadcast`] would write to).
 pub fn recipients(conn: &Connection) -> Result<usize, StorageError> {
     Ok(conn.query_row(
-        "SELECT count(*) FROM hub_grants WHERE state = 'granted'",
+        "SELECT count(*) FROM hub_grants WHERE state = 'granted' AND hub IS NULL",
         [],
         |r| r.get::<_, i64>(0),
     )? as usize)
 }
 
-/// Handles `event` about `reference` for `to`, once: writes its letter into the
+/// Nothing for a person of another hub. Else handles `event` about `reference` for `to`,
+/// once: writes its letter into the
 /// library's **Sent** to wait for the round, signed with the library's name, unless
 /// its template is off or fills to nothing. Whether a letter was written. An event
 /// without a letter is handled too, so a template switched on later writes nothing about
@@ -672,6 +680,9 @@ pub fn queue(
     values: &Values,
     now: i64,
 ) -> Result<bool, StorageError> {
+    if !to.has_letters() {
+        return Ok(false);
+    }
     let template = template(conn, event)?;
     let text = if template.enabled && event.is_letter() {
         render(&template.text, values)

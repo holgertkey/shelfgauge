@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1152,6 +1152,30 @@ CREATE TABLE hub_trusted (
 ALTER TABLE hub_card ADD COLUMN automatic_since INTEGER;
 ALTER TABLE hub_card ADD COLUMN trusted_cap INTEGER NOT NULL DEFAULT 50;
 ALTER TABLE hub_card ADD COLUMN others_cap INTEGER NOT NULL DEFAULT 200;
+"#;
+
+/// Version 31 (V3 Phase 58.1): people and libraries of other hubs
+/// ([`crate::hub_client::elsewhere`]).
+///
+/// - `hub_mailbox`, `hub_grants`, `hub_blocks`: `hub`, the person's hub when it is another
+///   one, and `hub_account`, their id there; `account`, `sender_account` and
+///   `sender_library` are then network ids, and the address is a full one.
+/// - `hub_grants.kept_at`: when their hub last said that the reply token is there.
+/// - `hub_waits`: other hubs (by name) and people (by id) that calls failed for, how
+///   often, and until when they are left alone.
+const V31: &str = r#"
+ALTER TABLE hub_mailbox ADD COLUMN hub TEXT;
+ALTER TABLE hub_mailbox ADD COLUMN hub_account TEXT;
+ALTER TABLE hub_grants ADD COLUMN hub TEXT;
+ALTER TABLE hub_grants ADD COLUMN hub_account TEXT;
+ALTER TABLE hub_grants ADD COLUMN kept_at INTEGER;
+ALTER TABLE hub_blocks ADD COLUMN hub TEXT;
+ALTER TABLE hub_blocks ADD COLUMN hub_account TEXT;
+CREATE TABLE hub_waits (
+    who   TEXT    PRIMARY KEY,
+    tries INTEGER NOT NULL,
+    until INTEGER NOT NULL
+);
 "#;
 
 /// The schema version this build creates and understands.

@@ -13,12 +13,19 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
+use shelfgauge::hub::AccountId;
 use shelfgauge::hub::config::{Exchange, HubConfig};
 use shelfgauge::hub::network::{Envelope, FORWARD_PATH, FORWARD_VERSION, Rule, SIGNATURE_HEADER};
+use shelfgauge::hub_client::{access, audience};
+use shelfgauge_core::access::{
+    Binding, BookRequest, Grant, Message, REMOVED, Request, open_answer, open_message,
+    seal_book_request, seal_request, token_hash, token_text,
+};
 use shelfgauge_core::card::{Found, Verdict, judge};
-use shelfgauge_core::crypto::{SignLabel, SigningKey, sign};
+use shelfgauge_core::crypto::{SealKey, SignLabel, SigningKey, sign};
+use shelfgauge_core::network::network_id;
 
-use common::hub::{Lib, TestHub, outsider};
+use common::hub::{Lib, TestHub, open_folder, outsider, read_audience, showcase_library};
 
 fn now() -> i64 {
     shelfgauge::annotations::now()
@@ -48,11 +55,24 @@ async fn hub_with(peers: &[&str], edit: impl FnOnce(&mut HubConfig)) -> TestHub 
 
 /// Two hubs that may call each other.
 async fn two_hubs() -> (TestHub, TestHub) {
+    two_hubs_with(|_| {}).await
+}
+
+/// Two hubs that may call each other, with `edit` applied to both.
+async fn two_hubs_with(edit: impl Fn(&mut HubConfig)) -> (TestHub, TestHub) {
     let (a, b) = (TestHub::listener(), TestHub::listener());
     let (one, two) = (name_of(&a), name_of(&b));
     (
-        TestHub::start_on(a, |c| networked(c, &one, &[&two])).await,
-        TestHub::start_on(b, |c| networked(c, &two, &[&one])).await,
+        TestHub::start_on(a, |c| {
+            networked(c, &one, &[&two]);
+            edit(c);
+        })
+        .await,
+        TestHub::start_on(b, |c| {
+            networked(c, &two, &[&one]);
+            edit(c);
+        })
+        .await,
     )
 }
 
@@ -696,6 +716,7 @@ fn sealed_record() -> String {
         library: &[1; 16],
         sender: &[2; 16],
         record_id: "any",
+        between_hubs: false,
     };
     let key = SealKey::from_seed([3; 32]).public();
     URL_SAFE_NO_PAD.encode(seal(&key, 1, &envelope, b"{}", [4; 32]).unwrap())
@@ -1301,4 +1322,609 @@ async fn a_library_looks_up_a_library_of_another_hub() {
         answer,
         json!({ "library": found.id, "handle": handle, "hub": two.name })
     );
+}
+
+/// A person of one hub who asks a library of another one, sealing as the reader will
+/// (V3 Phase 58.1): bound to the network ids of both.
+struct Reader {
+    asker: Asker,
+    one_time: SealKey,
+    reply: String,
+    id: String,
+    /// The library: its hub, its id there, the public key and generation of its mailbox.
+    hub: String,
+    library: AccountId,
+    keys: ([u8; 32], u32),
+    /// Both network ids.
+    ends: ([u8; 16], [u8; 16]),
+}
+
+impl Reader {
+    async fn new(own: &TestHub, asker: Asker, lib: &Lib, hub: &TestHub, id: &str) -> Self {
+        let address = format!("{}@{}", lib.hub_library().handle, hub.name);
+        let (status, found) = lookup(own, &asker.token, &address).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let found: Found = serde_json::from_value(found).unwrap();
+        let keys = found.keys.unwrap();
+        let library: AccountId = found.library.parse().unwrap();
+        let account: AccountId = asker.account.parse().unwrap();
+        let (mut seed, mut reply) = ([0u8; 32], [0u8; 32]);
+        getrandom::fill(&mut seed).unwrap();
+        getrandom::fill(&mut reply).unwrap();
+        Self {
+            one_time: SealKey::from_seed(seed),
+            reply: token_text(&reply),
+            id: id.to_owned(),
+            hub: hub.name.clone(),
+            library,
+            keys: (keys.seal.0, keys.generation),
+            ends: (
+                network_id(&hub.name, library.as_bytes()),
+                network_id(&own.name, account.as_bytes()),
+            ),
+            asker,
+        }
+    }
+
+    /// Their next request, with keys of its own.
+    fn again(self, id: &str) -> Self {
+        let (mut seed, mut reply) = ([0u8; 32], [0u8; 32]);
+        getrandom::fill(&mut seed).unwrap();
+        getrandom::fill(&mut reply).unwrap();
+        Self {
+            one_time: SealKey::from_seed(seed),
+            reply: token_text(&reply),
+            id: id.to_owned(),
+            ..self
+        }
+    }
+
+    fn binding<'a>(&'a self, id: &'a str) -> Binding<'a> {
+        Binding {
+            library: &self.ends.0,
+            requester: &self.ends.1,
+            request_id: id,
+            between_hubs: true,
+        }
+    }
+
+    async fn write(&self, own: &TestHub, kind: &str, id: &str, data: Vec<u8>) -> Value {
+        let mut body = json!({
+            "hub": self.hub, "library": self.library.to_string(), "kind": kind, "id": id,
+            "data": URL_SAFE_NO_PAD.encode(data),
+        });
+        if kind == "access_request" {
+            body["reply"] = json!(URL_SAFE_NO_PAD.encode(token_hash(&self.reply)));
+        }
+        let (status, answer) = self.asker.post(own, "mailbox", body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    /// The request for the catalog, sealed to `binding`.
+    fn request(&self, binding: &Binding<'_>) -> Vec<u8> {
+        let request = Request::new(&self.one_time.public(), &self.reply, "Olga", None);
+        seal_request(&self.keys.0, self.keys.1, binding, &request, [9; 32]).unwrap()
+    }
+
+    async fn ask(&self, own: &TestHub) -> Value {
+        let data = self.request(&self.binding(&self.id));
+        self.write(own, "access_request", &self.id, data).await
+    }
+
+    async fn ask_book(&self, own: &TestHub, book: &str, id: &str) {
+        let request = BookRequest {
+            book: book.to_owned(),
+            at: now(),
+        };
+        let binding = self.binding(id);
+        let data = seal_book_request(&self.keys.0, self.keys.1, &binding, &request, [8; 32]);
+        self.write(own, "book_request", id, data.unwrap()).await;
+    }
+
+    async fn inbox(&self, own: &TestHub) -> Vec<Vec<u8>> {
+        (own.records(&self.asker.token).await.into_iter())
+            .filter(|(kind, _, _)| kind == "inbox")
+            .filter_map(|(_, _, data)| data)
+            .collect()
+    }
+
+    async fn grant(&self, own: &TestHub) -> Option<Grant> {
+        (self.inbox(own).await.iter())
+            .find_map(|d| open_answer(&self.one_time, &self.binding(&self.id), d).ok())
+            .and_then(|a| a.grant)
+    }
+
+    async fn messages(&self, own: &TestHub, key: &[u8; 32]) -> Vec<Message> {
+        let binding = self.binding("");
+        let mut list: Vec<Message> = (self.inbox(own).await.iter())
+            .filter_map(|d| open_message(key, &binding.ends(), d).ok())
+            .collect();
+        list.sort_by_key(|m| m.n);
+        list
+    }
+}
+
+async fn round(lib: &Lib) {
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+}
+
+/// The library takes requests; with `automatic` it gives its catalog to who asks.
+async fn takes_requests(lib: &Lib, automatic: bool) {
+    let mode = if automatic { "automatic" } else { "on_request" };
+    let form = [
+        ("action", "mode"),
+        ("mode", mode),
+        ("trusted_cap", "50"),
+        ("others_cap", "50"),
+    ];
+    let saved = lib.post("/settings/hub", &form).await;
+    assert_eq!(saved.location(), "/settings/hub?done=mode");
+    round(lib).await;
+    // The hub hears with it that the library opens records of other hubs.
+    round(lib).await;
+}
+
+async fn on_page(lib: &Lib, form: &[(&str, &str)], done: &str) {
+    let reply = lib.post("/dashboard/readers", form).await;
+    assert_eq!(
+        reply.location(),
+        format!("/dashboard/readers?done={done}"),
+        "{}",
+        reply.body
+    );
+}
+
+/// The whole way between two hubs: a request, the grant, the catalog, a book, the end of
+/// the access; nothing the library keeps is keyed by the id the other hub gave.
+#[tokio::test]
+async fn a_person_of_another_hub_reads_the_catalog_and_a_book() {
+    let (one, two) = two_hubs_with(|c| c.lending.outsiders = true).await;
+    let lib = showcase_library(&two).await;
+    round(&lib).await;
+    open_folder(&lib, "sf", true).await;
+    let scope = [("path", "sf"), ("open", "1"), ("scope", "audience")];
+    lib.post("/showcase", &scope).await;
+    let sharing = [("action", "sharing"), ("enabled", "on")];
+    lib.post("/settings/hub", &sharing).await;
+    takes_requests(&lib, true).await;
+
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    olga.ask(&one).await;
+    round(&lib).await;
+    // Automatic is for the library's own hub.
+    let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].decision, None);
+    assert_eq!(waiting[0].account.as_bytes(), &olga.ends.1);
+    assert_eq!(waiting[0].address, format!("olga.brothers@{}", one.name));
+    let page = lib.get("/dashboard/readers").await.body;
+    assert!(page.contains(&format!("&lt;olga.brothers@{}&gt;", one.name)));
+    assert!(page.contains(&format!("Trust brothers@{}", one.name)));
+    assert!(!page.contains("value=\"tell-more\""), "no letters yet");
+
+    on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
+    round(&lib).await;
+    let grant = olga.grant(&one).await.expect("a grant");
+    round(&lib).await;
+    let (_, _, entries) =
+        read_audience(&two, &olga.library, &grant.read_token, &grant.audience).await;
+    let alpha = entries.iter().find(|e| e.title == "Alpha").unwrap();
+    // Sent again after it was handled, it does not wait again.
+    assert_eq!(olga.ask(&one).await["handled"], true);
+
+    olga.ask_book(&one, &alpha.id.to_string(), "b1").await;
+    round(&lib).await;
+    let key = grant.key().unwrap();
+    let messages = olga.messages(&one, &key).await;
+    let lent = messages.iter().find_map(Message::as_lent_book).unwrap();
+    assert_eq!(lent.title, "Alpha");
+    let (status, _) = two
+        .lent_blob(&grant.read_token, &lent.publication, "manifest")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A changed audience key reaches them, and the end of the access.
+    audience::request_change(&lib.userdata.lock()).unwrap();
+    round(&lib).await;
+    let messages = olga.messages(&one, &key).await;
+    assert_eq!(messages.last().unwrap().audience().unwrap().key_id, 2);
+    let account = waiting[0].account.to_string();
+    on_page(
+        &lib,
+        &[("action", "remove"), ("account", &account)],
+        "removed",
+    )
+    .await;
+    round(&lib).await;
+    let messages = olga.messages(&one, &key).await;
+    assert_eq!(messages.last().unwrap().kind, REMOVED);
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+    let (status, _) = two.audience_blob(&grant.read_token, "index").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let letters: i64 = lib.value("SELECT count(*) FROM hub_letters");
+    assert_eq!(letters, 0, "no automatic letter to another hub yet");
+}
+
+/// A library of another hub is trusted by its address, and only it: not one of another
+/// hub, or of this one, with the same id; a block and an unblock name the hub.
+#[tokio::test]
+async fn trust_and_blocks_hold_for_one_hub_only() {
+    let (one, two) = two_hubs().await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    // The trusted library publishes no card: its handle and id are enough.
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    let address = format!("brothers@{}", one.name);
+    let trust = [
+        ("action", "trust-address"),
+        ("address", address.as_str()),
+        ("level", "catalog"),
+    ];
+    on_page(&lib, &trust, "trusted").await;
+    let trusted = access::trusted(&lib.userdata.lock()).unwrap();
+    assert_eq!(trusted[0].handle, address);
+    let raw: String = database(&one)
+        .query_row(
+            "SELECT lower(hex(public_id)) FROM libraries WHERE handle = 'brothers'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(trusted[0].library.to_string(), raw);
+
+    // On the library's own hub, a library with the id of the trusted one.
+    let (token, eve) = outsider(&two, "twins", "eve").await;
+    let twins = format!("UPDATE libraries SET public_id = x'{raw}' WHERE handle = 'twins'");
+    database(&two).execute(&twins, []).unwrap();
+    ask_within(&two, &lib, &olga, (&token, eve), "e1").await;
+    let (_, pulled) = two
+        .api(
+            Method::GET,
+            "library/mailbox",
+            Some(lib.hub_library().token.as_str()),
+            None,
+        )
+        .await;
+    assert_eq!(pulled["records"][0]["sender"]["library"], json!(raw));
+    round(&lib).await;
+    let waiting = || access::waiting(&lib.userdata.lock(), now()).unwrap();
+    assert_eq!((waiting()[0].account, waiting()[0].trusted), (eve, false));
+    assert_eq!(waiting()[0].decision, None, "the claimed id is not trusted");
+    on_page(&lib, &[("action", "decline"), ("request", "e1")], "decided").await;
+
+    olga.ask(&one).await;
+    round(&lib).await;
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        (grants[0].origin, grants[0].books),
+        (access::Origin::Trusted, false)
+    );
+    assert!(olga.grant(&one).await.is_some());
+
+    // Sealed as if within one hub: it does not open, and goes.
+    let ivan = Reader::new(&one, Asker::of(&one, "cousins").await, &lib, &two, "i1").await;
+    let within = Binding {
+        between_hubs: false,
+        ..ivan.binding("i1")
+    };
+    let data = ivan.request(&within);
+    ivan.write(&one, "access_request", "i1", data).await;
+    round(&lib).await;
+    assert!(waiting().is_empty());
+
+    let ivan = ivan.again("i2");
+    ivan.ask(&one).await;
+    round(&lib).await;
+    let account = waiting()[0].account.to_string();
+    on_page(&lib, &[("action", "block"), ("request", "i2")], "decided").await;
+    round(&lib).await;
+    let body = json!({
+        "hub": two.name, "library": ivan.library.to_string(), "kind": "access_request",
+        "id": "i3", "data": sealed_record(), "reply": hash_of("token-i"),
+    });
+    refused(
+        ivan.asker.post(&one, "mailbox", body).await,
+        StatusCode::FORBIDDEN,
+        "blocked",
+    );
+    on_page(
+        &lib,
+        &[("action", "unblock"), ("account", &account)],
+        "unblocked",
+    )
+    .await;
+    round(&lib).await;
+    let again = ivan.again("i4");
+    again.ask(&one).await;
+    round(&lib).await;
+    assert!(waiting()[0].turned_away, "waits for an admin");
+}
+
+/// While the other hub is silent its people wait, and nobody else; an account deleted
+/// there ends the grant.
+#[tokio::test]
+async fn a_silent_or_forgetful_hub_and_its_people() {
+    let (one, two) = two_hubs().await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    olga.ask(&one).await;
+    let ivan = Reader::new(&one, Asker::of(&one, "cousins").await, &lib, &two, "i1").await;
+    ivan.ask(&one).await;
+    round(&lib).await;
+    on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
+    round(&lib).await;
+    assert!(olga.grant(&one).await.is_some());
+
+    // The other hub deletes the account: the look every few days finds it.
+    let db = database(&one);
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    let gone = "DELETE FROM accounts WHERE library_id =
+                  (SELECT id FROM libraries WHERE handle = 'brothers')";
+    assert_eq!(db.execute(gone, []).unwrap(), 1);
+    let count = || access::grants(&lib.userdata.lock()).unwrap().len();
+    lib.sql("UPDATE hub_library SET reconciled_at = 0");
+    round(&lib).await;
+    assert_eq!(count(), 1, "looked at a moment ago");
+    lib.sql("UPDATE hub_grants SET kept_at = kept_at - 4 * 86400");
+    for _ in 0..2 {
+        lib.sql("UPDATE hub_library SET reconciled_at = 0");
+        round(&lib).await;
+    }
+    assert_eq!(count(), 0);
+
+    one.stop().await;
+    on_page(&lib, &[("action", "allow"), ("request", "i1")], "decided").await;
+    round(&lib).await;
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    assert_eq!(grants[0].state, "allowing");
+    let waits: String = lib.value("SELECT who FROM hub_waits");
+    assert_eq!(waits, one.name);
+    round(&lib).await;
+    let tries: i64 = lib.value("SELECT tries FROM hub_waits");
+    assert_eq!(tries, 1, "not asked again at once");
+}
+
+/// `person` of the library's own hub asks it, with the keys that `found` looked up.
+async fn ask_within(
+    hub: &TestHub,
+    lib: &Lib,
+    found: &Reader,
+    (token, account): (&str, AccountId),
+    id: &str,
+) {
+    let library = lib.hub_library().library_id;
+    let binding = Binding {
+        library: library.as_bytes(),
+        requester: account.as_bytes(),
+        request_id: id,
+        between_hubs: false,
+    };
+    let reply = token_text(&[7; 32]);
+    let request = Request::new(&SealKey::from_seed([5; 32]).public(), &reply, "Eve", None);
+    let data = seal_request(&found.keys.0, found.keys.1, &binding, &request, [6; 32]).unwrap();
+    let body = json!({
+        "library": library.to_string(), "kind": "access_request", "id": id,
+        "data": URL_SAFE_NO_PAD.encode(data), "reply": hash_of(&reply),
+    });
+    let (status, answer) = hub
+        .api(Method::POST, "mailbox", Some(token), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+async fn trust_brothers(lib: &Lib, hub: &TestHub) {
+    let address = format!("brothers@{}", hub.name);
+    let form = [
+        ("action", "trust-address"),
+        ("address", address.as_str()),
+        ("level", "catalog"),
+    ];
+    on_page(lib, &form, "trusted").await;
+}
+
+async fn read_tokens(hub: &TestHub, lib: &Lib) -> Value {
+    let token = lib.hub_library().token;
+    let (_, tokens) = hub
+        .api(
+            Method::GET,
+            "library/read-tokens",
+            Some(token.as_str()),
+            None,
+        )
+        .await;
+    tokens["hashes"].clone()
+}
+
+/// Access whose answer another hub holds up is taken back at once: by the end of the trust,
+/// Remove access and Decline; a Decline holds for the next request too.
+#[tokio::test]
+async fn access_on_its_way_to_a_silent_hub_can_be_taken_back() {
+    let (one, two) = two_hubs().await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let exchange = |rule| {
+        let hub = two.state.hub();
+        hub.set_peer_rule(&one.name, rule, "test", now()).unwrap();
+        lib.sql("DELETE FROM hub_waits");
+    };
+    let states = || {
+        (access::grants(&lib.userdata.lock()).unwrap().into_iter())
+            .map(|g| g.state)
+            .collect::<Vec<_>>()
+    };
+    let mut olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o0").await;
+    trust_brothers(&lib, &one).await;
+    for (n, way) in ["trust", "remove", "decline"].into_iter().enumerate() {
+        olga = olga.again(&format!("o{}", n + 1));
+        lib.sql("DELETE FROM hub_removed");
+        olga.ask(&one).await;
+        exchange(Rule::Deny);
+        round(&lib).await;
+        assert_eq!(states(), ["allowing"], "{way}");
+        assert_ne!(read_tokens(&two, &lib).await, json!([]), "{way}");
+        let account = access::grants(&lib.userdata.lock()).unwrap()[0].account;
+        let account = account.to_string();
+        let trusted = access::trusted(&lib.userdata.lock()).unwrap()[0].library;
+        let trusted = trusted.to_string();
+        match way {
+            "trust" => {
+                let form = [
+                    ("action", "trust-end"),
+                    ("library", trusted.as_str()),
+                    ("existing", "on"),
+                ];
+                on_page(&lib, &form, "untrusted-removed").await;
+            }
+            "remove" => {
+                on_page(
+                    &lib,
+                    &[("action", "remove"), ("account", &account)],
+                    "removed",
+                )
+                .await;
+            }
+            _ => {
+                on_page(
+                    &lib,
+                    &[("action", "decline"), ("request", &olga.id)],
+                    "decided",
+                )
+                .await;
+            }
+        }
+        round(&lib).await;
+        assert!(states().is_empty(), "{way}");
+        assert_eq!(read_tokens(&two, &lib).await, json!([]), "{way}");
+
+        // Their hub is back: declined, and the next request waits for an admin.
+        exchange(Rule::Allow);
+        round(&lib).await;
+        assert!(olga.grant(&one).await.is_none(), "{way}");
+        let answers = olga.inbox(&one).await;
+        let binding = olga.binding(&olga.id);
+        let declined = (answers.iter())
+            .filter_map(|d| open_answer(&olga.one_time, &binding, d).ok())
+            .any(|a| a.answer == shelfgauge_core::access::DECLINED);
+        assert!(declined, "{way}");
+        if way == "trust" {
+            trust_brothers(&lib, &one).await;
+        }
+        olga = olga.again(&format!("again{n}"));
+        olga.ask(&one).await;
+        round(&lib).await;
+        let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
+        assert_eq!((waiting.len(), waiting[0].decision), (1, None), "{way}");
+        assert!(waiting[0].turned_away, "{way}");
+        on_page(
+            &lib,
+            &[("action", "decline"), ("request", &olga.id)],
+            "decided",
+        )
+        .await;
+        round(&lib).await;
+    }
+}
+
+/// A Decline that never reached the person holds all the same.
+#[tokio::test]
+async fn a_decline_their_hub_refused_still_holds() {
+    let (one, two) = two_hubs().await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    olga.ask(&one).await;
+    round(&lib).await;
+    trust_brothers(&lib, &one).await;
+    let wait = format!(
+        "INSERT INTO hub_waits VALUES ('{}', 1, {})",
+        one.name,
+        now() + 5000
+    );
+    lib.sql(&wait);
+    on_page(&lib, &[("action", "decline"), ("request", "o1")], "decided").await;
+    round(&lib).await;
+    let body = json!({
+        "hub": two.name, "library": olga.library.to_string(), "id": "o1",
+        "reply": hash_of(&olga.reply),
+    });
+    let (status, answer) = olga.asker.post(&one, "mailbox/withdraw", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    round(&lib).await;
+    let olga = olga.again("o2");
+    olga.ask(&one).await;
+    round(&lib).await;
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+    // The new request also says that their hub is there again.
+    let waits: i64 = lib.value("SELECT count(*) FROM hub_waits");
+    assert_eq!(waits, 0);
+}
+
+/// The tries to reach a silent hub use up the token's writes of the day: the others are
+/// answered all the same.
+#[tokio::test]
+async fn a_used_up_reply_token_holds_up_one_person() {
+    let (one, two) = two_hubs_with(|c| c.lending.reply_writes_per_day = 2).await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    olga.ask(&one).await;
+    round(&lib).await;
+    let (token, eve) = outsider(&two, "twins", "eve").await;
+    ask_within(&two, &lib, &olga, (&token, eve), "z1").await;
+    round(&lib).await;
+    one.stop().await;
+    on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
+    for _ in 0..3 {
+        lib.sql("DELETE FROM hub_waits");
+        round(&lib).await;
+    }
+    let who: String = lib.value("SELECT who FROM hub_waits");
+    assert_ne!(who, one.name, "the third try got no further than our hub");
+    lib.sql("DELETE FROM hub_waits");
+    on_page(&lib, &[("action", "allow"), ("request", "z1")], "decided").await;
+    round(&lib).await;
+    let grants = access::grants(&lib.userdata.lock()).unwrap();
+    let state = |id: AccountId| grants.iter().find(|g| g.account == id).unwrap();
+    assert_eq!(state(eve).state, "granted");
+}
+
+/// The look whether the tokens of a hub are there is one call to it, not one per person;
+/// a silent hub ends nothing, and a book request to it waits.
+#[tokio::test]
+async fn a_silent_hub_is_asked_once_for_all_its_people() {
+    let (one, two) = two_hubs_with(|c| c.lending.outsiders = true).await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let mut people = Vec::new();
+    for (id, handle) in [("r1", "brothers"), ("r2", "cousins"), ("r3", "uncles")] {
+        let reader = Reader::new(&one, Asker::of(&one, handle).await, &lib, &two, id).await;
+        reader.ask(&one).await;
+        round(&lib).await;
+        on_page(&lib, &[("action", "allow"), ("request", id)], "decided").await;
+        round(&lib).await;
+        people.push(reader);
+    }
+    people[0].ask_book(&one, &"ab".repeat(16), "b1").await;
+    one.stop().await;
+    lib.sql("UPDATE hub_grants SET kept_at = kept_at - 4 * 86400");
+    let sent = || {
+        database(&two)
+            .query_row("SELECT sum(sent) FROM peers", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = sent();
+    lib.sql("UPDATE hub_library SET reconciled_at = 0");
+    round(&lib).await;
+    assert_eq!(sent() - before, 2, "one look at three tokens, one receipt");
+    assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 3);
+    let books = "SELECT count(*) FROM hub_mailbox WHERE kind = 'book_request'";
+    assert_eq!(lib.value::<i64>(books), 1);
+    // Removed without a word to them.
+    let account = access::grants(&lib.userdata.lock()).unwrap()[0].account;
+    access::remove_access(&lib.userdata.lock(), &account).unwrap();
+    round(&lib).await;
+    assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 2);
+    assert_eq!(read_tokens(&two, &lib).await.as_array().unwrap().len(), 2);
 }

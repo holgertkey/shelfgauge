@@ -1182,9 +1182,9 @@ mod tests {
             .execute_batch(
                 "INSERT INTO hub_grants (account, sender_library, address, name, request_id,
                    one_time, grant_key, read_token, reply_token, state, created_at, origin,
-                   books)
+                   books, hub, hub_account)
                  VALUES ('a', 'b', 'olga.smiths', 'Olga', 'r', x'00', x'00', 't', 'u',
-                   'granted', 100, 'automatic', 0);
+                   'granted', 100, 'automatic', 0, 'b.example', 'e');
                  INSERT INTO hub_removed VALUES ('c', 'ivan.jones', 'removed', 100);
                  INSERT INTO hub_trusted VALUES ('b', 'smiths', 'catalog', 100);
                  INSERT INTO hub_card (id, automatic_since, others_cap) VALUES (1, 100, 7);",
@@ -1195,6 +1195,8 @@ mod tests {
         for row in older.tables.get_mut("hub_grants").unwrap() {
             row.remove("origin");
             row.remove("books");
+            row.remove("hub");
+            row.remove("hub_account");
         }
         older.tables.remove("hub_removed");
         older.tables.remove("hub_trusted");
@@ -1220,6 +1222,15 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(found, grant);
+            // The hub of a person of another one (V3 Phase 58.1).
+            let hub: Option<String> = conn
+                .query_row(
+                    "SELECT hub || ' ' || hub_account FROM hub_grants",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(hub.as_deref(), (kept == 1).then_some("b.example e"));
             let counts: (i64, i64, i64) = conn
                 .query_row(
                     "SELECT (SELECT count(*) FROM hub_removed),

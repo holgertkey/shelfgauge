@@ -13,6 +13,7 @@ use shelfgauge_core::access::{
     seal_book_request, seal_message, seal_request, token_hash, token_text,
 };
 use shelfgauge_core::crypto::SealKey;
+use shelfgauge_core::network::network_id;
 
 fn vectors_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/access")
@@ -55,6 +56,7 @@ fn access_records_match_their_vectors() {
         library: &library,
         requester: &requester,
         request_id,
+        between_hubs: false,
     };
     let library_key = SealKey::from_seed(seed(1));
     let one_time = SealKey::from_seed(seed(2));
@@ -96,9 +98,9 @@ fn access_records_match_their_vectors() {
         fields: Default::default(),
     };
     let nonce: [u8; 12] = std::array::from_fn(|i| 0x40 + i as u8);
-    let sealed_message = seal_message(&grant_key, &library, &requester, &message, nonce);
+    let sealed_message = seal_message(&grant_key, &binding.ends(), &message, nonce);
     assert_eq!(
-        open_message(&grant_key, &library, &requester, &sealed_message).unwrap(),
+        open_message(&grant_key, &binding.ends(), &sealed_message).unwrap(),
         message
     );
 
@@ -106,13 +108,12 @@ fn access_records_match_their_vectors() {
     let audience_nonce: [u8; 12] = std::array::from_fn(|i| 0x50 + i as u8);
     let sealed_audience_message = seal_message(
         &grant_key,
-        &library,
-        &requester,
+        &binding.ends(),
         &audience_message,
         audience_nonce,
     );
     assert_eq!(
-        open_message(&grant_key, &library, &requester, &sealed_audience_message)
+        open_message(&grant_key, &binding.ends(), &sealed_audience_message)
             .unwrap()
             .audience(),
         Some(AudienceKey::new(2, &seed(9)))
@@ -124,6 +125,7 @@ fn access_records_match_their_vectors() {
         library: &library,
         requester: &requester,
         request_id: book_request_id,
+        between_hubs: false,
     };
     let book_request = BookRequest {
         book: hex(&seed(10)[..16]),
@@ -153,13 +155,8 @@ fn access_records_match_their_vectors() {
     )
     .unwrap();
     let receipt_nonce: [u8; 12] = std::array::from_fn(|i| 0x60 + i as u8);
-    let sealed_receipt_message = seal_message(
-        &grant_key,
-        &library,
-        &requester,
-        &receipt_message,
-        receipt_nonce,
-    );
+    let sealed_receipt_message =
+        seal_message(&grant_key, &binding.ends(), &receipt_message, receipt_nonce);
     let lent = LentBook {
         request: book_request_id.into(),
         book: book_request.book.clone(),
@@ -173,16 +170,50 @@ fn access_records_match_their_vectors() {
     };
     let lent_message = Message::lent_book(4, 1_765_300_200, &lent).unwrap();
     let lent_nonce: [u8; 12] = std::array::from_fn(|i| 0x70 + i as u8);
-    let sealed_lent_message =
-        seal_message(&grant_key, &library, &requester, &lent_message, lent_nonce);
+    let sealed_lent_message = seal_message(&grant_key, &binding.ends(), &lent_message, lent_nonce);
     assert_eq!(
-        open_message(&grant_key, &library, &requester, &sealed_lent_message)
+        open_message(&grant_key, &binding.ends(), &sealed_lent_message)
             .unwrap()
             .as_lent_book(),
         Some(lent)
     );
 
+    // V3 Phase 58.1: the same request, answer and message between two hubs.
+    let (library_hub, requester_hub) = ("two.example", "one.example");
+    let far_library = network_id(library_hub, &library);
+    let far_requester = network_id(requester_hub, &requester);
+    let far = Binding {
+        library: &far_library,
+        requester: &far_requester,
+        request_id,
+        between_hubs: true,
+    };
+    let far_request = seal_request(&library_key.public(), 5, &far, &request, seed(4)).unwrap();
+    assert_eq!(
+        open_request(&library_key, &far, &far_request).unwrap(),
+        request
+    );
+    assert!(open_request(&library_key, &binding, &far_request).is_err());
+    let far_answer = seal_answer(&one_time.public(), &far, &answer, seed(7)).unwrap();
+    assert_eq!(open_answer(&one_time, &far, &far_answer).unwrap(), answer);
+    assert!(open_answer(&one_time, &binding, &far_answer).is_err());
+    let far_message = seal_message(&grant_key, &far.ends(), &message, nonce);
+    assert_eq!(
+        open_message(&grant_key, &far.ends(), &far_message).unwrap(),
+        message
+    );
+    assert!(open_message(&grant_key, &binding.ends(), &far_message).is_err());
+
     let vectors = json!({
+        "between_hubs": {
+            "library_hub": library_hub,
+            "requester_hub": requester_hub,
+            "library": hex(&far_library),
+            "requester": hex(&far_requester),
+            "sealed_request": hex(&far_request),
+            "sealed_answer": hex(&far_answer),
+            "sealed_message": hex(&far_message),
+        },
         "library": hex(&library),
         "requester": hex(&requester),
         "request_id": request_id,

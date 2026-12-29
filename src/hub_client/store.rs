@@ -311,7 +311,7 @@ pub fn forget_library(conn: &Connection) -> Result<(), StorageError> {
          DELETE FROM hub_audience_catalog; DELETE FROM hub_audience_chunks;
          DELETE FROM hub_audience_covers; DELETE FROM hub_lent; DELETE FROM hub_shared;
          DELETE FROM hub_letters; DELETE FROM hub_auto; DELETE FROM hub_vault;
-         DELETE FROM hub_removed; DELETE FROM hub_trusted;",
+         DELETE FROM hub_removed; DELETE FROM hub_trusted; DELETE FROM hub_waits;",
     )?;
     super::backup::forget_all(&tx)?;
     tx.commit()?;

@@ -48,6 +48,7 @@ fn mailbox_records_match_their_vectors() {
         library: &library,
         sender: &sender,
         record_id,
+        between_hubs: false,
     };
     let plaintext = br#"{"note":"may I?"}"#;
     let sealed = seal(&key.public(), 3, &envelope, plaintext, seed(2)).unwrap();

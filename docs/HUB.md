@@ -693,6 +693,8 @@ sends requests to libraries of other hubs only in a later version.
   the other hub does the same for its people. Their requests come only to libraries whose
   program reads them, count like those of people here (`[lending]`), and those of one hub
   fill at most a quarter of a library's mailbox. A library's answers go back the same way.
+  Its admin decides on each one, or trusts the other library; the mode Automatic does not
+  cover people of other hubs.
 - **Limits.** `requests_per_peer_per_day` (1000) for one hub's look-ups and new requests to
   this one (its answers, withdrawals and removals have ten times that, apart),
   `requests_per_account_per_day` (50) for one person here, `new_peers_per_day` (50) for

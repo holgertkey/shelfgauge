@@ -109,7 +109,8 @@ pub fn context(
     Ok(context)
 }
 
-/// Where a mailbox record goes and who writes it.
+/// Where a mailbox record goes and who writes it. Between hubs (V3 Phase 58.1) both ids
+/// are network ids ([`network_id`](crate::network::network_id)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Envelope<'a> {
     /// The record's kind (one of [`KINDS`]).
@@ -120,12 +121,19 @@ pub struct Envelope<'a> {
     pub sender: &'a [u8; ID_LEN],
     /// The record's client-made id.
     pub record_id: &'a str,
+    /// Whether the two are on different hubs.
+    pub between_hubs: bool,
 }
 
 impl Envelope<'_> {
     fn label_and_context(&self) -> Result<(SealLabel, Vec<u8>), MailboxError> {
         let label = label(self.kind).ok_or(MailboxError::Kind)?;
-        Ok((label, context(self.library, self.sender, self.record_id)?))
+        let within = context(self.library, self.sender, self.record_id)?;
+        let context = match self.between_hubs {
+            true => crate::network::context(self.library, self.sender, self.record_id),
+            false => within,
+        };
+        Ok((label, context))
     }
 }
 
@@ -145,6 +153,7 @@ impl Envelope<'_> {
 ///     library: &[3; 16],
 ///     sender: &[4; 16],
 ///     record_id: "r1",
+///     between_hubs: false,
 /// };
 /// let sealed = seal(&library.public(), 1, &envelope, b"may I?", [2; 32]).unwrap();
 /// assert_eq!(open(&library, &envelope, &sealed).unwrap(), b"may I?");
@@ -187,6 +196,7 @@ mod tests {
             library,
             sender,
             record_id: id,
+            between_hubs: false,
         }
     }
 
@@ -211,6 +221,11 @@ mod tests {
             envelope(&[8; 16], &sender, "a"),
             envelope(&library, &[8; 16], "a"),
             envelope(&library, &sender, "b"),
+            // Within a hub it is no record between hubs with the same ids.
+            Envelope {
+                between_hubs: true,
+                ..envelope(&library, &sender, "a")
+            },
         ] {
             assert!(open(&key, &other, &sealed).is_err());
         }

@@ -28,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use shelfgauge_core::access::{self as core, AudienceKey, Message, token_hash};
 
 use super::HubClient;
+use super::elsewhere;
 use super::store::HubLibrary;
 use super::sync::SyncError;
 use crate::annotations::store::UserData;
@@ -172,6 +173,8 @@ pub struct Sent {
 /// A granted person's row, as [`send_keys`] needs it.
 struct Behind {
     account: String,
+    /// The person's hub when it is another one.
+    hub: Option<String>,
     grant_key: [u8; 32],
     read_token: String,
     reply_token: String,
@@ -227,7 +230,7 @@ pub fn send_keys(
     let behind: Vec<Behind> = {
         let conn = userdata.lock();
         let mut stmt = conn.prepare(
-            "SELECT account, grant_key, read_token, reply_token, n FROM hub_grants
+            "SELECT account, grant_key, read_token, reply_token, n, hub FROM hub_grants
               WHERE state = 'granted' AND audience_sent < ?1 ORDER BY account",
         )?;
         let rows = stmt.query_map([newest_id], |r| {
@@ -238,6 +241,7 @@ pub fn send_keys(
                 read_token: r.get(2)?,
                 reply_token: r.get(3)?,
                 n: r.get(4)?,
+                hub: r.get(5)?,
             })
         })?;
         rows.collect::<Result<_, _>>()?
@@ -248,6 +252,11 @@ pub fn send_keys(
         let Ok(requester) = grant.account.parse::<AccountId>() else {
             continue;
         };
+        let hub = grant.hub.as_deref();
+        if elsewhere::waits(&userdata.lock(), hub, &grant.account, now)? {
+            waiting += 1;
+            continue;
+        }
         // The number is kept first: never two messages with one number.
         let n = grant.n + 1;
         userdata.lock().execute(
@@ -258,13 +267,13 @@ pub fn send_keys(
         getrandom::fill(&mut nonce).map_err(super::ClientError::from)?;
         let sealed = core::seal_message(
             &grant.grant_key,
-            library.library_id.as_bytes(),
-            requester.as_bytes(),
+            &elsewhere::bound(library, &requester, hub).ends(),
             &Message::audience_key(n as u64, now, &key),
             nonce,
         );
         match client.reply_write(&grant.reply_token, MESSAGE_ID, &sealed) {
             Ok(()) => {
+                elsewhere::came_through(&userdata.lock(), hub, &grant.account)?;
                 userdata.lock().execute(
                     "UPDATE hub_grants SET audience_sent = ?2 WHERE account = ?1",
                     params![grant.account, newest_id],
@@ -284,7 +293,10 @@ pub fn send_keys(
             }
             // Their hub does not answer: they get the key in a later round, and the
             // change does not wait for them.
-            Err(e) if e.is_other_hub() => waiting += 1,
+            Err(e) if elsewhere::holds_up(hub, &e) => {
+                elsewhere::failed(&userdata.lock(), hub, &grant.account, &e, now)?;
+                waiting += 1;
+            }
             Err(e) => return Err(e.into()),
         }
     }

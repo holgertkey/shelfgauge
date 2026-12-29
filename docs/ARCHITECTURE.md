@@ -2299,13 +2299,30 @@ is `shelfgauge_core::network`. Between hubs go `lookup` and, since Phase 58.1, `
   (`shelfgauge_core::network::network_id`, a hash of the hub's name and the id); calls
   carry the hub's name and the id itself, and each side works the network id out. The
   context of a record sealed between hubs has both network ids and a mark of its own, so a
-  record within a hub never passes for one between hubs. The core has both; the first use
-  is in Phase 58.1. A lookup answers the library's own id, for which its card is signed.
+  record within a hub never passes for one between hubs. A message under a grant key
+  has the mark in its associated data. A lookup answers the library's own id, for which its card is signed.
 - **The library's round and a silent hub** (Phase 58.1): an error about one person's own
   hub (`424`, `hub_denied`, `hub_key_changed`; `ClientError::is_other_hub`) holds up only
   that person. Removals and unblocks run before the answers, a block does not wait for its
   answer, a changed audience key becomes current without the people whose hub is silent
-  (they get it later), and no such error ends a grant.
+  (they get it later), and no such error ends a grant. Such a hub, or a person their hub
+  refuses, is asked again after 1 minute, then twice as long each time up to 6 hours
+  (`hub_waits`), not at every round; a record from that hub ends the wait. The tries count
+  against the day's writes of the reply token, so a `429` there holds up that person only.
+- **Taking back** (Phase 58.1): the read token works before the answer has arrived, and
+  another hub can hold the answer up, so Remove access, the end of trust, Decline and Block
+  also end a grant still `allowing`. A Decline or Block is remembered (`hub_removed`) when
+  the admin decides, not when it is delivered.
+- **The library's side** (Phase 58.1, `hub_client::elsewhere`, `userdata.sqlite` v31).
+  `hub_mailbox`, `hub_grants` and `hub_blocks` keep `hub` and `hub_account` (the id there)
+  for a person of another hub, and `account`, `sender_library`, `hub_removed.account` and
+  `hub_trusted.library` are then network ids, so an id claimed by a hub never meets one
+  trusted here. `elsewhere::bound` gives what a record is sealed to, `elsewhere::key` the id
+  to keep. The library's hub is named as in its card (`HubUrl::address_host`). The address
+  kept is the full one (`name.handle@hub`). *Automatic* is for the own hub only: another
+  hub says itself who its people are. Reply tokens of other hubs are kept again every 3
+  days, all in one call, which finds accounts deleted there. Letters between hubs, the automatic ones too,
+  come with Phase 58.2: until then none is written to a person of another hub.
 - **`POST /api/library/lookup`** answers for a library of another hub, with `hub`, only when
   the body says `remote: true`: an older library would trust the bare id.
 

@@ -997,3 +997,97 @@ pub async fn outsider(
         paired["account"].as_str().unwrap().parse().unwrap(),
     )
 }
+
+/// A small FB2 book.
+pub fn fb2_book(title: &str, author: &str) -> Vec<u8> {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook><description><title-info><genre>sf</genre><author><first-name>{author}</first-name><last-name>Writer</last-name></author>
+<book-title>{title}</book-title><annotation><p>About {title}.</p></annotation></title-info></description><body><section><p>Text of {title}.</p></section></body></FictionBook>"#
+    )
+    .into_bytes()
+}
+
+/// A library on the hub with books in folders:
+///
+/// ```text
+/// sf/alpha.fb2          Alpha
+/// sf/inner/beta.fb2     Beta
+/// closed/gamma.fb2      Gamma
+/// closed/alpha.fb2      Alpha (the same bytes as sf/alpha.fb2)
+/// ```
+pub async fn showcase_library(hub: &TestHub) -> Lib {
+    let lib = Lib::with_books(
+        &hub.url,
+        "Home library",
+        &[
+            ("sf/alpha.fb2", fb2_book("Alpha", "Anna")),
+            ("sf/inner/beta.fb2", fb2_book("Beta", "Boris")),
+            ("closed/gamma.fb2", fb2_book("Gamma", "Gleb")),
+            ("closed/alpha.fb2", fb2_book("Alpha", "Anna")),
+        ],
+    );
+    lib.create_library(&hub.invite()).await;
+    lib
+}
+
+pub async fn open_folder(lib: &Lib, path: &str, open: bool) {
+    let mut form = vec![("path", path)];
+    if open {
+        form.push(("open", "1"));
+    }
+    let reply = lib.post("/showcase", &form).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+}
+
+/// The audience catalog as a person granted access reads it with the read token and
+/// the audience key generations they hold: the index's header, the index and the
+/// entries by title.
+pub async fn read_audience(
+    hub: &TestHub,
+    library: &shelfgauge::hub::AccountId,
+    read_token: &str,
+    keys: &[shelfgauge_core::access::AudienceKey],
+) -> (
+    shelfgauge_core::catalog::CatalogHeader,
+    shelfgauge_core::catalog::Index,
+    Vec<shelfgauge_core::catalog::Entry>,
+) {
+    use shelfgauge::hub_client::catalog::{open, open_catalog_key};
+    use shelfgauge::hub_client::keys::AccountKey;
+    use shelfgauge_core::catalog::{
+        AUDIENCE_SCOPE, CatalogHeader, CatalogPath, Chunk, Index, MAX_CHUNK_LEN, MAX_INDEX_LEN,
+        ScopedPath, parse_envelope,
+    };
+    let (status, blob) = hub.audience_blob(read_token, "index").await;
+    assert_eq!(status, StatusCode::OK);
+    let header = CatalogHeader::decode(parse_envelope(&blob).unwrap().header).unwrap();
+    assert_eq!(header.key_scope, AUDIENCE_SCOPE);
+    assert_eq!(header.library, library.to_string());
+    let audience = keys
+        .iter()
+        .find(|k| k.key_id == header.key_id)
+        .expect("the generation the index names");
+    let key = open_catalog_key(&header, &AccountKey::new(audience.bytes().unwrap())).unwrap();
+    let index_path = ScopedPath::audience(CatalogPath::Index);
+    let index =
+        Index::decode(&open(library, &key, index_path, &blob, MAX_INDEX_LEN).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for info in &index.chunks {
+        let path = CatalogPath::Chunk(info.number);
+        let (status, sealed) = hub.audience_blob(read_token, &path.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let plain = open(
+            library,
+            &key,
+            ScopedPath::audience(path),
+            &sealed,
+            MAX_CHUNK_LEN,
+        )
+        .unwrap();
+        index.check_chunk(info.number, &plain).unwrap();
+        entries.extend(Chunk::decode(&plain).unwrap().entries);
+    }
+    entries.sort_by(|a, b| a.title.cmp(&b.title));
+    (header, index, entries)
+}

@@ -293,7 +293,8 @@ impl Request {
 }
 
 /// The ids a request and its answer are bound to: the library, the requester's account
-/// (as the hub stamps it) and the request's record id.
+/// (as the hub stamps it) and the request's record id. Between hubs (V3 Phase 58.1) the
+/// first two are network ids ([`network_id`](crate::network::network_id)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding<'a> {
     /// The library's public id.
@@ -302,9 +303,44 @@ pub struct Binding<'a> {
     pub requester: &'a [u8; ID_LEN],
     /// The request's record id in the library's mailbox.
     pub request_id: &'a str,
+    /// Whether the two are on different hubs.
+    pub between_hubs: bool,
 }
 
-impl Binding<'_> {
+/// The two ends of a grant: the library and the person with access (their public ids;
+/// between hubs their network ids).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ends<'a> {
+    /// The library.
+    pub library: &'a [u8; ID_LEN],
+    /// The person's account.
+    pub requester: &'a [u8; ID_LEN],
+    /// Whether the two are on different hubs.
+    pub between_hubs: bool,
+}
+
+impl<'a> Ends<'a> {
+    /// The binding of request `request_id` between the two.
+    pub fn about(&self, request_id: &'a str) -> Binding<'a> {
+        Binding {
+            library: self.library,
+            requester: self.requester,
+            request_id,
+            between_hubs: self.between_hubs,
+        }
+    }
+}
+
+impl<'a> Binding<'a> {
+    /// The two ends, without the request.
+    pub fn ends(&self) -> Ends<'a> {
+        Ends {
+            library: self.library,
+            requester: self.requester,
+            between_hubs: self.between_hubs,
+        }
+    }
+
     fn envelope(&self) -> Envelope<'_> {
         self.envelope_of(ACCESS_REQUEST)
     }
@@ -315,6 +351,7 @@ impl Binding<'_> {
             library: self.library,
             sender: self.requester,
             record_id: self.request_id,
+            between_hubs: self.between_hubs,
         }
     }
 }
@@ -330,7 +367,7 @@ impl Binding<'_> {
 ///
 /// let library = SealKey::from_seed([1; 32]);
 /// let one_time = SealKey::from_seed([2; 32]);
-/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1" };
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1", between_hubs: false };
 /// let request = Request::new(&one_time.public(), &token_text(&[5; 32]), "Olga", Some("Hi"));
 /// let sealed = seal_request(&library.public(), 1, &binding, &request, [6; 32]).unwrap();
 /// assert_eq!(open_request(&library, &binding, &sealed).unwrap(), request);
@@ -502,7 +539,7 @@ impl Answer {
 /// use shelfgauge_core::crypto::SealKey;
 ///
 /// let one_time = SealKey::from_seed([2; 32]);
-/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1" };
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "r1", between_hubs: false };
 /// let answer = Answer { answer: DECLINED.into(), at: 1, grant: None };
 /// let sealed = seal_answer(&one_time.public(), &binding, &answer, [6; 32]).unwrap();
 /// assert_eq!(open_answer(&one_time, &binding, &sealed).unwrap(), answer);
@@ -575,7 +612,7 @@ fn is_hex_id(text: &str) -> bool {
 /// use shelfgauge_core::crypto::SealKey;
 ///
 /// let library = SealKey::from_seed([1; 32]);
-/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "b1" };
+/// let binding = Binding { library: &[3; 16], requester: &[4; 16], request_id: "b1", between_hubs: false };
 /// let request = BookRequest { book: "ab".repeat(16), at: 5 };
 /// let sealed = seal_book_request(&library.public(), 1, &binding, &request, [6; 32]).unwrap();
 /// assert_eq!(open_book_request(&library, &binding, &sealed).unwrap(), request);
@@ -805,34 +842,36 @@ impl Message {
     }
 }
 
-/// The associated data of a message under the grant key between `library` and
-/// `requester`.
-fn message_associated_data(library: &[u8; ID_LEN], requester: &[u8; ID_LEN]) -> Vec<u8> {
+/// The associated data of a message under the grant key between `ends`.
+fn message_associated_data(ends: &Ends<'_>) -> Vec<u8> {
     let mut ad = b"sg-grant".to_vec();
     ad.push(MESSAGE_VERSION);
-    ad.push(0);
-    ad.extend_from_slice(library);
-    ad.extend_from_slice(requester);
+    ad.push(u8::from(ends.between_hubs));
+    ad.extend_from_slice(ends.library);
+    ad.extend_from_slice(ends.requester);
     ad
 }
 
-/// Seals `message` under `grant_key` between `library` and `requester`; `nonce` must
+/// Seals `message` under `grant_key` between `ends`; `nonce` must
 /// never be used twice with one grant key (a random one per message).
 ///
 /// # Examples
 ///
 /// ```
-/// use shelfgauge_core::access::{open_message, seal_message, Message, REMOVED};
+/// use shelfgauge_core::access::{open_message, seal_message, Ends, Message, REMOVED};
 ///
 /// let message = Message { kind: REMOVED.into(), n: 1, at: 5, fields: Default::default() };
-/// let sealed = seal_message(&[1; 32], &[3; 16], &[4; 16], &message, [7; 12]);
-/// assert_eq!(open_message(&[1; 32], &[3; 16], &[4; 16], &sealed).unwrap(), message);
-/// assert!(open_message(&[1; 32], &[3; 16], &[5; 16], &sealed).is_err());
+/// let ends = Ends { library: &[3; 16], requester: &[4; 16], between_hubs: false };
+/// let sealed = seal_message(&[1; 32], &ends, &message, [7; 12]);
+/// assert_eq!(open_message(&[1; 32], &ends, &sealed).unwrap(), message);
+/// let other = Ends { requester: &[5; 16], ..ends };
+/// assert!(open_message(&[1; 32], &other, &sealed).is_err());
+/// let between = Ends { between_hubs: true, ..ends };
+/// assert!(open_message(&[1; 32], &between, &sealed).is_err());
 /// ```
 pub fn seal_message(
     grant_key: &[u8; GRANT_KEY_LEN],
-    library: &[u8; ID_LEN],
-    requester: &[u8; ID_LEN],
+    ends: &Ends<'_>,
     message: &Message,
     nonce: [u8; NONCE_LEN],
 ) -> Vec<u8> {
@@ -842,7 +881,7 @@ pub fn seal_message(
             &Nonce::from(nonce),
             Payload {
                 msg: &plain,
-                aad: &message_associated_data(library, requester),
+                aad: &message_associated_data(ends),
             },
         )
         .expect("AES-GCM encrypts any message below 64 GiB");
@@ -853,11 +892,10 @@ pub fn seal_message(
     out
 }
 
-/// Opens the message `sealed` under `grant_key` between `library` and `requester`.
+/// Opens the message `sealed` under `grant_key` between `ends`.
 pub fn open_message(
     grant_key: &[u8; GRANT_KEY_LEN],
-    library: &[u8; ID_LEN],
-    requester: &[u8; ID_LEN],
+    ends: &Ends<'_>,
     sealed: &[u8],
 ) -> Result<Message, AccessError> {
     if sealed.len() < 1 + NONCE_LEN + TAG_LEN || sealed[0] != MESSAGE_VERSION {
@@ -869,7 +907,7 @@ pub fn open_message(
             &Nonce::from(nonce),
             Payload {
                 msg: &sealed[1 + NONCE_LEN..],
-                aad: &message_associated_data(library, requester),
+                aad: &message_associated_data(ends),
             },
         )
         .map_err(|_| AccessError::Open)?;
@@ -883,12 +921,18 @@ mod tests {
 
     const LIBRARY: [u8; 16] = [1; 16];
     const PERSON: [u8; 16] = [2; 16];
+    const ENDS: Ends<'_> = Ends {
+        library: &LIBRARY,
+        requester: &PERSON,
+        between_hubs: false,
+    };
 
     fn binding(id: &str) -> Binding<'_> {
         Binding {
             library: &LIBRARY,
             requester: &PERSON,
             request_id: id,
+            between_hubs: false,
         }
     }
 
@@ -960,7 +1004,7 @@ mod tests {
             authors: wide(MAX_BOOK_TEXT_CHARS),
             expires_at: i64::MAX,
         };
-        let message = |m: Message| seal_message(&[1; 32], &LIBRARY, &PERSON, &m, [7; 12]).len();
+        let message = |m: Message| seal_message(&[1; 32], &ENDS, &m, [7; 12]).len();
         let public = library.public();
         let sizes = [
             seal_request(&public, 1, &binding(&id), &ask, [3; 32])
@@ -1094,8 +1138,8 @@ mod tests {
     fn an_audience_key_message_carries_a_checked_generation() {
         let key = AudienceKey::new(3, &[9; 32]);
         let message = Message::audience_key(4, 8, &key);
-        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
-        let opened = open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap();
+        let sealed = seal_message(&[1; 32], &ENDS, &message, [2; 12]);
+        let opened = open_message(&[1; 32], &ENDS, &sealed).unwrap();
         assert_eq!(opened.audience(), Some(key));
         assert_eq!(opened.audience().unwrap().bytes().unwrap(), [9; 32]);
         let mut bad = message.clone();
@@ -1120,21 +1164,26 @@ mod tests {
             at: 7,
             fields,
         };
-        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
+        let sealed = seal_message(&[1; 32], &ENDS, &message, [2; 12]);
         assert_eq!(form(&sealed), Some(Form::Message));
+        assert_eq!(open_message(&[1; 32], &ENDS, &sealed).unwrap(), message);
         assert_eq!(
-            open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap(),
-            message
-        );
-        assert_eq!(
-            open_message(&[1; 32], &PERSON, &LIBRARY, &sealed),
+            open_message(
+                &[1; 32],
+                &Ends {
+                    library: &PERSON,
+                    requester: &LIBRARY,
+                    between_hubs: false
+                },
+                &sealed
+            ),
             Err(AccessError::Open)
         );
         assert_eq!(
-            open_message(&[2; 32], &LIBRARY, &PERSON, &sealed),
+            open_message(&[2; 32], &ENDS, &sealed),
             Err(AccessError::Open)
         );
-        assert!(open_message(&[1; 32], &LIBRARY, &PERSON, &sealed[..20]).is_err());
+        assert!(open_message(&[1; 32], &ENDS, &sealed[..20]).is_err());
     }
 
     fn lent(title: &str) -> LentBook {
@@ -1221,8 +1270,8 @@ mod tests {
         let book = lent("A title");
         let message = Message::lent_book(6, 7, &book).unwrap();
         assert_eq!(message.as_lent_book(), Some(book.clone()));
-        let sealed = seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]);
-        let opened = open_message(&[1; 32], &LIBRARY, &PERSON, &sealed).unwrap();
+        let sealed = seal_message(&[1; 32], &ENDS, &message, [2; 12]);
+        let opened = open_message(&[1; 32], &ENDS, &sealed).unwrap();
         assert_eq!(opened.as_lent_book(), Some(book.clone()));
         // The longest one fits the hub's default record size.
         let long = lent(&book_text(&"Ж".repeat(1000)));
@@ -1232,7 +1281,7 @@ mod tests {
             ..long
         };
         let message = Message::lent_book(u64::MAX, i64::MAX, &longest).unwrap();
-        assert!(seal_message(&[1; 32], &LIBRARY, &PERSON, &message, [2; 12]).len() <= 4096);
+        assert!(seal_message(&[1; 32], &ENDS, &message, [2; 12]).len() <= 4096);
         for bad in [
             LentBook {
                 book_key: URL_SAFE_NO_PAD.encode([7; 16]),

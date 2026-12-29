@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>Readers from other libraries</h1>
-<p class="muted">People of other libraries on this hub may ask for the library's catalog unless <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says Closed. You decide each request, except those from people of a <a href="#readers-trusted">library you trust</a>; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
+<p class="muted">People of other libraries, on this hub and on others it exchanges requests with, may ask for the library's catalog unless <a href="{{ hub_settings_action }}#hub-mode">Settings → Hub</a> says Closed. You decide each request, except those from people of a <a href="#readers-trusted">library you trust</a>; the answer goes out with the library's next sync. The hub sees who asks and when, never what they wrote. Letters to the library are in <a href="{{ letters_action }}">Letters</a>; what it writes by itself with each answer, in <a href="{{ auto_letters_action }}">Settings → Automatic letters</a>. Whether they get books too is <a href="{{ hub_settings_action }}#hub-sharing">Sharing books</a> in Settings → Hub. <a href="{{ layout.urls.dashboard() }}">Back to the Dashboard</a></p>
 {%- if let Some(notice) = notice %}
 <div class="notice settings-notice ok" role="status"><span>{{ notice }}</span></div>
 {%- endif %}
@@ -14,7 +14,7 @@
 {%- if !on_request %}
 <div class="notice settings-notice" role="note"><span>The library is closed: the hub takes no new requests. Requests received before and the people with access stay below.</span></div>
 {%- else if automatic %}
-<div class="notice settings-notice" role="note"><span>Automatic: anyone who asks gets the catalog without you. Only the requests below wait for you; books need Allow books.</span></div>
+<div class="notice settings-notice" role="note"><span>Automatic: anyone on this hub who asks gets the catalog without you; people of other hubs wait for you. Only the requests below wait for you; books need Allow books.</span></div>
 {%- endif %}
 
 <section class="settings-section" id="readers-requests">
@@ -38,16 +38,19 @@
       {%- endif %}
       {%- if let Some(pending) = r.pending %}
       <p role="status">{{ pending }}</p>
-      {%- else %}
+      {%- endif %}
+      {#- A person of another hub may wait long for the answer: it can be changed. #}
+      {%- if r.pending.is_none() || r.elsewhere %}
       <form class="inline-form" action="{{ action }}" method="post">
         <input type="hidden" name="request" value="{{ r.id }}">
         <button type="submit" name="action" value="allow" class="primary">Allow</button>
         <button type="submit" name="action" value="decline">Decline</button>
         <button type="submit" name="action" value="block" title="Decline, and refuse their next requests">Block</button>
-        {%- if tell_more && r.asked_more.is_none() %}
+        {%- if tell_more && r.pending.is_none() && !r.elsewhere && r.asked_more.is_none() %}
         <button type="submit" name="action" value="tell-more" title="Write to them and ask who they are; the request keeps waiting">Tell us more</button>
         {%- endif %}
       </form>
+      {%- if r.pending.is_none() %}
       {%- if let Some(library) = r.trust %}
       <details class="trust">
         <summary>Trust their library…</summary>
@@ -62,6 +65,7 @@
           <button type="submit" name="action" value="trust">Trust {{ library }}</button>
         </form>
       </details>
+      {%- endif %}
       {%- endif %}
       {%- endif %}
     </li>

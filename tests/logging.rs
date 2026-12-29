@@ -1839,6 +1839,7 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         library: &library,
         sender: &sender,
         record_id,
+        between_hubs: false,
     };
     let sealed = seal(&seal_key.public(), 1, &envelope, b"may I?", [4; 32]).unwrap();
     let reply_token = "replytokenmarker".repeat(3);
@@ -1956,6 +1957,7 @@ async fn mailbox_records_and_tokens_are_never_logged() {
         library: &library,
         sender: &sender,
         record_id: book_record,
+        between_hubs: false,
     };
     let book_sealed = seal(&seal_key.public(), 1, &book_envelope, b"that one", [5; 32]).unwrap();
     let (status, answer) = call(
