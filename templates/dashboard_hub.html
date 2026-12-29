@@ -12,16 +12,37 @@
 {%- if let Some(error) = on_hub.error %}
 <p>The hub cannot tell now: {{ error }}</p>
 {%- else %}
-<section class="settings-section" id="usage">
-  <h2>In use</h2>
+{%- if !on_hub.steps.is_empty() %}
+<section class="settings-section" id="standing">
+  <h2>Where the library stands</h2>
+  <ol class="plain-list hub-steps">
+    {%- for step in on_hub.steps %}
+    <li{% if step.state.words() == "Now:" %} aria-current="step"{% endif %}><span aria-hidden="true">{{ step.state.mark() }}</span><span class="visually-hidden">{{ step.state.words() }}</span> <div><strong>{{ step.title }}</strong><br>{{ step.text }}{% if step.links %} <a href="{{ layout.urls.profile_devices() }}">Pair your phone</a>, or send a book with Read on phone on its card.{% endif %}</div></li>
+    {%- endfor %}
+  </ol>
+</section>
+{%- endif %}
+
+<section class="settings-section" id="limits">
+  <h2>Limits</h2>
+  {%- let rows = &on_hub.limits %}
+  {%- let used = true %}
+  {%- let now_head = "Now" %}
+  {%- let after_head = &on_hub.after_head() %}
+  {%- include "partials/hub_limits.html" %}
+  {%- if on_hub.shares_books() == Some(false) %}
+  <p>This hub does not share books between libraries.</p>
+  {%- endif %}
+  <p class="hint">As of {{ on_hub.as_of }}. The hub's operator sets the limits and may change them.</p>
+</section>
+
+<section class="settings-section" id="today">
+  <h2>Today with other libraries</h2>
   <ul class="plain-list">
-    {%- for line in on_hub.usage %}
+    {%- for line in on_hub.today %}
     <li>{{ line }}</li>
     {%- endfor %}
   </ul>
-  {%- for line in on_hub.standing %}
-  <p>{{ line }}</p>
-  {%- endfor %}
 </section>
 
 <section class="settings-section" id="notices">

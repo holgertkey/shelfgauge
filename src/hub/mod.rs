@@ -73,8 +73,8 @@ pub use api::ACCOUNT_HEADER;
 pub use held::{MAX_HELD, MAX_HELD_PER_TOKEN, WAIT_MAX};
 pub use shelfgauge_core::address;
 pub use store::{
-    AccountInfo, DeviceInfo, Expired, LibraryQuotas, LibrarySummary, MAX_LIBRARY_ACCOUNTS,
-    PAIRING_TTL, Role, Standing, Usage,
+    AccountInfo, DeviceInfo, Expired, LibraryLimits, LibraryQuotas, LibrarySummary,
+    MAX_LIBRARY_ACCOUNTS, PAIRING_TTL, Role, Standing, Usage,
 };
 
 /// The hub protocol this build speaks (V3 is 3; V2's hubs named none). A library and
@@ -1442,6 +1442,11 @@ impl Hub {
         now: i64,
     ) -> Result<Option<i64>, HubError> {
         let config = self.config();
+        if extend_days.is_some() && config.libraries.probation_days == 0 {
+            return Err(HubError::BadRequest(
+                "this hub has no probation to extend (`libraries.probation_days` = 0)",
+            ));
+        }
         let conn = self.lock();
         let Some(end) = store::set_probation(&conn, library, &config.libraries, extend_days, now)?
         else {

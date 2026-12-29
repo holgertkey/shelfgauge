@@ -792,6 +792,7 @@ mod tests {
                 max_sync_records: 1,
                 publication_expiry_days: 0,
                 unused_library_days: None,
+                probation_days: None,
             },
             passwords: None,
             operator: None,
@@ -802,6 +803,8 @@ mod tests {
             notice: None,
             lending: None,
             mail: None,
+            library_limits: None,
+            new_library_limits: None,
         };
         // One minor version below this build.
         let (major, minor) = major_minor(crate::VERSION).unwrap();

@@ -33,7 +33,8 @@ This is done at the computer with the library, by an admin.
    this computer, so notes made here reach your phone. Leave it unticked if other people
    administer this computer, since they could read those notes.
 4. Enter the **invite code** if the hub asks for one, and press **Put the library on the
-   hub**. This may take a few seconds or, on a busy hub, longer; the page shows how it goes.
+   hub**. **This hub's rules** above the form say what a library may do there. It may take
+   a few seconds or, on a busy hub, longer; the page shows how it goes.
 
 No password is asked: this computer is your first device, and your phone is paired from it.
 But if you lose all your devices, only a password or a code opens your notes again. So if
@@ -61,8 +62,24 @@ first days, so pair your phone or send a book soon.
   your notes. See [Copies and recovery](../safety/copies.md).
 - **On the devices** sets how the library appears on phones, whether members see that this
   computer is online, and how large pictures in books may be.
-- A new library may be on probation for a while, with less room and fewer invites.
-  **Dashboard → Hub** shows until when.
+
+## A new library, and later
+
+A hub may give a new library less for a while: less room, fewer people and invites, and no
+letters or requests to or from other libraries. People who run hubs call this time
+*probation*. It ends by itself; there is nothing to do. Each hub has its own limits: the
+form that puts the library on the hub shows them under **This hub's rules**.
+
+**Dashboard → Hub** shows where your library stands:
+
+- **Used**: someone signed in on a device, or a book was sent. Until then the page says
+  when the hub deletes the library, if it does that.
+- **New library**: how many days are left, and until when.
+- **Established**: the library was used, is no longer new and was online on enough days.
+  If it is ever deleted on the hub, its handle is not given to another library soon.
+
+Below, **Limits** shows what you use, what you may use now and, for a new library, what
+you get afterwards. The person who runs the hub can change the limits and the dates.
 
 ## Leaving the hub
 

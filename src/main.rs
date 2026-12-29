@@ -364,7 +364,9 @@ fn hub(data: &std::path::Path, explicit: bool, action: HubAction) -> anyhow::Res
             let libraries = &config.libraries;
             println!(
                 "  probation      {}",
-                if standing.in_probation(now) {
+                if libraries.probation_days == 0 {
+                    "none on this hub".to_owned()
+                } else if standing.in_probation(now) {
                     format!("until {}", unix_time_text(standing.probation_end))
                 } else {
                     format!("ended {}", unix_time_text(standing.probation_end))

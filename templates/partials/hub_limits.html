@@ -1,0 +1,12 @@
+{#- A table of limits on a hub: `rows`, whether there is a `used` column, `now_head` and,
+    for a new library, `after_head`. A limit that stays the same spans both columns. #}
+<table class="hub-limits">
+  <thead>
+    <tr><td></td>{% if used %}<th scope="col">Used</th>{% endif %}<th scope="col">{{ now_head }}</th>{% if let Some(head) = after_head %}<th scope="col">{{ head }}</th>{% endif %}</tr>
+  </thead>
+  <tbody>
+    {%- for row in rows %}
+    <tr><th scope="row">{{ row.what }}</th>{% if used %}<td>{{ row.used }}</td>{% endif %}<td{% if after_head.is_some() && row.after.is_none() %} colspan="2"{% endif %}>{{ row.now }}</td>{% if let Some(after) = row.after %}<td>{{ after }}</td>{% endif %}</tr>
+    {%- endfor %}
+  </tbody>
+</table>

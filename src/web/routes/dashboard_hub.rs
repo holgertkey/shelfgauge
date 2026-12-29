@@ -1,6 +1,6 @@
 //! Dashboard → Hub (V3 Phase 56.2): the library as its hub sees it now, asked live:
-//! what it stores against its quotas, its probation, the day's traffic with other
-//! libraries, the operator's message and what the operator did, with the reasons. What
+//! where it stands there (used, new, established), what it may do now and later, the
+//! day's traffic with other libraries, the operator's message and what the operator did, with the reasons. What
 //! is set is on Settings → Hub ([`super::hub_settings`]), which shows a suspension too.
 
 use askama::Template;
@@ -8,10 +8,13 @@ use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 
+use super::figures::count;
 use super::hub::call;
 use super::{date, date_time, render};
-use crate::hub_client::HubLending;
+use crate::annotations::now;
+use crate::hub::LibraryLimits;
 use crate::hub_client::store::{self, HubLibrary};
+use crate::hub_client::{HubLending, LibraryState, LibraryUsage};
 use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -79,13 +82,18 @@ pub(super) struct OnHubView {
     /// The operator's message to everyone, with its date.
     pub(super) hub_notice: Option<(String, String)>,
     pub(super) suspended: bool,
-    /// `Stored: 12.0 MiB of 1.0 GiB`, `Books: 3 of 300`, `Accounts: 2 of 16`, then
-    /// today's traffic with other libraries.
-    pub(super) usage: Vec<String>,
+    /// Where the library stands: used, new, established (V3 Phase 56.11).
+    pub(super) steps: Vec<Step>,
+    /// What it stores and may do.
+    pub(super) limits: Vec<LimitRow>,
+    /// When the limits of a new library end: the date heads their column.
+    pub(super) after: Option<String>,
+    /// When the hub said all this.
+    pub(super) as_of: String,
+    /// Today's traffic with other libraries.
+    pub(super) today: Vec<String>,
     /// Newest first.
     pub(super) notices: Vec<OperatorNoticeView>,
-    /// Probation and the deletion as unused, one sentence each (V3 Phase 44).
-    pub(super) standing: Vec<String>,
     /// Whether the library can no longer change its handle (it was used).
     pub(super) handle_held: bool,
     /// The names of deleted members nobody gets yet: `olga until 3 Jun 2027`.
@@ -95,6 +103,211 @@ pub(super) struct OnHubView {
     pub(super) lending: Option<Option<HubLending>>,
     /// The hub deleted the library as unused: its hub data here was just cleared.
     pub(super) removed: bool,
+}
+
+impl OnHubView {
+    /// The heading of the column with the limits of a library no longer new.
+    fn after_head(&self) -> Option<String> {
+        self.after.as_ref().map(|date| format!("From {date}"))
+    }
+
+    /// Whether the hub shares books between libraries, if it could tell.
+    pub(super) fn shares_books(&self) -> Option<bool> {
+        self.lending
+            .as_ref()
+            .map(|l| l.as_ref().is_some_and(|l| l.outsiders))
+    }
+}
+
+/// A step of the library's way on its hub (V3 Phase 56.11).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Step {
+    title: &'static str,
+    state: StepState,
+    text: String,
+    /// Whether it links to what makes the library used.
+    links: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepState {
+    Done,
+    Current,
+    Ahead,
+}
+
+impl StepState {
+    fn mark(self) -> &'static str {
+        match self {
+            Self::Done => "✓",
+            Self::Current => "●",
+            Self::Ahead => "○",
+        }
+    }
+
+    /// The mark in words, for those who do not see it.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Done => "Done:",
+            Self::Current => "Now:",
+            Self::Ahead => "Ahead:",
+        }
+    }
+}
+
+/// `9 days left` until `until`, the day begun included.
+pub(super) fn days_left(until: i64) -> String {
+    let days = (until - now()).max(0) as u64;
+    format!("{} left", count(days.div_ceil(86_400), "day", "days"))
+}
+
+/// Where the library stands, by what the hub said: a step it says nothing of is left
+/// out. `probation_days` is the hub's setting.
+fn steps(hub: &LibraryState, probation_days: Option<u32>) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut step = |title, state, text: String| {
+        steps.push(Step {
+            title,
+            state,
+            text,
+            links: title == "Used" && state == StepState::Current,
+        });
+    };
+    match (hub.first_used, hub.unused_delete_at) {
+        (Some(true), _) => step(
+            "Used",
+            StepState::Done,
+            "Someone signed in on a device, or a book was sent.".to_owned(),
+        ),
+        (_, Some(at)) => step(
+            "Used",
+            StepState::Current,
+            format!(
+                "Nobody has used the library on the hub yet: it will be deleted on {} unless \
+                 someone signs in on a device or a book is sent to a phone.",
+                date(at)
+            ),
+        ),
+        (Some(false), None) => step(
+            "Used",
+            StepState::Current,
+            "Nobody has used the library on the hub yet.".to_owned(),
+        ),
+        (None, None) => {}
+    }
+    match hub.probation_until {
+        Some(until) => step(
+            "New library",
+            StepState::Current,
+            format!(
+                "{}, until {}. Nothing to do: it ends by itself.",
+                days_left(until),
+                date(until)
+            ),
+        ),
+        None if probation_days.is_some_and(|days| days > 0) => step(
+            "New library",
+            StepState::Done,
+            "This time is over: the library has the hub's usual limits.".to_owned(),
+        ),
+        None => {}
+    }
+    let gives = "Should the library ever be deleted on the hub, its handle is not given to another \
+                 library soon.";
+    match hub.established {
+        Some(true) => step("Established", StepState::Done, gives.to_owned()),
+        Some(false) => {
+            let when = match (hub.active_days, hub.established_active_days) {
+                (Some(online), Some(needed)) if needed > 0 => format!(
+                    "Once it was used, is no longer new and was online on {} ({} so far).",
+                    count(u64::from(needed), "day", "days"),
+                    online.min(needed)
+                ),
+                (_, Some(0)) => "Once it is used and no longer new.".to_owned(),
+                _ => "Not yet.".to_owned(),
+            };
+            step("Established", StepState::Ahead, format!("{when} {gives}"));
+        }
+        None => {}
+    }
+    steps
+}
+
+/// A limit of the library on its hub.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LimitRow {
+    pub(super) what: &'static str,
+    /// What is used of it, where that is counted.
+    pub(super) used: String,
+    pub(super) now: String,
+    /// The value for a library that is no longer new, when it is another one.
+    pub(super) after: Option<String>,
+}
+
+/// The rows of the limits `now` and, for a new library, `after`.
+pub(super) fn limit_rows(
+    usage: Option<&LibraryUsage>,
+    now: &LibraryLimits,
+    after: Option<&LibraryLimits>,
+) -> Vec<LimitRow> {
+    let row = |what, used: Option<String>, value: &dyn Fn(&LibraryLimits) -> String| {
+        let now = value(now);
+        LimitRow {
+            what,
+            used: used.unwrap_or_default(),
+            after: after.map(value).filter(|after| *after != now),
+            now,
+        }
+    };
+    let number = |max: u64| match max {
+        0 => "No limit".to_owned(),
+        max => max.to_string(),
+    };
+    let allowed = |yes: bool| if yes { "Allowed" } else { "Not allowed" }.to_owned();
+    vec![
+        row(
+            "Storage",
+            usage.map(|u| size(u.bytes)),
+            &|l| match l.max_bytes {
+                0 => number(0),
+                max => size(max),
+            },
+        ),
+        row("Books", usage.map(|u| u.publications.to_string()), &|l| {
+            number(l.max_publications)
+        }),
+        row("Accounts", usage.map(|u| u.accounts.to_string()), &|l| {
+            number(l.max_accounts)
+        }),
+        row("Invites of new people a day", None, &|l| {
+            number(l.invites_per_day.into())
+        }),
+        row("Letters and requests to other libraries", None, &|l| {
+            allowed(l.writes_out)
+        }),
+        row("Letters and requests from other libraries", None, &|l| {
+            allowed(l.takes_requests)
+        }),
+    ]
+}
+
+/// The limits in the state of the library; of an older hub, which sends only its
+/// quotas, the first three.
+fn state_limits(hub: &LibraryState) -> Vec<LimitRow> {
+    if let Some(limits) = &hub.limits {
+        return limit_rows(Some(&hub.usage), limits, hub.limits_after.as_ref());
+    }
+    let quotas = LibraryLimits {
+        max_bytes: hub.quotas.max_bytes,
+        max_publications: hub.quotas.max_publications,
+        max_accounts: hub.quotas.max_accounts,
+        invites_per_day: 0,
+        writes_out: false,
+        takes_requests: false,
+    };
+    let mut rows = limit_rows(Some(&hub.usage), &quotas, None);
+    rows.truncate(3);
+    rows
 }
 
 /// One action of the operator.
@@ -156,9 +369,13 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
         "account_suspended" => format!("{} was suspended: it can only read and export.", who()),
         "account_resumed" => format!("{} is no longer suspended.", who()),
         "account_deleted" => format!("{} was deleted by the hub's operator.", who()),
-        "probation_ended" => "The hub's operator ended the library's probation.".to_owned(),
+        "probation_ended" => {
+            "The hub's operator ended the library's time as a new one: it has the hub's \
+                              usual limits."
+                .to_owned()
+        }
         "probation_extended" => format!(
-            "The hub's operator extended the library's probation{}.",
+            "The hub's operator extended the library's time as a new one{}.",
             (notice.detail.strip_prefix("until="))
                 .and_then(|at| at.parse::<i64>().ok())
                 .map(|at| format!(" until {}", date(at)))
@@ -169,8 +386,8 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
              handle is not given to another library soon."
                 .to_owned()
         }
-        "unestablished" => "The hub's operator took the library's established status away: it is \
-             established again after another month online."
+        "unestablished" => "The hub's operator took the library's established status away: its \
+             days online count from 0 again."
             .to_owned(),
         "keys_reset" => "The hub's operator removed the library's keys and card, as asked: the \
                          library published new ones; people who looked the library up before \
@@ -185,7 +402,7 @@ fn notice_text(notice: &crate::hub_client::OperatorNotice, names: &[(String, Str
 /// it.
 fn today_lines(today: &crate::hub::operator::LibraryDay) -> Vec<String> {
     let mut lines = vec![format!(
-        "Today with other libraries: {} requests and letters received, {} answers sent, \
+        "{} requests and letters received, {} answers sent, \
          {} replies to letters, {} automatic letters, {} reads of your catalog, {} books \
          shared, {} reads of them",
         today.mailbox_received,
@@ -268,21 +485,6 @@ pub(super) async fn on_hub_view(
         })
         .await?;
     }
-    let mut standing = Vec::new();
-    if let Some(at) = hub_state.unused_delete_at {
-        standing.push(format!(
-            "Nobody has used the library on the hub yet: it will be deleted on {} unless \
-             someone signs in on a device or a book is sent to a phone.",
-            date(at)
-        ));
-    }
-    if let Some(until) = hub_state.probation_until {
-        standing.push(format!(
-            "New on the hub: until {} it may store less and invite fewer people (shown \
-             above).",
-            date(until)
-        ));
-    }
     let held_names = (hub_state.held_names.iter())
         .map(|h| match h.until {
             Some(until) => format!("{} until {}", h.name, date(until)),
@@ -302,30 +504,15 @@ pub(super) async fn on_hub_view(
         Ok(names)
     })
     .await?;
-    let usage = &hub_state.usage;
-    let quotas = &hub_state.quotas;
-    let mut usage_lines = vec![
-        format!("Stored: {}", of(size(usage.bytes), quotas.max_bytes, size)),
-        format!(
-            "Books: {}",
-            of(
-                usage.publications.to_string(),
-                quotas.max_publications,
-                |n| n.to_string()
-            )
-        ),
-        format!(
-            "Accounts: {}",
-            of(usage.accounts.to_string(), quotas.max_accounts, |n| n
-                .to_string())
-        ),
-    ];
-    usage_lines.extend(today_lines(&hub_state.today));
     Ok(OnHubView {
         error: None,
         hub_notice: info.notice.map(|n| (n.text, date(n.at))),
         suspended: hub_state.suspended,
-        usage: usage_lines,
+        steps: steps(&hub_state, info.limits.probation_days),
+        limits: state_limits(&hub_state),
+        after: (hub_state.limits_after.and(hub_state.probation_until)).map(date),
+        as_of: date_time(now()),
+        today: today_lines(&hub_state.today),
         notices: (hub_state.notices.iter().rev())
             .map(|n| OperatorNoticeView {
                 when: date_time(n.at),
@@ -333,7 +520,6 @@ pub(super) async fn on_hub_view(
                 reason: n.reason.clone(),
             })
             .collect(),
-        standing,
         handle_held: hub_state.handle_held,
         held_names,
         lending: Some(info.lending),
@@ -344,6 +530,127 @@ pub(super) async fn on_hub_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    const DAY: i64 = 86_400;
+
+    /// The hub's answer with `more` in it; without it, as an older hub sends it.
+    fn state(more: serde_json::Value) -> LibraryState {
+        let mut answer = json!({
+            "suspended": false,
+            "usage": { "bytes": 1024, "publications": 3, "accounts": 2 },
+            "quotas": { "max_bytes": 2048, "max_publications": 0, "max_accounts": 6 },
+            "notices": [],
+        });
+        let fields = answer.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        serde_json::from_value(answer).unwrap()
+    }
+
+    fn limits(max_bytes: u64, max_accounts: u64, open: bool) -> serde_json::Value {
+        json!({
+            "max_bytes": max_bytes, "max_publications": 0, "max_accounts": max_accounts,
+            "invites_per_day": 3, "writes_out": open, "takes_requests": open,
+        })
+    }
+
+    fn said(steps: &[Step]) -> Vec<(&str, StepState)> {
+        steps.iter().map(|s| (s.title, s.state)).collect()
+    }
+
+    #[test]
+    fn nothing_is_guessed_about_an_older_hub() {
+        let old = state(json!({}));
+        assert_eq!(steps(&old, None), []);
+        let rows = state_limits(&old);
+        let shown: Vec<_> = (rows.iter())
+            .map(|r| (r.what, &*r.used, &*r.now, r.after.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Storage", "1.0 KiB", "2.0 KiB", None),
+                ("Books", "3", "No limit", None),
+                ("Accounts", "2", "6", None),
+            ]
+        );
+        // 0.28 says who is established, not the days online.
+        let old = state(json!({ "first_used": true, "established": false }));
+        let steps = steps(&old, None);
+        assert_eq!(
+            said(&steps),
+            [("Used", StepState::Done), ("Established", StepState::Ahead)]
+        );
+        assert!(steps[1].text.starts_with("Not yet. "), "{steps:?}");
+    }
+
+    #[test]
+    fn a_new_library_has_its_steps_and_both_limits() {
+        let until = now() + 8 * DAY + 60;
+        let new = state(json!({
+            "first_used": false, "established": false, "unused_delete_at": now() + DAY,
+            "probation_until": until, "active_days": 40, "established_active_days": 30,
+            "limits": limits(2048, 6, false), "limits_after": limits(0, 6, true),
+        }));
+        let steps = steps(&new, Some(14));
+        assert_eq!(
+            said(&steps),
+            [
+                ("Used", StepState::Current),
+                ("New library", StepState::Current),
+                ("Established", StepState::Ahead)
+            ]
+        );
+        assert!(steps[0].links && !steps[1].links);
+        assert!(
+            steps[1].text.starts_with("9 days left, until "),
+            "{steps:?}"
+        );
+        assert!(
+            steps[2].text.contains("on 30 days (30 so far)"),
+            "{steps:?}"
+        );
+        let rows = state_limits(&new);
+        assert_eq!(rows[0].after.as_deref(), Some("No limit"));
+        assert_eq!(rows[2].after, None, "the same now and after: one value");
+        assert_eq!(rows[4].now, "Not allowed");
+        assert_eq!(rows[5].after.as_deref(), Some("Allowed"));
+    }
+
+    #[test]
+    fn a_hub_with_every_setting_at_0_has_no_dates_and_no_days() {
+        let zero = state(json!({
+            "first_used": false, "established": false, "active_days": 4,
+            "established_active_days": 0, "limits": limits(0, 6, true),
+        }));
+        let steps = steps(&zero, Some(0));
+        assert_eq!(
+            said(&steps),
+            [
+                ("Used", StepState::Current),
+                ("Established", StepState::Ahead)
+            ]
+        );
+        assert!(!steps[0].text.contains("deleted"), "{steps:?}");
+        assert!(
+            steps[1]
+                .text
+                .starts_with("Once it is used and no longer new."),
+            "{steps:?}"
+        );
+        assert!(state_limits(&zero).iter().all(|r| r.after.is_none()));
+    }
+
+    #[test]
+    fn a_library_no_longer_new_is_told_so() {
+        let over = state(json!({ "first_used": true, "established": true }));
+        let steps = steps(&over, Some(14));
+        assert!(
+            steps.iter().all(|s| s.state == StepState::Done),
+            "{steps:?}"
+        );
+        assert_eq!(steps.len(), 3);
+    }
 
     #[test]
     fn todays_refusals_are_told_in_words() {

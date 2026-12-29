@@ -600,7 +600,11 @@ not even with a code). With open registration:
 Every new library (open or by invite) is on probation for `probation_days` (14): at
 most `probation_max_bytes` (256 MiB, below a smaller quota), `probation_max_members`
 (6) accounts and `probation_invites_per_day` (3) invites of new members a day
-(`invites_per_day`, 10, after it; password resets are not counted). The client's
+(`invites_per_day`, 10, after it; password resets are not counted). Meanwhile it writes
+to no other library and takes no requests. The library's admin reads "new library"
+instead of "probation": the form before the registration shows both sets of limits, and
+**Dashboard → Hub** the days left and the limits now and after. `probation_days = 0`
+means no probation for any library, also one whose end was set by hand. The client's
 network (an IPv4 /24 or IPv6 /64, never the address) is kept during probation only:
 `hub libraries` and `hub library <n>` show it, the daily sweep erases it. A library
 nobody used (no sign-in on a device in the reader; no book published; its own
@@ -644,7 +648,7 @@ one you will keep.
 - `shelfgauge hub deny add|remove <network> --reason` (an address or a CIDR range)
   refuses new libraries from a network; `hub deny` lists them.
 - `shelfgauge hub probation <n> end|extend --days N --reason` ends a library's
-  probation now or lengthens it; `hub library <n> establish|unestablish --reason` makes
+  probation now or lengthens it (refused while `probation_days` is 0); `hub library <n> establish|unestablish --reason` makes
   it established or takes that away by hand (an unestablished library counts its
   days online from 0 again). The library's admin is told each with the reason.
 

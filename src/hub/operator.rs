@@ -396,7 +396,7 @@ pub struct HubCounts {
 
 /// Counts the hub's libraries and accounts at `now` (probation of `probation_days`).
 pub fn counts(conn: &Connection, now: i64, probation_days: u32) -> Result<HubCounts, HubError> {
-    Ok(conn.query_row(
+    let sql = format!(
         "SELECT (SELECT count(*) FROM libraries),
                 (SELECT count(*) FROM libraries WHERE state = 'suspended'),
                 (SELECT count(*) FROM registrations WHERE at > ?1),
@@ -407,11 +407,15 @@ pub fn counts(conn: &Connection, now: i64, probation_days: u32) -> Result<HubCou
                 (SELECT bytes FROM hub_bytes WHERE id = 1),
                 (SELECT count(*) FROM registrations WHERE at > ?2),
                 (SELECT count(*) FROM libraries l
-                 WHERE coalesce(l.probation_until, l.created_at + ?4 * 86400) > ?3),
+                 WHERE {} > ?3),
                 (SELECT count(*) FROM libraries WHERE established_at IS NOT NULL),
                 (SELECT count(*) FROM mailbox WHERE data IS NOT NULL),
                 (SELECT coalesce(sum(length(data)), 0) FROM mailbox),
                 (SELECT count(*) FROM read_tokens)",
+        super::store::probation_end_sql("?4")
+    );
+    Ok(conn.query_row(
+        &sql,
         params![now - 86_400, now - 3600, now, probation_days],
         |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);

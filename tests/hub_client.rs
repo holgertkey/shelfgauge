@@ -2204,17 +2204,21 @@ async fn the_server_page_tells_what_the_hubs_operator_did_and_why() {
     assert!(!settings.body.contains("Accounts: 2 of 6"));
     let page = lib.get("/dashboard/hub").await;
     // A new library is in probation: six accounts (Phase 44).
-    assert!(page.body.contains("Accounts: 2 of 6"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("Accounts</th><td>2</td><td>6</td><td>16</td>"),
+        "{}",
+        page.body
+    );
     // Today's traffic with other libraries (V3 Phase 56): nothing yet, no refusals.
     assert!(
-        page.body.contains(
-            "Today with other libraries: 0 requests and letters received, 0 answers sent"
-        ),
+        page.body
+            .contains("0 requests and letters received, 0 answers sent"),
         "{}",
         page.body
     );
     assert!(!page.body.contains("Refused by the hub"), "{}", page.body);
-    assert!(page.body.contains("New on the hub: until"), "{}", page.body);
+    assert!(page.body.contains("14 days left, until"), "{}", page.body);
     assert!(
         page.body.contains("has not acted on this library"),
         "{}",
@@ -7654,6 +7658,92 @@ async fn the_dashboard_shows_what_the_hub_said_last() {
         page.contains("; the hub could not be reached since"),
         "{page}"
     );
+}
+
+/// V3 Phase 56.11: a new library is told so where a limit is met, by the hub's last
+/// answer, and nothing of it once the hub says it is over.
+#[tokio::test]
+async fn a_new_library_is_told_where_its_limits_are_met() {
+    let hub = TestHub::start().await;
+    let lib = Lib::registered(&hub).await;
+    let page = lib.get("/dashboard/hub").await.body;
+    for part in [
+        "14 days left, until",
+        "<th scope=\"col\">From ",
+        "Invites of new people a day</th><td></td><td>3</td><td>10</td>",
+        "to other libraries</th><td></td><td>Not allowed</td><td>Allowed</td>",
+        "This hub does not share books between libraries.",
+        "on 30 days (",
+        "As of ",
+    ] {
+        assert!(page.contains(part), "{part} missing in {page}");
+    }
+    let dashboard = lib.get("/dashboard").await.body;
+    assert!(
+        dashboard.contains("New library: 14 days left"),
+        "{dashboard}"
+    );
+    let settings = lib.get("/settings/hub").await.body;
+    let mode = "On request and Automatic take effect on";
+    assert!(settings.contains(mode), "{settings}");
+    let profiles = lib.get("/settings/profiles").await.body;
+    assert!(
+        profiles.contains("it may invite 3 new people a day"),
+        "{profiles}"
+    );
+
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    let now = shelfgauge::annotations::now();
+    (hub.state.hub())
+        .set_probation(id, None, "known to us", now)
+        .unwrap();
+    let page = lib.get("/dashboard/hub").await.body;
+    assert!(page.contains("This time is over"), "{page}");
+    assert!(!page.contains("<th scope=\"col\">From "), "{page}");
+    assert!(
+        page.contains("ended the library&#39;s time as a new one"),
+        "{page}"
+    );
+    assert!(!page.contains("probation"), "{page}");
+    assert!(!lib.get("/dashboard").await.body.contains("New library"));
+    assert!(!lib.get("/settings/hub").await.body.contains(mode));
+    let profiles = lib.get("/settings/profiles").await.body;
+    assert!(!profiles.contains("it may invite"), "{profiles}");
+}
+
+/// V3 Phase 56.11: the hub's rules are in the form before the registration, by what the
+/// hub says.
+#[tokio::test]
+async fn the_hubs_rules_are_shown_before_the_registration() {
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 5;
+        c.libraries.unused_library_days = 3;
+        c.quotas.max_bytes = 0;
+    })
+    .await;
+    let page = Lib::new(&hub.url, "Home").get("/settings/hub").await.body;
+    for part in [
+        "This hub's rules",
+        "<th scope=\"col\">The first 5 days</th><th scope=\"col\">After that</th>",
+        "Storage</th><td>256.0 MiB</td><td>No limit</td>",
+        "Accounts</th><td>6</td><td>16</td>",
+        "nobody used within 3 days is deleted",
+    ] {
+        assert!(page.contains(part), "{part} missing in {page}");
+    }
+
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.libraries.unused_library_days = 0;
+    })
+    .await;
+    let page = Lib::new(&hub.url, "Home").get("/settings/hub").await.body;
+    assert!(page.contains("This hub's rules"), "{page}");
+    assert!(page.contains("A library may have</th></tr>"), "{page}");
+    assert!(page.contains("Accounts</th><td>16</td></tr>"), "{page}");
+    for part in ["After that", "is deleted, with its handle"] {
+        assert!(!page.contains(part), "{part} in {page}");
+    }
 }
 
 /// What needs attention is on Explore only for those without the Dashboard.

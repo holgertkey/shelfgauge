@@ -111,7 +111,7 @@ fn takes_requests(
         return Ok(false);
     }
     let standing = store::standing(conn, library, &config.libraries)?.ok_or(HubError::NotFound)?;
-    Ok(config.libraries.probation_days == 0 || !standing.in_probation(now))
+    Ok(!standing.in_probation(now))
 }
 
 /// Gives the next mailbox sequence number of `library`.
@@ -179,10 +179,9 @@ pub fn write(
     if !new_allowed {
         return Err(HubError::RateLimited(std::time::Duration::ZERO));
     }
-    let probation_days = config.libraries.probation_days;
     let standing =
         store::standing(&tx, sender_library, &config.libraries)?.ok_or(HubError::NotFound)?;
-    if probation_days > 0 && standing.in_probation(now) {
+    if standing.in_probation(now) {
         return Err(HubError::Probation);
     }
     if blocked(&tx, library, sender)? {

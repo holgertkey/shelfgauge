@@ -10,6 +10,12 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Added
 
+- **Dashboard → Hub** shows where the library stands on its hub (used, new, established),
+  how many days it still counts as new, and its limits now and afterwards. A new library
+  is also told so where a limit is met: on the Dashboard, at **Who may ask for the
+  catalog** and where people are invited.
+- **This hub's rules** in the form that puts the library on a hub: what a library may
+  store and do there, at first and later.
 - **Next steps** at the end of Explore, for admins: put the library on a hub, pair your
   phone, set your hub password, make your recovery code and the library's, each with a mark
   once it is done. The list folds and stays folded in this browser.

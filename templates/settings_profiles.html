@@ -50,6 +50,9 @@
 <section class="settings-section" id="hub-people">
 <h2>Through the hub</h2>
 <p class="muted">People who read only on their own phone or computer, through the hub. Their profiles are not offered on this computer.</p>
+{%- if let Some(hint) = invites_hint %}
+<p class="hint">{{ hint }}</p>
+{%- endif %}
 {%- if profiles.through_hub.is_empty() %}
 <p class="hint">Nobody yet.</p>
 {%- else %}

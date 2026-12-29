@@ -41,6 +41,16 @@ pub(crate) struct KeptHub {
     asking: bool,
 }
 
+impl KeptHub {
+    /// The library's state with the end of its time as a new library, while that lasts
+    /// by the hub's last answer.
+    pub(crate) fn new_until(&self) -> Option<(&LibraryState, i64)> {
+        let (state, _) = self.state.as_ref()?;
+        let until = state.probation_until.filter(|&until| until > now())?;
+        Some((state, until))
+    }
+}
+
 /// The people waiting for the admin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Waiting {

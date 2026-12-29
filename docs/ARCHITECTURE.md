@@ -1390,7 +1390,8 @@ otherwise.
   counted in `registrations` (every creation, deleted libraries included, a day
   kept). `denied_networks` refuses a client's address by CIDR. A new library keeps
   `reg_network` (its client's /24 or /64) and is in probation until
-  `coalesce(probation_until, created_at + probation_days)`: `effective_quotas` caps
+  `coalesce(probation_until, created_at + probation_days)`, never with `probation_days =
+  0` (`store::probation_end_sql`, the one rule for all of it): `effective_quotas` caps
   its bytes at `probation_max_bytes`, `create_member_invite` its accounts at
   `probation_max_members` and its new-member invites per UTC day
   (`invites_day`/`invites_count`; `probation_invites_per_day`, then `invites_per_day`;
@@ -1420,7 +1421,15 @@ otherwise.
   names are not folded. `GET /api/library/state` answers `probation_until`,
   `unused_delete_at`, `first_used`, `handle_held`, `established`, `held_names` (with
   `until`, the newest 100),
-  `invites_per_day` and the probation's caps. The library solves the challenge on
+  `invites_per_day` and the probation's caps, and since V3 Phase 56.11 `active_days`,
+  `established_active_days`, `limits` and `limits_after` (null outside probation), both a
+  `store::LibraryLimits` with the library's own quotas: bytes, publications, accounts,
+  invites a day, `writes_out`, `takes_requests`. `GET /api/info` has the same two for any
+  library (`library_limits`, `new_library_limits`). The hub computes them, the library
+  only shows them: on Dashboard → Hub (`dashboard_hub::steps`, `limit_rows`), in the
+  registration form and, from the answer kept in memory (`KeptHub::new_until`), as hints
+  on the Dashboard, Settings → Hub (who may ask for the catalog) and Settings → Profiles
+  (invites). What an older hub does not send is left out. The library solves the challenge on
   every core in the background (`Challenge::solve`, at most 26 bits) while the page
   refreshes itself (`Registering` in `AppState`), waits out pauses up to an hour,
   keeps `hub_library.unused_delete_at` (userdata v16) and, when its token is refused

@@ -25,7 +25,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::dashboard_hub::{OnHubView, on_hub_view};
+use super::dashboard_hub::{LimitRow, OnHubView, limit_rows, on_hub_view};
+use super::figures::count;
 use super::hub::{
     NAME_RULES, Outcome, call, configured_hub, device_name, random_error, suggest_label,
     version_refusal,
@@ -116,6 +117,24 @@ struct CreateView {
     terms: Option<String>,
     /// Days after which the hub deletes a library nobody used, if it does.
     unused_days: Option<u32>,
+    /// What a library may do on this hub (V3 Phase 56.11; empty: an older hub), with the
+    /// days it counts as new, if any.
+    rules: Vec<LimitRow>,
+    new_days: Option<String>,
+}
+
+impl CreateView {
+    /// The headings of the rules' columns.
+    fn now_head(&self) -> String {
+        match &self.new_days {
+            Some(days) => format!("The first {days}"),
+            None => "A library may have".to_owned(),
+        }
+    }
+
+    fn after_head(&self) -> Option<&'static str> {
+        self.new_days.is_some().then_some("After that")
+    }
 }
 
 #[derive(Template)]
@@ -141,6 +160,9 @@ struct HubSettingsPage {
     create: Option<CreateView>,
     /// The library as its hub sees it, when it is on one.
     on_hub: Option<OnHubView>,
+    /// When the hub begins to take requests for a library still new there: the mode takes
+    /// effect then (V3 Phase 56.11).
+    mode_from: Option<String>,
     /// Whether the library's handle can no longer be changed (Change handle is hidden).
     handle_held: bool,
     action: String,
@@ -350,6 +372,13 @@ async fn create_view(
         operator,
         terms,
         unused_days: info.limits.unused_library_days.filter(|&days| days > 0),
+        rules: match (&info.library_limits, &info.new_library_limits) {
+            (Some(usual), Some(new)) => limit_rows(None, new, Some(usual)),
+            (Some(usual), None) => limit_rows(None, usual, None),
+            (None, _) => Vec::new(),
+        },
+        new_days: (info.new_library_limits.and(info.limits.probation_days))
+            .map(|days| count(days.into(), "day", "days")),
     }))
 }
 
@@ -418,7 +447,7 @@ async fn page_response(
         None => None,
     };
     let sharing = match &on_hub {
-        Some(on_hub) => Some(sharing_view(state, on_hub.lending.clone()).await?),
+        Some(on_hub) => Some(sharing_view(state, on_hub).await?),
         None => None,
     };
     let restore = match &library {
@@ -443,6 +472,11 @@ async fn page_response(
         sync_interval: config.hub.sync_interval_minutes,
         show_online: config.hub.show_online,
         images: config.hub.images.as_str(),
+        mode_from: (library.as_ref()).and_then(|library| {
+            let kept = state.kept_hub(library);
+            let (on_hub, until) = kept.new_until()?;
+            (!on_hub.limits?.takes_requests).then(|| date(until))
+        }),
         handle_held: on_hub.as_ref().is_some_and(|v| v.handle_held),
         library: match library {
             Some(l) => {
@@ -473,15 +507,10 @@ async fn page_response(
         .into_response())
 }
 
-/// The sharing form, within what the hub allows (`lending`, as in [`OnHubView`]).
-async fn sharing_view(
-    state: &AppState,
-    lending: Option<Option<HubLending>>,
-) -> Result<SharingView, AppError> {
-    let hub_shares = lending
-        .as_ref()
-        .map(|l| l.as_ref().is_some_and(|l| l.outsiders));
-    let lending = lending.flatten();
+/// The sharing form, within what the hub allows.
+async fn sharing_view(state: &AppState, on_hub: &OnHubView) -> Result<SharingView, AppError> {
+    let hub_shares = on_hub.shares_books();
+    let lending = on_hub.lending.clone().flatten();
     let settings = super::profiles::user(state, |_, conn| Ok(sharing::settings(conn)?)).await?;
     let max_books_per_day = lending
         .as_ref()

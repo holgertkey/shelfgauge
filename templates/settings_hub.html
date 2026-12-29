@@ -174,6 +174,9 @@
       <input type="number" id="others-cap" name="others_cap" min="1" max="{{ library.max_cap }}" value="{{ library.caps.others }}" required aria-describedby="caps-hint">
       <p class="hint" id="caps-hint">Further requests wait for you. A lower number takes no one's access away. <a href="{{ readers_link }}#readers-trusted">Trusted libraries</a> are let in with On request and with Automatic.</p>
     </div>
+    {%- if let Some(from) = mode_from %}
+    <p>The library is new on this hub, which takes no requests or letters for it yet: On request and Automatic take effect on {{ from }}.</p>
+    {%- endif %}
     <p class="hint">With Automatic, the list of books in the folders you show to other libraries is open to everyone on the hub; someone whose access you removed, or whose request you declined, still waits for you. The card says only whether people may ask. Requests and the people with access are on <a href="{{ readers_link }}">Readers from other libraries</a>; changing this keeps both as they are.</p>
     <div class="form-actions">
       <button type="submit" class="primary">Save</button>
@@ -234,6 +237,17 @@
   {%- endif %}
   {%- if let Some(terms) = create.terms %}
   <p class="hint">By creating the library you accept the hub’s <a href="{{ terms }}" rel="noopener">terms of use</a>.</p>
+  {%- endif %}
+  {%- if !create.rules.is_empty() %}
+  <h3>This hub's rules</h3>
+  {%- let rows = &create.rules %}
+  {%- let used = false %}
+  {%- let now_head = create.now_head() %}
+  {%- let after_head = create.after_head() %}
+  {%- include "partials/hub_limits.html" %}
+  {%- if let Some(days) = create.unused_days %}
+  <p class="hint">A library nobody used within {{ days }} days is deleted, with its handle and invites.</p>
+  {%- endif %}
   {%- endif %}
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="create">

@@ -103,7 +103,7 @@ function refusal(status, code, name) {
     case "stale_keys":
       return `${name} changed its keys just now: look it up again and ask once more.`;
     case "probation":
-      return "Your library is new on this hub: its people can ask other libraries once its trial period is over.";
+      return "Your library is new on this hub: for now its people cannot ask other libraries.";
     case "own_library":
       return "This is your own library: you read its catalog already.";
     case "rate_limited":

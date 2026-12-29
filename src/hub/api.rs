@@ -633,6 +633,9 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
     let accepting = state.accepting().await?;
     let notice = (state.hub_notice().await?).map(|(text, at)| json!({ "text": text, "at": at }));
     let config = state.config();
+    let library_limits =
+        |new| store::LibraryLimits::of(&store::LibraryQuotas::default(), &config, new);
+    let new_library_limits = (config.libraries.probation_days > 0).then(|| library_limits(true));
     Ok(Json(json!({
         "service": "shelfgauge-hub",
         "version": crate::VERSION,
@@ -673,6 +676,10 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
             "established_active_days": config.libraries.established_active_days,
             "name_reuse_days": config.libraries.name_reuse_days,
         },
+        // What a library may do here, and what in its first `probation_days` (null: the
+        // hub has no probation).
+        "library_limits": library_limits(false),
+        "new_library_limits": new_library_limits,
         "lending": {
             "access_request_days": config.lending.access_request_days,
             "max_record_bytes": config.lending.max_record_bytes,
@@ -701,8 +708,8 @@ async fn info(State(state): State<HubState>) -> Result<Json<serde_json::Value>, 
 }
 
 /// `GET /api/library/state` (the library's token only): whether the operator
-/// suspended it, whether its handle is fixed, its held names, what it stores against
-/// its quotas, the operator's notices about it and its accounts (oldest first, the
+/// suspended it, its standing (probation, first use, days online, whether its handle is
+/// fixed), its held names, what it may do now and after probation, what it stores, the operator's notices about it and its accounts (oldest first, the
 /// newest 50) with the reasons, and its own outward counters of today (`today`, [`operator::LibraryDay::library_own`]: never
 /// its people's requests or refusals; at most a minute old).
 async fn library_state(
@@ -711,10 +718,9 @@ async fn library_state(
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let config = state.config();
-    let rules = store::QuotaRules::of(&config);
     let libraries = config.libraries.clone();
     let now = state.now();
-    let (suspended, usage, quotas, notices, standing, today, held) = state
+    let (suspended, usage, own_quotas, notices, standing, today, held) = state
         .read(move |conn| {
             Ok((
                 store::library_suspended(conn, library)?,
@@ -723,7 +729,7 @@ async fn library_state(
                     store::library_publications(conn, library)?,
                     store::library_accounts(conn, library)?,
                 ),
-                store::effective_quotas(conn, library, &rules, now)?,
+                store::library_quotas(conn, library)?.unwrap_or_default(),
                 operator::notices(conn, library)?,
                 store::standing(conn, library, &libraries)?.ok_or(HubError::NotFound)?,
                 operator::library_day(conn, library, now)?,
@@ -732,8 +738,8 @@ async fn library_state(
         })
         .await?;
     let in_probation = standing.in_probation(now);
-    let (max_accounts, invites_per_day) =
-        store::InviteRules::of(&config.libraries).limits(in_probation);
+    let limits = store::LibraryLimits::of(&own_quotas, &config, in_probation);
+    let limits_after = in_probation.then(|| store::LibraryLimits::of(&own_quotas, &config, false));
     let notices: Vec<_> = (notices.iter())
         .map(|n| {
             json!({
@@ -759,16 +765,22 @@ async fn library_state(
         "established": standing.established_at.is_some(),
         // The names of deleted members, and until when nobody gets them (null: never).
         "held_names": held_names,
-        "invites_per_day": invites_per_day,
+        "active_days": standing.active_days,
+        "established_active_days": config.libraries.established_active_days,
+        // What it may do now, and once its probation is over (null outside it).
+        "limits": limits,
+        "limits_after": limits_after,
+        // `invites_per_day` and `quotas` repeat `limits` for older libraries.
+        "invites_per_day": limits.invites_per_day,
         "usage": {
             "bytes": usage.0,
             "publications": usage.1,
             "accounts": usage.2,
         },
         "quotas": {
-            "max_bytes": quotas.max_bytes,
-            "max_publications": quotas.max_publications,
-            "max_accounts": max_accounts,
+            "max_bytes": limits.max_bytes,
+            "max_publications": limits.max_publications,
+            "max_accounts": limits.max_accounts,
         },
         "notices": notices,
         // The library's own counts: nothing of what its people did (V3 Phase 56).

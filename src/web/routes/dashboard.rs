@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::dashboard_hub::{of, size, used_library};
+use super::dashboard_hub::{days_left, of, size, used_library};
 use super::figures::{count, file_size};
 use super::{date, date_time, render};
 use crate::annotations::{attach, now};
@@ -201,6 +201,9 @@ fn hub_facts(kept: &KeptHub) -> Vec<String> {
                 "Stored: {}",
                 of(size(state.usage.bytes), state.quotas.max_bytes, size)
             ));
+            if let Some((_, until)) = kept.new_until() {
+                facts.push(format!("New library: {}", days_left(until)));
+            }
             facts.push(format!(
                 "As of {}{}",
                 date_time(*at),

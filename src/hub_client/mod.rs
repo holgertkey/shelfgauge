@@ -42,7 +42,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use crate::hub::{AccountId, Secret};
+use crate::hub::{AccountId, LibraryLimits, Secret};
 use crate::publication::format::{BlobPath, PublicationId, VersionRange};
 use keys::AccountKey;
 use shelfgauge_core::catalog::{CatalogPath, Scope, ScopedPath};
@@ -439,6 +439,13 @@ pub struct HubInfo {
     /// The mail settings (absent before V3 Phase 53: no letters).
     #[serde(default)]
     pub mail: Option<HubMail>,
+    /// What a library may do on the hub (absent from an older hub).
+    #[serde(default)]
+    pub library_limits: Option<LibraryLimits>,
+    /// What a new library may do for its first [`HubLimits::probation_days`] (absent: the
+    /// same, or an older hub).
+    #[serde(default)]
+    pub new_library_limits: Option<LibraryLimits>,
 }
 
 /// `(major, minor)` of a version text `MAJOR.MINOR.PATCH[+BUILD]`.
@@ -552,6 +559,25 @@ pub struct LibraryState {
     /// When the hub deletes it unless someone signs in or it publishes a book.
     #[serde(default)]
     pub unused_delete_at: Option<i64>,
+    /// Whether someone signed in on a device or it published a book (absent before 0.26).
+    #[serde(default)]
+    pub first_used: Option<bool>,
+    /// Whether it is established (absent before 0.26).
+    #[serde(default)]
+    pub established: Option<bool>,
+    /// The days it was online, and how many an established library needs (absent from an
+    /// older hub).
+    #[serde(default)]
+    pub active_days: Option<u32>,
+    /// See `active_days`; 0 = none.
+    #[serde(default)]
+    pub established_active_days: Option<u32>,
+    /// What it may do now (V3 Phase 56.11; absent from an older hub).
+    #[serde(default)]
+    pub limits: Option<LibraryLimits>,
+    /// What it may do once it is no longer new, while it is.
+    #[serde(default)]
+    pub limits_after: Option<LibraryLimits>,
     /// Whether it can no longer change its handle (it was used, V3 Phase 54).
     #[serde(default)]
     pub handle_held: bool,
@@ -668,6 +694,9 @@ pub struct HubLimits {
     /// no publication); 0 = never (absent before 0.26).
     #[serde(default)]
     pub unused_library_days: Option<u32>,
+    /// Days a library counts as new; 0 = none (absent before 0.26).
+    #[serde(default)]
+    pub probation_days: Option<u32>,
 }
 
 /// A library just created on the hub.

@@ -374,7 +374,7 @@ pub fn deliver(
             if !same_library {
                 let standing = store::standing(&tx, person.library, &config.libraries)?
                     .ok_or(HubError::NotFound)?;
-                if config.libraries.probation_days > 0 && standing.in_probation(now) {
+                if standing.in_probation(now) {
                     return Err(HubError::Probation);
                 }
             }
@@ -553,7 +553,7 @@ pub fn deliver_by_pass(
     if sender.library != recipient.library {
         let standing =
             store::standing(&tx, sender.library, &config.libraries)?.ok_or(HubError::NotFound)?;
-        if config.libraries.probation_days > 0 && standing.in_probation(now) {
+        if standing.in_probation(now) {
             return Err(HubError::Probation);
         }
     }

@@ -33,6 +33,7 @@ use crate::profiles::pin::{self, Failure};
 use crate::profiles::session::{self, Level, Token};
 use crate::profiles::store::{self, ProfileError};
 use crate::profiles::{COLOR_NAMES, COLORS, Profile, ProfileId, ProfileSettings, Role};
+use crate::web::hub_state;
 use crate::web::layout::{Layout, SidebarMode};
 use crate::web::profile::{
     CurrentProfile, Keep, clear_cookie, cookie_tokens, local_path, set_cookie,
@@ -1502,6 +1503,32 @@ struct ProfilesPage {
     layout: Layout,
     profiles: ProfilesSection,
     settings_action: String,
+    /// How many people a new library may invite a day, and until when.
+    invites_hint: Option<String>,
+}
+
+/// The hint about the invites of a library that is new on its hub, by the hub's last
+/// answer (V3 Phase 56.11); none where the number stays the same afterwards.
+async fn invites_hint(state: &AppState) -> Result<Option<String>, AppError> {
+    let Some(library) = super::dashboard_hub::used_library(state).await? else {
+        return Ok(None);
+    };
+    hub_state::ask_if_old(state, &library);
+    let kept = state.kept_hub(&library);
+    Ok(kept.new_until().and_then(|(on_hub, until)| {
+        let (limits, after) = (on_hub.limits?, on_hub.limits_after?);
+        (limits.invites_per_day > 0 && limits.invites_per_day != after.invites_per_day).then(|| {
+            format!(
+                "The library is new on its hub: until {} it may invite {} a day.",
+                super::date(until),
+                super::figures::count(
+                    u64::from(limits.invites_per_day),
+                    "new person",
+                    "new people"
+                )
+            )
+        })
+    }))
 }
 
 /// The query of `GET /settings/profiles`: what was just done.
@@ -1520,10 +1547,12 @@ pub(crate) async fn page(
 ) -> Result<Response, AppError> {
     let done = query.map(|Query(done)| done).unwrap_or_default();
     let mode = SidebarMode::from_headers(&headers);
+    let invites_hint = invites_hint(&state).await?;
     let s = state.clone();
     let page = state
         .db(move |conn| {
             Ok(ProfilesPage {
+                invites_hint,
                 layout: Layout::new(
                     &s,
                     &current,

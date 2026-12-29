@@ -1371,13 +1371,49 @@ impl LibrarySummary {
     /// enforces and the operator's commands show.
     pub fn limits(&self, config: &HubConfig, now: i64) -> (QuotasConfig, u64) {
         let mut quotas = self.quotas.over(&config.quotas);
+        let limits = LibraryLimits::of(&self.quotas, config, self.standing.in_probation(now));
+        quotas.max_bytes = limits.max_bytes;
+        (quotas, limits.max_accounts)
+    }
+}
+
+/// What a library may do on the hub, as its admin is told (V3 Phase 56.11): in
+/// `GET /api/library/state` for one library, in `GET /api/info` before the registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LibraryLimits {
+    /// The most stored bytes; 0 = no limit.
+    pub max_bytes: u64,
+    /// The most publications; 0 = no limit.
+    pub max_publications: u64,
+    /// The most accounts.
+    pub max_accounts: u64,
+    /// New member invites per UTC day; 0 = no limit.
+    pub invites_per_day: u32,
+    /// Whether its people may write to other libraries and ask them for their catalogs.
+    pub writes_out: bool,
+    /// Whether the hub lets it take requests and letters from other libraries (its own
+    /// card decides too).
+    pub takes_requests: bool,
+}
+
+impl LibraryLimits {
+    /// The limits of a library with its `own` quotas under `config`, in probation or not.
+    pub fn of(own: &LibraryQuotas, config: &HubConfig, in_probation: bool) -> Self {
+        let quotas = own.over(&config.quotas);
         let libraries = &config.libraries;
-        let in_probation = libraries.probation_days > 0 && self.standing.in_probation(now);
-        if in_probation {
-            quotas.max_bytes = probation_bytes(quotas.max_bytes, libraries.probation_max_bytes);
+        let (max_accounts, invites_per_day) = InviteRules::of(libraries).limits(in_probation);
+        Self {
+            max_bytes: if in_probation {
+                probation_bytes(quotas.max_bytes, libraries.probation_max_bytes)
+            } else {
+                quotas.max_bytes
+            },
+            max_publications: quotas.max_publications,
+            max_accounts,
+            invites_per_day,
+            writes_out: !in_probation,
+            takes_requests: !in_probation,
         }
-        let (members, _) = InviteRules::of(libraries).limits(in_probation);
-        (quotas, members)
     }
 }
 
@@ -1401,9 +1437,15 @@ impl Standing {
     }
 }
 
-/// The SQL of a library's probation end (`l` its row, `?days` the setting).
-fn probation_end_sql(days: &str) -> String {
-    format!("coalesce(l.probation_until, l.created_at + {days} * 86400)")
+/// The SQL of a library's probation end (`l` its row, `days` the parameter with the
+/// setting): the end the operator set, else `days` after its creation. With 0 days the
+/// hub has no probation, whatever was set by hand: it ended when it began. Everything
+/// that asks about probation goes by this end (V3 Phase 56.11).
+pub(super) fn probation_end_sql(days: &str) -> String {
+    format!(
+        "CASE WHEN {days} = 0 THEN l.created_at
+              ELSE coalesce(l.probation_until, l.created_at + {days} * 86400) END"
+    )
 }
 
 /// The standing of `library` under `config`.

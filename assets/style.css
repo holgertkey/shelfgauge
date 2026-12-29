@@ -2133,6 +2133,36 @@ button.small.primary {
   margin: 0;
 }
 
+/* The library's way on its hub: a mark, then the step. */
+.hub-steps li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  margin: 0 0 0.6rem;
+}
+
+.hub-limits {
+  width: 100%;
+  margin: 0 0 0.75rem;
+  border-collapse: collapse;
+}
+
+.hub-limits th,
+.hub-limits td {
+  padding: 0.35rem 0.75rem 0.35rem 0;
+  text-align: left;
+  vertical-align: baseline;
+  border-bottom: 1px solid var(--border);
+}
+
+.hub-limits tbody th {
+  font-weight: normal;
+}
+
+.hub-limits + .hint {
+  margin-bottom: 1rem;
+}
+
 /* ---------- Settings ---------- */
 
 .settings-notice {

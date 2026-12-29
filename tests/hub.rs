@@ -6508,6 +6508,131 @@ async fn the_operator_sees_the_limits_in_force_during_probation() {
     assert_eq!((quotas.max_bytes, accounts), (1 << 20, 16));
 }
 
+/// The library is told its limits now and after its time as a new one (V3 Phase
+/// 56.11), its own quotas included, and its days online.
+#[tokio::test]
+async fn the_state_has_the_limits_now_and_after_probation() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_days = 14;
+        c.libraries.probation_max_bytes = 2048;
+        c.libraries.probation_max_members = 3;
+        c.libraries.probation_invites_per_day = 1;
+        c.libraries.invites_per_day = 2;
+        c.libraries.established_active_days = 5;
+        c.quotas.max_bytes = 1 << 20;
+        c.quotas.max_publications = 300;
+        c.limits.max_blob_bytes = 1024;
+    });
+    let lib = hub.library("smiths").await;
+    let state = || hub.get("/api/library/state", Some(&lib.token));
+    let new = json!({
+        "max_bytes": 2048,
+        "max_publications": 300,
+        "max_accounts": 3,
+        "invites_per_day": 1,
+        "writes_out": false,
+        "takes_requests": false,
+    });
+    let after = json!({
+        "max_bytes": 1 << 20,
+        "max_publications": 300,
+        "max_accounts": 16,
+        "invites_per_day": 2,
+        "writes_out": true,
+        "takes_requests": true,
+    });
+    let first = state().await.json();
+    assert_eq!(first["limits"], new);
+    assert_eq!(first["limits_after"], after);
+    assert_eq!(first["established_active_days"], 5);
+
+    // Its own quotas: below the cap of a new library in one, above the hub's in the other.
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    let own = shelfgauge::hub::LibraryQuotas {
+        max_bytes: Some(1 << 30),
+        max_publications: Some(7),
+    };
+    hub.state.hub().set_library_quotas(id, &own).unwrap();
+    let with_own = state().await.json();
+    assert_eq!(with_own["limits"]["max_bytes"], 2048);
+    assert_eq!(with_own["limits"]["max_publications"], 7);
+    assert_eq!(with_own["limits_after"]["max_bytes"], 1 << 30);
+    assert_eq!(with_own["limits_after"]["max_publications"], 7);
+
+    hub.advance(14 * DAY);
+    let over = state().await.json();
+    assert!(over["limits_after"].is_null());
+    assert_eq!(over["limits"], with_own["limits_after"]);
+    // What older libraries read stays, and says the same.
+    for key in ["max_bytes", "max_publications", "max_accounts"] {
+        assert_eq!(over["quotas"][key], over["limits"][key], "{key}");
+    }
+    assert_eq!(over["invites_per_day"], over["limits"]["invites_per_day"]);
+    hub.advance(1);
+    assert_eq!(state().await.json()["active_days"], 2);
+}
+
+/// 0 everywhere: no limit, no probation, no days to count.
+#[tokio::test]
+async fn the_state_of_a_hub_without_limits() {
+    let hub = TestHub::new(|c| {
+        c.libraries.unused_library_days = 0;
+        c.libraries.established_active_days = 0;
+        c.quotas.max_bytes = 0;
+        c.quotas.max_publications = 0;
+    });
+    let lib = hub.library("smiths").await;
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert!(state["probation_until"].is_null());
+    assert!(state["limits_after"].is_null());
+    assert!(state["unused_delete_at"].is_null());
+    assert_eq!(state["established_active_days"], 0);
+    assert_eq!(state["limits"]["max_bytes"], 0);
+    assert_eq!(state["limits"]["max_publications"], 0);
+    assert_eq!(state["limits"]["invites_per_day"], 0);
+    assert_eq!(state["limits"]["writes_out"], true);
+    assert_eq!(state["limits"]["takes_requests"], true);
+}
+
+/// `probation_days = 0` means no probation everywhere, also for a library whose end the
+/// operator had set by hand (V3 Phase 56.11).
+#[tokio::test]
+async fn a_hub_without_probation_has_none_also_with_an_end_set_by_hand() {
+    let hub = TestHub::new(|c| {
+        c.libraries.probation_max_members = 2;
+        c.libraries.probation_invites_per_day = 1;
+        c.libraries.established_active_days = 0;
+    });
+    let lib = hub.library("smiths").await;
+    let id = hub.state.hub().libraries().unwrap()[0].id;
+    // Nothing to extend here: the operator is told, the library is not.
+    assert!(
+        hub.state
+            .hub()
+            .set_probation(id, Some(5), "watch it", hub.now())
+            .is_err()
+    );
+    // As written while the hub had one.
+    rusqlite::Connection::open(hub.dir.path().join("hub.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE libraries SET probation_until = ?1",
+            [hub.now() + 5 * DAY],
+        )
+        .unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert!(state["probation_until"].is_null(), "{state}");
+    assert!(state["notices"].as_array().unwrap().is_empty());
+    assert_eq!(state["quotas"]["max_accounts"], 16);
+    hub.member(&lib, "olga", 1).await;
+    hub.member(&lib, "ivan", 2).await;
+    assert_eq!(hub.state.hub().counts(hub.now()).unwrap().in_probation, 0);
+    // The daily run sees it the same way.
+    hub.state.hub().expire(hub.now()).unwrap();
+    let state = hub.get("/api/library/state", Some(&lib.token)).await.json();
+    assert_eq!(state["established"], true);
+}
+
 // V3 Phase 48: library keys, address lookup, the card.
 
 mod lookup {
