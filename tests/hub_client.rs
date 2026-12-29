@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::http::{Method, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::hub::{Lib, TestHub};
+use common::hub::{Lib, TestHub, outsider};
 use shelfgauge::hub_client::keys::{self, AccountKey, PersonalKey};
 use shelfgauge::profiles::ProfileId;
 use shelfgauge::publication::format::{BlobPath, Envelope, KeyHeader, Manifest};
@@ -4646,44 +4646,6 @@ async fn the_library_opens_its_mailbox_in_its_session() {
     );
     let seq: i64 = lib.value("SELECT mailbox_seq FROM hub_library");
     assert_eq!(seq, 4, "copy, its deletion, r1, its withdrawal");
-}
-
-/// An outsider of the library `handle` (its owner `name`, with a paired device): the
-/// device's token and the account's public id.
-async fn outsider(hub: &TestHub, handle: &str, name: &str) -> (String, shelfgauge::hub::AccountId) {
-    let (status, created) = hub
-        .api(
-            Method::POST,
-            "libraries",
-            None,
-            Some(serde_json::json!({
-                "handle": handle, "owner_name": name, "invite": hub.invite(),
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let owner = created["token"].as_str().unwrap().to_owned();
-    let (_, pairing) = hub
-        .api(
-            Method::POST,
-            "pairings",
-            Some(&owner),
-            Some(serde_json::json!({ "payload": "c2xvdHM" })),
-        )
-        .await;
-    let (status, paired) = hub
-        .api(
-            Method::POST,
-            "pair",
-            None,
-            Some(serde_json::json!({ "secret": pairing["secret"] })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{paired}");
-    (
-        paired["token"].as_str().unwrap().to_owned(),
-        paired["account"].as_str().unwrap().parse().unwrap(),
-    )
 }
 
 /// A person asking a library for its catalog, as the reader does (V3 Phase 50).

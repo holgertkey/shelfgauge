@@ -665,7 +665,8 @@ looked up.
 
 **Other hubs** (`[network]`, since 0.29): this hub and others exchange signed calls, so
 that their people can find each other's libraries by the address (`smiths@other.example`).
-For now only the look-up of a library goes between hubs.
+Between hubs go the look-up of a library, requests to it and its answers. The hub reader
+sends requests to libraries of other hubs only in a later version.
 
 - **The name.** Other hubs know this one by `network.name`, the right part of its people's
   addresses. Empty means the entry of `server.allowed_hosts`, if there is exactly one. With
@@ -688,14 +689,21 @@ For now only the look-up of a library goes between hubs.
   environment and follows no redirects. The server needs outgoing HTTPS. `private_peers`
   names hubs exempt from this, for a home network; do not put a name there that you do not
   run yourself.
-- **Limits.** `requests_per_peer_per_day` (1000) for one hub's calls to this one,
+- **Requests.** Your hub passes a person's sealed request on and vouches for who sent it;
+  the other hub does the same for its people. Their requests come only to libraries whose
+  program reads them, count like those of people here (`[lending]`), and those of one hub
+  fill at most a quarter of a library's mailbox. A library's answers go back the same way.
+- **Limits.** `requests_per_peer_per_day` (1000) for one hub's look-ups and new requests to
+  this one (its answers, withdrawals and removals have ten times that, apart),
   `requests_per_account_per_day` (50) for one person here, `new_peers_per_day` (50) for
   hubs met for the first time, counted apart for your people and for strangers
   (a hub you allowed is not counted). One person, and strangers at one address, meet at most
   20 new hubs a day. New
   libraries reach other hubs after their probation.
-- **What the other hub learns:** this hub's name and address, and the handle looked up, not
-  who asked.
+- **What the other hub learns:** of a look-up this hub's name and address and the handle
+  looked up, not who asked. Of a request the sender's address, their and their library's
+  numbers on this hub, the library asked and the times. The request itself is sealed. It is
+  kept there by that hub's rules, not by yours: say so in your terms of use.
 
 **Libraries' mailboxes** (`[lending]`): a signed-in reader writes to another library
 on this hub (for now a request for access to its catalog, sealed to the library's

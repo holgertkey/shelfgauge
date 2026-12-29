@@ -2238,8 +2238,9 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
 
 ### Exchange between hubs (V3 Phase 58, for 0.29.0)
 
-`hub::network`; the core's part is `shelfgauge_core::network`. For now one operation goes
-between hubs, `lookup`; requests, answers and letters follow (Phases 58.1, 58.2).
+`hub::network` (names, keys, calls) and `hub::remote` (requests and answers); the core's part
+is `shelfgauge_core::network`. Between hubs go `lookup` and, since Phase 58.1, `mailbox`,
+`withdraw`, `reply`, `keep`, `release` and `revoke`; letters follow (Phase 58.2).
 
 - **The name** (`HubConfig::network_name`): `[network] name`, else the only entry of
   `allowed_hosts`; `None` (no exchange) with `exchange = "off"`, below a `base_path` or
@@ -2272,6 +2273,25 @@ between hubs, `lookup`; requests, answers and letters follow (Phases 58.1, 58.2)
   names below it.
 - **`[network] private_peers`** lifts the address and port rules for the hubs it names; on
   loopback they are called over plain HTTP (`tests/network.rs`).
+- **Requests to another hub** (Phase 58.1, `hub::remote`; no reader sends them yet).
+  `POST /api/mailbox` with `hub`: the person's hub checks them (probation, the day, the mail
+  pause), registers the reply token, stamps the ids and address and passes the sealed record
+  on. The library's hub keeps the sender in `remote_accounts` (schema V21; an id always
+  with its hub) and applies its limits per person again; one hub's people fill at most a
+  quarter of a mailbox. Only libraries that say `remote=1` on `library/pending` get such
+  records (`libraries.takes_remote`), the others are `closed`: an older one would delete what
+  it cannot open. After `peer_unreachable` the same record may be sent again: the token
+  stays, and the answer says `handled` when the library handled the record since.
+- **Answers from another hub:** a reply token is held on both hubs, each naming the other
+  end. `POST /api/reply` finds the token here and passes the record on; the account's hub
+  takes it only from the hub and library the token was given to. `reply-tokens/keep` asks
+  each account's hub, which decides: a token it leaves out goes here too, a hub that gives no
+  answer changes nothing. `release` and `tokens/revoke` end the token here at once and tell
+  the other hub once, without waiting; a lost call is made good by the next `keep` or the
+  token's expiry, and so is an account deleted at home. Only a token that is gone is `401`
+  for the library; every other refusal of that hub is `424`.
+- **Two allowances per hub and day:** `requests_per_peer_per_day` for look-ups and new
+  records, ten times that for the rest, so a used-up day holds up no removal.
 - **No queue:** `peer_unreachable` means *unknown*; the caller repeats. No error between
   hubs is `401`, which would sign a person's device out.
 - **Ids of another hub:** a hub makes up its ids, so it could claim any. What is kept or
@@ -2285,10 +2305,9 @@ between hubs, `lookup`; requests, answers and letters follow (Phases 58.1, 58.2)
   hub (`424`, `hub_denied`, `hub_key_changed`; `ClientError::is_other_hub`) holds up only
   that person. Removals and unblocks run before the answers, a block does not wait for its
   answer, a changed audience key becomes current without the people whose hub is silent
-  (they get it later), and no such error ends a grant. No hub sends these errors to a
-  library yet.
-- **`POST /api/library/lookup`** still answers `other_hub`: a library trusts by id, and must
-  keep network ids first (Phase 58.1).
+  (they get it later), and no such error ends a grant.
+- **`POST /api/library/lookup`** answers for a library of another hub, with `hub`, only when
+  the body says `remote: true`: an older library would trust the bare id.
 
 ### Deployment of the public hub
 

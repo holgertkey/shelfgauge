@@ -18,7 +18,7 @@ use shelfgauge::hub::network::{Envelope, FORWARD_PATH, FORWARD_VERSION, Rule, SI
 use shelfgauge_core::card::{Found, Verdict, judge};
 use shelfgauge_core::crypto::{SignLabel, SigningKey, sign};
 
-use common::hub::{Lib, TestHub};
+use common::hub::{Lib, TestHub, outsider};
 
 fn now() -> i64 {
     shelfgauge::annotations::now()
@@ -684,5 +684,621 @@ async fn nobody_uses_up_the_new_hubs_alone() {
         lookup(&hub, &olga.token, &address).await,
         StatusCode::NOT_FOUND,
         "no_such_address",
+    );
+}
+
+/// A sealed record of generation 1 (the hub reads no more of it).
+fn sealed_record() -> String {
+    use shelfgauge_core::crypto::SealKey;
+    use shelfgauge_core::mailbox::{ACCESS_REQUEST, Envelope, seal};
+    let envelope = Envelope {
+        kind: ACCESS_REQUEST,
+        library: &[1; 16],
+        sender: &[2; 16],
+        record_id: "any",
+    };
+    let key = SealKey::from_seed([3; 32]).public();
+    URL_SAFE_NO_PAD.encode(seal(&key, 1, &envelope, b"{}", [4; 32]).unwrap())
+}
+
+fn hash_of(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
+}
+
+/// A library that takes requests, also of other hubs.
+struct Lender {
+    lib: Lib,
+    id: String,
+    token: String,
+}
+
+impl Lender {
+    async fn on(hub: &TestHub) -> Self {
+        let lib = Lib::registered(hub).await;
+        let mode = [("action", "mode"), ("mode", "on_request")];
+        lib.post("/settings/hub", &mode).await;
+        publish(&lib).await;
+        let library = lib.hub_library();
+        let this = Self {
+            id: library.library_id.to_string(),
+            token: library.token.as_str().to_owned(),
+            lib,
+        };
+        let (status, _) = this.get(hub, "library/pending?remote=1").await;
+        assert_eq!(status, StatusCode::OK);
+        this
+    }
+
+    async fn get(&self, hub: &TestHub, route: &str) -> (StatusCode, Value) {
+        hub.api(Method::GET, route, Some(&self.token), None).await
+    }
+
+    async fn post(&self, hub: &TestHub, route: &str, body: Value) -> (StatusCode, Value) {
+        hub.api(Method::POST, route, Some(&self.token), Some(body))
+            .await
+    }
+
+    /// The live records of its mailbox.
+    async fn mailbox(&self, hub: &TestHub) -> Vec<Value> {
+        let (status, page) = self.get(hub, "library/mailbox?since=0").await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let records = page["records"].as_array().unwrap();
+        (records.iter().filter(|r| !r["data"].is_null()))
+            .cloned()
+            .collect()
+    }
+
+    /// The hashes `keep` answers for `tokens`, with their expiry.
+    async fn keep(&self, hub: &TestHub, tokens: &[&str]) -> Vec<(String, i64)> {
+        let hashes: Vec<_> = tokens.iter().map(|t| hash_of(t)).collect();
+        let route = "library/reply-tokens/keep";
+        let (status, kept) = self.post(hub, route, json!({ "hashes": hashes })).await;
+        assert_eq!(status, StatusCode::OK, "{kept}");
+        (kept["tokens"].as_array().unwrap().iter())
+            .map(|t| {
+                let hash = t["hash"].as_str().unwrap().to_owned();
+                (hash, t["expires_at"].as_i64().unwrap())
+            })
+            .collect()
+    }
+
+    /// Writes with the reply token `token`.
+    async fn reply(&self, hub: &TestHub, token: &str, id: &str) -> (StatusCode, Value) {
+        let body = json!({ "id": id, "data": URL_SAFE_NO_PAD.encode(b"answer") });
+        hub.api(Method::POST, "reply", Some(token), Some(body))
+            .await
+    }
+}
+
+/// The hub's database.
+fn database(hub: &TestHub) -> rusqlite::Connection {
+    rusqlite::Connection::open(hub._dir.path().join("hub.sqlite")).unwrap()
+}
+
+/// How many reply tokens the hub holds.
+fn token_count(hub: &TestHub) -> i64 {
+    (database(hub).query_row("SELECT count(*) FROM reply_tokens", [], |r| r.get(0))).unwrap()
+}
+
+/// A signed-in person of `hub`.
+struct Asker {
+    account: String,
+    token: String,
+}
+
+impl Asker {
+    /// `olga` of the library `handle`.
+    async fn of(hub: &TestHub, handle: &str) -> Self {
+        let (token, account) = outsider(hub, handle, "olga").await;
+        Self {
+            account: account.to_string(),
+            token,
+        }
+    }
+
+    async fn on(hub: &TestHub) -> Self {
+        Self::of(hub, "brothers").await
+    }
+
+    async fn post(&self, hub: &TestHub, route: &str, body: Value) -> (StatusCode, Value) {
+        hub.api(Method::POST, route, Some(&self.token), Some(body))
+            .await
+    }
+
+    /// Asks the library `library` of the hub `to` with the reply token `reply`.
+    async fn ask(
+        &self,
+        hub: &TestHub,
+        (library, to): (&str, &str),
+        id: &str,
+        reply: &str,
+    ) -> (StatusCode, Value) {
+        let body = json!({
+            "hub": to, "library": library, "kind": "access_request", "id": id,
+            "data": sealed_record(), "reply": hash_of(reply),
+        });
+        self.post(hub, "mailbox", body).await
+    }
+
+    /// What was written into the account with reply tokens and is live.
+    async fn inbox(&self, hub: &TestHub) -> usize {
+        let records = hub.records(&self.token).await;
+        (records
+            .iter()
+            .filter(|(k, _, d)| k == "inbox" && d.is_some()))
+        .count()
+    }
+}
+
+/// Waits until `done` (a call between hubs nobody waits for).
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..100 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("not done: {what}");
+}
+
+/// A request goes into a mailbox of another hub with its sender's stamp, and the answers
+/// come back into the account, until either side ends it.
+#[tokio::test]
+async fn a_request_goes_to_another_hub_and_the_answers_come_back() {
+    let (one, two) = two_hubs().await;
+    let asker = Asker::on(&one).await;
+    let lender = Lender::on(&two).await;
+    let there = (lender.id.as_str(), two.name.as_str());
+    let (status, first) = asker.ask(&one, there, "r1", "token-1").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert!(first["expires_at"].as_i64().unwrap() > now());
+
+    let records = lender.mailbox(&two).await;
+    assert_eq!(records.len(), 1);
+    let library: String = database(&one)
+        .query_row("SELECT lower(hex(public_id)) FROM libraries", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let sender = json!({
+        "hub": one.name, "account": asker.account, "library": library,
+        "address": "olga.brothers",
+    });
+    assert_eq!(records[0]["sender"], sender);
+
+    // The first answer may have been lost: the same request again is one request.
+    assert_eq!(asker.ask(&one, there, "r1", "token-1").await.1, first);
+    assert_eq!(lender.mailbox(&two).await.len(), 1);
+    refused(
+        asker.ask(&one, there, "r2", "token-2").await,
+        StatusCode::CONFLICT,
+        "request_open",
+    );
+
+    // The answer, the same once more, and its deletion.
+    for _ in 0..2 {
+        let (status, answer) = lender.reply(&two, "token-1", "a1").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(asker.inbox(&one).await, 1);
+    }
+    let gone = json!({ "id": "a1" });
+    let (status, deleted) = two
+        .api(Method::POST, "reply/delete", Some("token-1"), Some(gone))
+        .await;
+    assert_eq!(
+        (status, &deleted["deleted"]),
+        (StatusCode::OK, &json!(true))
+    );
+    assert_eq!(asker.inbox(&one).await, 0);
+
+    // The library handled the request; sent again it does not wait again.
+    let ids = json!({ "ids": ["r1"] });
+    lender.post(&two, "library/mailbox/delete", ids).await;
+    let (status, again) = asker.ask(&one, there, "r1", "token-1").await;
+    assert_eq!((status, &again["handled"]), (StatusCode::OK, &json!(true)));
+    assert_eq!(lender.mailbox(&two).await.len(), 0);
+
+    // A grant's token lives on.
+    let kept = lender.keep(&two, &["token-1", "token-2"]).await;
+    assert_eq!(kept.len(), 1, "the refused request's token is not known");
+    assert!(kept[0].1 > first["expires_at"].as_i64().unwrap());
+
+    // The person ends it: their hub tells the other one.
+    let hash = json!({ "hash": hash_of("token-1") });
+    let (_, revoked) = asker.post(&one, "tokens/revoke", hash).await;
+    assert_eq!(revoked["revoked"], true);
+    until("the library's hub knows", async || {
+        let (_, given) = lender.get(&two, "library/reply-tokens").await;
+        given["tokens"] == json!([])
+    })
+    .await;
+    refused(
+        lender.reply(&two, "token-1", "a2").await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+    );
+
+    // Withdrawn, and ended by the library.
+    asker.ask(&one, there, "r3", "token-3").await;
+    let body = json!({
+        "hub": two.name, "library": lender.id, "id": "r3", "reply": hash_of("token-3"),
+    });
+    let (_, withdrawn) = asker.post(&one, "mailbox/withdraw", body).await;
+    assert_eq!(withdrawn["withdrawn"], true);
+    assert_eq!(lender.mailbox(&two).await.len(), 0);
+    asker.ask(&one, there, "r4", "token-4").await;
+    assert_eq!(lender.reply(&two, "token-4", "a1").await.0, StatusCode::OK);
+    let hashes = json!({ "hashes": [hash_of("token-4")] });
+    let (_, released) = lender
+        .post(&two, "library/reply-tokens/release", hashes)
+        .await;
+    assert_eq!(released["released"], 1);
+    let hash = json!({ "hash": hash_of("token-4") });
+    until("the person's hub knows", async || token_count(&one) == 0).await;
+    let (_, revoked) = asker.post(&one, "tokens/revoke", hash).await;
+    assert_eq!(revoked["revoked"], false);
+}
+
+/// A library that did not say it reads records of other hubs gets none, and one's own
+/// checks come before any call.
+#[tokio::test]
+async fn an_older_library_takes_no_request_of_another_hub() {
+    let (one, two) = two_hubs().await;
+    let asker = Asker::on(&one).await;
+    let lender = Lender::on(&two).await;
+    let there = (lender.id.as_str(), two.name.as_str());
+    let older = |takes| {
+        let db = database(&two);
+        db.execute("UPDATE libraries SET takes_remote = ?1", [takes])
+            .unwrap();
+    };
+    older(0);
+    refused(
+        asker.ask(&one, there, "r1", "token-1").await,
+        StatusCode::FORBIDDEN,
+        "closed",
+    );
+    assert_eq!(token_count(&one), 0);
+    older(1);
+    let nowhere = "00112233445566778899aabbccddeeff";
+    refused(
+        asker.ask(&one, (nowhere, &two.name), "r1", "token-1").await,
+        StatusCode::NOT_FOUND,
+        "no_such_address",
+    );
+    refused(
+        asker
+            .ask(&one, (&lender.id, "Not a hub"), "r1", "token-1")
+            .await,
+        StatusCode::NOT_FOUND,
+        "no_such_address",
+    );
+    // This hub's own name is this hub.
+    refused(
+        asker
+            .ask(&one, (&lender.id, &one.name), "r1", "token-1")
+            .await,
+        StatusCode::NOT_FOUND,
+        "no_such_address",
+    );
+}
+
+/// A silent hub ends nobody's token, and one deleted at home does.
+#[tokio::test]
+async fn a_token_ends_only_when_its_own_hub_says_so() {
+    let (one, two) = two_hubs().await;
+    let asker = Asker::on(&one).await;
+    let lender = Lender::on(&two).await;
+    let there = (lender.id.as_str(), two.name.as_str());
+    asker.ask(&one, there, "r1", "token-1").await;
+    let before = lender.keep(&two, &["token-1"]).await;
+    assert_eq!(before.len(), 1);
+
+    // The account's library stops: neither gone nor the library's own trouble.
+    let db = database(&one);
+    let state = |state: &str| {
+        db.execute("UPDATE libraries SET state = ?1", [state])
+            .unwrap()
+    };
+    state("suspended");
+    refused(
+        lender.reply(&two, "token-1", "a1").await,
+        StatusCode::FAILED_DEPENDENCY,
+        "peer_refused",
+    );
+    state("active");
+    assert_eq!(lender.reply(&two, "token-1", "a1").await.0, StatusCode::OK);
+
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    db.execute("DELETE FROM accounts", []).unwrap();
+    assert_eq!(lender.keep(&two, &["token-1"]).await, []);
+    let (_, given) = lender.get(&two, "library/reply-tokens").await;
+    assert_eq!(given["tokens"], json!([]));
+
+    let other = Asker::of(&one, "cousins").await;
+    let (status, asked) = other.ask(&one, there, "r2", "token-2").await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let before = lender.keep(&two, &["token-2"]).await;
+    one.stop().await;
+    assert_eq!(lender.keep(&two, &["token-2"]).await, before);
+    refused(
+        lender.reply(&two, "token-2", "a1").await,
+        StatusCode::FAILED_DEPENDENCY,
+        "peer_unreachable",
+    );
+    assert_eq!(lender.keep(&two, &["token-2"]).await, before);
+}
+
+impl Fake {
+    /// A call `op` of this hub to `to`.
+    fn call(&self, to: &TestHub, op: &str, body: Value) -> Envelope {
+        Envelope {
+            op: op.into(),
+            body,
+            ..self.envelope(to, "x")
+        }
+    }
+
+    /// A request of the made-up person `account` into the mailbox of `library`.
+    fn request(&self, to: &TestHub, library: &str, account: &str, id: &str) -> Envelope {
+        let body = json!({
+            "library": library, "kind": "access_request", "id": id, "data": sealed_record(),
+            "reply": hash_of(id),
+            "sender": { "account": account, "library": "ab".repeat(16), "address": "eve.far" },
+        });
+        self.call(to, "mailbox", body)
+    }
+}
+
+/// What a hostile hub sends reaches neither others' tokens nor others' people, whatever
+/// ids it claims, and fills only its part of a mailbox.
+#[tokio::test]
+async fn a_hub_speaks_only_for_its_own_people() {
+    let fake = Fake::start().await;
+    let fourth = 4 * 200;
+    let hub = hub_with(&[&fake.name], |c| {
+        c.lending.max_mailbox_bytes = fourth;
+        c.lending.access_requests_per_day = 2;
+    })
+    .await;
+    let lender = Lender::on(&hub).await;
+    let local = Asker::on(&hub).await;
+    let body = json!({
+        "library": lender.id, "kind": "access_request", "id": "mine",
+        "data": sealed_record(), "reply": hash_of("token-local"),
+    });
+    let (status, asked) = local.post(&hub, "mailbox", body).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+
+    // In the name of a local person's id: another person, with a request of their own.
+    let (status, taken) = send(
+        &hub,
+        &fake.request(&hub, &lender.id, &local.account, "f1"),
+        1,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{taken}");
+    let senders: Vec<_> = (lender.mailbox(&hub).await.iter())
+        .map(|r| (r["sender"]["account"].clone(), r["sender"]["hub"].clone()))
+        .collect();
+    let account = json!(local.account);
+    assert_eq!(
+        senders,
+        [
+            (account.clone(), Value::Null),
+            (account.clone(), json!(fake.name))
+        ]
+    );
+    // Neither withdraws the other's.
+    let withdraw = json!({ "library": lender.id, "id": "mine", "account": local.account });
+    let (_, answer) = send(&hub, &fake.call(&hub, "withdraw", withdraw), 1).await;
+    assert_eq!(answer["withdrawn"], false);
+    // A local person's record id is taken.
+    refused(
+        send(
+            &hub,
+            &fake.request(&hub, &lender.id, &"cd".repeat(16), "mine"),
+            1,
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "record_id_used",
+    );
+
+    // Blocked is the person of that hub, not the one here.
+    let route = format!("library/blocks/{}?hub={}", local.account, fake.name);
+    let (status, _) = hub
+        .api(Method::PUT, &route, Some(&lender.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left = lender.mailbox(&hub).await;
+    assert_eq!((left.len(), &left[0]["id"]), (1, &json!("mine")));
+    let (_, blocks) = lender.get(&hub, "library/blocks").await;
+    assert_eq!(blocks["blocks"].as_array().unwrap().len(), 1);
+    assert_eq!(blocks["blocks"][0]["hub"], fake.name);
+    assert_eq!(blocks["blocks"][0]["address"], "eve.far");
+    refused(
+        send(
+            &hub,
+            &fake.request(&hub, &lender.id, &local.account, "f2"),
+            1,
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "blocked",
+    );
+    let (status, _) = hub
+        .api(Method::DELETE, &route, Some(&lender.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = hub
+        .api(Method::DELETE, &route, Some(&lender.token), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The day of that person, not of their hub.
+    let of = |account: &str, id: &str| fake.request(&hub, &lender.id, account, id);
+    assert_eq!(
+        send(&hub, &of(&local.account, "f3"), 1).await.0,
+        StatusCode::OK
+    );
+    refused(
+        send(&hub, &of(&local.account, "f4"), 1).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+    );
+    // A quarter of the mailbox for all people it can invent.
+    let mut kept = 1;
+    let full = loop {
+        let answer = send(&hub, &of(&format!("{kept:032x}"), &format!("g{kept}")), 1).await;
+        if answer.0 != StatusCode::OK {
+            break answer;
+        }
+        kept += 1;
+    };
+    refused(full, StatusCode::PAYLOAD_TOO_LARGE, "mailbox_full");
+    assert!(kept < 5, "{kept}");
+
+    // The tokens of others: a local one, and one it guesses to be its library's.
+    let library = "ab".repeat(16);
+    for token in ["token-local", "nothing"] {
+        let body = json!({
+            "library": library, "hash": hash_of(token), "id": "x",
+            "data": URL_SAFE_NO_PAD.encode(b"x"),
+        });
+        refused(
+            send(&hub, &fake.call(&hub, "reply", body), 1).await,
+            StatusCode::GONE,
+            "token_gone",
+        );
+    }
+    let tokens = json!({ "library": library, "hashes": [hash_of("token-local")] });
+    let (_, kept) = send(&hub, &fake.call(&hub, "keep", tokens.clone()), 1).await;
+    assert_eq!(kept["tokens"], json!([]));
+    send(&hub, &fake.call(&hub, "release", tokens), 1).await;
+    let revoke = json!({ "hash": hash_of("token-local") });
+    send(&hub, &fake.call(&hub, "revoke", revoke), 1).await;
+    assert_eq!(lender.keep(&hub, &["token-local"]).await.len(), 1);
+
+    // Stamps that are none.
+    for (field, value) in [
+        ("account", "zz"),
+        ("library", ""),
+        ("address", "Eve.far"),
+        ("address", "eve.far@else.example"),
+        ("address", "far"),
+    ] {
+        let mut call = of(&"ef".repeat(16), "h1");
+        call.body["sender"][field] = json!(value);
+        refused(
+            send(&hub, &call, 1).await,
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+        );
+    }
+    let mut letter = of(&"ef".repeat(16), "h2");
+    letter.body["kind"] = json!("letter");
+    refused(
+        send(&hub, &letter, 1).await,
+        StatusCode::BAD_REQUEST,
+        "unsupported",
+    );
+}
+
+/// The person's token stays while it is unknown whether the request arrived, goes with a
+/// refusal, and serves only the hub and library it was given to.
+#[tokio::test]
+async fn a_token_waits_for_a_lost_answer_and_serves_one_library() {
+    let fake = Fake::start().await;
+    let hub = hub_with(&[&fake.name], |_| {}).await;
+    let asker = Asker::on(&hub).await;
+    let library = "ab".repeat(16);
+    let there = (library.as_str(), fake.name.as_str());
+    let tokens = || token_count(&hub);
+
+    let refusal = |status, code: &str| {
+        let answer = (status, json!({ "error": code }));
+        fake.edit(|s| s.answer = answer);
+    };
+    refusal(StatusCode::FORBIDDEN, "closed");
+    refused(
+        asker.ask(&hub, there, "r1", "token-1").await,
+        StatusCode::FORBIDDEN,
+        "closed",
+    );
+    assert_eq!(tokens(), 0);
+    refusal(StatusCode::BAD_GATEWAY, "x");
+    refused(
+        asker.ask(&hub, there, "r1", "token-1").await,
+        StatusCode::FAILED_DEPENDENCY,
+        "peer_unreachable",
+    );
+    assert_eq!(tokens(), 1, "it may have arrived");
+    // A refusal of the second try says nothing of the first.
+    refusal(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    asker.ask(&hub, there, "r1", "token-1").await;
+    assert_eq!(tokens(), 1);
+    // A 401 of another hub is never the person's.
+    refusal(StatusCode::UNAUTHORIZED, "unauthorized");
+    let (status, _) = asker.ask(&hub, there, "r1", "token-1").await;
+    assert_eq!(status, StatusCode::FAILED_DEPENDENCY);
+
+    let reply = |library: &str| {
+        let body = json!({
+            "library": library, "hash": hash_of("token-1"), "id": "a1",
+            "data": URL_SAFE_NO_PAD.encode(b"x"),
+        });
+        fake.call(&hub, "reply", body)
+    };
+    refused(
+        send(&hub, &reply(&"cd".repeat(16)), 1).await,
+        StatusCode::GONE,
+        "token_gone",
+    );
+    let (status, answer) = send(&hub, &reply(&library), 1).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(asker.inbox(&hub).await, 1);
+
+    // Another hub with the same library id and token.
+    let other = Fake::start().await;
+    let db = database(&hub);
+    db.execute("UPDATE peers SET name = ?1", [&other.name])
+        .unwrap();
+    db.execute(
+        "INSERT INTO peers (name, public) VALUES (?1, ?2)",
+        rusqlite::params![
+            fake.name,
+            SigningKey::from_seed([1; 32]).public().as_slice()
+        ],
+    )
+    .unwrap();
+    refused(
+        send(&hub, &reply(&library), 1).await,
+        StatusCode::GONE,
+        "token_gone",
+    );
+}
+
+/// A library finds a library of another hub by its address, once its software says it
+/// keeps the hub with the id.
+#[tokio::test]
+async fn a_library_looks_up_a_library_of_another_hub() {
+    let (one, two) = two_hubs().await;
+    let asker = Lender::on(&one).await;
+    let found = Lender::on(&two).await;
+    let handle = found.lib.hub_library().handle;
+    let address = format!("{handle}@{}", two.name);
+    refused(
+        (asker.post(&one, "library/lookup", json!({ "address": address }))).await,
+        StatusCode::BAD_REQUEST,
+        "other_hub",
+    );
+    let body = json!({ "address": address, "remote": true });
+    let (status, answer) = asker.post(&one, "library/lookup", body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({ "library": found.id, "handle": handle, "hub": two.name })
     );
 }

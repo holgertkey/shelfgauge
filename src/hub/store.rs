@@ -23,7 +23,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V3 starts a new series (V3 concept, decision 12: a V3 hub starts empty and keeps no
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -899,6 +899,159 @@ CREATE TABLE peers (
     received   INTEGER NOT NULL DEFAULT 0,
     last_at    INTEGER
 );
+"#;
+
+/// Version 21 (V3 Phase 58.1): senders and libraries of other hubs.
+///
+/// - `remote_accounts`: people of other hubs something here refers to: the hub (`peers`),
+///   the ids and address as that hub stamped them last; swept when nothing does. An id
+///   means something only together with its hub. A number is never given twice (V11).
+/// - `mailbox`: the sender is an account of this hub or a remote one, never both.
+/// - `reply_tokens`: likewise the account a token writes into (remote on the hub of the
+///   library it was given to), and that library: of this hub, or `remote_library` of the
+///   hub `library_peer` (on the hub of the account).
+/// - `blocks`: likewise the blocked account.
+/// - `libraries.takes_remote`: set once the library's software says it reads records of
+///   other hubs; until then the hub refuses them for it, as `reads_letters` does.
+///
+/// The three tables are rebuilt as SQLite describes (a new one filled, the old one
+/// dropped, the new one renamed). Foreign keys are off meanwhile, so `reply_records`
+/// keeps its rows; `mailbox` gets its triggers after the copy, which `hub_bytes` counts
+/// already.
+const V21: &str = r#"
+CREATE TABLE remote_accounts (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
+    account BLOB    NOT NULL,
+    library BLOB    NOT NULL,
+    address TEXT    NOT NULL,
+    seen_at INTEGER NOT NULL,
+    UNIQUE (peer_id, account)
+);
+
+ALTER TABLE libraries ADD COLUMN takes_remote INTEGER NOT NULL DEFAULT 0
+    CHECK (takes_remote IN (0, 1));
+
+CREATE TABLE new_mailbox (
+    library_id             INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    record_id              TEXT    NOT NULL,
+    kind                   TEXT    NOT NULL,
+    sender_account_id      INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    sender_remote          INTEGER REFERENCES remote_accounts (id) ON DELETE CASCADE,
+    seq                    INTEGER NOT NULL,
+    data                   BLOB,
+    created_at             INTEGER NOT NULL,
+    expires_at             INTEGER NOT NULL,
+    reply_hash             BLOB,
+    sender_mail_generation INTEGER,
+    sender_mail_public     BLOB,
+    PRIMARY KEY (library_id, record_id),
+    CHECK ((sender_account_id IS NULL) <> (sender_remote IS NULL))
+) WITHOUT ROWID;
+
+INSERT INTO new_mailbox (library_id, record_id, kind, sender_account_id, seq, data,
+                         created_at, expires_at, reply_hash, sender_mail_generation,
+                         sender_mail_public)
+SELECT library_id, record_id, kind, sender_account_id, seq, data, created_at, expires_at,
+       reply_hash, sender_mail_generation, sender_mail_public
+FROM mailbox;
+
+DROP TABLE mailbox;
+ALTER TABLE new_mailbox RENAME TO mailbox;
+
+CREATE UNIQUE INDEX mailbox_seq ON mailbox (library_id, seq);
+
+CREATE UNIQUE INDEX mailbox_open_request ON mailbox (library_id, sender_account_id)
+    WHERE kind = 'access_request' AND data IS NOT NULL AND sender_account_id IS NOT NULL;
+
+CREATE UNIQUE INDEX mailbox_open_remote ON mailbox (library_id, sender_remote)
+    WHERE kind = 'access_request' AND data IS NOT NULL AND sender_remote IS NOT NULL;
+
+CREATE INDEX mailbox_sender ON mailbox (sender_account_id);
+
+CREATE INDEX mailbox_remote ON mailbox (sender_remote) WHERE sender_remote IS NOT NULL;
+
+CREATE INDEX mailbox_expires ON mailbox (expires_at);
+
+CREATE TRIGGER mailbox_added AFTER INSERT ON mailbox BEGIN
+    UPDATE hub_bytes SET bytes = bytes + coalesce(length(NEW.data), 0) WHERE id = 1;
+END;
+
+CREATE TRIGGER mailbox_changed AFTER UPDATE OF data ON mailbox BEGIN
+    UPDATE hub_bytes
+    SET bytes = bytes - coalesce(length(OLD.data), 0) + coalesce(length(NEW.data), 0)
+    WHERE id = 1;
+END;
+
+CREATE TRIGGER mailbox_removed AFTER DELETE ON mailbox BEGIN
+    UPDATE hub_bytes SET bytes = bytes - coalesce(length(OLD.data), 0) WHERE id = 1;
+END;
+
+CREATE TABLE new_reply_tokens (
+    hash           BLOB    PRIMARY KEY,
+    account_id     INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    remote_account INTEGER REFERENCES remote_accounts (id) ON DELETE CASCADE,
+    library_id     INTEGER REFERENCES libraries (id) ON DELETE CASCADE,
+    library_peer   INTEGER REFERENCES peers (id) ON DELETE CASCADE,
+    remote_library BLOB,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL,
+    CHECK ((account_id IS NULL) <> (remote_account IS NULL)),
+    CHECK ((library_id IS NULL) <> (library_peer IS NULL)),
+    CHECK ((library_peer IS NULL) = (remote_library IS NULL)),
+    CHECK (account_id IS NOT NULL OR library_id IS NOT NULL)
+) WITHOUT ROWID;
+
+INSERT INTO new_reply_tokens (hash, account_id, library_id, created_at, expires_at)
+SELECT hash, account_id, library_id, created_at, expires_at FROM reply_tokens;
+
+DROP TABLE reply_tokens;
+ALTER TABLE new_reply_tokens RENAME TO reply_tokens;
+
+CREATE INDEX reply_tokens_account ON reply_tokens (account_id);
+
+CREATE INDEX reply_tokens_remote ON reply_tokens (remote_account)
+    WHERE remote_account IS NOT NULL;
+
+CREATE INDEX reply_tokens_library ON reply_tokens (library_id);
+
+CREATE INDEX reply_tokens_peer ON reply_tokens (library_peer) WHERE library_peer IS NOT NULL;
+
+CREATE TABLE new_blocks (
+    id              INTEGER PRIMARY KEY,
+    blocker_library INTEGER REFERENCES libraries (id) ON DELETE CASCADE,
+    blocker_account INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    blocked_account INTEGER REFERENCES accounts (id) ON DELETE CASCADE,
+    blocked_remote  INTEGER REFERENCES remote_accounts (id) ON DELETE CASCADE,
+    pattern         TEXT    CHECK (pattern IS NULL),
+    created_at      INTEGER NOT NULL,
+    CHECK ((blocker_library IS NULL) <> (blocker_account IS NULL)),
+    CHECK ((blocked_account IS NOT NULL) + (blocked_remote IS NOT NULL)
+           + (pattern IS NOT NULL) = 1)
+);
+
+INSERT INTO new_blocks (id, blocker_library, blocker_account, blocked_account, created_at)
+SELECT id, blocker_library, blocker_account, blocked_account, created_at FROM blocks;
+
+DROP TABLE blocks;
+ALTER TABLE new_blocks RENAME TO blocks;
+
+CREATE UNIQUE INDEX blocks_by_library ON blocks (blocker_library, blocked_account)
+    WHERE blocker_library IS NOT NULL;
+
+CREATE UNIQUE INDEX blocks_by_account ON blocks (blocker_account, blocked_account)
+    WHERE blocker_account IS NOT NULL;
+
+CREATE UNIQUE INDEX blocks_remote_by_library ON blocks (blocker_library, blocked_remote)
+    WHERE blocker_library IS NOT NULL AND blocked_remote IS NOT NULL;
+
+CREATE UNIQUE INDEX blocks_remote_by_account ON blocks (blocker_account, blocked_remote)
+    WHERE blocker_account IS NOT NULL AND blocked_remote IS NOT NULL;
+
+CREATE INDEX blocks_blocked ON blocks (blocked_account);
+
+CREATE INDEX blocks_blocked_remote ON blocks (blocked_remote)
+    WHERE blocked_remote IS NOT NULL;
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):
@@ -5818,6 +5971,219 @@ mod tests {
             catalog_blob_if(&conn, two.library, "index", Some(&etag)).unwrap(),
             CatalogRead::Blob(..)
         ));
+    }
+
+    /// The rows of `sql`, each as its values' debug text.
+    fn dump(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |r| {
+            (0..columns)
+                .map(|i| Ok(format!("{:?}", r.get_ref(i)?)))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|v| v.join("|"))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn version_21_keeps_mailboxes_tokens_and_blocks() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::storage::configure(&conn).unwrap();
+        migrations::apply(&mut conn, &MIGRATIONS[..20]).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        let (one, two) = (old_library(&conn, "one", 0), old_library(&conn, "two", 0));
+        conn.execute_batch(&format!(
+            "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, seq, data,
+               created_at, expires_at, reply_hash, sender_mail_generation, sender_mail_public)
+             VALUES ({l1}, 'a', 'access_request', {a2}, 1, x'010203', 5, 50, x'aa', NULL, NULL),
+                    ({l1}, 'b', 'letter', {a2}, 2, x'0405', 6, 60, NULL, 3, x'bb'),
+                    ({l1}, 'c', 'access_request', {a2}, 3, NULL, 7, 70, x'cc', NULL, NULL),
+                    ({l2}, 'a', 'book_request', {a1}, 1, x'06', 8, 80, NULL, NULL, NULL);
+             INSERT INTO reply_tokens (hash, account_id, library_id, created_at, expires_at)
+             VALUES (x'aa', {a2}, {l1}, 5, 50), (x'dd', {a1}, {l2}, 9, 90);
+             INSERT INTO reply_records (token_hash, account_id, record_id)
+             VALUES (x'aa', {a2}, 'r1'), (x'aa', {a2}, 'r2'), (x'dd', {a1}, 'r1');
+             INSERT INTO blocks (id, blocker_library, blocker_account, blocked_account, created_at)
+             VALUES (4, {l1}, NULL, {a2}, 1), (7, NULL, {a1}, {a2}, 2), (9, {l2}, NULL, {a1}, 3);",
+            l1 = one.library,
+            l2 = two.library,
+            a1 = one.owner,
+            a2 = two.owner,
+        ))
+        .unwrap();
+        let content = |conn: &Connection| {
+            [
+                "SELECT library_id, record_id, kind, sender_account_id, seq, data, created_at,
+                        expires_at, reply_hash, sender_mail_generation, sender_mail_public
+                 FROM mailbox ORDER BY 1, 2",
+                "SELECT hash, account_id, library_id, created_at, expires_at
+                 FROM reply_tokens ORDER BY 1",
+                "SELECT * FROM reply_records ORDER BY 1, 3",
+                "SELECT id, blocker_library, blocker_account, blocked_account, pattern, created_at
+                 FROM blocks ORDER BY 1",
+                "SELECT * FROM hub_bytes",
+            ]
+            .map(|sql| dump(conn, sql))
+        };
+        let names = |conn: &Connection| {
+            dump(
+                conn,
+                "SELECT type, name, tbl_name FROM sqlite_schema ORDER BY 1, 2",
+            )
+        };
+        // The definitions of indexes and triggers, without the line breaks.
+        let definitions = |conn: &Connection| -> Vec<String> {
+            dump(
+                conn,
+                "SELECT name, CAST(sql AS TEXT) FROM sqlite_schema
+                 WHERE type IN ('index', 'trigger') AND sql IS NOT NULL
+                   AND name <> 'mailbox_open_request' ORDER BY 1",
+            )
+        };
+        let definitions_before = definitions(&conn);
+        let (before, names_before) = (content(&conn), names(&conn));
+        assert_eq!(before.each_ref().map(Vec::len), [4, 2, 3, 3, 1]);
+        migrate(&mut conn).unwrap();
+        assert_eq!(content(&conn), before);
+        // Every table, index and trigger of before is there, and no working table.
+        let names_after = names(&conn);
+        for name in &names_before {
+            assert!(names_after.contains(name), "{name}");
+        }
+        assert!(!names_after.iter().any(|n| n.contains("new_")));
+        let definitions_after = definitions(&conn);
+        for definition in &definitions_before {
+            assert!(definitions_after.contains(definition), "{definition}");
+        }
+        let takes_remote = "SELECT DISTINCT takes_remote FROM libraries";
+        assert_eq!(dump(&conn, takes_remote), ["Integer(0)"]);
+        assert!(
+            conn.execute("UPDATE libraries SET takes_remote = 2", [])
+                .is_err()
+        );
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+
+        // The triggers count once.
+        let bytes = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT bytes FROM hub_bytes", [], |r| r.get(0))
+                .unwrap()
+        };
+        let run = |sql: &str| conn.execute(sql, []);
+        let start = bytes(&conn);
+        assert_eq!(start, 6);
+        run("INSERT INTO peers (id, name) VALUES (1, 'b.example')").unwrap();
+        run(
+            "INSERT INTO remote_accounts (id, peer_id, account, library, address, seen_at)
+             VALUES (1, 1, x'01', x'02', 'eve.far', 1)",
+        )
+        .unwrap();
+        let foreign = |id: &str, seq: i64| {
+            run(&format!(
+                "INSERT INTO mailbox (library_id, record_id, kind, sender_remote, seq, data,
+                                      created_at, expires_at)
+                 VALUES ({}, '{id}', 'access_request', 1, {seq}, x'0708', 1, 99)",
+                one.library
+            ))
+        };
+        foreign("d", 4).unwrap();
+        assert_eq!(bytes(&conn), start + 2);
+        // One open request per sender, theirs and ours.
+        assert!(foreign("e", 5).is_err());
+        run("UPDATE mailbox SET data = NULL WHERE record_id = 'd'").unwrap();
+        assert_eq!(bytes(&conn), start);
+        foreign("e", 5).unwrap();
+        let (l1, l2, a1, a2) = (one.library, two.library, one.owner, two.owner);
+        for sql in [
+            // A second open request of an account of this hub.
+            format!(
+                "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, seq, data,
+                                      created_at, expires_at)
+                 VALUES ({l1}, 'f', 'access_request', {a2}, 6, x'00', 1, 99)"
+            ),
+            // Both senders, or none.
+            format!(
+                "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id,
+                                      sender_remote, seq, created_at, expires_at)
+                 VALUES ({l1}, 'f', 'letter', {a2}, 1, 6, 1, 99)"
+            ),
+            format!(
+                "INSERT INTO mailbox (library_id, record_id, kind, seq, created_at, expires_at)
+                 VALUES ({l1}, 'f', 'letter', 6, 1, 99)"
+            ),
+            // A token between two other hubs, and a library without its hub.
+            "INSERT INTO reply_tokens (hash, remote_account, library_peer, remote_library,
+                                       created_at, expires_at) VALUES (x'01', 1, 1, x'02', 1, 9)"
+                .into(),
+            format!(
+                "INSERT INTO reply_tokens (hash, account_id, remote_library, created_at,
+                                           expires_at) VALUES (x'01', {a1}, x'02', 1, 9)"
+            ),
+            // A block of nobody, and one twice.
+            format!("INSERT INTO blocks (blocker_library, created_at) VALUES ({l1}, 1)"),
+            format!(
+                "INSERT INTO blocks (blocker_library, blocked_account, created_at)
+                 VALUES ({l1}, {a2}, 1)"
+            ),
+        ] {
+            assert!(run(&sql).is_err(), "{sql}");
+        }
+        for sql in [
+            format!(
+                "INSERT INTO reply_tokens (hash, remote_account, library_id, created_at,
+                                           expires_at) VALUES (x'01', 1, {l1}, 1, 9)"
+            ),
+            format!(
+                "INSERT INTO reply_tokens (hash, account_id, library_peer, remote_library,
+                                           created_at, expires_at)
+                 VALUES (x'02', {a1}, 1, x'02', 1, 9)"
+            ),
+            format!(
+                "INSERT INTO blocks (blocker_library, blocked_remote, created_at)
+                 VALUES ({l1}, 1, 1)"
+            ),
+        ] {
+            run(&sql).unwrap();
+        }
+        assert!(
+            run(&format!(
+                "INSERT INTO blocks (blocker_library, blocked_remote, created_at)
+                 VALUES ({l1}, 1, 1)"
+            ))
+            .is_err()
+        );
+        run(&format!(
+            "INSERT INTO blocks (blocker_account, blocked_remote, created_at)
+             VALUES ({a1}, 1, 1)"
+        ))
+        .unwrap();
+        assert!(
+            run(&format!(
+                "INSERT INTO blocks (blocker_account, blocked_remote, created_at)
+                 VALUES ({a1}, 1, 1)"
+            ))
+            .is_err()
+        );
+        // What refers to a hub goes with it, also through its people.
+        run("DELETE FROM peers").unwrap();
+        assert!(dump(&conn, "SELECT 1 FROM remote_accounts").is_empty());
+        // `d`, `e`, the tokens x'01' and x'02' and both blocks.
+        assert_eq!(content(&conn).each_ref().map(Vec::len), [4, 2, 3, 3, 1]);
+        // What refers to an account, also through the kept `reply_records`.
+        run(&format!("DELETE FROM accounts WHERE id = {a2}")).unwrap();
+        let left = content(&conn);
+        assert_eq!(left.each_ref().map(Vec::len), [1, 1, 1, 1, 1]);
+        assert_eq!(bytes(&conn), 1);
+        run(&format!("DELETE FROM libraries WHERE id = {l2}")).unwrap();
+        assert_eq!(content(&conn).each_ref().map(Vec::len), [0, 0, 0, 0, 1]);
+        assert_eq!(bytes(&conn), 0);
+        assert!(dump(&conn, "PRAGMA foreign_key_check").is_empty());
     }
 
     #[test]

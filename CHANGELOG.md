@@ -42,6 +42,9 @@ Build numbers (`+NNN`) do not get their own sections.
   default, `listed` or `off`), this hub's name and the day's limits;
   `shelfgauge hub peers` lists the other hubs and allows or denies one, and `hub status`
   warns when a hub's key changed.
+- Hub: a request to a library of another hub, for its catalog or for a book, and the
+  library's answers go through both hubs. Each hub vouches for its own people. No library
+  and no reader uses it yet.
 
 ### Changed
 

@@ -95,7 +95,16 @@ const FIRST_CONTACTS: u32 = 20;
 /// `[lookup] unknown_per_day` each at home.)
 const UNKNOWN_PER_DAY: u32 = 200;
 
-/// The operation that looks up a library.
+/// Withdrawals from mailboxes of other hubs per account and day: apart from
+/// `requests_per_account_per_day`, so a used-up day holds up no withdrawal.
+const WITHDRAWALS_PER_DAY: u32 = 200;
+
+/// The calls of a hub that bring nothing new (answers, withdrawals, the ends of tokens)
+/// have an allowance of their own a day, this many times `requests_per_peer_per_day`: a
+/// used-up day holds up no removal.
+const OTHER_CALLS: u32 = 10;
+
+/// The operation that looks up a library (the others: [`super::remote`]).
 pub(super) const LOOKUP: &str = "lookup";
 
 /// What one hub sends another.
@@ -484,6 +493,13 @@ pub(super) struct Network {
     pub by_account: WindowLimiter<i64>,
     /// Lookups and new records of a hub (its number in `peers`) and day.
     pub by_peer: WindowLimiter<i64>,
+    /// The other calls of a hub ([`OTHER_CALLS`]) and day.
+    others: WindowLimiter<i64>,
+    /// New records of one person of another hub (the hub's number and the account's id
+    /// there) and day: `[lending] access_requests_per_day`, as for our own people.
+    pub remote_requests: WindowLimiter<(i64, [u8; 16])>,
+    /// Withdrawals per account and day.
+    pub withdrawals: WindowLimiter<i64>,
     /// Hubs met for the first time per day: 0 by our own people, 1 by calls to us.
     new_peers: WindowLimiter<i64>,
     /// First contacts per account and per client address of a stranger, a day: nobody
@@ -499,6 +515,10 @@ pub(super) struct Network {
 }
 
 const HOUR: Duration = Duration::from_secs(3600);
+
+fn others_per_day(config: &HubConfig) -> u32 {
+    (config.network.requests_per_peer_per_day).saturating_mul(OTHER_CALLS)
+}
 
 impl Network {
     pub fn new(config: &HubConfig) -> Self {
@@ -531,6 +551,9 @@ impl Network {
             own: std::sync::OnceLock::new(),
             by_account: WindowLimiter::new(config.network.requests_per_account_per_day, day),
             by_peer: WindowLimiter::new(config.network.requests_per_peer_per_day, day),
+            others: WindowLimiter::new(others_per_day(config), day),
+            remote_requests: WindowLimiter::new(config.lending.access_requests_per_day, day),
+            withdrawals: WindowLimiter::new(WITHDRAWALS_PER_DAY, day),
             new_peers: WindowLimiter::new(config.network.new_peers_per_day, day),
             first_by_account: WindowLimiter::new(FIRST_CONTACTS, day),
             first_by_client: WindowLimiter::new(FIRST_CONTACTS, day),
@@ -545,6 +568,8 @@ impl Network {
         let network = &config.network;
         (self.by_account).set_limit(network.requests_per_account_per_day);
         self.by_peer.set_limit(network.requests_per_peer_per_day);
+        self.others.set_limit(others_per_day(config));
+        (self.remote_requests).set_limit(config.lending.access_requests_per_day);
         self.new_peers.set_limit(network.new_peers_per_day);
     }
 
@@ -677,16 +702,26 @@ impl HubState {
     }
 
     /// Sends the operation `op` with `body` to the hub `name` for one of this hub's own
-    /// people and gives its answer. The caller has counted the call for them.
+    /// people (an account, or a library as its negative number) and gives its answer. The
+    /// caller has counted the call for them.
     pub(super) async fn forward(
         &self,
         name: &str,
-        account: i64,
+        by: i64,
         op: &'static str,
         body: impl Serialize,
     ) -> Result<Value, HubError> {
+        let peer = self.reach(name, by).await?;
+        self.call(&peer, by, op, body).await
+    }
+
+    /// The hub `name` with its key pinned, read again when the last look is old;
+    /// refused when this hub does not exchange with it.
+    pub(super) async fn reach(&self, name: &str, by: i64) -> Result<Peer, HubError> {
         let config = self.config();
-        let own = config.network_name().ok_or(HubError::OtherHub)?;
+        if config.network_name().is_none() {
+            return Err(HubError::PeerDenied);
+        }
         let wanted = name.to_owned();
         let held = self.read(move |conn| held(conn, &wanted)).await?;
         if !held.admitted(&config) {
@@ -698,15 +733,28 @@ impl HubState {
         };
         let peer = match &held.peer {
             Some(peer) if peer.changed_at.is_some() || fresh(peer) => peer.clone(),
-            _ => self.read_peer(name, &held, By::Us(account)).await?,
+            _ => self.read_peer(name, &held, By::Us(by)).await?,
         };
         if peer.changed_at.is_some() {
             return Err(HubError::PeerKeyChanged);
         }
+        Ok(peer)
+    }
+
+    /// [`forward`](Self::forward) to the hub [`reach`](Self::reach) found.
+    pub(super) async fn call(
+        &self,
+        peer: &Peer,
+        by: i64,
+        op: &'static str,
+        body: impl Serialize,
+    ) -> Result<Value, HubError> {
+        let own = (self.config().network_name()).ok_or(HubError::PeerDenied)?;
+        let (id, now) = (peer.id, self.now());
         let envelope = Envelope {
             v: FORWARD_VERSION,
             from: own,
-            to: name.to_owned(),
+            to: peer.name.clone(),
             at: now,
             op: op.to_owned(),
             body: serde_json::to_value(body).map_err(std::io::Error::other)?,
@@ -717,14 +765,14 @@ impl HubState {
                 let signature = sign(&own_key(conn)?.1, SignLabel::HubStamp, &body);
                 conn.execute(
                     "UPDATE peers SET sent = sent + 1, last_at = ?2 WHERE id = ?1",
-                    params![peer.id, now],
+                    params![id, now],
                 )?;
                 Ok((signature, body))
             })
             .await?;
         let post = Some((body, URL_SAFE_NO_PAD.encode(signature)));
         let answer = (self
-            .call_peer(name, FORWARD_PATH, post, By::Us(account))
+            .call_peer(&peer.name, FORWARD_PATH, post, By::Us(by))
             .await)
             .map_err(|_| HubError::PeerUnreachable)?;
         read_answer(&answer)
@@ -768,12 +816,22 @@ fn read_answer(answer: &Answer) -> Result<Value, HubError> {
         return serde_json::from_slice(&answer.body).map_err(|_| HubError::PeerUnreachable);
     }
     let code = serde_json::from_slice::<Refusal>(&answer.body).map(|r| r.error);
+    let wait = || Duration::from_secs(answer.retry_after.unwrap_or(3600).clamp(1, 86_400));
     Err(match code.as_deref() {
+        Ok("token_gone") => HubError::TokenGone,
+        // About a request to a library, as this hub says it of its own.
+        Ok("no_keys") => HubError::NoKeys,
+        Ok("stale_keys") => HubError::StaleKeys,
+        Ok("closed") => HubError::Closed,
+        Ok("blocked") => HubError::Blocked,
+        Ok("mailbox_full") => HubError::MailboxFull,
+        Ok("request_open") => HubError::RequestOpen,
+        Ok("record_id_used") => HubError::RecordIdUsed,
+        Ok("sharing_off") => HubError::SharingOff,
+        Ok("book_limit") => HubError::BookLimit(wait()),
         Ok("no_such_address") => HubError::NoSuchAddress,
         Ok("gone") => HubError::AddressGone,
-        Ok("rate_limited") => HubError::RateLimited(Duration::from_secs(
-            answer.retry_after.unwrap_or(3600).clamp(1, 86_400),
-        )),
+        Ok("rate_limited") => HubError::RateLimited(wait()),
         Ok(code) if !answer.status.is_server_error() => {
             // The other hub's text: logged only when it looks like a code.
             let plain =
@@ -884,10 +942,13 @@ pub(super) async fn receive(
         }
         return Err(HubError::BadStamp);
     }
-    if call.op != LOOKUP {
-        return Err(HubError::Unsupported);
-    }
-    (network.by_peer.begin(peer.id, Instant::now())).map_err(|wait| {
+    use super::remote::{KEEP, MAILBOX, RELEASE, REPLY, REVOKE, WITHDRAW};
+    let allowance = match call.op.as_str() {
+        LOOKUP | MAILBOX => &network.by_peer,
+        WITHDRAW | REPLY | KEEP | RELEASE | REVOKE => &network.others,
+        _ => return Err(HubError::Unsupported),
+    };
+    (allowance.begin(peer.id, Instant::now())).map_err(|wait| {
         tracing::debug!("refused a hub's call: its day is used up");
         HubError::RateLimited(wait)
     })?;
@@ -900,6 +961,10 @@ pub(super) async fn receive(
             Ok(())
         })
         .await?;
+    if call.op != LOOKUP {
+        let from = (peer.id, call.from.as_str());
+        return state.carry_out(from, &call.op, call.body).await.map(Json);
+    }
     let lookup: LookupOp = serde_json::from_value(call.body)
         .map_err(|_| HubError::BadRequest("not a lookup of a library"))?;
     (network.unknown.check(client, Instant::now())).map_err(HubError::RateLimited)?;

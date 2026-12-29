@@ -37,6 +37,7 @@ mod limits;
 mod mail;
 mod mailbox;
 mod recovery;
+mod remote;
 mod shell;
 mod store;
 
@@ -301,6 +302,10 @@ pub enum HubError {
     /// A call between hubs of a version or operation this hub does not know.
     #[error("this hub does not know this kind of call")]
     Unsupported,
+    /// The reply token is not one this hub's people gave to that library, or no longer
+    /// (V3 Phase 58.1; told between hubs only, a library gets `Unauthorized`).
+    #[error("the reply token is gone")]
+    TokenGone,
     /// New keys of a library refused (unsigned, not following the current ones).
     #[error("{0}")]
     KeyChange(&'static str),
@@ -430,6 +435,7 @@ impl HubError {
             Self::WrongHub => (StatusCode::MISDIRECTED_REQUEST, "wrong_hub"),
             Self::WrongClock => (StatusCode::BAD_REQUEST, "wrong_clock"),
             Self::Unsupported => (StatusCode::BAD_REQUEST, "unsupported"),
+            Self::TokenGone => (StatusCode::GONE, "token_gone"),
             Self::KeyChange(_) => (StatusCode::CONFLICT, "key_change"),
             Self::InvalidCard(_) => (StatusCode::BAD_REQUEST, "invalid_card"),
             Self::OwnLibrary => (StatusCode::BAD_REQUEST, "own_library"),
@@ -1276,10 +1282,11 @@ impl Hub {
         }
         // Mailbox records, tombstones and reply tokens past their time (Phase 49).
         let swept = mailbox::sweep(&self.lock(), now)?;
-        if swept.records > 0 || swept.reply_tokens > 0 {
+        if swept != mailbox::Swept::default() {
             tracing::info!(
                 records = swept.records,
                 reply_tokens = swept.reply_tokens,
+                remote_accounts = swept.remote_accounts,
                 "expired mailbox records and reply tokens removed"
             );
         }

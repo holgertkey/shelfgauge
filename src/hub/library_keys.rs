@@ -25,7 +25,7 @@ use shelfgauge_core::card::{
 use super::{AccountId, HubError};
 
 /// The public id of the library `library` as documents name it.
-fn public_id(conn: &Connection, library: i64) -> Result<String, HubError> {
+pub(super) fn public_id(conn: &Connection, library: i64) -> Result<String, HubError> {
     let bytes: Vec<u8> = conn
         .prepare_cached("SELECT public_id FROM libraries WHERE id = ?1")?
         .query_row([library], |r| r.get(0))?;

@@ -955,3 +955,45 @@ pub fn pairing_link(body: &str, hub_url: &str) -> (String, String) {
     let (secret, key) = fragment.split_once('.').unwrap();
     (secret.to_owned(), key.to_owned())
 }
+
+/// An outsider of the library `handle` (its owner `name`, with a paired device): the
+/// device's token and the account's public id.
+pub async fn outsider(
+    hub: &TestHub,
+    handle: &str,
+    name: &str,
+) -> (String, shelfgauge::hub::AccountId) {
+    let (status, created) = hub
+        .api(
+            Method::POST,
+            "libraries",
+            None,
+            Some(serde_json::json!({
+                "handle": handle, "owner_name": name, "invite": hub.invite(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let owner = created["token"].as_str().unwrap().to_owned();
+    let (_, pairing) = hub
+        .api(
+            Method::POST,
+            "pairings",
+            Some(&owner),
+            Some(serde_json::json!({ "payload": "c2xvdHM" })),
+        )
+        .await;
+    let (status, paired) = hub
+        .api(
+            Method::POST,
+            "pair",
+            None,
+            Some(serde_json::json!({ "secret": pairing["secret"] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{paired}");
+    (
+        paired["token"].as_str().unwrap().to_owned(),
+        paired["account"].as_str().unwrap().parse().unwrap(),
+    )
+}

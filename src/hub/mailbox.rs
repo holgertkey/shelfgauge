@@ -30,6 +30,10 @@
 //!   (Phase 51).
 //! - A library blocks an account ([`block`]): its open records there go, its next
 //!   write is refused.
+//! - Between hubs (V3 Phase 58.1, [`super::remote`]) a record's sender may be a person of
+//!   another hub ([`Writer::Elsewhere`], a row of `remote_accounts`), and a reply token
+//!   has one end on another hub: the hub of the library it was given to holds it for a
+//!   remote account, the account's own hub for a remote library.
 //!
 //! Never logged: tokens and their hashes, record ids, the sender and the target of a
 //! record together.
@@ -47,6 +51,9 @@ use super::{AccountId, HubError};
 /// The hub's record kind of what a reply token writes into an account.
 pub const INBOX_KIND: &str = "inbox";
 
+/// The part of a mailbox the people of one other hub may fill: one in this many.
+const PEER_SHARE: u64 = 4;
+
 /// What a device writes into a library's mailbox.
 #[derive(Debug, Clone)]
 pub struct NewRecord {
@@ -62,6 +69,130 @@ pub struct NewRecord {
     pub reply: Option<[u8; 32]>,
 }
 
+/// Who writes a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Writer {
+    /// An account of this hub.
+    Here {
+        /// Its internal id.
+        account: i64,
+        /// Its library.
+        library: i64,
+    },
+    /// A person of another hub.
+    Elsewhere(Stamp),
+}
+
+/// A person of another hub as that hub stamped them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    /// Their hub (its number in `peers`).
+    pub peer: i64,
+    /// Their account's public id there.
+    pub account: AccountId,
+    /// Their library's public id there.
+    pub library: AccountId,
+    /// Their address there (`name.handle`).
+    pub address: String,
+}
+
+/// An account as the tables name it: a row of `accounts` or of `remote_accounts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Party {
+    Here(i64),
+    Elsewhere(i64),
+}
+
+impl Party {
+    fn id(self) -> i64 {
+        match self {
+            Self::Here(id) | Self::Elsewhere(id) => id,
+        }
+    }
+
+    /// `here` for an account of this hub, else `elsewhere`: the column it stands in.
+    fn pick(self, here: &'static str, elsewhere: &'static str) -> &'static str {
+        match self {
+            Self::Here(_) => here,
+            Self::Elsewhere(_) => elsewhere,
+        }
+    }
+
+    /// Its column in `mailbox`.
+    fn sender(self) -> &'static str {
+        self.pick("sender_account_id", "sender_remote")
+    }
+
+    /// Its column in `reply_tokens`.
+    fn token(self) -> &'static str {
+        self.pick("account_id", "remote_account")
+    }
+
+    /// Its column in `blocks`.
+    fn blocked(self) -> &'static str {
+        self.pick("blocked_account", "blocked_remote")
+    }
+}
+
+/// The account `account` of the hub `peer` (its number), if something here refers to it.
+fn remote_account(
+    conn: &Connection,
+    peer: i64,
+    account: &AccountId,
+) -> Result<Option<Party>, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM remote_accounts WHERE peer_id = ?1 AND account = ?2",
+            params![peer, account.as_bytes()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .map(Party::Elsewhere))
+}
+
+/// Keeps who `stamp` names, with the library and address it says now.
+fn note_remote(conn: &Connection, stamp: &Stamp, now: i64) -> Result<Party, HubError> {
+    Ok(Party::Elsewhere(conn.query_row(
+        "INSERT INTO remote_accounts (peer_id, account, library, address, seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (peer_id, account) DO UPDATE SET library = excluded.library,
+           address = excluded.address, seen_at = excluded.seen_at
+         RETURNING id",
+        params![
+            stamp.peer,
+            stamp.account.as_bytes(),
+            stamp.library.as_bytes(),
+            stamp.address,
+            now
+        ],
+        |r| r.get(0),
+    )?))
+}
+
+/// Whether `library`'s software reads records of other hubs (V3 Phase 58.1): an older
+/// one could not open them and would delete them, so none come to it.
+pub fn takes_remote(conn: &Connection, library: i64) -> Result<bool, HubError> {
+    Ok(conn
+        .query_row(
+            "SELECT takes_remote FROM libraries WHERE id = ?1",
+            [library],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Notes that `library`'s software reads records of other hubs (written once).
+pub fn mark_takes_remote(conn: &Connection, library: i64) -> Result<(), HubError> {
+    if !takes_remote(conn, library)? {
+        conn.execute(
+            "UPDATE libraries SET takes_remote = 1 WHERE id = ?1",
+            [library],
+        )?;
+    }
+    Ok(())
+}
+
 /// A record written (or found written before).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
@@ -73,6 +204,10 @@ pub struct Written {
     pub expires_at: i64,
     /// Whether this write made it (not a resend of a record kept already).
     pub new: bool,
+    /// Whether it was sent before and is no longer open (the library handled it, or its
+    /// sender withdrew it): told to other hubs, whose people may send again after an
+    /// answer that got lost.
+    pub handled: bool,
 }
 
 /// The library `id` (public) as a target: its internal id; `NoSuchAddress` when there
@@ -124,25 +259,27 @@ fn next_seq(tx: &Transaction<'_>, library: i64) -> Result<i64, HubError> {
 }
 
 /// Whether `library` blocks `account`.
-fn blocked(conn: &Connection, library: i64, account: i64) -> Result<bool, HubError> {
+fn blocked(conn: &Connection, library: i64, account: Party) -> Result<bool, HubError> {
+    let column = account.blocked();
     Ok(conn
         .query_row(
-            "SELECT 1 FROM blocks WHERE blocker_library = ?1 AND blocked_account = ?2",
-            params![library, account],
+            &format!("SELECT 1 FROM blocks WHERE blocker_library = ?1 AND {column} = ?2"),
+            params![library, account.id()],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
 }
 
-/// Writes `record` from `sender` (an account of `sender_library`) into its library's
-/// mailbox at `now`, under `config`'s `[lending]` and `[limits] max_total_bytes`.
-/// With `new_allowed` false (the sender's day is used up) only a resend of a kept
-/// record is answered; a new one is `RateLimited` (the caller gives the wait).
+/// Writes `record` of `writer` into its library's mailbox at `now`, under `config`'s
+/// `[lending]` and `[limits] max_total_bytes`. With `new_allowed` false (the sender's
+/// day is used up) only a resend of a kept record is answered; a new one is
+/// `RateLimited` (the caller gives the wait). What a sender's own hub checks
+/// (probation) is not checked again for a person of another hub, whose hub holds at
+/// most a quarter of a mailbox: it can invent people.
 pub fn write(
     conn: &mut Connection,
-    sender: i64,
-    sender_library: i64,
+    writer: &Writer,
     record: &NewRecord,
     new_allowed: bool,
     config: &HubConfig,
@@ -151,13 +288,25 @@ pub fn write(
     let lending = &config.lending;
     let tx = conn.transaction()?;
     let library = target(&tx, &record.library)?;
-    if library == sender_library {
-        return Err(HubError::OwnLibrary);
-    }
-    let kept: Option<(i64, i64, bool, i64)> = tx
+    // Who it is, if known here before.
+    let known = match writer {
+        Writer::Here { library: own, .. } if *own == library => {
+            return Err(HubError::OwnLibrary);
+        }
+        Writer::Here { account, .. } => Some(Party::Here(*account)),
+        Writer::Elsewhere(_) if !takes_remote(&tx, library)? => return Err(HubError::Closed),
+        Writer::Elsewhere(stamp) => remote_account(&tx, stamp.peer, &stamp.account)?,
+    };
+    let column = match writer {
+        Writer::Here { .. } => "sender_account_id",
+        Writer::Elsewhere(_) => "sender_remote",
+    };
+    let kept: Option<(Option<i64>, i64, bool, i64)> = tx
         .query_row(
-            "SELECT sender_account_id, seq, data IS NOT NULL, expires_at FROM mailbox
-             WHERE library_id = ?1 AND record_id = ?2",
+            &format!(
+                "SELECT {column}, seq, data IS NOT NULL, expires_at FROM mailbox
+                 WHERE library_id = ?1 AND record_id = ?2"
+            ),
             params![library, record.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -166,12 +315,14 @@ pub fn write(
     // sender's, a tombstone) is not this sender's to write. What expired is swept
     // below first.
     if let Some((by, seq, live, expires_at)) = kept.filter(|k| k.3 > now) {
-        if by == sender && live {
+        let own = known.is_some_and(|k| by == Some(k.id()));
+        if own && (live || matches!(writer, Writer::Elsewhere(_))) {
             return Ok(Written {
                 library,
                 seq,
                 expires_at,
                 new: false,
+                handled: !live,
             });
         }
         return Err(HubError::RecordIdUsed);
@@ -179,12 +330,12 @@ pub fn write(
     if !new_allowed {
         return Err(HubError::RateLimited(std::time::Duration::ZERO));
     }
-    let standing =
-        store::standing(&tx, sender_library, &config.libraries)?.ok_or(HubError::NotFound)?;
-    if standing.in_probation(now) {
-        return Err(HubError::Probation);
+    if let Writer::Here { library, .. } = writer {
+        check_probation(&tx, *library, config, now)?;
     }
-    if blocked(&tx, library, sender)? {
+    if let Some(known) = known
+        && blocked(&tx, library, known)?
+    {
         return Err(HubError::Blocked);
     }
     let keys = super::library_keys::current(&tx, library)?.ok_or(HubError::NoKeys)?;
@@ -207,7 +358,10 @@ pub fn write(
         if !super::mail::reads_letters(&tx, library)? {
             return Err(HubError::Closed);
         }
-        Some(super::mail::key_of(&tx, sender)?.ok_or(HubError::NoMailKey)?)
+        let Writer::Here { account, .. } = writer else {
+            return Err(HubError::Unsupported);
+        };
+        Some(super::mail::key_of(&tx, *account)?.ok_or(HubError::NoMailKey)?)
     } else {
         None
     };
@@ -222,12 +376,18 @@ pub fn write(
         "DELETE FROM mailbox WHERE library_id = ?1 AND expires_at <= ?2",
         params![library, now],
     )?;
+    let sender = match writer {
+        Writer::Here { account, .. } => Party::Here(*account),
+        Writer::Elsewhere(stamp) => note_remote(&tx, stamp, now)?,
+    };
     if record.kind == shelfgauge_core::mailbox::ACCESS_REQUEST {
         let open = tx
             .query_row(
-                "SELECT 1 FROM mailbox WHERE library_id = ?1 AND sender_account_id = ?2
-                   AND kind = ?3 AND data IS NOT NULL",
-                params![library, sender, record.kind],
+                &format!(
+                    "SELECT 1 FROM mailbox WHERE library_id = ?1 AND {column} = ?2
+                       AND kind = ?3 AND data IS NOT NULL"
+                ),
+                params![library, sender.id(), record.kind],
                 |_| Ok(()),
             )
             .optional()?
@@ -239,10 +399,11 @@ pub fn write(
     if book {
         let max = i64::from(lending.book_requests_per_day);
         let (today, oldest): (i64, Option<i64>) = tx.query_row(
-            "SELECT count(*), min(created_at) FROM mailbox
-             WHERE library_id = ?1 AND sender_account_id = ?2 AND kind = ?3
-               AND created_at > ?4",
-            params![library, sender, record.kind, now - DAY],
+            &format!(
+                "SELECT count(*), min(created_at) FROM mailbox
+                 WHERE library_id = ?1 AND {column} = ?2 AND kind = ?3 AND created_at > ?4"
+            ),
+            params![library, sender.id(), record.kind, now - DAY],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if today >= max {
@@ -252,10 +413,11 @@ pub fn write(
             )));
         }
         let open: i64 = tx.query_row(
-            "SELECT count(*) FROM mailbox
-             WHERE library_id = ?1 AND sender_account_id = ?2 AND kind = ?3
-               AND data IS NOT NULL",
-            params![library, sender, record.kind],
+            &format!(
+                "SELECT count(*) FROM mailbox
+                 WHERE library_id = ?1 AND {column} = ?2 AND kind = ?3 AND data IS NOT NULL"
+            ),
+            params![library, sender.id(), record.kind],
             |r| r.get(0),
         )?;
         if open >= max {
@@ -269,6 +431,18 @@ pub fn write(
     )?;
     if held as u64 + record.data.len() as u64 > lending.max_mailbox_bytes {
         return Err(HubError::MailboxFull);
+    }
+    if let Writer::Elsewhere(stamp) = writer {
+        let of_hub: i64 = tx.query_row(
+            "SELECT coalesce(sum(length(m.data)), 0) FROM mailbox m
+             JOIN remote_accounts r ON r.id = m.sender_remote
+             WHERE m.library_id = ?1 AND r.peer_id = ?2",
+            params![library, stamp.peer],
+            |r| r.get(0),
+        )?;
+        if of_hub as u64 + record.data.len() as u64 > lending.max_mailbox_bytes / PEER_SHARE {
+            return Err(HubError::MailboxFull);
+        }
     }
     let max_total = config.max_total_bytes();
     if max_total > 0 && store::total_bytes(&tx)? + record.data.len() as u64 > max_total {
@@ -284,13 +458,13 @@ pub fn write(
     let expires_at = now + i64::from(days) * DAY;
     let seq = next_seq(&tx, library)?;
     tx.execute(
-        "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, seq, data,
-                              created_at, expires_at, reply_hash, sender_mail_generation,
-                              sender_mail_public)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO mailbox (library_id, record_id, kind, sender_account_id, sender_remote,
+                              seq, data, created_at, expires_at, reply_hash,
+                              sender_mail_generation, sender_mail_public)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (library_id, record_id) DO UPDATE SET
            kind = excluded.kind, sender_account_id = excluded.sender_account_id,
-           seq = excluded.seq, data = excluded.data, created_at = excluded.created_at,
+           sender_remote = excluded.sender_remote, seq = excluded.seq, data = excluded.data, created_at = excluded.created_at,
            expires_at = excluded.expires_at, reply_hash = excluded.reply_hash,
            sender_mail_generation = excluded.sender_mail_generation,
            sender_mail_public = excluded.sender_mail_public",
@@ -298,7 +472,8 @@ pub fn write(
             library,
             record.id,
             record.kind,
-            sender,
+            matches!(sender, Party::Here(_)).then_some(sender.id()),
+            matches!(sender, Party::Elsewhere(_)).then_some(sender.id()),
             seq,
             record.data,
             now,
@@ -309,14 +484,16 @@ pub fn write(
         ],
     )?;
     if letter {
-        super::mail::allow_reply(&tx, library, sender, &record.id, days, now)?;
+        super::mail::allow_reply(&tx, library, sender.id(), &record.id, days, now)?;
     }
     if let Some(hash) = &record.reply {
         let added = tx.execute(
-            "INSERT OR IGNORE INTO reply_tokens (hash, account_id, library_id, created_at,
-                                                 expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![hash.as_slice(), sender, library, now, expires_at],
+            &format!(
+                "INSERT INTO reply_tokens (hash, {}, library_id, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (hash) DO NOTHING",
+                sender.token()
+            ),
+            params![hash.as_slice(), sender.id(), library, now, expires_at],
         )?;
         if added == 0 {
             return Err(HubError::BadRequest("the reply token was used before"));
@@ -328,12 +505,29 @@ pub fn write(
         seq,
         expires_at,
         new: true,
+        handled: false,
     })
+}
+
+/// Refuses for a `library` in probation at `now`, which writes nothing to others.
+pub fn check_probation(
+    conn: &Connection,
+    library: i64,
+    config: &HubConfig,
+    now: i64,
+) -> Result<(), HubError> {
+    let standing = store::standing(conn, library, &config.libraries)?.ok_or(HubError::NotFound)?;
+    if standing.in_probation(now) {
+        return Err(HubError::Probation);
+    }
+    Ok(())
 }
 
 /// The sender of a mailbox record as the library reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sender {
+    /// Their hub, when it is another one: the ids are that hub's.
+    pub hub: Option<String>,
     /// The account's public id.
     pub account: AccountId,
     /// Its library's public id.
@@ -377,11 +571,14 @@ pub fn pull(
 ) -> Result<(Vec<MailboxRecord>, bool, i64), HubError> {
     let mut stmt = conn.prepare_cached(
         "SELECT m.record_id, m.kind, m.seq, m.data, m.created_at, m.expires_at,
-                a.public_id, l.public_id, a.name, l.handle, m.sender_mail_generation,
-                m.sender_mail_public
+                coalesce(a.public_id, r.account), coalesce(l.public_id, r.library),
+                coalesce(a.name || '.' || l.handle, r.address), p.name,
+                m.sender_mail_generation, m.sender_mail_public
          FROM mailbox m
-         JOIN accounts a ON a.id = m.sender_account_id
-         JOIN libraries l ON l.id = a.library_id
+         LEFT JOIN accounts a ON a.id = m.sender_account_id
+         LEFT JOIN libraries l ON l.id = a.library_id
+         LEFT JOIN remote_accounts r ON r.id = m.sender_remote
+         LEFT JOIN peers p ON p.id = r.peer_id
          WHERE m.library_id = ?1 AND m.seq > ?2 AND (m.data IS NULL OR m.expires_at > ?3)
          ORDER BY m.seq",
     )?;
@@ -391,13 +588,13 @@ pub fn pull(
         let data: Option<Vec<u8>> = r.get(3)?;
         let sender = match data {
             Some(_) => {
-                let (name, handle): (String, String) = (r.get(8)?, r.get(9)?);
                 let generation: Option<u32> = r.get(10)?;
                 let public: Option<Vec<u8>> = r.get(11)?;
                 Some(Sender {
+                    hub: r.get(9)?,
                     account: AccountId::new(r.get(6)?),
                     library: AccountId::new(r.get(7)?),
-                    address: format!("{name}.{handle}"),
+                    address: r.get(8)?,
                     mail: generation.zip(public.and_then(|p| p.try_into().ok())),
                 })
             }
@@ -477,12 +674,38 @@ pub fn delete(
     Ok(deleted)
 }
 
-/// Withdraws the record `id` that `sender` wrote into the mailbox of the library
-/// `library` (public id), with the reply token given with it; the library's internal
-/// id if there was such a record.
+/// Withdraws the record `id` that the account `sender` wrote into the mailbox of the
+/// library `library` (public id), with the reply token given with it; the library's
+/// internal id if there was such a record.
 pub fn withdraw(
     conn: &mut Connection,
     sender: i64,
+    library: &AccountId,
+    id: &str,
+    days: u32,
+    now: i64,
+) -> Result<Option<i64>, HubError> {
+    withdraw_of(conn, Party::Here(sender), library, id, days, now)
+}
+
+/// [`withdraw`] for the person `account` of the hub `peer`.
+pub fn withdraw_remote(
+    conn: &mut Connection,
+    (peer, account): (i64, &AccountId),
+    library: &AccountId,
+    id: &str,
+    days: u32,
+    now: i64,
+) -> Result<Option<i64>, HubError> {
+    match remote_account(conn, peer, account)? {
+        Some(sender) => withdraw_of(conn, sender, library, id, days, now),
+        None => Ok(None),
+    }
+}
+
+fn withdraw_of(
+    conn: &mut Connection,
+    sender: Party,
     library: &AccountId,
     id: &str,
     days: u32,
@@ -501,10 +724,12 @@ pub fn withdraw(
     };
     let reply: Option<Option<Vec<u8>>> = tx
         .query_row(
-            "SELECT reply_hash FROM mailbox
-             WHERE library_id = ?1 AND record_id = ?2 AND sender_account_id = ?3
-               AND data IS NOT NULL",
-            params![library, id, sender],
+            &format!(
+                "SELECT reply_hash FROM mailbox
+                 WHERE library_id = ?1 AND record_id = ?2 AND {} = ?3 AND data IS NOT NULL",
+                sender.sender()
+            ),
+            params![library, id, sender.id()],
             |r| r.get(0),
         )
         .optional()?;
@@ -514,8 +739,11 @@ pub fn withdraw(
     tombstone(&tx, library, id, days, now)?;
     if let Some(hash) = reply {
         tx.execute(
-            "DELETE FROM reply_tokens WHERE hash = ?1 AND account_id = ?2",
-            params![hash, sender],
+            &format!(
+                "DELETE FROM reply_tokens WHERE hash = ?1 AND {} = ?2",
+                sender.token()
+            ),
+            params![hash, sender.id()],
         )?;
     }
     tx.commit()?;
@@ -529,17 +757,27 @@ pub struct Swept {
     pub records: usize,
     /// Reply tokens past their time.
     pub reply_tokens: usize,
+    /// People of other hubs nothing refers to any more.
+    pub remote_accounts: usize,
 }
 
-/// Removes the mailbox records, tombstones and reply tokens past their time at `now`.
+/// Removes the mailbox records, tombstones and reply tokens past their time at `now`,
+/// then the people of other hubs nothing refers to.
 pub fn sweep(conn: &Connection, now: i64) -> Result<Swept, HubError> {
     Ok(Swept {
         records: conn.execute("DELETE FROM mailbox WHERE expires_at <= ?1", [now])?,
         reply_tokens: conn.execute("DELETE FROM reply_tokens WHERE expires_at <= ?1", [now])?,
+        remote_accounts: conn.execute(
+            "DELETE FROM remote_accounts WHERE id NOT IN (
+               SELECT sender_remote FROM mailbox WHERE sender_remote IS NOT NULL
+               UNION SELECT remote_account FROM reply_tokens WHERE remote_account IS NOT NULL
+               UNION SELECT blocked_remote FROM blocks WHERE blocked_remote IS NOT NULL)",
+            [],
+        )?,
     })
 }
 
-/// A reply token found by its hash.
+/// A reply token of an account of this hub, found by its hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplyToken {
     /// The SHA-256 of the token.
@@ -548,53 +786,145 @@ pub struct ReplyToken {
     pub account: i64,
     /// That account's library.
     pub account_library: i64,
-    /// The library it was given to, which writes with it.
-    pub lender: i64,
 }
 
-/// The reply token with the SHA-256 `hash`, valid at `now`; `Unauthorized` when there
-/// is none (unknown, revoked, expired), `Suspended` or `Deleting` when its account (or
-/// the account's library) takes no writes, `Suspended` when the library it was given
-/// to is suspended (it only reads, as everywhere).
-pub fn reply_token(conn: &Connection, hash: &[u8; 32], now: i64) -> Result<ReplyToken, HubError> {
-    let found: Option<(i64, i64, String, String, String, i64)> = conn
+/// Where a reply token writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyTo {
+    /// Into an account of this hub.
+    Here(ReplyToken),
+    /// Into an account of the hub named, which has the token too.
+    Elsewhere(String),
+}
+
+/// Whether the token's `account` and its `library` take writes (their states).
+fn check_account(account: &str, library: &str) -> Result<(), HubError> {
+    match (account, library) {
+        ("active", "active") => Ok(()),
+        ("deleting", _) => Err(HubError::Deleting),
+        _ => Err(HubError::Suspended),
+    }
+}
+
+/// The reply token with the SHA-256 `hash`, valid at `now`, given to a library of this
+/// hub: that library and where the token writes. `Unauthorized` when there is none
+/// (unknown, revoked, expired), `Suspended` or `Deleting` when its account (or the
+/// account's library) takes no writes, `Suspended` when the library it was given to is
+/// suspended (it only reads, as everywhere).
+pub fn reply_token(
+    conn: &Connection,
+    hash: &[u8; 32],
+    now: i64,
+) -> Result<(i64, ReplyTo), HubError> {
+    let found = conn
         .query_row(
-            "SELECT a.id, a.library_id, a.state, l.state, lender.state, t.library_id
+            "SELECT t.library_id, lender.state, a.id, a.library_id, a.state, l.state, p.name
              FROM reply_tokens t
-             JOIN accounts a ON a.id = t.account_id
-             JOIN libraries l ON l.id = a.library_id
              JOIN libraries lender ON lender.id = t.library_id
+             LEFT JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN libraries l ON l.id = a.library_id
+             LEFT JOIN remote_accounts r ON r.id = t.remote_account
+             LEFT JOIN peers p ON p.id = r.peer_id
              WHERE t.hash = ?1 AND t.expires_at > ?2",
             params![hash.as_slice(), now],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
+                let lender = (r.get::<_, i64>(0)?, r.get::<_, String>(1)?);
+                let to = match r.get::<_, Option<String>>(6)? {
+                    Some(hub) => Err(hub),
+                    None => Ok((
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    )),
+                };
+                Ok((lender, to))
             },
         )
         .optional()?;
-    let Some((account, account_library, state, library_state, lender_state, lender)) = found else {
+    let Some(((lender, lender_state), to)) = found else {
         return Err(HubError::Unauthorized);
     };
-    match (
-        state.as_str(),
-        library_state.as_str(),
-        lender_state.as_str(),
-    ) {
-        ("active", "active", "active") => Ok(ReplyToken {
-            hash: *hash,
-            account,
-            account_library,
-            lender,
-        }),
-        ("deleting", _, _) => Err(HubError::Deleting),
-        _ => Err(HubError::Suspended),
+    let to = match to {
+        Err(hub) => ReplyTo::Elsewhere(hub),
+        Ok((account, account_library, state, library_state)) => {
+            check_account(&state, &library_state)?;
+            ReplyTo::Here(ReplyToken {
+                hash: *hash,
+                account,
+                account_library,
+            })
+        }
+    };
+    if lender_state != "active" {
+        return Err(HubError::Suspended);
     }
+    Ok((lender, to))
+}
+
+/// The reply token with the SHA-256 `hash`, valid at `now`, that an account of this hub
+/// gave to the library `library` of the hub `peer`: only they use it. `TokenGone` when
+/// there is none.
+pub fn reply_token_of(
+    conn: &Connection,
+    hash: &[u8; 32],
+    (peer, library): (i64, &AccountId),
+    now: i64,
+) -> Result<ReplyToken, HubError> {
+    let found: Option<(i64, i64, String, String)> = conn
+        .query_row(
+            "SELECT a.id, a.library_id, a.state, l.state FROM reply_tokens t
+             JOIN accounts a ON a.id = t.account_id
+             JOIN libraries l ON l.id = a.library_id
+             WHERE t.hash = ?1 AND t.library_peer = ?2 AND t.remote_library = ?3
+               AND t.expires_at > ?4",
+            params![hash.as_slice(), peer, library.as_bytes(), now],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let (account, account_library, state, library_state) = found.ok_or(HubError::TokenGone)?;
+    check_account(&state, &library_state)?;
+    Ok(ReplyToken {
+        hash: *hash,
+        account,
+        account_library,
+    })
+}
+
+/// Registers the reply token with the SHA-256 `hash` that `account` gives to the library
+/// `library` of the hub `peer`, until `expires_at`. Whether it is new: the same token
+/// given again to the same library is no error (the first answer may have been lost).
+pub fn give_token(
+    conn: &Connection,
+    account: i64,
+    (peer, library): (i64, &AccountId),
+    hash: &[u8; 32],
+    expires_at: i64,
+    now: i64,
+) -> Result<bool, HubError> {
+    let new = conn.execute(
+        "INSERT INTO reply_tokens (hash, account_id, library_peer, remote_library, created_at,
+                                   expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (hash) DO NOTHING",
+        params![
+            hash.as_slice(),
+            account,
+            peer,
+            library.as_bytes(),
+            now,
+            expires_at
+        ],
+    )? > 0;
+    let own: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reply_tokens WHERE hash = ?1 AND account_id = ?2
+                          AND library_peer = ?3 AND remote_library = ?4)",
+        params![hash.as_slice(), account, peer, library.as_bytes()],
+        |r| r.get(0),
+    )?;
+    if !own {
+        return Err(HubError::BadRequest("the reply token was used before"));
+    }
+    Ok(new)
 }
 
 /// The record id under which the writer's `id`, written with the reply token
@@ -684,11 +1014,59 @@ pub fn reply_write(
     Ok(seqs.first().copied().flatten())
 }
 
-/// Revokes the reply token with the SHA-256 `hash` of `account`; whether it was one.
-pub fn revoke(conn: &Connection, account: i64, hash: &[u8; 32]) -> Result<bool, HubError> {
-    Ok(conn.execute(
-        "DELETE FROM reply_tokens WHERE hash = ?1 AND account_id = ?2",
+/// A reply token taken back or given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    /// The SHA-256 of the token.
+    pub hash: [u8; 32],
+    /// The other hub that holds it too, which is to be told.
+    pub hub: Option<String>,
+}
+
+/// Whether the reply token with the SHA-256 `hash` is one `account` gave.
+pub fn gave_token(conn: &Connection, account: i64, hash: &[u8; 32]) -> Result<bool, HubError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM reply_tokens WHERE hash = ?1 AND account_id = ?2)",
         params![hash.as_slice(), account],
+        |r| r.get(0),
+    )?)
+}
+
+/// Keeps the reply token `hash` of `account` at least until `until`.
+pub fn extend_token(
+    conn: &Connection,
+    account: i64,
+    hash: &[u8; 32],
+    until: i64,
+) -> Result<(), HubError> {
+    conn.execute(
+        "UPDATE reply_tokens SET expires_at = max(expires_at, ?3)
+         WHERE hash = ?1 AND account_id = ?2",
+        params![hash.as_slice(), account, until],
+    )?;
+    Ok(())
+}
+
+/// Revokes the reply token with the SHA-256 `hash` of `account`, if it was one.
+pub fn revoke(conn: &Connection, account: i64, hash: &[u8; 32]) -> Result<Option<Ended>, HubError> {
+    let hub: Option<Option<String>> = conn
+        .query_row(
+            "DELETE FROM reply_tokens WHERE hash = ?1 AND account_id = ?2
+             RETURNING (SELECT name FROM peers WHERE id = library_peer)",
+            params![hash.as_slice(), account],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(hub.map(|hub| Ended { hash: *hash, hub }))
+}
+
+/// Ends the reply token with the SHA-256 `hash` that a person of the hub `peer` gave to a
+/// library here: their hub says it is gone.
+pub fn revoke_remote(conn: &Connection, peer: i64, hash: &[u8; 32]) -> Result<bool, HubError> {
+    Ok(conn.execute(
+        "DELETE FROM reply_tokens WHERE hash = ?1 AND remote_account IN
+           (SELECT id FROM remote_accounts WHERE peer_id = ?2)",
+        params![hash.as_slice(), peer],
     )? > 0)
 }
 
@@ -725,7 +1103,7 @@ pub fn given_tokens(
     Ok(tokens)
 }
 
-/// Keeps the reply tokens `hashes` given to `library` until `now + days` (never
+/// Keeps the reply tokens `hashes` that people of this hub gave to `library` until `now + days` (never
 /// shortened): a grant's tokens live as long as the grant, renewed by the library
 /// (`[lending] grant_reply_days`). The tokens kept, with their expiry; a hash that is
 /// not one of `library`'s valid tokens is left out.
@@ -743,7 +1121,8 @@ pub fn keep_tokens(
         let expires_at: Option<i64> = tx
             .query_row(
                 "UPDATE reply_tokens SET expires_at = max(expires_at, ?3)
-                 WHERE hash = ?1 AND library_id = ?2 AND expires_at > ?4
+                 WHERE hash = ?1 AND library_id = ?2 AND remote_account IS NULL
+                   AND expires_at > ?4
                  RETURNING expires_at",
                 params![hash.as_slice(), library, until, now],
                 |r| r.get(0),
@@ -760,23 +1139,143 @@ pub fn keep_tokens(
     Ok(kept)
 }
 
+/// Of the reply tokens `hashes`, those valid at `now` that people of other hubs gave to
+/// `library`, each with the hub that decides on it.
+pub fn remote_tokens(
+    conn: &Connection,
+    library: i64,
+    hashes: &[[u8; 32]],
+    now: i64,
+) -> Result<Vec<(String, GivenToken)>, HubError> {
+    let mut stmt = conn.prepare(
+        "SELECT p.name, t.expires_at FROM reply_tokens t
+         JOIN remote_accounts r ON r.id = t.remote_account
+         JOIN peers p ON p.id = r.peer_id
+         WHERE t.hash = ?1 AND t.library_id = ?2 AND t.expires_at > ?3",
+    )?;
+    let mut found = Vec::new();
+    for hash in hashes {
+        let row = stmt
+            .query_row(params![hash.as_slice(), library, now], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((hub, expires_at)) = row {
+            let hash = *hash;
+            found.push((hub, GivenToken { hash, expires_at }));
+        }
+    }
+    Ok(found)
+}
+
+/// Takes the word of the other hub on the tokens `asked` that its people gave to
+/// `library`: those in `kept` last as long as it says, at most until `most`; the others
+/// are gone there and go here. The tokens left.
+pub fn confirm_tokens(
+    conn: &mut Connection,
+    library: i64,
+    asked: &[GivenToken],
+    kept: &[GivenToken],
+    most: i64,
+) -> Result<Vec<GivenToken>, HubError> {
+    let tx = conn.transaction()?;
+    let mut left = Vec::new();
+    for GivenToken { hash, .. } in asked {
+        let Some(token) = kept.iter().find(|k| k.hash == *hash) else {
+            tx.execute(
+                "DELETE FROM reply_tokens WHERE hash = ?1 AND library_id = ?2",
+                params![hash.as_slice(), library],
+            )?;
+            continue;
+        };
+        let expires_at = token.expires_at.min(most);
+        let changed = tx.execute(
+            "UPDATE reply_tokens SET expires_at = ?3 WHERE hash = ?1 AND library_id = ?2",
+            params![hash.as_slice(), library, expires_at],
+        )?;
+        if changed > 0 {
+            let hash = *hash;
+            left.push(GivenToken { hash, expires_at });
+        }
+    }
+    tx.commit()?;
+    Ok(left)
+}
+
+/// Keeps the reply tokens `hashes` that people of this hub gave to the library `library`
+/// of the hub `peer`, as [`keep_tokens`] does for a library here.
+pub fn keep_tokens_of(
+    conn: &mut Connection,
+    (peer, library): (i64, &AccountId),
+    hashes: &[[u8; 32]],
+    days: u32,
+    now: i64,
+) -> Result<Vec<GivenToken>, HubError> {
+    let until = now + i64::from(days) * DAY;
+    let tx = conn.transaction()?;
+    let mut kept = Vec::new();
+    for hash in hashes {
+        let expires_at: Option<i64> = tx
+            .query_row(
+                "UPDATE reply_tokens SET expires_at = max(expires_at, ?4)
+                 WHERE hash = ?1 AND library_peer = ?2 AND remote_library = ?3
+                   AND expires_at > ?5
+                 RETURNING expires_at",
+                params![hash.as_slice(), peer, library.as_bytes(), until, now],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(expires_at) = expires_at {
+            let hash = *hash;
+            kept.push(GivenToken { hash, expires_at });
+        }
+    }
+    tx.commit()?;
+    Ok(kept)
+}
+
 /// Gives up the reply tokens `hashes` given to `library` (a decline, a block, a
-/// removed access); how many there were. What they wrote stays in the accounts.
+/// removed access): those there were. What they wrote stays in the accounts.
 pub fn release_tokens(
     conn: &mut Connection,
     library: i64,
     hashes: &[[u8; 32]],
-) -> Result<usize, HubError> {
+) -> Result<Vec<Ended>, HubError> {
     let tx = conn.transaction()?;
-    let mut released = 0;
+    let mut released = Vec::new();
     for hash in hashes {
-        released += tx.execute(
-            "DELETE FROM reply_tokens WHERE hash = ?1 AND library_id = ?2",
-            params![hash.as_slice(), library],
-        )?;
+        let hub: Option<Option<String>> = tx
+            .query_row(
+                "DELETE FROM reply_tokens WHERE hash = ?1 AND library_id = ?2
+                 RETURNING (SELECT p.name FROM remote_accounts r JOIN peers p ON p.id = r.peer_id
+                            WHERE r.id = remote_account)",
+                params![hash.as_slice(), library],
+                |r| r.get(0),
+            )
+            .optional()?;
+        released.extend(hub.map(|hub| Ended { hash: *hash, hub }));
     }
     tx.commit()?;
     Ok(released)
+}
+
+/// Gives up the reply tokens `hashes` that people of this hub gave to the library
+/// `library` of the hub `peer`.
+pub fn release_tokens_of(
+    conn: &mut Connection,
+    (peer, library): (i64, &AccountId),
+    hashes: &[[u8; 32]],
+) -> Result<(), HubError> {
+    let tx = conn.transaction()?;
+    for hash in hashes {
+        tx.execute(
+            "DELETE FROM reply_tokens WHERE hash = ?1 AND library_peer = ?2
+               AND remote_library = ?3",
+            params![hash.as_slice(), peer, library.as_bytes()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// The library a read token with the SHA-256 `hash` reads (V3 Phase 51): its internal
@@ -875,24 +1374,40 @@ fn account_anywhere(conn: &Connection, id: &AccountId) -> Result<(i64, i64), Hub
     .ok_or(HubError::NotFound)
 }
 
-/// `library` blocks the account `account` (public id), at most `max_blocks` (0 = no
+/// The account `id` (public) of the hub `hub`, or of this one.
+fn party(conn: &Connection, id: &AccountId, hub: Option<&str>) -> Result<Party, HubError> {
+    let Some(hub) = hub else {
+        return Ok(Party::Here(account_anywhere(conn, id)?.0));
+    };
+    let peer: Option<i64> = conn
+        .query_row("SELECT id FROM peers WHERE name = ?1", [hub], |r| r.get(0))
+        .optional()?;
+    match peer {
+        Some(peer) => remote_account(conn, peer, id)?.ok_or(HubError::NotFound),
+        None => Err(HubError::NotFound),
+    }
+}
+
+/// `library` blocks the account `account` (public id) of the hub `hub` (`None`: this
+/// one), at most `max_blocks` (0 = no
 /// limit): the account's open records in its mailbox become tombstones (kept `days`),
 /// its next write is refused. Whether the block is new.
 pub fn block(
     conn: &mut Connection,
     library: i64,
     account: &AccountId,
+    hub: Option<&str>,
     max_blocks: u32,
     days: u32,
     now: i64,
 ) -> Result<bool, HubError> {
     let tx = conn.transaction()?;
-    let (account, of) = account_anywhere(&tx, account)?;
-    if of == library {
+    if hub.is_none() && account_anywhere(&tx, account)?.1 == library {
         return Err(HubError::BadRequest(
             "a library does not block its own accounts",
         ));
     }
+    let account = party(&tx, account, hub)?;
     if blocked(&tx, library, account)? {
         return Ok(false);
     }
@@ -907,15 +1422,19 @@ pub fn block(
         }
     }
     tx.execute(
-        "INSERT INTO blocks (blocker_library, blocked_account, created_at) VALUES (?1, ?2, ?3)",
-        params![library, account, now],
+        &format!(
+            "INSERT INTO blocks (blocker_library, {}, created_at) VALUES (?1, ?2, ?3)",
+            account.blocked()
+        ),
+        params![library, account.id(), now],
     )?;
     let open: Vec<String> = {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare(&format!(
             "SELECT record_id FROM mailbox
-             WHERE library_id = ?1 AND sender_account_id = ?2 AND data IS NOT NULL",
-        )?;
-        let rows = stmt.query_map(params![library, account], |r| r.get(0))?;
+             WHERE library_id = ?1 AND {} = ?2 AND data IS NOT NULL",
+            account.sender()
+        ))?;
+        let rows = stmt.query_map(params![library, account.id()], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
     for id in &open {
@@ -925,23 +1444,34 @@ pub fn block(
     Ok(true)
 }
 
-/// `library` no longer blocks the account `account` (public id); whether it did.
-pub fn unblock(conn: &Connection, library: i64, account: &AccountId) -> Result<bool, HubError> {
-    let Ok((account, _)) = account_anywhere(conn, account) else {
+/// `library` no longer blocks the account `account` (public id) of the hub `hub` (`None`:
+/// this one); whether it did.
+pub fn unblock(
+    conn: &Connection,
+    library: i64,
+    account: &AccountId,
+    hub: Option<&str>,
+) -> Result<bool, HubError> {
+    let Ok(account) = party(conn, account, hub) else {
         return Ok(false);
     };
     Ok(conn.execute(
-        "DELETE FROM blocks WHERE blocker_library = ?1 AND blocked_account = ?2",
-        params![library, account],
+        &format!(
+            "DELETE FROM blocks WHERE blocker_library = ?1 AND {} = ?2",
+            account.blocked()
+        ),
+        params![library, account.id()],
     )? > 0)
 }
 
 /// An account a library blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
+    /// Its hub, when it is another one.
+    pub hub: Option<String>,
     /// The account's public id.
     pub account: AccountId,
-    /// Its address now.
+    /// Its address now (of another hub: when it was last heard of).
     pub address: String,
     /// Since when.
     pub created_at: i64,
@@ -950,18 +1480,70 @@ pub struct Blocked {
 /// The accounts `library` blocks, newest first.
 pub fn blocks(conn: &Connection, library: i64) -> Result<Vec<Blocked>, HubError> {
     let mut stmt = conn.prepare(
-        "SELECT a.public_id, a.name, l.handle, b.created_at FROM blocks b
-         JOIN accounts a ON a.id = b.blocked_account
-         JOIN libraries l ON l.id = a.library_id
+        "SELECT p.name, coalesce(a.public_id, r.account),
+                coalesce(a.name || '.' || l.handle, r.address), b.created_at
+         FROM blocks b
+         LEFT JOIN accounts a ON a.id = b.blocked_account
+         LEFT JOIN libraries l ON l.id = a.library_id
+         LEFT JOIN remote_accounts r ON r.id = b.blocked_remote
+         LEFT JOIN peers p ON p.id = r.peer_id
          WHERE b.blocker_library = ?1 ORDER BY b.created_at DESC, b.id DESC",
     )?;
     let rows = stmt.query_map([library], |r| {
-        let (name, handle): (String, String) = (r.get(1)?, r.get(2)?);
         Ok(Blocked {
-            account: AccountId::new(r.get(0)?),
-            address: format!("{name}.{handle}"),
+            hub: r.get(0)?,
+            account: AccountId::new(r.get(1)?),
+            address: r.get(2)?,
             created_at: r.get(3)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sweep_drops_only_people_of_other_hubs_nothing_refers_to() {
+        let conn = store::open_in_memory();
+        conn.execute_batch(
+            "INSERT INTO libraries (id, public_id, handle, token_hash, created_at, last_seen_at)
+               VALUES (1, zeroblob(16), 'smiths', x'02', 0, 0);
+             INSERT INTO peers (id, name) VALUES (1, 'b.example');
+             INSERT INTO remote_accounts (id, peer_id, account, library, address, seen_at)
+               VALUES (1, 1, x'01', x'aa', 'a.far', 0), (2, 1, x'02', x'aa', 'b.far', 0),
+                      (3, 1, x'03', x'aa', 'c.far', 0), (4, 1, x'04', x'aa', 'd.far', 0),
+                      (5, 1, x'05', x'aa', 'e.far', 0);
+             INSERT INTO mailbox (library_id, record_id, kind, sender_remote, seq, created_at,
+                                  expires_at)
+               VALUES (1, 'a', 'access_request', 1, 1, 0, 50),
+                      (1, 'd', 'access_request', 4, 2, 0, 10);
+             INSERT INTO reply_tokens (hash, remote_account, library_id, created_at, expires_at)
+               VALUES (x'01', 2, 1, 0, 50);
+             INSERT INTO blocks (blocker_library, blocked_remote, created_at) VALUES (1, 3, 0);",
+        )
+        .unwrap();
+        let swept = sweep(&conn, 10).unwrap();
+        assert_eq!((swept.records, swept.remote_accounts), (1, 2));
+        let left: i64 = conn
+            .query_row(
+                "SELECT group_concat(id, '') FROM remote_accounts",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(left, 123);
+        // The last one's number is not given again.
+        let stamp = Stamp {
+            peer: 1,
+            account: AccountId::new([9; 16]),
+            library: AccountId::new([8; 16]),
+            address: "new.far".into(),
+        };
+        assert_eq!(note_remote(&conn, &stamp, 10).unwrap(), Party::Elsewhere(6));
+        assert_eq!(note_remote(&conn, &stamp, 11).unwrap(), Party::Elsewhere(6));
+    }
 }
