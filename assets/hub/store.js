@@ -36,6 +36,8 @@
 // - "copies": books opened from book files (bookfile.js): { publication,
 //   content_key, title, authors, key_id, imported_at }; "files": their sealed blobs
 //   { publication, path, blob }.
+// The cache "shelfgauge-reads" holds, per account, the other hubs its pages may read from
+// (`refreshReads`; the Service Worker puts them into the pages' `connect-src`).
 // Plaintext is never stored, only the kinds and ids of personal records: records are
 // opened when a page needs them.
 //
@@ -467,6 +469,9 @@ export async function forget(p) {
     publications = new Set();
   }
   await dropBlobs((id) => publications.has(id));
+  if ("caches" in self) {
+    await (await caches.open(READS)).delete(readsKey(p)).catch(() => {});
+  }
   await reg(["accounts", "app"], "readwrite", async (t) => {
     const app = t.objectStore("app");
     t.objectStore("accounts").delete(p.account);
@@ -1489,11 +1494,18 @@ export async function inbox(p) {
   return all.filter((r) => r.data).map((r) => ({ id: r.id, data: r.data }));
 }
 
+/** The libraries account `p` has access to: their `access` records (access.js). */
+export async function grants(p) {
+  return (await records(p, "access").catch(() => []))
+    .map((r) => r.value)
+    .filter((v) => v && v.grant && v.state === "granted");
+}
+
 /** Account `p`'s letters as the hub delivered them: `{ id, data, stamp }`. */
 export async function mailRecords(p) {
   const all = await tx(p, ["records"], "readonly", (t) =>
     done(t.objectStore("records").getAll(IDBKeyRange.bound([MAIL_KIND, ""], [MAIL_KIND, "￿"]))));
-  return all.filter((r) => r.data && r.stamp && !r.stamp.hub).map((r) => ({ id: r.id, data: r.data, stamp: r.stamp }));
+  return all.filter((r) => r.data && r.stamp).map((r) => ({ id: r.id, data: r.data, stamp: r.stamp }));
 }
 
 /** The opened records of `kind` (deleted and unreadable ones left out). */
@@ -1546,7 +1558,7 @@ export async function shelf(p) {
       // A broken item: left out.
     }
   }
-  let readTokens = null;
+  let lenders = null;
   for (const { id, value } of await records(p, "shelf_item")) {
     try {
       if (c.contentId(c.unbase64url(value.content_key)) !== id || typeof value.publication !== "string") {
@@ -1555,12 +1567,8 @@ export async function shelf(p) {
       if (value.kind === LENT_KIND) {
         // A copy another library shares (V3 Phase 52): read with the read token of
         // the access to it, while there is one (the copy kept here serves anyway).
-        if (!readTokens) {
-          readTokens = new Map((await records(p, "access").catch(() => []))
-            .filter((r) => r.value && r.value.grant && r.value.state === "granted")
-            .map((r) => [r.value.library, r.value.grant.read_token]));
-        }
-        lend(value.publication, readTokens.get(value.from) || "");
+        lenders = lenders || new Map((await grants(p)).map((v) => [v.library, v.grant.read_token]));
+        lend(value.publication, lenders.get(value.from) || "", value.hub);
       }
       add(value);
     } catch (e) {
@@ -1577,13 +1585,14 @@ const BLOBS = "shelfgauge-blobs";
 /** The `kind` of a shelf item of a copy another library shares (V3 Phase 52). */
 export const LENT_KIND = "lent";
 
-// The copies other libraries share, known here: publication id → the read token
-// (may be "": the access ended, the copy kept here still serves).
+// The copies other libraries share, known here: publication id → `{ token, hub }`, the
+// read token (may be "": the access ended, the copy kept here still serves) and the
+// library's hub (null: this one).
 const lentCopies = new Map();
 
-/** Notes that publication `id` is a shared copy, read with `readToken`. */
-export function lend(id, readToken) {
-  lentCopies.set(id, readToken);
+/** Notes that publication `id` is a shared copy on `hub`, read with `readToken`. */
+export function lend(id, readToken, hub = null) {
+  lentCopies.set(id, { token: readToken, hub: hub || null });
 }
 
 /** Whether publication `id` is a copy another library shares. */
@@ -1751,12 +1760,61 @@ export async function takenDown(p, id) {
   return response.status === 410;
 }
 
+// The manifests of other hubs asked for again in this page's life.
+const askedAgain = new Set();
+
+/** Tells of a shared copy its hub's operator took down (`taken-down`, `detail` its id). */
+export const takedowns = new EventTarget();
+
+/**
+ * `blob` of a copy a library of another hub shares: kept here, else read there. The
+ * Service Worker does this for this hub's blobs only; the copies are in its cache, so
+ * that they are counted and dropped alike.
+ */
+async function blobElsewhere(id, path, { token, hub }) {
+  const cache = "caches" in self ? await caches.open(BLOBS) : null;
+  const fetched = async () => {
+    const response = await readShared(hub, token, blobPath(id, path));
+    if (response.status === 410) {
+      await dropBlobs((x) => x === id);
+      return { down: true };
+    }
+    if ([401, 404].includes(response.status)) {
+      return { data: null };
+    }
+    if (!response.ok || response.headers.get("Content-Type") !== "application/octet-stream") {
+      throw new Error(`${path}: ${response.status}`);
+    }
+    const kept = response.clone();
+    // A full storage only means no offline copy.
+    await cache?.put(blobUrl(id, path), kept).catch(() => {});
+    return { data: new Uint8Array(await response.arrayBuffer()) };
+  };
+  const kept = cache && await cache.match(blobUrl(id, path));
+  if (!kept) {
+    return token ? (await fetched()).data || null : null;
+  }
+  if (path === "manifest" && token && mayRead(hub) && !askedAgain.has(id)) {
+    askedAgain.add(id);
+    fetched().then(({ down }) => {
+      if (down) {
+        takedowns.dispatchEvent(new CustomEvent("taken-down", { detail: id }));
+      }
+    }, () => {});
+  }
+  return new Uint8Array(await kept.arrayBuffer());
+}
+
 /**
  * Fetches blob `path` of publication `id` (raw ciphertext); null if it is gone (and
  * not kept here: the Service Worker serves a kept copy instead of a `404`).
  */
 export async function blob(p, id, path) {
-  const lent = lentCopies.get(id);
+  const shared = lentCopies.get(id);
+  if (shared && shared.hub) {
+    return blobElsewhere(id, path, shared);
+  }
+  const lent = shared && shared.token;
   // A shared copy is read with the read token: its `401` means the access ended,
   // never that this device was signed out (`api` would forget the account).
   const response = lent === undefined ? await api(blobPath(id, path), {}, p.token) : await api(blobPath(id, path), lent ? { headers: { Authorization: `Bearer ${lent}` } } : {});
@@ -1877,6 +1935,110 @@ export async function navigatorPersist() {
   } catch (e) {
     // Not offered here.
   }
+}
+
+// ---- Reads from other hubs (V3 Phase 59) --------------------------------------
+//
+// The catalog and the shared books of a library of another hub are read there directly,
+// with the grant's read token alone. A page may connect only to the hubs its
+// Content-Security-Policy names: this hub says which (`reads_from` of `GET /api/account`:
+// those of the libraries this account has access to, as far as the operator exchanges
+// with them), the list is kept in the cache READS, and the Service Worker puts it into
+// each page it serves (sw.js), with the same list in `data-reads` of the body.
+
+const READS = "shelfgauge-reads";
+const READS_MS = 86400000;
+// How long another hub may take to begin its answer.
+const READ_TIMEOUT_MS = 60000;
+
+function readsKey(p) {
+  return `${location.origin}${base}/reads/${p.account}`;
+}
+
+/** The origin of `hub` among `origins`, or undefined. */
+function originOf(hub, origins) {
+  return origins.find((origin) => origin.slice(origin.indexOf("://") + 3) === hub);
+}
+
+/** Whether this page may read from `hub` (null: this one). */
+export function mayRead(hub) {
+  return !hub || Boolean(originOf(hub, (document.body.dataset.reads || "").split(" ")));
+}
+
+/**
+ * Reads `path` (under `/api/`) of `hub` (null: this one) with the read token `token`
+ * alone: a `401` means that the access ended, not that this device is signed out. Throws
+ * Unreachable for a hub that is away, or that this page may not read from yet.
+ */
+export async function readShared(hub, token, path, headers = {}) {
+  let from = base;
+  if (hub) {
+    from = originOf(hub, (document.body.dataset.reads || "").split(" "));
+    if (!from) {
+      throw new Unreachable(`This page cannot read from ${hub} yet.`);
+    }
+  }
+  const silent = new AbortController();
+  const timer = hub ? setTimeout(() => silent.abort(), READ_TIMEOUT_MS) : 0;
+  const response = await fetch(`${from}/api/${path}`, {
+    headers: Object.assign({ Authorization: `Bearer ${token}` }, headers),
+    cache: "no-store",
+    credentials: hub ? "omit" : "same-origin",
+    signal: silent.signal,
+  }).catch((e) => {
+    throw silent.signal.aborted ? new Unreachable("The hub does not answer.") : e;
+  }).finally(() => clearTimeout(timer));
+  if ((response.headers.get("Content-Type") || "").startsWith("text/html") || response.status >= 500) {
+    throw new Unreachable(`The hub is not available (${response.status}).`);
+  }
+  return response;
+}
+
+/**
+ * Brings the list of hubs account `p` reads from up to date, for the pages opened from
+ * now on: asked of the hub when a library's hub is not on it, and once a day; with `now`
+ * always. Returns the origins.
+ */
+export async function refreshReads(p, now = false) {
+  if (!("caches" in self)) {
+    return [];
+  }
+  const hubs = [...new Set((await grants(p)).map((v) => v.hub).filter(Boolean))];
+  const cache = await caches.open(READS);
+  if (!hubs.length) {
+    await cache.delete(readsKey(p));
+    return [];
+  }
+  const kept = await cache.match(readsKey(p)).then((r) => r && r.json());
+  if (!now && kept && hubs.every((h) => kept.asked.includes(h)) && Date.now() - kept.at < READS_MS) {
+    return kept.origins;
+  }
+  const response = await api("account", {}, p.token);
+  if (!response.ok) {
+    return kept ? kept.origins : [];
+  }
+  const origins = (await response.json()).reads_from || [];
+  await cache.put(readsKey(p), new Response(JSON.stringify({ origins, asked: hubs, at: Date.now() })));
+  return origins;
+}
+
+/**
+ * Whether this page may read from `hub`. A page opened before the hub was on the list of
+ * account `p` is loaded once more, and the call then never returns.
+ */
+export async function ensureReads(p, hub) {
+  const tried = `shelfgauge-reads-${hub}`;
+  if (mayRead(hub)) {
+    sessionStorage.removeItem(tried);
+    return true;
+  }
+  const origins = await refreshReads(p, true).catch(() => []);
+  if (!originOf(hub, origins) || !navigator.serviceWorker?.controller || sessionStorage.getItem(tried)) {
+    return false;
+  }
+  sessionStorage.setItem(tried, "1");
+  location.reload();
+  return new Promise(() => {});
 }
 
 // ---- The library's catalog (showcase.js) --------------------------------------

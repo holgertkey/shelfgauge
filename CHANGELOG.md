@@ -37,8 +37,7 @@ Build numbers (`+NNN`) do not get their own sections.
   there in the account it belongs to.
 
 - Hub: exchange with other hubs. Hubs know each other by name and by a signing key, and a
-  signed-in device can look up a library of another hub by its address. The hub reader does
-  not use it yet. The new section `[network]` in `hub.toml` says with which hubs (`open` by
+  signed-in device can look up a library of another hub by its address. The new section `[network]` in `hub.toml` says with which hubs (`open` by
   default, `listed` or `off`), this hub's name and the day's limits;
   `shelfgauge hub peers` lists the other hubs and allows or denies one, and `hub status`
   warns when a hub's key changed.
@@ -47,11 +46,18 @@ Build numbers (`+NNN`) do not get their own sections.
 - **Readers from other libraries** takes requests from people of other hubs, with their full
   address, and **Trust a library by its address** takes a library of another hub.
   **Automatic** stays for people of your own hub. While another hub does not answer, only its
-  people wait. The hub reader cannot send such requests yet.
+  people wait.
 - Letters between hubs: to people and libraries of another hub, a library's replies and its
   automatic letters. A person takes them only from people they wrote to or allowed, and from
-  a library they wrote to or asked for access. Group conversations stay on one hub. The hub
-  reader does not write or show such letters yet.
+  a library they wrote to or asked for access. Group conversations stay on one hub.
+- **Libraries of other hubs in the hub reader.** **Find a library** takes a full address such
+  as `smiths@hub.example.org`. You can ask that library for its catalog, browse it in Explore
+  and ask for its books, as with a library of your own hub. The catalog and the books come
+  from the other hub directly: it sees your IP address and when you read, and the reader says
+  so before you ask.
+- **Letters to other hubs in Mail:** write to `olga.smiths@hub.example.org` or to a library
+  there. **Mail settings** can allow and block people of other hubs. When the other hub does
+  not answer, the letter waits with **Send again**.
 
 ### Changed
 

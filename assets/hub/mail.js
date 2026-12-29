@@ -18,9 +18,16 @@
 // A letter written here is a personal record `letter` (`out:<recipient>:<id>`) before
 // it goes out; a resend uses the same id (the hub delivers it once). Text from the hub
 // and from letters goes in as text only.
+//
+// People and libraries of other hubs (V3 Phase 59): a contact has `hub` and
+// `hub_account` (their id there), its `address` the hub's name too, and is kept by its
+// network id (elsewhere.js), as its letters are. This hub passes the letters on. When the
+// other hub gives no answer, the letter may have arrived: it stays `sending` with that
+// `error`, and Send again sends the same one. Groups are of one hub.
 import * as access from "./access.js";
 import * as account from "./account.js";
 import * as c from "./crypto.js";
+import * as elsewhere from "./elsewhere.js";
 import * as lookup from "./lookup.js";
 import * as store from "./store.js";
 
@@ -144,6 +151,45 @@ function newContact(id, kind, address, library) {
   return { account: id, kind, address, library, name: "", keys: [] };
 }
 
+/** Notes in `contact` that it is `id` of `hub` (null: of this hub, nothing to note). */
+function placeAt(contact, hub, id) {
+  if (hub) {
+    contact.hub = hub;
+    contact.hub_account = id;
+  }
+  return contact;
+}
+
+/** `contact` as the hub's calls name it: `{ id, hub }` (`hub` undefined for this one). */
+function party(contact) {
+  return contact.hub ? { id: contact.hub_account, hub: contact.hub } : { id: contact.account };
+}
+
+/**
+ * The letters the hub delivered (store.mailRecords); in the stamp of one from another hub
+ * the sender and their library by the ids they are kept by, `there` the sender's own id,
+ * and the full address.
+ */
+async function delivered(p) {
+  const out = [];
+  for (const record of await store.mailRecords(p)) {
+    const { hub, sender, library, address } = record.stamp;
+    if (!hub) {
+      out.push(record);
+      continue;
+    }
+    out.push(Object.assign({}, record, {
+      stamp: Object.assign({}, record.stamp, {
+        sender: await elsewhere.key(hub, sender),
+        library: await elsewhere.key(hub, library),
+        address: elsewhere.address(hub, address),
+        there: sender,
+      }),
+    }));
+  }
+  return out;
+}
+
 /**
  * Notes that `contact` (a person, its `address` set) had its address at `at` (the
  * hub's time): another person kept here under the same address is its former holder
@@ -205,7 +251,7 @@ function takenText(contact) {
   return `${contact.address} is now someone else than the person you knew there${before}.`;
 }
 
-/** The full address of a library's handle on this hub. */
+/** The full address of a library's handle on this hub; one with its hub stays as it is. */
 async function libraryAddress(handle) {
   const wasm = await account.wasm();
   try {
@@ -217,14 +263,15 @@ async function libraryAddress(handle) {
 
 /**
  * Whether the library key of `stamp` is the library's as pinned (looked up again and
- * judged by lookup.js; a change signed by its previous keys moves the pin on).
+ * judged by lookup.js; a change signed by its previous keys moves the pin on). Throws
+ * when the keys cannot be asked for now.
  */
 async function libraryKeyHolds(p, stamp) {
   try {
     const keys = await lookup.currentKeys(p, await libraryAddress(stamp.address));
     return keys.generation === stamp.generation && keys.mail === stamp.public;
   } catch (e) {
-    if (e instanceof lookup.KeysNotTaken) {
+    if (e instanceof lookup.KeysNotTaken && !(e instanceof lookup.KeysNotNow)) {
       return false;
     }
     throw e;
@@ -247,7 +294,7 @@ export async function absorb(p) {
   if (!store.hasPersonal(p)) {
     return out;
   }
-  const records = await store.mailRecords(p);
+  const records = await delivered(p);
   if (!records.length) {
     return out;
   }
@@ -268,16 +315,23 @@ export async function absorb(p) {
       out.taken += 1;
       continue;
     }
-    let contact = known.get(stamp.sender) || newContact(stamp.sender, stamp.kind, stamp.address, stamp.library);
+    const contactNow = known.get(stamp.sender) || newContact(stamp.sender, stamp.kind, stamp.address, stamp.library);
+    let contact = placeAt(contactNow, stamp.hub, stamp.there);
     if (!knows(contact, stamp.public)) {
       let holds;
       if (stamp.kind === "library") {
         const key = `${stamp.sender}:${stamp.public}`;
         if (!checkedLibraries.has(key)) {
+          if (stamp.hub && elsewhere.isAway(stamp.hub)) {
+            continue; // Asked again after a while.
+          }
           try {
             checkedLibraries.set(key, await libraryKeyHolds(p, stamp));
           } catch (e) {
-            continue; // Offline: the next sync.
+            if (stamp.hub && e instanceof lookup.KeysNotNow) {
+              elsewhere.noteAway(stamp.hub);
+            }
+            continue; // Offline, or its hub is away: a later sync.
           }
         }
         holds = checkedLibraries.get(key);
@@ -311,9 +365,13 @@ export async function absorb(p) {
     let letter = null;
     let later = false;
     if (g) {
+      const me = await elsewhere.me(p, stamp.hub).catch(() => null);
+      if (!me) {
+        continue; // Offline: the next sync.
+      }
       const seed = await seedOf(g);
       try {
-        letter = JSON.parse(wasm.openMail(seed, c.unbase64url(stamp.public), stamp.sender, p.account, stamp.letter, record.data));
+        letter = JSON.parse(wasm.openMail(seed, c.unbase64url(stamp.public), stamp.sender, me.id, stamp.letter, record.data, me.between));
       } catch (e) {
         letter = null;
         // It opened, but is out of the bounds this app knows (a larger group): kept on
@@ -513,7 +571,7 @@ export async function deleteConversation(p, id) {
       }
     }
   }
-  for (const r of await store.mailRecords(p)) {
+  for (const r of await delivered(p)) {
     if (r.stamp && r.stamp.sender === id) {
       await store.remove(p, store.MAIL_KIND, r.id);
     }
@@ -566,7 +624,12 @@ export class AddressTaken extends Error {
   }
 }
 
-function refusal(status, code, message, retryAfter) {
+/** What the hub's refusal of a letter (to someone of `hub`) says to the person. */
+function refusal(status, code, message, retryAfter, hub = null) {
+  const said = hub && elsewhere.refusal(code, hub);
+  if (said) {
+    return said;
+  }
   switch (code) {
     case "not_allowed":
       return "This person does not take letters from you.";
@@ -604,15 +667,15 @@ function refusal(status, code, message, retryAfter) {
 
 /**
  * Looks up `text` (a person's address `name.library`, or a library's `library`) for
- * account `p`: `{ kind, id, address, name, key: { generation, public } }`. The key is
+ * account `p`: `{ kind, id, address, name, key: { generation, public } }`, of another hub
+ * with `hub` and `hub_account`. The key is
  * judged against the pin (a person's `contact`, a library's `pin`); a change throws
  * KeyChanged, an address that went to another account AddressTaken.
  */
 export async function find(p, text, { needKey = true } = {}) {
-  const wasm = await account.wasm();
   let parsed;
   try {
-    parsed = JSON.parse(wasm.parseAddress(text.trim(), account.hubName()));
+    parsed = await elsewhere.read(text.trim());
   } catch (e) {
     throw new NotSent(e && e.message ? e.message : "This is not an address.", "address");
   }
@@ -631,15 +694,11 @@ export async function find(p, text, { needKey = true } = {}) {
     if (!pin) {
       throw new NotSent(`Look ${parsed.full} up first (Find a library).`, "keys");
     }
-    return { kind: "library", id: pin.value.library, address: parsed.handle, full: parsed.full, name: "", key: { generation: keys.generation, public: keys.mail } };
+    return placeAt({ kind: "library", id: pin.id, address: elsewhere.address(parsed.hub, parsed.handle), full: parsed.full, name: "", key: { generation: keys.generation, public: keys.mail } }, parsed.hub, pin.value.library);
   }
-  const handle = parsed.full.split("@")[0];
-  // This hub as the core writes it: the same person read without a hub.
-  const here = JSON.parse(wasm.parseAddress(handle, account.hubName())).hub;
-  if (parsed.hub !== here) {
-    throw new NotSent(`${parsed.full} is on another hub: letters go to people of this hub only.`, "other_hub");
-  }
-  const response = await store.api("lookup", store.json("POST", { address: handle }), p.token);
+  const { hub } = parsed;
+  const address = hub ? parsed.full : parsed.full.split("@")[0];
+  const response = await store.api("lookup", store.json("POST", { address }), p.token);
   if (response.status === 410) {
     throw new NotSent(`${parsed.full} is no longer here: the account or its library was deleted.`, "gone");
   }
@@ -648,7 +707,7 @@ export async function find(p, text, { needKey = true } = {}) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    const refused = new NotSent(body.message || `The hub refused the look-up (${response.status}).`, body.error);
+    const refused = new NotSent(elsewhere.refusal(body.error, hub) || body.message || `The hub refused the look-up (${response.status}).`, body.error);
     refused.retryAfter = Number(response.headers.get("Retry-After")) || 0;
     throw refused;
   }
@@ -656,9 +715,13 @@ export async function find(p, text, { needKey = true } = {}) {
   if (found.kind !== "person" || typeof found.account !== "string") {
     throw new NotSent(`${parsed.full} is not a person's address.`, "address");
   }
-  const contact = (await contactOf(p, found.account)) || newContact(found.account, "person", found.address, found.library);
-  contact.address = found.address;
-  contact.library = found.library;
+  const id = await elsewhere.key(hub, found.account);
+  const contact = placeAt((await contactOf(p, id)) || newContact(id, "person", "", ""), hub, found.account);
+  contact.address = elsewhere.address(hub, found.address);
+  contact.library = await elsewhere.key(hub, found.library);
+  const answer = (key) => placeAt({
+    kind: "person", id, address: contact.address, full: parsed.full, name: key ? contact.name || "" : "", key,
+  }, hub, found.account);
   await claimCurrent(p, contact);
   if (contact.instead_of && !found.mail) {
     await keepContact(p, contact);
@@ -666,7 +729,7 @@ export async function find(p, text, { needKey = true } = {}) {
   }
   if (!found.mail) {
     if (!needKey) {
-      return { kind: "person", id: found.account, address: found.address, full: parsed.full, name: "", key: null };
+      return answer(null);
     }
     throw new NotSent(`${parsed.full} cannot receive letters yet.`, "no_mail_key");
   }
@@ -681,7 +744,7 @@ export async function find(p, text, { needKey = true } = {}) {
   if (contact.instead_of) {
     throw new AddressTaken(contact);
   }
-  return { kind: "person", id: found.account, address: found.address, full: parsed.full, name: contact.name || "", key };
+  return answer(key);
 }
 
 /** This account's name in letters: as it appears in its library. */
@@ -737,6 +800,7 @@ export async function write(p, to, text, { replyTo = null, quote = null, attachm
   if (contact.instead_of) {
     throw new AddressTaken(contact);
   }
+  placeAt(contact, to.hub, to.hub_account);
   contact.kind = to.kind;
   contact.address = to.address || contact.address;
   contact.last_at = value.at;
@@ -761,18 +825,25 @@ export async function send(p, value) {
     throw new NotSent("Their key is not known here: write to them from New letter.", "keys");
   }
   const letter = letterOf(value);
+  const { id: to, hub } = party(contact);
+  let me;
+  try {
+    me = await elsewhere.me(p, hub);
+  } catch (e) {
+    throw new NotSent(e instanceof TypeError || e instanceof store.Unreachable ? "The hub cannot be reached: the letter waits here (Send again)." : e.message, "offline", value);
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const seed = await seedOf(p.personal);
     let data;
     try {
-      data = wasm.sealMail(seed, c.unbase64url(key.public), key.generation, p.account, value.with, JSON.stringify(letter), random(32));
+      data = wasm.sealMail(seed, c.unbase64url(key.public), key.generation, me.id, value.with, JSON.stringify(letter), random(32), me.between);
     } catch (e) {
       throw new NotSent(e && e.message === "text" ? "This letter is too long." : "This letter cannot be sealed.", "letter");
     } finally {
       seed.fill(0);
     }
     const body = {
-      to: value.with, library, id: value.letter, generation: key.generation,
+      to, hub, library, id: value.letter, generation: key.generation,
       from_generation: p.personal.key_id, data: c.base64url(data),
     };
     let response;
@@ -815,12 +886,19 @@ export async function send(p, value) {
       }
       continue;
     }
-    value.state = "failed";
-    value.error = answer.error || String(response.status);
+    // Without an answer of the other hub the letter may have arrived; what this hub
+    // refuses then changes nothing about that.
+    if (answer.error === "peer_unreachable" || (value.error === "peer_unreachable" && elsewhere.saysNothing(answer.error))) {
+      value.state = "sending";
+      value.error = "peer_unreachable";
+    } else {
+      value.state = "failed";
+      value.error = answer.error || String(response.status);
+    }
     value.updated_at = nowS();
     await store.write(p, LETTER, value.id, value);
     const retry = Number(response.headers.get("Retry-After")) || 0;
-    throw new NotSent(refusal(response.status, answer.error, answer.message, retry), answer.error, value);
+    throw new NotSent(refusal(response.status, answer.error, answer.message, retry, hub), answer.error, value);
   }
   throw new NotSent("Their keys keep changing: try again later.", "keys", value);
 }
@@ -840,7 +918,8 @@ async function post(p, path, body, method = "POST") {
   const response = await store.api(path, store.json(method, body), p.token);
   if (!response.ok) {
     const answer = await response.json().catch(() => ({}));
-    throw new NotSent(answer.message || `The hub refused it (${response.status}).`, answer.error);
+    const said = body.hub && elsewhere.refusal(answer.error, body.hub);
+    throw new NotSent(said || answer.message || `The hub refused it (${response.status}).`, answer.error);
   }
 }
 
@@ -849,9 +928,9 @@ export function setMailFrom(p, mailFrom) {
   return post(p, "mail/settings", { mail_from: mailFrom }, "PUT");
 }
 
-/** Allows, disallows, blocks or unblocks account `id` (`action`). */
-export function setPerson(p, action, id) {
-  return post(p, `mail/${action}`, { account: id });
+/** Allows, disallows, blocks or unblocks (`action`) the account `id` of `hub` (undefined: of this one). */
+export function setPerson(p, action, { id, hub }) {
+  return post(p, `mail/${action}`, { account: id, hub });
 }
 
 // ---- Group conversations (V3 Phase 53.1) ----
@@ -1341,6 +1420,9 @@ async function membersFor(p, texts) {
     const bare = text.replace(/^@/, "");
     if (!bare.includes(".") && !bare.includes("@")) {
       throw new NotSent(`${text} is a library's address: write a person with their library (such as @name.${bare}) instead.`, "address");
+    }
+    if ((await elsewhere.read(text).catch(() => ({}))).hub) {
+      throw new NotSent(`${text} is on another hub: a group is of people of this hub.`, "other_hub");
     }
     // Kept for an hour in this page: the hub counts look-ups, so asking again after a
     // typo or at the limit goes on from here.
@@ -1863,10 +1945,13 @@ function button(text, fn, { cls = "", status = null } = {}) {
   return b;
 }
 
-/** A contact's full address on this hub. */
+/** A contact's full address. */
 function fullOf(contact) {
   if (contact && contact.kind === "group") {
     return contact.name;
+  }
+  if (contact && contact.hub) {
+    return contact.address;
   }
   return contact && contact.address ? `${contact.address}@${account.hubName()}` : "someone";
 }
@@ -2148,7 +2233,8 @@ function letterNode(l, contact, words) {
   if (mine && l.group) {
     deliveryNodes(l, status, actions);
   } else if (mine && l.state !== "sent") {
-    status.textContent = l.state === "failed" ? `Not sent: ${refusal(0, l.error, "")}` : "Not sent yet.";
+    status.textContent = l.state === "failed" ? `Not sent: ${refusal(0, l.error, "", 0, contact.hub)}`
+      : l.error ? `It is not known whether this letter arrived: the hub ${contact.hub} did not answer.` : "Not sent yet.";
     actions.append(button("Send again", async () => {
       const sent = await send(p, l).catch((e) => {
         if (e instanceof NotSent && e.kept) {
@@ -2325,7 +2411,7 @@ function writeForm({ to = null, done }) {
       status.textContent = "";
       sent();
       await kept(letter);
-      const outside = target.kind === "person" && target.address && !target.address.endsWith(`.${p.handle}`);
+      const outside = target.kind === "person" && target.address && (target.hub || !target.address.endsWith(`.${p.handle}`));
       const mode = outside ? (page.mailFrom || ((await settings(p).catch(() => null)) || {}).mail_from) : null;
       if (mode === "library") {
         flash = "Sent. You take letters only from people of your library, so they cannot reply: choose “people I write to” in My account → Mail settings.";
@@ -2407,7 +2493,7 @@ function newLetterNodes() {
     ...notices(),
     el("div", { class: "hub-mail-new" },
       writeForm({ done: (id) => openConversation(id) }),
-      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. Several people of this hub, their addresses separated by commas, make a group: the letter's first line is its name. The hub sees who writes to whom and when, never what is written.")),
+      el("p", { class: "hint" }, "To a person, as name.library; to a library, its address. Someone of another hub with it, as name.library@hub. Several people of this hub, their addresses separated by commas, make a group: the letter's first line is its name. The hub, and the other hub of a letter that goes there, sees who writes to whom and when, never what is written.")),
   ];
 }
 
@@ -2439,7 +2525,7 @@ function conversationNodes(conv) {
         draw();
       }),
       button("Delete their new letters", async () => {
-        for (const r of await store.mailRecords(p)) {
+        for (const r of await delivered(p)) {
           if (r.stamp && r.stamp.sender === open) {
             await store.remove(p, store.MAIL_KIND, r.id);
           }
@@ -3174,9 +3260,10 @@ function drawPeople() {
     const conv = page.conversations.find((x) => x.contact.account === id);
     const last = conv && conv.letters[conv.letters.length - 1];
     const said = page.blocked.has(id) ? "blocked" : last ? when(last.at) : group || when(contact.last_at);
-    // Boxes on those a letter to several can go to: not a library, nor someone blocked.
+    // Boxes on those a letter to several can go to: not a library, nor someone blocked or
+    // of another hub.
     const li = el("li", { "data-id": id, "data-address": contact.address },
-      ...(contact.kind === "library" || page.blocked.has(id) ? [] : itemCheckbox(nameOf(contact))),
+      ...(contact.kind === "library" || contact.hub || page.blocked.has(id) ? [] : itemCheckbox(nameOf(contact))),
       memberLink(contact, [...who(contact), el("span", { class: "conv-when" }, said)]));
     if (contact.pending) {
       li.append(el("span", { class: "badge badge-problem" }, icon("problem"), "keys changed"));
@@ -3625,7 +3712,7 @@ function setupTools() {
       return false;
     }
     for (const id of ids) {
-      await setPerson(page.p, "block", id);
+      await setPerson(page.p, "block", party(page.contacts.get(id) || { account: id }));
       page.blocked.add(id);
       await deleteConversation(page.p, id);
     }
@@ -4476,7 +4563,7 @@ export async function mailPage(helpers) {
     page.p = p;
     const kept = (await settings(p).catch(() => null)) || {};
     page.mailFrom = kept.mail_from || null;
-    page.blocked = new Set((kept.blocked || []).map((e) => e.account));
+    page.blocked = new Set(await Promise.all((kept.blocked || []).map((e) => elsewhere.key(e.hub, e.account))));
     page.groupMembers = Number(kept.group_members) || null;
     page.maxLetterBytes = Number(kept.max_letter_bytes) || null;
     await load();
@@ -4563,8 +4650,8 @@ export async function settingsSection(p, helpers) {
     }
     const ul = el("ul", {});
     for (const e of entries) {
-      ul.append(el("li", {}, `<${e.address}@${host}> `, button(text, async () => {
-        await setPerson(p, action, e.account);
+      ul.append(el("li", {}, `<${e.address}@${e.hub || host}> `, button(text, async () => {
+        await setPerson(p, action, { id: e.account, hub: e.hub });
         section.replaceWith(await settingsSection(p, helpers));
       }, { status })));
     }
@@ -4586,7 +4673,7 @@ export async function settingsSection(p, helpers) {
       if (found.kind !== "person") {
         throw new NotSent("Allow a person's address, such as olga.smiths.", "address");
       }
-      await setPerson(p, "allow", found.id);
+      await setPerson(p, "allow", party({ account: found.id, hub: found.hub, hub_account: found.hub_account }));
       section.replaceWith(await settingsSection(p, helpers));
     } catch (e) {
       if (e instanceof AddressTaken) {

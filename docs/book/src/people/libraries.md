@@ -1,6 +1,6 @@
 # Other libraries
 
-A library on your hub may let people of other libraries see its catalog and ask for books.
+A library may let people of other libraries see its catalog and ask for books.
 You do this in the hub reader; your own library is not told.
 
 ## Finding one
@@ -8,6 +8,10 @@ You do this in the hub reader; your own library is not told.
 You need its address, such as `smiths`, or a link to it. Libraries are not listed anywhere.
 Choose **Find a library** and enter the address. You see its card with name, description and
 languages, and whether it takes requests.
+
+A library on another hub has a longer address, such as `smiths@hub.example.org`. It works the
+same way if both hubs exchange requests with each other. When the other hub does not answer,
+the reader says so; try again later.
 
 ## Asking for the catalog
 
@@ -30,6 +34,9 @@ while its computer is on, with a copy or with the reason why not. The copy comes
 Bookshelf and stays readable on your devices. The library learns which book you asked for.
 
 There may be a limit on how many books you can get in a day.
+
+The catalog and the books of a library on another hub come from that hub directly. It sees
+your IP address and when you read, but not what.
 
 ## Writing to a library
 

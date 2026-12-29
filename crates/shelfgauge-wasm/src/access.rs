@@ -37,11 +37,13 @@ fn bytes32(bytes: &[u8], what: &'static str) -> Result<[u8; 32], &'static str> {
 /// let library = SealKey::from_seed([1; 32]);
 /// let id = "00112233445566778899aabbccddeeff";
 /// let sealed = shelfgauge_wasm::access::seal_request_bytes(
-///     &library.public(), 1, id, id, "r1", &[2; 32], &"A".repeat(43), "Olga", "", &[3; 32],
+///     &library.public(), 1, id, id, "r1", &[2; 32], &"A".repeat(43), "Olga", "", &[3; 32], false,
 /// )
 /// .unwrap();
 /// assert_eq!(shelfgauge_core::crypto::sealed_key_id(&sealed), Ok(1));
 /// ```
+///
+/// Between hubs (`between_hubs`) both ids are network ids ([`network_id_text`]).
 #[allow(clippy::too_many_arguments)]
 pub fn seal_request_bytes(
     library_key: &[u8],
@@ -54,6 +56,7 @@ pub fn seal_request_bytes(
     name: &str,
     message: &str,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let (library, requester) = (id16(library)?, id16(requester)?);
     let request = Request::new(
@@ -66,7 +69,7 @@ pub fn seal_request_bytes(
         library: &library,
         requester: &requester,
         request_id,
-        between_hubs: false,
+        between_hubs,
     };
     seal_request(
         &bytes32(library_key, "library key")?,
@@ -89,6 +92,7 @@ pub fn open_answer_json(
     requester: &str,
     request_id: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, &'static str> {
     let (library, requester) = (id16(library)?, id16(requester)?);
     let key = SealKey::from_seed(bytes32(one_time_seed, "seed")?);
@@ -96,7 +100,7 @@ pub fn open_answer_json(
         library: &library,
         requester: &requester,
         request_id,
-        between_hubs: false,
+        between_hubs,
     };
     let answer = open_answer(&key, &binding, sealed).map_err(|_| "open")?;
     Ok(serde_json::to_string(&answer).expect("serializable"))
@@ -108,6 +112,7 @@ pub fn open_message_json(
     library: &str,
     requester: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, &'static str> {
     let (library, requester) = (id16(library)?, id16(requester)?);
     let message = open_message(
@@ -115,7 +120,7 @@ pub fn open_message_json(
         &core::Ends {
             library: &library,
             requester: &requester,
-            between_hubs: false,
+            between_hubs,
         },
         sealed,
     )
@@ -144,7 +149,7 @@ pub fn open_message_json(
 /// let library = SealKey::from_seed([1; 32]);
 /// let id = "00112233445566778899aabbccddeeff";
 /// let sealed = shelfgauge_wasm::access::seal_book_request_bytes(
-///     &library.public(), 1, id, id, "b1", id, 5, &[3; 32],
+///     &library.public(), 1, id, id, "b1", id, 5, &[3; 32], false,
 /// )
 /// .unwrap();
 /// assert_eq!(shelfgauge_core::crypto::sealed_key_id(&sealed), Ok(1));
@@ -159,13 +164,14 @@ pub fn seal_book_request_bytes(
     book: &str,
     at: i64,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let (library, requester) = (id16(library)?, id16(requester)?);
     let binding = Binding {
         library: &library,
         requester: &requester,
         request_id,
-        between_hubs: false,
+        between_hubs,
     };
     let request = BookRequest {
         book: book.to_owned(),
@@ -196,6 +202,7 @@ pub fn js_seal_book_request(
     book: &str,
     at: f64,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, JsError> {
     seal_book_request_bytes(
         library_key,
@@ -206,6 +213,7 @@ pub fn js_seal_book_request(
         book,
         at as i64,
         ephemeral,
+        between_hubs,
     )
     .map_err(JsError::new)
 }
@@ -228,6 +236,7 @@ pub fn js_seal_request(
     name: &str,
     message: &str,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, JsError> {
     seal_request_bytes(
         library_key,
@@ -240,6 +249,7 @@ pub fn js_seal_request(
         name,
         message,
         ephemeral,
+        between_hubs,
     )
     .map_err(JsError::new)
 }
@@ -254,8 +264,17 @@ pub fn js_open_answer(
     requester: &str,
     request_id: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, JsError> {
-    open_answer_json(one_time_seed, library, requester, request_id, sealed).map_err(JsError::new)
+    open_answer_json(
+        one_time_seed,
+        library,
+        requester,
+        request_id,
+        sealed,
+        between_hubs,
+    )
+    .map_err(JsError::new)
 }
 
 /// Opens a message of the library under the grant key: JSON `{kind, n, at, …}`
@@ -270,8 +289,9 @@ pub fn js_open_message(
     library: &str,
     requester: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, JsError> {
-    open_message_json(grant_key, library, requester, sealed).map_err(JsError::new)
+    open_message_json(grant_key, library, requester, sealed, between_hubs).map_err(JsError::new)
 }
 
 /// The form of an `inbox` record: `answer`, `message`, or `""` (something else).
@@ -283,6 +303,27 @@ pub fn js_form(data: &[u8]) -> String {
         None => "",
     }
     .to_owned()
+}
+
+/// [`js_network_id`] natively.
+///
+/// # Examples
+///
+/// ```
+/// let id = shelfgauge_wasm::access::network_id_text("hub.example.org", &"07".repeat(16));
+/// assert_eq!(id.as_deref(), Ok("9272574f723de5cb8bbad109eae377d1"));
+/// ```
+pub fn network_id_text(hub: &str, id: &str) -> Result<String, &'static str> {
+    let id = shelfgauge_core::network::network_id(hub, &id16(id)?);
+    Ok(id.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What a party of another hub is kept and compared by (V3 Phase 58): a hash of the hub's
+/// name `hub` and the party's id `id` there (hex), as hex. With `between_hubs` the
+/// functions here and of letters take these ids of both parties. Throws `not an id`.
+#[wasm_bindgen(js_name = networkId)]
+pub fn js_network_id(hub: &str, id: &str) -> Result<String, JsError> {
+    network_id_text(hub, id).map_err(JsError::new)
 }
 
 /// The SHA-256 of a token's bearer text (what the hub keeps of it).
@@ -306,6 +347,12 @@ mod tests {
 
     #[test]
     fn a_request_and_its_answer_round_trip() {
+        for between_hubs in [false, true] {
+            round_trip(between_hubs);
+        }
+    }
+
+    fn round_trip(between_hubs: bool) {
         let library = SealKey::from_seed([1; 32]);
         let one_time = SealKey::from_seed([2; 32]);
         let reply = shelfgauge_core::access::token_text(&[3; 32]);
@@ -320,13 +367,14 @@ mod tests {
             "Olga",
             "",
             &[5; 32],
+            between_hubs,
         )
         .unwrap();
         let binding = Binding {
             library: &id16(LIB).unwrap(),
             requester: &id16(PERSON).unwrap(),
             request_id: "r1",
-            between_hubs: false,
+            between_hubs,
         };
         let request = shelfgauge_core::access::open_request(&library, &binding, &sealed).unwrap();
         assert_eq!((request.name.as_str(), request.message), ("Olga", None));
@@ -339,10 +387,15 @@ mod tests {
             shelfgauge_core::access::seal_answer(&one_time.public(), &binding, &answer, [6; 32])
                 .unwrap();
         assert_eq!(js_form(&sealed), "answer");
-        let json = open_answer_json(&[2; 32], LIB, PERSON, "r1", &sealed).unwrap();
+        let json = open_answer_json(&[2; 32], LIB, PERSON, "r1", &sealed, between_hubs).unwrap();
         assert!(json.contains(r#""answer":"declined""#), "{json}");
+        // A record within a hub is none between hubs, and the other way round.
         assert_eq!(
-            open_answer_json(&[2; 32], LIB, PERSON, "r2", &sealed),
+            open_answer_json(&[2; 32], LIB, PERSON, "r1", &sealed, !between_hubs),
+            Err("open")
+        );
+        assert_eq!(
+            open_answer_json(&[2; 32], LIB, PERSON, "r2", &sealed, between_hubs),
             Err("open")
         );
         assert_eq!(
@@ -356,7 +409,8 @@ mod tests {
                 &reply,
                 "",
                 "",
-                &[5; 32]
+                &[5; 32],
+                between_hubs,
             ),
             Err("name")
         );

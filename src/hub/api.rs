@@ -197,7 +197,8 @@ pub(super) fn routes(state: &HubState) -> Router<HubState> {
         .layer(mailbox_limit());
     let read = Router::new()
         .route(&state.path("/api/audience/{*path}"), get(audience_read))
-        .route(&state.path("/api/lent/{id}/{*blob}"), get(shared_read));
+        .route(&state.path("/api/lent/{id}/{*blob}"), get(shared_read))
+        .layer(from_fn_with_state(state.clone(), let_other_hubs_read));
     let authenticated = Router::new()
         .route(
             &state.path("/api/mailbox"),
@@ -1297,6 +1298,8 @@ async fn account(
         body["has_recovery"] = json!(has_recovery);
         // The admin's deletion, pending until then (S5): the reader asks to export.
         body["delete_at"] = json!(delete_at);
+        // The other hubs this person's reader reads from directly (V3 Phase 59).
+        body["reads_from"] = json!(state.reads_from(device.account).await?);
     }
     Ok(Json(body))
 }
@@ -3304,6 +3307,56 @@ async fn audience_read(
     };
     tracing::debug!(library, bytes, "audience catalog read");
     Ok(catalog_answer(read, thumbnail))
+}
+
+/// How long a browser remembers that it may read from here, in seconds.
+const CORS_MAX_AGE: &str = "3600";
+
+/// Middleware of the reads with a read token (V3 Phase 59): lets the reader app of another
+/// hub read the answers in a browser (CORS), when this hub exchanges with that one
+/// ([`HubState::admits_reader`]). Preflights and refusals are open to any hub's origin:
+/// otherwise anybody without a token could ask with which hubs this one exchanges.
+/// Nothing is sent with cookies: the token is in the header. The rest of the API answers
+/// no other origin.
+async fn let_other_hubs_read(
+    State(state): State<HubState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, HubError> {
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    let preflight = req.method() == Method::OPTIONS;
+    let mut response = if preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let refused = response.status().is_client_error() || response.status().is_server_error();
+    let admitted = match origin.as_ref().and_then(|o| o.to_str().ok()) {
+        Some(origin) if preflight || refused => state.is_hub_origin(origin),
+        Some(origin) => state.admits_reader(origin).await?,
+        None => false,
+    };
+    let headers = response.headers_mut();
+    headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin.filter(|_| admitted) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        let more = if preflight {
+            [
+                (
+                    header::ACCESS_CONTROL_ALLOW_HEADERS,
+                    "authorization, if-none-match",
+                ),
+                (header::ACCESS_CONTROL_MAX_AGE, CORS_MAX_AGE),
+            ]
+            .as_slice()
+        } else {
+            [(header::ACCESS_CONTROL_EXPOSE_HEADERS, "etag, retry-after")].as_slice()
+        };
+        for (name, value) in more {
+            headers.insert(name.clone(), HeaderValue::from_static(value));
+        }
+    }
+    Ok(response)
 }
 
 /// `GET /api/lent/{id}/{blob}` (V3 Phase 52): a blob of a copy the library shares

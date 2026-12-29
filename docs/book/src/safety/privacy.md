@@ -18,6 +18,10 @@ computer. The hub stores them without being able to open them.
 | Number and size of the books stored, and when you are online | yes | partly |
 | A library's card | yes, it is public | yes |
 
+**Another hub** gets something only if you turn to a library or a person there. It sees your
+address, when you ask, write or read, and, when you read that library's catalog or books, your
+IP address. The books, requests and letters are encrypted for it too.
+
 ## What the admin can do
 
 They can reset your password and end your access to the books. A reset lets them into your

@@ -5,6 +5,8 @@
 // - the app's pages (`/`, `/pair`, `/showcase`, `/to`, `/mail`, `/r/<id>`): static per version, served from the
 //   cache (every /r/<id> is the same page), so pages and files are of one version; a
 //   new version takes over only when the shelf page asks (no open book switches);
+//   Each page is served with the other hubs this browser's accounts read from (V3 Phase
+//   59) in its `connect-src`, from the lists the app keeps in READS (store.js);
 // - the app's files: precached per version, served from the cache;
 // - the reading fonts (`/assets/fonts/`): not precached (installing the app would
 //   download them all); a font file is kept in FONTS once the reader draws it, or when
@@ -42,6 +44,9 @@ const FONT_VERSIONS = new Map([
   [`${BASE}/assets/{{ file }}`, "{{ version }}"],
 {%- endfor %}
 ]);
+// The other hubs each account here reads from (store.js `refreshReads`).
+const READS = "shelfgauge-reads";
+const ORIGIN = /^https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/;
 // The reading view is the same page for every publication: cached once, under this.
 const READER = `${BASE}/r/00000000000000000000000000000000`;
 const HOME = `${BASE}/`;
@@ -126,7 +131,10 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") {
     if (PAGE.test(path) || url.pathname === BASE) {
       const shell = path.startsWith("/r/") ? READER : path === "/mail" ? MAIL : HOME;
-      event.respondWith((async () => (await caches.match(shell, { cacheName: SHELL })) || fetch(request))());
+      event.respondWith((async () => {
+        const kept = await caches.match(shell, { cacheName: SHELL });
+        return kept ? withReads(kept) : fetch(request);
+      })());
     }
   } else if (path.startsWith("/assets/fonts/") && FONT_VERSIONS.has(url.pathname)) {
     event.respondWith(font(request, url));
@@ -137,6 +145,36 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(blob(event, request, url, path.endsWith("/manifest")));
   }
 });
+
+/** The other hubs the accounts of this browser read from (origins). */
+async function reads() {
+  const origins = new Set();
+  const cache = await caches.open(READS);
+  for (const key of await cache.keys()) {
+    const kept = await cache.match(key).then((r) => r.json()).catch(() => ({}));
+    (kept.origins || []).filter((o) => ORIGIN.test(o)).forEach((o) => origins.add(o));
+  }
+  return [...origins];
+}
+
+/**
+ * The app's page `kept` with the hubs of `reads` in its Content-Security-Policy, and in
+ * `data-reads` of its body, where the app sees what this very page may reach.
+ */
+async function withReads(kept) {
+  const origins = (await reads().catch(() => [])).join(" ");
+  if (!origins) {
+    return kept;
+  }
+  const headers = new Headers(kept.headers);
+  const policy = headers.get("Content-Security-Policy") || "";
+  headers.set("Content-Security-Policy", policy.replace("connect-src 'self'", `connect-src 'self' ${origins}`));
+  // The body here is as decoded.
+  headers.delete("Content-Encoding");
+  headers.delete("Content-Length");
+  const page = (await kept.text()).replace("<body ", `<body data-reads="${origins}" `);
+  return new Response(page, { status: kept.status, headers });
+}
 
 /** Stores a copy; a full storage only means no offline copy. */
 async function keep(cache, key, response) {

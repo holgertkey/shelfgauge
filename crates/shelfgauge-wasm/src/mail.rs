@@ -47,15 +47,16 @@ fn refusal(e: MailError) -> &'static str {
 /// let id = "00112233445566778899aabbccddeeff";
 /// let letter = r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hello"}"#;
 /// let sealed = shelfgauge_wasm::mail::seal_letter_bytes(
-///     &[1; 32], &ivan.public(), 3, id, id, letter, &[4; 32],
+///     &[1; 32], &ivan.public(), 3, id, id, letter, &[4; 32], false,
 /// )
 /// .unwrap();
 /// let opened = shelfgauge_wasm::mail::open_letter_json(
-///     &[2; 32], &MailKey::from_seed([1; 32]).public(), id, id, "l1", &sealed,
+///     &[2; 32], &MailKey::from_seed([1; 32]).public(), id, id, "l1", &sealed, false,
 /// )
 /// .unwrap();
 /// assert!(opened.contains("Hello"));
 /// ```
+#[allow(clippy::too_many_arguments)]
 pub fn seal_letter_bytes(
     sender_seed: &[u8],
     recipient_key: &[u8],
@@ -64,6 +65,7 @@ pub fn seal_letter_bytes(
     recipient: &str,
     letter: &str,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let (sender, recipient) = (id16(sender)?, id16(recipient)?);
     let letter: Letter = serde_json::from_str(letter).map_err(|_| "letter")?;
@@ -75,7 +77,7 @@ pub fn seal_letter_bytes(
         &Envelope {
             sender: &sender,
             recipient: &recipient,
-            between_hubs: false,
+            between_hubs,
         },
         &letter,
         bytes32(ephemeral, "ephemeral")?,
@@ -91,6 +93,7 @@ pub fn open_letter_json(
     recipient: &str,
     letter_id: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, &'static str> {
     let (sender, recipient) = (id16(sender)?, id16(recipient)?);
     let key = MailKey::from_seed(bytes32(key_seed, "seed")?);
@@ -100,7 +103,7 @@ pub fn open_letter_json(
         &Envelope {
             sender: &sender,
             recipient: &recipient,
-            between_hubs: false,
+            between_hubs,
         },
         letter_id,
         sealed,
@@ -112,8 +115,10 @@ pub fn open_letter_json(
 /// Seals the letter `letter` (JSON, checked) from the mail key of `sender_seed` (the
 /// account `sender`, hex) to the public mail key `recipient_key` of generation
 /// `generation` (the account or library `recipient`, hex); `ephemeral` is 32 fresh
-/// random bytes. Throws `text`, `name`, `attachments`, `group` (its `group` field,
+/// random bytes. Between hubs (`between_hubs`) both ids are network ids (`networkId`) and a
+/// letter has no `group`. Throws `text`, `name`, `attachments`, `group` (its `group` field,
 /// V3 Phase 53.1) or `letter` when it is out of bounds.
+#[allow(clippy::too_many_arguments)]
 #[wasm_bindgen(js_name = sealMail)]
 pub fn js_seal_letter(
     sender_seed: &[u8],
@@ -123,6 +128,7 @@ pub fn js_seal_letter(
     recipient: &str,
     letter: &str,
     ephemeral: &[u8],
+    between_hubs: bool,
 ) -> Result<Vec<u8>, JsError> {
     seal_letter_bytes(
         sender_seed,
@@ -132,6 +138,7 @@ pub fn js_seal_letter(
         recipient,
         letter,
         ephemeral,
+        between_hubs,
     )
     .map_err(JsError::new)
 }
@@ -149,9 +156,18 @@ pub fn js_open_letter(
     recipient: &str,
     letter_id: &str,
     sealed: &[u8],
+    between_hubs: bool,
 ) -> Result<String, JsError> {
-    open_letter_json(key_seed, sender_key, sender, recipient, letter_id, sealed)
-        .map_err(JsError::new)
+    open_letter_json(
+        key_seed,
+        sender_key,
+        sender,
+        recipient,
+        letter_id,
+        sealed,
+        between_hubs,
+    )
+    .map_err(JsError::new)
 }
 
 /// [`js_sealed_mail_bytes`] natively.
@@ -237,16 +253,17 @@ mod tests {
         let olga = MailKey::from_seed([1; 32]);
         let letter = r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hi","x":1}"#;
         let sealed =
-            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, letter, &[3; 32]).unwrap();
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, letter, &[3; 32], false).unwrap();
         assert_eq!(sealed_letter_bytes(letter), Ok(sealed.len()));
         assert_eq!(sealed_letter_bytes("{}"), Err("letter"));
-        let opened = open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed).unwrap();
+        let opened =
+            open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed, false).unwrap();
         let value: serde_json::Value = serde_json::from_str(&opened).unwrap();
         assert_eq!(value["text"], "Hi");
         assert_eq!(value["x"], 1, "unknown fields are kept");
         // Opened as another recipient or id: no.
         assert_eq!(
-            open_letter_json(&[2; 32], &olga.public(), A, A, "l1", &sealed),
+            open_letter_json(&[2; 32], &olga.public(), A, A, "l1", &sealed, false),
             Err("open")
         );
         let long = format!(
@@ -254,7 +271,7 @@ mod tests {
             "x".repeat(core::MAX_TEXT_CHARS + 1)
         );
         assert_eq!(
-            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &long, &[3; 32]),
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &long, &[3; 32], false),
             Err("text")
         );
     }
@@ -282,20 +299,39 @@ mod tests {
             })
             .to_string()
         };
-        let sealed =
-            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &invite(A), &[3; 32]).unwrap();
-        let opened = open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed).unwrap();
+        let sealed = seal_letter_bytes(
+            &[1; 32],
+            &ivan.public(),
+            1,
+            A,
+            B,
+            &invite(A),
+            &[3; 32],
+            false,
+        )
+        .unwrap();
+        let opened =
+            open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed, false).unwrap();
         assert!(opened.contains("\"mark\":\"invite\""));
         // The list names Ivan as the starter, but Olga sent it.
-        let sealed =
-            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &invite(B), &[3; 32]).unwrap();
+        let sealed = seal_letter_bytes(
+            &[1; 32],
+            &ivan.public(),
+            1,
+            A,
+            B,
+            &invite(B),
+            &[3; 32],
+            false,
+        )
+        .unwrap();
         assert_eq!(
-            open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed),
+            open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed, false),
             Err("starter")
         );
         let broken = invite(A).replace("\"version\":1", "\"version\":0");
         assert_eq!(
-            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &broken, &[3; 32]),
+            seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, &broken, &[3; 32], false),
             Err("group")
         );
         // Every member works out every other's pass from the secret.

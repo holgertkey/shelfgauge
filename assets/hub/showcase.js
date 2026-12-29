@@ -74,7 +74,7 @@ const ONLINE_WITHIN_S = 150;
 const encoder = new TextEncoder();
 
 // The other library shown (V3 Phase 51): `{ library, name, address, readToken, keys,
-// since, value }` (`since`: the last visit on this device, ms, or 0; `value`: the
+// hub, id, since, value }` (`hub`: another hub, or null; `id`: its id there; `since`: the last visit on this device, ms, or 0; `value`: the
 // `access` record, with the books asked for, V3 Phase 52), or null for the home
 // library's Showcase.
 let other = null;
@@ -102,19 +102,11 @@ export async function forgetOther(account, library) {
 }
 
 /**
- * Fetches `path` of the audience catalog of the library shown with the grant's read
- * token alone. A 401 means the access ended (`removed`), not that this device is
- * signed out.
+ * Fetches `path` of the audience catalog of the library shown, from its hub, with the
+ * grant's read token alone. A 401 means the access ended (`removed`).
  */
-async function audienceFetch(path, headers = {}) {
-  const response = await fetch(`${base}/api/audience/${path}`, {
-    headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),
-    cache: "no-store",
-  });
-  if ((response.headers.get("Content-Type") || "").startsWith("text/html") || response.status >= 500) {
-    throw new store.Unreachable(`The hub is not available (${response.status}).`);
-  }
-  return response;
+function audienceFetch(path, headers = {}) {
+  return store.readShared(other.hub, other.readToken, `audience/${path}`, headers);
 }
 
 /** The catalog book id of a content key: SHA-256("sg-catalog book" ‖ 0 ‖ key), 16 bytes, hex. */
@@ -262,7 +254,7 @@ async function hubCatalog(account, lowest) {
   } catch (e) {
     return { message: /newer shelfgauge/.test(e.message) ? "This library's catalog needs a newer shelfgauge reader." : "The hub sent a broken catalog." };
   }
-  const owner = other ? other.library : account.library;
+  const owner = other ? other.id : account.library;
   if (header.library !== owner) {
     return { message: "The hub sent another library's catalog." };
   }
@@ -376,7 +368,9 @@ async function refreshCatalog() {
     if (!ui.unreachable(e)) {
       console.error(e);
     }
-    status = !shown ? "offline"
+    status = other && !store.mayRead(other.hub) && navigator.onLine
+      ? `This page cannot read from ${other.hub} now: this hub may not exchange with it any more. Close the app and open it again; if that does not help, ask the hub's operator.`
+      : !shown ? "offline"
       : shown.keptAt ? `Offline: showing the catalog as of ${new Date(shown.keptAt).toLocaleDateString()}.`
       : "Offline: showing the catalog as of the last update.";
   }
@@ -583,6 +577,9 @@ function bookState(entry) {
   if (other) {
     // A book of another library (V3 Phase 52): its asks are in the access record.
     const ask = access.askOf(other.value, entry.id);
+    if (ask && ask.state === "sending") {
+      return { state: "none", unknown: true };
+    }
     if (access.isOpenAsk(ask)) {
       return { state: "pending", seen: ask.state === "seen" };
     }
@@ -740,7 +737,7 @@ function downloadButton(publication) {
 
 /** The buttons and notes of a book card. */
 function actions(entry) {
-  const { state, publication, reason, seen } = bookState(entry);
+  const { state, publication, reason, seen, unknown } = bookState(entry);
   const name = ui.libraryName(p);
   const nodes = [];
   const row = ui.el("p", { class: "actions" });
@@ -758,7 +755,7 @@ function actions(entry) {
     return nodes;
   }
   if (other) {
-    return otherActions(entry, state, reason, seen);
+    return otherActions(entry, state, reason, seen, unknown);
   }
   if (state === "published") {
     row.append(ui.el("a", { class: "button primary", href: `${base}/r/${entry.publication}` }, "Open"), " ");
@@ -787,8 +784,11 @@ function actions(entry) {
   return nodes;
 }
 
-/** The buttons and notes of a book card of another library (V3 Phase 52). */
-function otherActions(entry, state, reason, seen) {
+/**
+ * The buttons and notes of a book card of another library (V3 Phase 52); `unknown`: asked
+ * for, but its hub gave no answer (V3 Phase 59).
+ */
+function otherActions(entry, state, reason, seen, unknown) {
   const name = other.name;
   if (state === "pending") {
     return [ui.el("p", { class: "notice hub-waiting", role: "status" }, seen
@@ -797,8 +797,11 @@ function otherActions(entry, state, reason, seen) {
   }
   const nodes = [];
   const line = ui.el("p", { class: "muted", role: "status" });
+  if (unknown) {
+    line.textContent = `It is not known whether the request reached ${name}: its hub ${other.hub} did not answer.`;
+  }
   if (!(state === "refused" && reason === "closed")) {
-    const button = ui.el("button", { type: "button", class: "primary" }, state === "refused" ? "Ask again" : "Ask for this book");
+    const button = ui.el("button", { type: "button", class: "primary" }, state === "refused" || unknown ? "Ask again" : "Ask for this book");
     button.addEventListener("click", async () => {
       button.disabled = true;
       line.textContent = "Asking…";
@@ -808,10 +811,11 @@ function otherActions(entry, state, reason, seen) {
         render();
         poll();
       } catch (e) {
-        line.textContent = e instanceof access.NotSent || e instanceof store.NoPersonalKey ? e.message
+        const said = e instanceof access.NotSent || e instanceof access.NotKnown || e instanceof store.NoPersonalKey;
+        line.textContent = said ? e.message
           : ui.unreachable(e) ? "Offline: asking needs a connection." : "The request was not sent.";
         line.setAttribute("role", "alert");
-        if (!(e instanceof access.NotSent) && !(e instanceof store.NoPersonalKey) && !ui.unreachable(e)) {
+        if (!said && !ui.unreachable(e)) {
           console.error(e);
         }
         button.disabled = false;
@@ -822,13 +826,14 @@ function otherActions(entry, state, reason, seen) {
   if (state === "refused") {
     nodes.push(ui.el("p", { class: "notice error", role: "status" }, refusal(reason)));
   }
-  nodes.push(line, ui.el("p", { class: "hint" }, `If ${name} shares books, it sends a copy that stays on the hub for a few days; once on your shelf it stays readable on your devices. ${name} learns which book you asked for; the hub sees only that you asked.`));
+  nodes.push(line, ui.el("p", { class: "hint" }, `If ${name} shares books, it sends a copy that stays on the hub for a few days; once on your shelf it stays readable on your devices. ${name} learns which book you asked for; ${other.hub ? "both hubs see" : "the hub sees"} only that you asked${other.hub ? `, and ${other.hub} your IP address when your device reads there` : ""}.`));
   return nodes;
 }
 
 /** The catalog's library on a book card: its name, a link to its catalog, and its short address. */
 function libraryLink() {
-  const short = `@${other ? other.address.split("@")[0] : p.handle}`;
+  // Of another hub: the full address, the short one would be this hub's.
+  const short = other && other.hub ? other.address : `@${other ? other.address.split("@")[0] : p.handle}`;
   // Without a name of its own the address stands for it.
   const name = other && other.name === other.address ? short : shownName();
   return name === short
@@ -913,7 +918,7 @@ async function showCover(entry, placeholder, ask = true) {
       const response = other ? await audienceFetch(path) : await store.api(`catalog/${path}`, {}, p.token);
       if (response.ok) {
         const sealed = new Uint8Array(await response.arrayBuffer());
-        const plain = await c.openCatalogBlob(shown.key, c.unhex(other ? other.library : p.library), other ? `a/${path}` : path, sealed, MAX_THUMBNAIL);
+        const plain = await c.openCatalogBlob(shown.key, c.unhex(other ? other.id : p.library), other ? `a/${path}` : path, sealed, MAX_THUMBNAIL);
         image = new Blob([plain], { type: "image/jpeg" });
         await store.catalogWrite(p, [[keep(path), image]]);
       } else if (!other && response.status === 404 && ask && (await askCover(entry.cover))) {
@@ -1314,7 +1319,13 @@ export async function showcasePage(helpers) {
       keys: value.grant.audience || [],
       since,
       value,
+      hub: value.hub || null,
+      id: value.hub_library || value.library,
     };
+    if (other.hub) {
+      // This page may have been opened before its hub was one to read from.
+      await store.ensureReads(p, other.hub);
+    }
   }
   switchNode = librarySwitch(grants);
   shown = await localCatalog(p);

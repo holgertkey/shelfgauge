@@ -7210,6 +7210,12 @@ mod lookup {
             // reply token's hash only.
             "wasm.sealAccessRequest(",
             "reply: c.base64url(wasm.tokenHash(value.reply_token))",
+            // Without an answer of the library's hub the request is kept as it is (V3
+            // Phase 59), and only a refusal forgets a new one.
+            // An answer taken meanwhile is never overwritten or forgotten.
+            "if (!await stillOpen(p, value)) {\n    return;",
+            "if (e instanceof NotSent && await stillOpen(p, value)) {",
+            r#"throw answer.error === "peer_unreachable" ? new NotKnown(message) : new NotSent(message);"#,
             r#"store.api("mailbox", store.json("POST", body), p.token)"#,
             r#"store.api("mailbox/withdraw""#,
             r#"store.api("tokens/revoke""#,
@@ -7249,14 +7255,19 @@ mod lookup {
             r#"store.api("mail/key", store.json("PUT""#,
             // Opened by the core with the key in the hub's stamp, checked against the
             // pin first; a changed key holds the letters; the hub's time is kept.
-            "wasm.openMail(seed, c.unbase64url(stamp.public), stamp.sender, p.account, stamp.letter, record.data)",
+            "wasm.openMail(seed, c.unbase64url(stamp.public), stamp.sender, me.id, stamp.letter, record.data, me.between)",
             "if (!knows(contact, stamp.public)) {",
             "holds = !(contact.keys || []).length;",
             "lookup.currentKeys(p, await libraryAddress(stamp.address))",
             "at: Number(stamp.at) || nowS(),",
             // Kept here before it is sent; the same id on a resend.
             "await store.write(p, LETTER, id, value);\n  return send(p, value);",
-            "wasm.sealMail(seed, c.unbase64url(key.public), key.generation, p.account, value.with",
+            "wasm.sealMail(seed, c.unbase64url(key.public), key.generation, me.id, value.with",
+            // Another hub's people are kept by their network id (V3 Phase 59); its silence
+            // says nothing about a library's keys, nor that a letter did not arrive.
+            "sender: await elsewhere.key(hub, sender),",
+            "e instanceof lookup.KeysNotTaken && !(e instanceof lookup.KeysNotNow)",
+            r#"if (answer.error === "peer_unreachable" || (value.error === "peer_unreachable" && elsewhere.saysNothing(answer.error))) {"#,
             r#"store.api("mail", store.json("POST", body), p.token)"#,
             "The hub learns whom you allow and whom you block, never what you write.",
         ] {
@@ -7390,7 +7401,7 @@ mod lookup {
             "return document.querySelector(\".mail-known\");",
             // Write to the people checked: never a library or someone blocked, at most
             // a group's number, a letter begun to others asked about first.
-            r#"contact.kind === "library" || page.blocked.has(id) ? [] : itemCheckbox"#,
+            r#"contact.kind === "library" || contact.hub || page.blocked.has(id) ? [] : itemCheckbox"#,
             "const tooMany = n > 1 && n + 1 > groupMembers();",
             r#"if (!beginLetter(rows.map((li) => li.dataset.address).join(", "))) {"#,
             // The members of a group in the sidebar: several removed by one new list,
@@ -7437,13 +7448,12 @@ mod lookup {
         for part in [
             // The read token alone: no device token goes with the read, and a 401 is
             // the access's end, not this device's sign-out.
-            "fetch(`${base}/api/audience/${path}`, {",
             // (beside it only the catalog index's `If-None-Match`, Phase A).
-            "headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),",
+            "return store.readShared(other.hub, other.readToken, `audience/${path}`, headers);",
             "if (other && response.status === 401) {",
             // Checked against the pinned library and the audience scope, opened with
             // a generation the grant gave, at the paths under `a/`.
-            "const owner = other ? other.library : account.library;",
+            "const owner = other ? other.id : account.library;",
             "header.key_scope !== (other ? c.AUDIENCE_SCOPE : c.LIBRARY_SCOPE)",
             "other.keys.find((k) => k.key_id === header.key_id)",
             "const place = (path) => (other ? `a/${path}` : path);",
@@ -7483,8 +7493,8 @@ mod lookup {
         for part in [
             // Sealed to the library's keys as looked up again now, no reply token.
             "keys = await lookup.currentKeys(p, value.address);",
-            "wasm.sealBookRequest(c.unbase64url(keys.seal), keys.generation, value.library, p.account,",
-            r#"const body = { library: value.library, kind: "book_request", id: ask.request_id, data: c.base64url(sealed) };"#,
+            "wasm.sealBookRequest(c.unbase64url(keys.seal), keys.generation, value.library, me.id,",
+            r#"const body = Object.assign(recipient(value), { kind: "book_request", id: ask.request_id, data: c.base64url(sealed) });"#,
             // Answers matched by request, whatever their number.
             r#"if (message.kind === "receipt" || message.kind === "lent_book") {"#,
             "await takeBookMessage(p, value, message);",
@@ -7532,12 +7542,14 @@ mod lookup {
         for part in [
             // Only the handle goes to the hub, in a body; the pinned generation with it,
             // so a signed chain is followed.
-            "const body = { address: parsed.handle };",
+            // The full address only for a library of another hub (V3 Phase 59).
+            "const body = { address: parsed.hub ? parsed.full : parsed.handle };",
             "body.since = kept.value.generation;",
-            r#"store.api("lookup", store.json("POST", body), p.token)"#,
+            r#"store.api("lookup", store.json("POST", lookupBody(parsed, kept)), p.token)"#,
             // The verdict is the core's; the pin is a personal record by library id.
             "wasm.judgeLookup(",
-            r#"store.write(p, "pin", pin.library, pin)"#,
+            "const id = await elsewhere.key(hub, pin.library);",
+            r#"store.write(p, "pin", id, pin)"#,
             "Continue",
             "Cancel",
         ] {
@@ -8248,10 +8260,52 @@ mod mailbox {
             "const unchanged = response.status === 304 && Boolean(conditional);",
             "const blob = unchanged ? kept.sealed : new Uint8Array(await response.arrayBuffer());",
             "plain, sealed: blob, etag, kept_at: keptAt,",
-            "headers: Object.assign({ Authorization: `Bearer ${other.readToken}` }, headers),",
         ] {
             assert!(showcase.contains(part), "{part} missing in showcase.js");
         }
+    }
+
+    /// Reads from other hubs (V3 Phase 59; in a browser by
+    /// `.debug/TESTS/multihub_smoke.mjs`): what must never change unnoticed.
+    #[tokio::test]
+    async fn the_reader_reads_from_other_hubs_with_the_read_token_alone() {
+        let hub = TestHub::open();
+        let text = async |uri: &str| {
+            String::from_utf8(hub.get(uri, None).await.body)
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        let store = text("/assets/store.js").await;
+        for part in [
+            // The read token alone, nothing of this hub's.
+            "headers: Object.assign({ Authorization: `Bearer ${token}` }, headers),",
+            r#"credentials: hub ? "omit" : "same-origin","#,
+            // Only the hubs this page was given, which this hub names for the account.
+            "from = originOf(hub, (document.body.dataset.reads || \"\").split(\" \"));",
+            "const origins = (await response.json()).reads_from || [];",
+            // The list goes with the account.
+            "await (await caches.open(READS)).delete(readsKey(p))",
+        ] {
+            assert!(store.contains(part), "{part} missing in store.js");
+        }
+        // The Service Worker puts them into the policy of the pages, origins only.
+        let sw = text("/sw.js").await;
+        for part in [
+            r"const ORIGIN = /^https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?$/;",
+            "(kept.origins || []).filter((o) => ORIGIN.test(o))",
+            "`connect-src 'self' ${origins}`",
+            r#"replace("<body ", `<body data-reads="${origins}" `)"#,
+        ] {
+            assert!(sw.contains(part), "{part} missing in sw.js");
+        }
+        // What it replaces is there; the page itself names no other hub to anyone.
+        let page = hub.get("/", None).await;
+        let policy = page.headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.contains("connect-src 'self';"), "{policy}");
+        let html = String::from_utf8(page.body).unwrap();
+        assert!(html.contains("<body ") && !html.contains("data-reads"));
     }
 
     /// Registers the read token `bearer` for `lib`.

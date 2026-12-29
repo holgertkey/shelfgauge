@@ -10,6 +10,7 @@
 // that redeems a new person's invite and sealed only under a password set on a device
 // that holds it, never under a reset link's (S3).
 import * as c from "./crypto.js";
+import * as elsewhere from "./elsewhere.js";
 import * as store from "./store.js";
 
 let wasmModule = null;
@@ -591,6 +592,13 @@ export async function importData(p, text) {
     parsed = JSON.parse((await wasm()).readExport(text));
   } catch (e) {
     throw new Refused(String(e.message || e), "bad_request");
+  }
+  for (const r of parsed.records) {
+    if (r.kind === "pin") {
+      // A pin names the library's own id: of another hub it is kept by its network id.
+      const { hub } = await elsewhere.read(r.record.address).catch(() => ({ hub: null }));
+      r.id = await elsewhere.key(hub, r.id);
+    }
   }
   const changed = await store.importRecords(p, parsed.records);
   try {

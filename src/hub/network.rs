@@ -792,6 +792,72 @@ impl HubState {
     }
 }
 
+/// The hubs of the libraries `account` holds access to, or waits for: those its live reply
+/// tokens were given to.
+fn lenders_of(conn: &Connection, account: i64, now: i64) -> Result<Vec<String>, HubError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT p.name FROM reply_tokens t JOIN peers p ON p.id = t.library_peer
+         WHERE t.account_id = ?1 AND t.expires_at > ?2 ORDER BY p.name",
+    )?;
+    let rows = stmt.query_map(params![account, now], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Reads straight from another hub (V3 Phase 59): a person's reader fetches the catalog
+/// and the shared books of a library there with its read token, without this hub.
+impl HubState {
+    /// Whether `origin` has the form of a hub's origin, and this hub exchanges with any:
+    /// it says nothing about which ones it knows.
+    pub(super) fn is_hub_origin(&self, origin: &str) -> bool {
+        self.config().network_name().is_some()
+            && ["https://", "http://"].iter().any(|scheme| {
+                (origin.strip_prefix(scheme))
+                    .is_some_and(|name| hub_name(name).as_deref() == Some(name))
+            })
+    }
+
+    /// Whether `origin` (the `Origin` of a browser's request) is the reader app of a hub
+    /// this one exchanges with: its key is pinned and not changed. The read token alone
+    /// gives the right to read; this keeps the operator's word in browsers.
+    pub(super) async fn admits_reader(&self, origin: &str) -> Result<bool, HubError> {
+        let config = self.config();
+        let Some(name) = origin
+            .split_once("://")
+            .and_then(|(_, name)| hub_name(name).filter(|n| n == name))
+        else {
+            return Ok(false);
+        };
+        if config.network_name().is_none()
+            || peer_url(&name, config.network.is_private(&name)).as_deref() != Some(origin)
+        {
+            return Ok(false);
+        }
+        let held = self.read(move |conn| held(conn, &name)).await?;
+        Ok(held.admitted(&config) && held.pinned().is_some_and(|p| p.changed_at.is_none()))
+    }
+
+    /// The origins of the other hubs the reader of `account` may read from
+    /// ([`lenders_of`]), those this hub exchanges with: the reader's Service Worker puts
+    /// them into the `connect-src` of its pages.
+    pub(super) async fn reads_from(&self, account: i64) -> Result<Vec<String>, HubError> {
+        let (config, now) = (self.config(), self.now());
+        if config.network_name().is_none() {
+            return Ok(Vec::new());
+        }
+        self.read(move |conn| {
+            let mut origins = Vec::new();
+            for name in lenders_of(conn, account, now)? {
+                let held = held(conn, &name)?;
+                if held.admitted(&config) && held.pinned().is_some_and(|p| p.changed_at.is_none()) {
+                    origins.extend(peer_url(&name, config.network.is_private(&name)));
+                }
+            }
+            Ok(origins)
+        })
+        .await
+    }
+}
+
 /// The key a hub's `GET /api/info` publishes, if it is a hub that exchanges and calls
 /// itself `name`.
 fn published_key(answer: &Answer, name: &str) -> Option<PeerKey> {

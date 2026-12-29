@@ -2274,7 +2274,7 @@ is `shelfgauge_core::network`. Between hubs go `lookup`, since Phase 58.1 `mailb
   names below it.
 - **`[network] private_peers`** lifts the address and port rules for the hubs it names; on
   loopback they are called over plain HTTP (`tests/network.rs`).
-- **Requests to another hub** (Phase 58.1, `hub::remote`; no reader sends them yet).
+- **Requests to another hub** (Phase 58.1, `hub::remote`).
   `POST /api/mailbox` with `hub`: the person's hub checks them (probation, the day, the mail
   pause), registers the reply token, stamps the ids and address and passes the sealed record
   on. The library's hub keeps the sender in `remote_accounts` (schema V21; an id always
@@ -2323,8 +2323,7 @@ is `shelfgauge_core::network`. Between hubs go `lookup`, since Phase 58.1 `mailb
   kept is the full one (`name.handle@hub`). *Automatic* is for the own hub only: another
   hub says itself who its people are. Reply tokens of other hubs are kept again every 3
   days, all in one call, which finds accounts deleted there.
-- **Letters between hubs** (Phase 58.2; no reader writes or shows them yet, `store.js`
-  leaves them in the account). `POST /api/lookup` of a person's address on another hub, or of
+- **Letters between hubs** (Phase 58.2). `POST /api/lookup` of a person's address on another hub, or of
   an `account` with `hub`, asks that hub (`person`) for their ids, address and mail key.
   `POST /api/mail` with `hub` passes the sealed letter on (`letter`) with the sender's ids,
   address and mail key as this hub holds them; both hubs count it for the sender. The seal is
@@ -2355,6 +2354,37 @@ is `shelfgauge_core::network`. Between hubs go `lookup`, since Phase 58.1 `mailb
     between hubs, and the group of one that comes is left out (`mail::open`).
 - **`POST /api/library/lookup`** answers for a library of another hub, with `hub`, only when
   the body says `remote: true`: an older library would trust the bare id.
+- **Direct reads** (Phase 59): the catalog and the shared books of a library of another hub
+  are read there by the reader itself, with the grant's read token alone, so their size and
+  times do not go through the person's hub. Everything else goes through it.
+  - **CORS** (`let_other_hubs_read` in `hub::api`) is on `/api/audience/*` and `/api/lent/*`
+    only, never `*`: `Access-Control-Allow-Origin` names the asking origin when it is that of
+    a hub this one exchanges with and whose key is pinned (`HubState::admits_reader`).
+    Preflights and refusals are open to any hub's origin, so that nobody without a token can
+    try out which hubs this one knows.
+    Without credentials; the read token stays the only right.
+  - **Which hubs a page may read from:** `GET /api/account` answers `reads_from`, the origins
+    of the hubs whose libraries hold a live reply token of the account, as far as the hub
+    exchanges with them (`HubState::reads_from`). The public page's header says
+    `connect-src 'self'`: it is the same for everyone and tells nobody whom the people here
+    read from. `store.js` (`refreshReads`) keeps the list in the cache `shelfgauge-reads`, an
+    entry per account; `sw.js` (`withReads`) puts the origins of all accounts of the browser
+    into `connect-src` of each page it serves and into `data-reads` of its body. A page
+    opened before that is loaded once more when a catalog or a book needs it
+    (`ensureReads`). Without a Service Worker nothing is read from other hubs.
+  - **Ids in the reader** (`assets/hub/elsewhere.js`): `access`, `pin`, `contact` and `letter`
+    records of a party of another hub have its network id as their key and `hub` with
+    `hub_library` or `hub_account` for the calls; a shelf item has `hub`. The catalog's blobs
+    are bound to the library's own id.
+  - **`peer_unreachable`** leaves a request, a book asked for and a letter `sending`: sent
+    again with the same id. A look-up without an answer (`KeysNotNow`) never counts as changed
+    keys. What the app asks by itself leaves such a hub alone for an hour (`isAway`). A request is
+    cancelled only when the other hub said so; an answer that a sync took while a request was
+    sent again is never overwritten (`stillOpen`).
+  - **Blobs** of a shared book from another hub are fetched by the page, not the Service
+    Worker, and kept under this hub's `/api/lent/` paths in `shelfgauge-blobs`, so that they
+    are counted and dropped like the others; a `410` there closes the book too.
+  - Browser check: `.debug/TESTS/multihub_smoke.mjs`.
 
 ### Deployment of the public hub
 
@@ -2603,7 +2633,8 @@ Phase 26: `assets/hub/` (`hub.js` pages, `store.js` IndexedDB and API calls,
   saved meanwhile waits for that pull (at most 10 s), so that the place the book
   opened at is not saved over the newer one.
 - **Offline** (`templates/hub/sw.js`, served at `{base}/sw.js` with the base path,
-  the list of the shell's files and their version — a hash over every file and the
+  the hubs to read from put into each page (see "Exchange between hubs"), the list of the
+  shell's files and their version — a hash over every file and the
   pages — filled in; scope = the base path): the app's pages (`/`, `/pair`,
   `/r/<id>`) are static per version and come from the versioned cache (every
   `/r/<id>` is one cached page), so pages and files are always of one version; other

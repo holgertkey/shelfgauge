@@ -341,6 +341,15 @@ impl<'a> Binding<'a> {
         }
     }
 
+    /// The context an answer is sealed in: that of its request.
+    fn answer_context(&self) -> Result<Vec<u8>, AccessError> {
+        let within = mailbox::context(self.library, self.requester, self.request_id)?;
+        Ok(match self.between_hubs {
+            true => crate::network::context(self.library, self.requester, self.request_id),
+            false => within,
+        })
+    }
+
     fn envelope(&self) -> Envelope<'_> {
         self.envelope_of(ACCESS_REQUEST)
     }
@@ -551,7 +560,7 @@ pub fn seal_answer(
     ephemeral: [u8; SEED_LEN],
 ) -> Result<Vec<u8>, AccessError> {
     answer.check()?;
-    let context = mailbox::context(binding.library, binding.requester, binding.request_id)?;
+    let context = binding.answer_context()?;
     let plain = json_record(ANSWER_VERSION, answer);
     Ok(crypto::seal(
         one_time,
@@ -569,7 +578,7 @@ pub fn open_answer(
     binding: &Binding<'_>,
     sealed: &[u8],
 ) -> Result<Answer, AccessError> {
-    let context = mailbox::context(binding.library, binding.requester, binding.request_id)?;
+    let context = binding.answer_context()?;
     let plain = crypto::open(one_time, SealLabel::Grant, &context, sealed)?;
     let answer: Answer = read_record(ANSWER_VERSION, &plain, "answer")?;
     answer.check()?;
@@ -1075,6 +1084,15 @@ mod tests {
         assert_eq!(opened.grant.unwrap().key().unwrap(), [8; 32]);
         assert!(open_answer(&one_time, &binding("b"), &sealed).is_err());
         assert!(open_answer(&SealKey::from_seed([6; 32]), &binding("a"), &sealed).is_err());
+        // One within a hub is none between hubs, and the other way round.
+        let between = Binding {
+            between_hubs: true,
+            ..binding("a")
+        };
+        assert!(open_answer(&one_time, &between, &sealed).is_err());
+        let sealed = seal_answer(&one_time.public(), &between, &granted, [4; 32]).unwrap();
+        assert_eq!(open_answer(&one_time, &between, &sealed).unwrap(), granted);
+        assert!(open_answer(&one_time, &binding("a"), &sealed).is_err());
     }
 
     #[test]

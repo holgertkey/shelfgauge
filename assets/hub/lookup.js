@@ -7,18 +7,29 @@
 // personal key, synced to their devices; the home library reads none of it). The WASM
 // binding `judgeLookup` (shelfgauge_core::card::judge) compares the hub's answer with
 // the pin: the same keys, a change signed by the pinned ones (a quiet line), or a
-// warning with Continue and Cancel (S14). Text from the hub goes in as text only.
+// warning with Continue and Cancel (S14). A library of another hub is looked up through
+// this one (V3 Phase 59); its pin is kept by its network id (elsewhere.js). Text from the hub goes in as text only.
 import * as access from "./access.js";
 import * as account from "./account.js";
+import * as elsewhere from "./elsewhere.js";
 import * as store from "./store.js";
 
 const base = store.base;
 let ui = null;
 
-/** The hub's name as addresses name it. */
-async function hubName() {
+/** The name of `hub` (null: this one) as addresses name it. */
+async function hubName(hub) {
   const wasm = await account.wasm();
-  return wasm.normalizeHub(account.hubName()) || account.hubName();
+  return hub || wasm.normalizeHub(account.hubName()) || account.hubName();
+}
+
+/** The body of a look-up of the library `parsed` (elsewhere.read) with the pin `kept`. */
+function lookupBody(parsed, kept) {
+  const body = { address: parsed.hub ? parsed.full : parsed.handle };
+  if (kept) {
+    body.since = kept.value.generation;
+  }
+  return body;
 }
 
 /** The address in the page's fragment (`/to#smiths`), decoded; "" for none. */
@@ -31,18 +42,14 @@ function fragmentAddress() {
 }
 
 /**
- * Reads `text` as an address from this hub: `{ kind, handle, full }`, or `{ error }`
- * in words.
+ * Reads `text` as a library's address: `{ kind, handle, full, hub }`, or `{ error }` in
+ * words.
  */
 async function readAddress(text) {
-  const wasm = await account.wasm();
   try {
-    const parsed = JSON.parse(wasm.parseAddress(text, account.hubName()));
-    if (parsed.hub !== await hubName()) {
-      return { error: `${parsed.full} is on another hub: libraries of other hubs cannot be looked up yet.` };
-    }
+    const parsed = await elsewhere.read(text);
     if (parsed.kind === "person") {
-      return { error: `${parsed.full} is a person's address: write to them in Mail (New letter), or look up their library: ${parsed.handle}.` };
+      return { error: `${parsed.full} is a person's address: write to them in Mail (New letter), or look up their library: ${elsewhere.address(parsed.hub, parsed.handle)}.` };
     }
     if (parsed.kind === "pattern") {
       return { error: "Give one library's address, such as smiths." };
@@ -70,18 +77,19 @@ function sameJson(a, b) {
 }
 
 /**
- * Keeps `pin` (the WASM's) for account `p` as the one pin of its address (a pin of
- * another library under the same address is deleted); false on a device without the
+ * Keeps `pin` (the WASM's) of a library of `hub` for account `p` as the one pin of its
+ * address (a pin of another library under the same address is deleted); false on a device without the
  * personal key. An unchanged pin is not written again.
  */
-async function keepPin(p, pin, kept) {
-  if (kept && kept.id === pin.library && sameJson(kept.value, pin)) {
+async function keepPin(p, pin, kept, hub) {
+  const id = await elsewhere.key(hub, pin.library);
+  if (kept && kept.id === id && sameJson(kept.value, pin)) {
     return true;
   }
   try {
-    await store.write(p, "pin", pin.library, pin);
+    await store.write(p, "pin", id, pin);
     for (const other of await store.records(p, "pin")) {
-      if (other.id !== pin.library && other.value && other.value.address === pin.address) {
+      if (other.id !== id && other.value && other.value.address === pin.address) {
         await store.remove(p, "pin", other.id);
       }
     }
@@ -98,6 +106,9 @@ async function keepPin(p, pin, kept) {
 /** Thrown by `currentKeys` when the library's keys are not taken; `message` is for the person. */
 export class KeysNotTaken extends Error {}
 
+/** Thrown when the keys could not be asked for now: it says nothing about them. */
+export class KeysNotNow extends KeysNotTaken {}
+
 /**
  * The current keys (`{ seal, generation }`) of the library at address `full` (as kept
  * in an `access` record), looked up again for account `p` and judged against its pin:
@@ -107,24 +118,21 @@ export class KeysNotTaken extends Error {}
  */
 export async function currentKeys(p, full) {
   const wasm = await account.wasm();
-  const handle = JSON.parse(wasm.parseAddress(full, account.hubName())).handle;
+  const parsed = await elsewhere.read(full);
   const kept = await pinOf(p, full);
-  const body = { address: handle };
-  if (kept) {
-    body.since = kept.value.generation;
-  }
-  const response = await store.api("lookup", store.json("POST", body), p.token);
+  const response = await store.api("lookup", store.json("POST", lookupBody(parsed, kept)), p.token);
   if (response.status === 404 || response.status === 410) {
     throw new KeysNotTaken(`No library has the address ${full} any more.`);
   }
   if (!response.ok) {
     const answer = await response.json().catch(() => ({}));
-    throw new KeysNotTaken(answer.message || `The hub refused the look-up (${response.status}).`);
+    const message = elsewhere.refusal(answer.error, parsed.hub) || answer.message || `The hub refused the look-up (${response.status}).`;
+    throw new KeysNotNow(message);
   }
   const found = await response.text();
-  const judged = JSON.parse(wasm.judgeLookup(found, full, await hubName(), kept ? JSON.stringify(kept.value) : "", Math.floor(Date.now() / 1000)));
+  const judged = JSON.parse(wasm.judgeLookup(found, full, await hubName(parsed.hub), kept ? JSON.stringify(kept.value) : "", Math.floor(Date.now() / 1000)));
   if (judged.verdict === "new" || judged.verdict === "same" || judged.verdict === "signed_change") {
-    await keepPin(p, judged.pin, kept);
+    await keepPin(p, judged.pin, kept, parsed.hub);
     const keys = JSON.parse(found).keys;
     if (keys) {
       return keys;
@@ -179,7 +187,7 @@ function form(value, onSubmit) {
     el("label", { for: "hub-find-library" }, "A library's address"),
     input,
     el("button", { type: "submit", class: "primary" }, "Find"),
-    el("p", { class: "hint", id: "hub-find-hint" }, "The hub sees which library you look up, not why."));
+    el("p", { class: "hint", id: "hub-find-hint" }, "The hub sees which library you look up, not why. A library of another hub, such as smiths@hub.example.org, is asked for there: that hub sees that someone of this hub looks it up."));
   f.addEventListener("submit", (event) => {
     event.preventDefault();
     onSubmit(input.value);
@@ -201,19 +209,20 @@ async function answerNodes(p, parsed, response, redraw) {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    return [el("p", { role: "alert" }, body.message || `The hub refused the look-up (${response.status}).`)];
+    return [el("p", { role: "alert" }, elsewhere.refusal(body.error, parsed.hub) || body.message || `The hub refused the look-up (${response.status}).`)];
   }
   const found = await response.text();
   const kept = await pinOf(p, parsed.full);
   const wasm = await account.wasm();
   const now = Math.floor(Date.now() / 1000);
-  const judged = JSON.parse(wasm.judgeLookup(found, parsed.full, await hubName(), kept ? JSON.stringify(kept.value) : "", now));
+  const judged = JSON.parse(wasm.judgeLookup(found, parsed.full, await hubName(parsed.hub), kept ? JSON.stringify(kept.value) : "", now));
   const card = cardNode(parsed.full, judged.card);
   // The catalog's part (V3 Phase 50): asked with the keys just accepted.
   const catalogPart = async () => {
     const keys = JSON.parse(found).keys;
     const library = {
-      library: judged.pin.library, address: parsed.full,
+      library: await elsewhere.key(parsed.hub, judged.pin.library), address: parsed.full,
+      hub: parsed.hub, hub_library: judged.pin.library,
       name: judged.card && judged.card.name ? judged.card.name : "",
       mode: judged.card ? judged.card.mode : "closed",
     };
@@ -229,7 +238,7 @@ async function answerNodes(p, parsed, response, redraw) {
     case "new":
     case "same":
     case "signed_change": {
-      const pinned = await keepPin(p, judged.pin, kept);
+      const pinned = await keepPin(p, judged.pin, kept, parsed.hub);
       const nodes = [card];
       if (judged.verdict === "signed_change") {
         nodes.push(el("p", { class: "muted", role: "status" }, `${parsed.full} changed its keys on ${day(judged.at)}, signed by its previous keys.`));
@@ -250,7 +259,7 @@ async function answerNodes(p, parsed, response, redraw) {
       const warning = el("div", { class: "notice error", role: "alert" },
         el("span", {}, text, " Continue only if you trust it, e.g. the library told you so."), go, stop);
       go.addEventListener("click", async () => {
-        await keepPin(p, judged.pin, kept);
+        await keepPin(p, judged.pin, kept, parsed.hub);
         warning.replaceWith(card, await catalogPart());
       });
       stop.addEventListener("click", () => redraw(""));
@@ -293,12 +302,8 @@ export async function findPage(helpers) {
     }
     result.replaceChildren(el("p", { class: "muted", role: "status" }, "Looking it up…"));
     const kept = await pinOf(p, parsed.full);
-    const body = { address: parsed.handle };
-    if (kept) {
-      body.since = kept.value.generation;
-    }
     try {
-      const response = await store.api("lookup", store.json("POST", body), p.token);
+      const response = await store.api("lookup", store.json("POST", lookupBody(parsed, kept)), p.token);
       result.replaceChildren(...await answerNodes(p, parsed, response, redraw));
     } catch (e) {
       if (e instanceof store.Unpaired) {

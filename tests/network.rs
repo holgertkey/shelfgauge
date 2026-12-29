@@ -2516,3 +2516,118 @@ async fn a_library_answers_letters_of_another_hub() {
     let ended = "SELECT count(*) FROM hub_letters WHERE error = 'access_ended'";
     assert_eq!(lib.value::<i64>(ended), 1);
 }
+
+/// Sends `method` to the read `path` of `hub` as a browser on a page of `origin` does.
+async fn browser_read(
+    hub: &TestHub,
+    method: Method,
+    path: &str,
+    origin: Option<&str>,
+    token: Option<&str>,
+) -> Response {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, &hub.name);
+    if let Some(origin) = origin {
+        request = request.header(header::ORIGIN, origin);
+    }
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let request = request.body(axum::body::Body::empty()).unwrap();
+    tower::ServiceExt::oneshot(hub.app.clone(), request)
+        .await
+        .unwrap()
+}
+
+fn allowed_origin(response: &Response) -> Option<&str> {
+    let value = response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)?;
+    Some(value.to_str().unwrap())
+}
+
+/// V3 Phase 59: the reader of another hub reads the catalog here in a browser, as long as
+/// the operator exchanges with that hub; no other page does, and nothing but the reads.
+#[tokio::test]
+async fn the_reader_of_another_hub_reads_directly() {
+    let (one, two) = two_hubs().await;
+    let lib = showcase_library(&two).await;
+    round(&lib).await;
+    let scope = [("path", "sf"), ("open", "1"), ("scope", "audience")];
+    lib.post("/showcase", &scope).await;
+    takes_requests(&lib, false).await;
+    let theirs = format!("http://{}", one.name);
+    let index = "/api/audience/index";
+
+    // Without a token nobody learns which hubs this one knows: a preflight and a refusal
+    // are the same for every hub, met or not.
+    for origin in [theirs.as_str(), "https://unknown.example"] {
+        for method in [Method::OPTIONS, Method::GET] {
+            let first = browser_read(&two, method, index, Some(origin), None).await;
+            assert_eq!(allowed_origin(&first), Some(origin));
+        }
+    }
+
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    let reads = async || {
+        let (_, account) = one
+            .api(Method::GET, "account", Some(&olga.asker.token), None)
+            .await;
+        account["reads_from"].clone()
+    };
+    assert_eq!(reads().await, json!([]), "nothing was asked for yet");
+    olga.ask(&one).await;
+    assert_eq!(reads().await, json!([format!("http://{}", two.name)]));
+    round(&lib).await;
+    on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
+    round(&lib).await;
+    let grant = olga.grant(&one).await.expect("a grant");
+    round(&lib).await;
+    let token = Some(grant.read_token.as_str());
+
+    let preflight = browser_read(&two, Method::OPTIONS, index, Some(&theirs), None).await;
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(allowed_origin(&preflight), Some(theirs.as_str()));
+    assert_eq!(
+        preflight.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS],
+        "authorization, if-none-match"
+    );
+    let read = browser_read(&two, Method::GET, index, Some(&theirs), token).await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(allowed_origin(&read), Some(theirs.as_str()));
+    assert_eq!(read.headers()[header::VARY], "Origin");
+    let exposed = &read.headers()[header::ACCESS_CONTROL_EXPOSE_HEADERS];
+    assert_eq!(exposed, "etag, retry-after");
+    // A refusal is told too: the reader learns that the access ended.
+    let ended = browser_read(&two, Method::GET, index, Some(&theirs), Some("gone")).await;
+    assert_eq!(ended.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(allowed_origin(&ended), Some(theirs.as_str()));
+    let lent = format!("/api/lent/{}/manifest", "0".repeat(32));
+    let missing = browser_read(&two, Method::GET, &lent, Some(&theirs), token).await;
+    assert_eq!(allowed_origin(&missing), Some(theirs.as_str()));
+
+    // Another page, another spelling of the hub, and the rest of the API.
+    let https = format!("https://{}", one.name);
+    for origin in ["https://evil.example", "null", &https, &one.name] {
+        let read = browser_read(&two, Method::GET, index, Some(origin), token).await;
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(allowed_origin(&read), None, "{origin}");
+    }
+    for path in ["/api/account", "/api/info", "/api/sync"] {
+        let answer = browser_read(&two, Method::GET, path, Some(&theirs), None).await;
+        assert_eq!(allowed_origin(&answer), None, "{path}");
+    }
+
+    // The operators' word holds on both sides.
+    let deny = |hub: &TestHub, name: &str| {
+        let hub = hub.state.hub();
+        assert!(hub.set_peer_rule(name, Rule::Deny, "why", now()).unwrap());
+    };
+    deny(&two, &one.name);
+    let denied = browser_read(&two, Method::GET, index, Some(&theirs), token).await;
+    assert_eq!(allowed_origin(&denied), None);
+    deny(&one, &two.name);
+    assert_eq!(reads().await, json!([]));
+}

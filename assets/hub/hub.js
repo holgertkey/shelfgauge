@@ -594,6 +594,7 @@ async function syncAccount(p) {
   if (await store.moveOlder(p).catch(() => 0)) {
     store.push(p).catch(() => {});
   }
+  await store.refreshReads(p).catch(() => {});
   p = await store.takeLibraryKeys(p);
   const shelved = new Set((await store.shelf(p)).map((i) => i.content_key));
   await store.dropCopies(p, (copy) => !shelved.has(copy.content_key)).catch((e) => console.error(e));
@@ -2414,7 +2415,8 @@ async function aheadBooks(p) {
   const copies = await store.copies(p).catch(() => []);
   for (const item of await store.shelf(p).catch(() => [])) {
     const id = item.publication;
-    if (item.kind === "file" || offline.has(id) || large.has(id) || ahead.skip.has(id)) {
+    // A copy on another hub this page may not read from: the next page may.
+    if (item.kind === "file" || offline.has(id) || large.has(id) || ahead.skip.has(id) || !store.mayRead(item.hub)) {
       continue;
     }
     // A book file's copy, or an earlier publication kept whole, opens instead.
@@ -2506,7 +2508,15 @@ async function runAhead(idle) {
     ahead.total = ahead.done + list.length;
     aheadState("downloading");
     const item = list[0];
-    const failure = await aheadOne(p, item, idle);
+    let failure;
+    try {
+      failure = await aheadOne(p, item, idle);
+    } catch (e) {
+      if (!item.hub) {
+        throw e;
+      }
+      failure = e;
+    }
     const id = item.publication;
     if (failure === null) {
       ahead.done++;
@@ -2524,8 +2534,9 @@ async function runAhead(idle) {
     } else if (failure === "space") {
       aheadState("space");
       return;
-    } else if (failure === "gone") {
-      // Asked for again when it is opened (`askLibrary`).
+    } else if (failure === "gone" || (item.hub && navigator.onLine && !(failure instanceof store.Unpaired))) {
+      // Asked for again when it is opened (`askLibrary`). Whatever another hub answers
+      // holds up its own books only.
       ahead.skip.add(id);
     } else if (failure instanceof store.Unpaired) {
       throw failure;
@@ -3149,13 +3160,19 @@ function prepareReader(book, item, p) {
   });
   // The hub's answer for the manifest, asked in the background (sw.js): a takedown
   // closes the book (its copies here are gone).
-  navigator.serviceWorker?.addEventListener("message", (event) => {
-    if (event.data && event.data.type === "taken-down" && view && event.data.publication === view.book.id) {
+  const takenDown = (publication) => {
+    if (view && publication === view.book.id) {
       parts.close();
       view = null;
       readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
     }
+  };
+  navigator.serviceWorker?.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "taken-down") {
+      takenDown(event.data.publication);
+    }
   });
+  store.takedowns.addEventListener("taken-down", (event) => takenDown(event.detail));
 }
 
 // ---- Parts in the page ----
@@ -3361,6 +3378,11 @@ async function findAccount(id) {
     return { p, copy: here.copy, sealed: await store.copyBlob(p, id, "manifest") };
   }
   if (here) {
+    const shared = (await store.shelf(p).catch(() => [])).find((i) => i.publication === id && i.hub);
+    if (shared && !(await store.offline(p)).has(id)) {
+      // Read from another hub: this page may have been opened before it could.
+      await store.ensureReads(p, shared.hub);
+    }
     // A book on the device: the Service Worker serves its kept manifest at once.
     return { p, copy: null, sealed: await store.blob(p, id, "manifest"), kept: here.kept };
   }

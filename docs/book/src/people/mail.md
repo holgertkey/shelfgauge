@@ -1,6 +1,6 @@
 # Mail
 
-People of one hub can write to each other in the **Mail** tab of the hub reader. Letters are
+People can write to each other in the **Mail** tab of the hub reader. Letters are
 sealed on your device for the other person. The hub sees who writes to whom and when, but
 not what.
 
@@ -9,14 +9,16 @@ not what.
 ## Writing a letter
 
 1. Press the pen, or `w`.
-2. Enter the address: `olga.smiths` for a person, `smiths` for a library.
+2. Enter the address: `olga.smiths` for a person, `smiths` for a library. For someone on
+   another hub add its name: `olga.smiths@hub.example.org`.
 3. Write, and send with the button or `Ctrl+Enter`.
 
 In an open conversation the **reply** line is at the bottom. To answer one point, select the
 words in a letter and choose the reply in its **⋯** menu: they are quoted, with a link back.
 
 A letter written offline waits on the device. If the hub did not take it, it says why and
-offers **Send again**.
+offers **Send again**. If another hub did not answer, the letter may have arrived all the
+same; sending it again is safe.
 
 ## Who can write to you
 
@@ -24,6 +26,9 @@ At first only people of your own library. Under **My account → Mail settings**
 take letters from the people you write to and from addresses you allow. If you write to
 someone outside your library with the first setting, they cannot answer; the reader tells
 you.
+
+Someone on another hub can write to you only with the second setting, and only if you wrote
+to them or allowed them.
 
 **Block** refuses someone's letters from then on and deletes theirs here. They are not told.
 
@@ -50,7 +55,7 @@ you.
 
 ## Groups
 
-A letter to several addresses, separated by commas, starts a group. Its first line becomes
+A letter to several addresses of your hub, separated by commas, starts a group. Its first line becomes
 the group's name. Everyone is asked to **Join** or **Decline**, and only those who join take
 part.
 

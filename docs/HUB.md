@@ -666,7 +666,7 @@ looked up.
 **Other hubs** (`[network]`, since 0.29): this hub and others exchange signed calls, so
 that their people can find each other's libraries by the address (`smiths@other.example`).
 Between hubs go the look-up of a library or a person, requests to a library and its answers,
-and letters. The hub reader sends requests and letters to other hubs only in a later version.
+and letters. The catalog and the books themselves the reader reads from the other hub directly.
 
 - **The name.** Other hubs know this one by `network.name`, the right part of its people's
   addresses. Empty means the entry of `server.allowed_hosts`, if there is exactly one. With
@@ -701,6 +701,11 @@ and letters. The hub reader sends requests and letters to other hubs only in a l
   conversations stay on one hub. `library_letters_per_day` also bounds a library's calls about
   its letters to other hubs, refused ones and looks for a mail key included: an automatic
   letter takes two, so it reaches about 250 people of other hubs a day by default.
+- **Direct reads.** Someone with access to a library of another hub reads its catalog and its
+  shared books from that hub, not through yours. That hub sees their IP address and when they
+  read; the reader says so before the request. Your hub lets the reader of another hub read
+  only if it exchanges with that hub. A reverse proxy must pass `OPTIONS` requests and must
+  not add `Access-Control-*` headers of its own.
 - **Limits.** `requests_per_peer_per_day` (1000) for one hub's look-ups, letters and new requests to
   this one (its answers, withdrawals and removals have ten times that, apart),
   `requests_per_account_per_day` (50) for one person here, `new_peers_per_day` (50) for
@@ -710,7 +715,8 @@ and letters. The hub reader sends requests and letters to other hubs only in a l
   libraries reach other hubs after their probation.
 - **What the other hub learns:** of a look-up this hub's name and address and the handle
   looked up, not who asked. Of a request the sender's address, their and their library's
-  numbers on this hub, the library asked and the times; of a letter the same about its sender
+  numbers on this hub, the library asked and the times, and once they have access their IP
+  address whenever they read; of a letter the same about its sender
   and recipient. The request and the letter themselves are sealed. They are kept there by that hub's rules, not by yours: say so in your terms of use.
 
 **Libraries' mailboxes** (`[lending]`): a signed-in reader writes to another library

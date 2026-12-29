@@ -1,7 +1,7 @@
 # Opening your library to others
 
-This chapter is for admins. Your library can show a catalog to people of other libraries on
-the same hub, and give them books. Both are off at first.
+This chapter is for admins. Your library can show a catalog to people of other libraries,
+on your hub or on another one, and give them books. Both are off at first.
 
 > You answer for what you share. Share only books you have the right to share: in the public
 > domain, under an open license, your own, or with the permission of whoever holds the
