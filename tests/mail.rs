@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use shelfgauge_core::crypto::{MailKey, sealed_key_id};
 use shelfgauge_core::mail::{Envelope, From, Letter, context, mail_key, mail_seed, open, seal};
+use shelfgauge_core::network::network_id;
 
 fn vectors_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mail")
@@ -68,6 +69,7 @@ fn letters_match_their_vectors() {
     let envelope = Envelope {
         sender: &sender,
         recipient: &recipient,
+        between_hubs: false,
     };
     let sealed = seal(&olga, &ivan.public(), 5, &envelope, &letter, seed(3)).unwrap();
     assert_eq!(sealed_key_id(&sealed), Ok(5));
@@ -75,6 +77,27 @@ fn letters_match_their_vectors() {
         open(&ivan, &olga.public(), &envelope, &letter.id, &sealed).unwrap(),
         letter
     );
+    // V3 Phase 58.2: the same letter between two hubs.
+    let (from_hub, to_hub) = ("hub.example.org", "books.example.net");
+    let (from, to) = (
+        network_id(from_hub, &sender),
+        network_id(to_hub, &recipient),
+    );
+    let between = Envelope {
+        sender: &from,
+        recipient: &to,
+        between_hubs: true,
+    };
+    let sealed_between = seal(&olga, &ivan.public(), 5, &between, &letter, seed(3)).unwrap();
+    assert_eq!(
+        open(&ivan, &olga.public(), &between, &letter.id, &sealed_between).unwrap(),
+        letter
+    );
+    let within = Envelope {
+        between_hubs: false,
+        ..between
+    };
+    assert!(open(&ivan, &olga.public(), &within, &letter.id, &sealed_between).is_err());
     let vectors = json!({
         "description": "A letter (shelfgauge_core::mail): the mail seed is HMAC-SHA256(key = personal key, 'shelfgauge mail seed v1'), the mail key MailKey::from_seed(seed) (crypto.json's kind mail). The plaintext is [1] || compact JSON, padded to the publication buckets; sealed with HPKE Auth mode, label letter, key_id the recipient's generation, context = sender id || recipient id || letter id.",
         "sender": hex(&sender),
@@ -91,6 +114,15 @@ fn letters_match_their_vectors() {
         "context": hex(&context(&sender, &recipient, &letter.id).unwrap()),
         "ephemeral": hex(&seed(3)),
         "sealed": hex(&sealed),
+        "between_hubs": {
+            "description": "The same letter between two hubs (V3 Phase 58.2): both ids are network ids (shelfgauge_core::network::network_id of the hub's name and the id there), and the context ends with '\\0between hubs'.",
+            "sender_hub": from_hub,
+            "recipient_hub": to_hub,
+            "sender": hex(&from),
+            "recipient": hex(&to),
+            "context": hex(&shelfgauge_core::network::context(&from, &to, &letter.id)),
+            "sealed": hex(&sealed_between),
+        },
     });
     check_vector("mail.json", &vectors);
 }
@@ -122,6 +154,7 @@ fn a_letter_from_a_library_is_sealed_with_its_mail_key() {
     let envelope = Envelope {
         sender: &library,
         recipient: &person,
+        between_hubs: false,
     };
     let sealed = seal(&smiths, &olga.public(), 1, &envelope, &letter, seed(4)).unwrap();
     let opened = open(&olga, &smiths.public(), &envelope, "reply1", &sealed).unwrap();
@@ -193,7 +226,28 @@ fn a_group_invite_and_passes_match_their_vectors() {
     let envelope = Envelope {
         sender: &ids[0],
         recipient: &ids[2],
+        between_hubs: false,
     };
+    // Groups stay on one hub (S21): not sealed between two, and left out of what comes.
+    let between = Envelope {
+        between_hubs: true,
+        ..envelope
+    };
+    assert!(seal(&keys[0], &keys[2].public(), 1, &between, &invite, seed(3)).is_err());
+    let context = shelfgauge_core::network::context(&ids[0], &ids[2], &invite.id);
+    let forged = shelfgauge_core::crypto::seal_letter(
+        &keys[0],
+        &keys[2].public(),
+        1,
+        shelfgauge_core::crypto::MailLabel::Letter,
+        &context,
+        &invite.encode(),
+        seed(3),
+    )
+    .unwrap();
+    let opened = open(&keys[2], &keys[0].public(), &between, &invite.id, &forged).unwrap();
+    assert_eq!(opened.group, None);
+    assert_eq!(opened.text, invite.text);
     let sealed = seal(&keys[0], &keys[2].public(), 1, &envelope, &invite, seed(3)).unwrap();
     assert_eq!(
         open(&keys[2], &keys[0].public(), &envelope, &invite.id, &sealed).unwrap(),

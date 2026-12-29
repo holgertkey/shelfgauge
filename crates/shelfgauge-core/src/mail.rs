@@ -14,7 +14,9 @@
 //!   mail key to the recipient's current one, `key_id` the recipient's generation. Its
 //!   context ([`context`]) is the sender's public id ‖ the recipient's public id ‖ the
 //!   letter's id (the MSGID: a resend writes nothing twice), so a letter written
-//!   again under another sender, recipient or id does not open. Only the recipient
+//!   again under another sender, recipient or id does not open; between two hubs (V3
+//!   Phase 58.2) both ids are network ids and the context says so
+//!   ([`crate::network::context`]). Only the recipient
 //!   opens it, and the sender's key proves the sender to the recipient alone
 //!   (deniable: static-static X25519, no signature).
 //! - **A group conversation** (V3 Phase 53.1, [`crate::group`]) is letters to several
@@ -291,10 +293,24 @@ pub struct Envelope<'a> {
     pub sender: &'a [u8; ID_LEN],
     /// The recipient's public id (an account's, or a library's for a letter to it).
     pub recipient: &'a [u8; ID_LEN],
+    /// Whether the two are on different hubs (V3 Phase 58.2): both ids are then network
+    /// ids ([`crate::network::network_id`]).
+    pub between_hubs: bool,
+}
+
+impl Envelope<'_> {
+    fn context(&self, letter_id: &str) -> Result<Vec<u8>, MailError> {
+        let within = context(self.sender, self.recipient, letter_id)?;
+        Ok(match self.between_hubs {
+            true => crate::network::context(self.sender, self.recipient, letter_id),
+            false => within,
+        })
+    }
 }
 
 /// Seals `letter` (checked first) from `sender` to the public mail key `recipient` of
-/// generation `generation`; `ephemeral` is a fresh random seed of this call alone.
+/// generation `generation`; `ephemeral` is a fresh random seed of this call alone. A
+/// letter of a group conversation stays on one hub (S21) and is refused between two.
 ///
 /// # Examples
 ///
@@ -317,7 +333,7 @@ pub struct Envelope<'a> {
 ///     group: None,
 ///     extra: BTreeMap::new(),
 /// };
-/// let envelope = Envelope { sender: &[3; 16], recipient: &[4; 16] };
+/// let envelope = Envelope { sender: &[3; 16], recipient: &[4; 16], between_hubs: false };
 /// let sealed = seal(&olga, &ivan.public(), 1, &envelope, &letter, [5; 32]).unwrap();
 /// assert_eq!(open(&ivan, &olga.public(), &envelope, "l1", &sealed).unwrap(), letter);
 /// // Not under another id.
@@ -332,7 +348,10 @@ pub fn seal(
     ephemeral: [u8; SEED_LEN],
 ) -> Result<Vec<u8>, MailError> {
     letter.check()?;
-    let context = context(envelope.sender, envelope.recipient, &letter.id)?;
+    if envelope.between_hubs && letter.group.is_some() {
+        return Err(MailError::Format("group"));
+    }
+    let context = envelope.context(&letter.id)?;
     Ok(crypto::seal_letter(
         sender,
         recipient,
@@ -348,7 +367,8 @@ pub fn seal(
 /// holder of the public mail key `sender`, with the recipient's mail key `key` of the
 /// generation the letter names ([`crypto::sealed_key_id`]); the letter inside must
 /// carry the same id, and a group's list must come from its starter (the envelope's
-/// sender): the list is the starter's alone (V3 Phase 53.1).
+/// sender): the list is the starter's alone (V3 Phase 53.1). From another hub the group
+/// is left out: its members would be named by the ids of a hub the reader does not have.
 pub fn open(
     key: &MailKey,
     sender: &[u8; PUBLIC_KEY_LEN],
@@ -356,11 +376,14 @@ pub fn open(
     letter_id: &str,
     sealed: &[u8],
 ) -> Result<Letter, MailError> {
-    let context = context(envelope.sender, envelope.recipient, letter_id)?;
+    let context = envelope.context(letter_id)?;
     let plain = crypto::open_letter(key, sender, MailLabel::Letter, &context, sealed)?;
-    let letter = Letter::decode(&plain)?;
+    let mut letter = Letter::decode(&plain)?;
     if letter.id != letter_id {
         return Err(MailError::Format("id"));
+    }
+    if envelope.between_hubs {
+        letter.group = None;
     }
     let list = letter.group.as_ref().and_then(|g| g.list.as_ref());
     if list.is_some_and(|l| l.starter != group::account_hex(envelope.sender)) {
@@ -474,6 +497,7 @@ mod tests {
         let env = Envelope {
             sender: &a,
             recipient: &b,
+            between_hubs: false,
         };
         let sealed = seal(&olga, &ivan.public(), 4, &env, &letter("l1"), [5; 32]).unwrap();
         assert_eq!(crypto::sealed_key_id(&sealed), Ok(4));
@@ -486,11 +510,13 @@ mod tests {
         let forged = Envelope {
             sender: &c,
             recipient: &b,
+            between_hubs: false,
         };
         assert!(open(&ivan, &olga.public(), &forged, "l1", &sealed).is_err());
         let elsewhere = Envelope {
             sender: &a,
             recipient: &c,
+            between_hubs: false,
         };
         assert!(open(&ivan, &olga.public(), &elsewhere, "l1", &sealed).is_err());
         // The other side cannot open its own letter with the roles turned.
@@ -576,6 +602,7 @@ mod tests {
         let env = Envelope {
             sender: &a,
             recipient: &b,
+            between_hubs: false,
         };
         let sealed = seal(&olga, &ivan.public(), 1, &env, &l, [5; 32]).unwrap();
         assert!(sealed.len() <= 16_384, "{} bytes", sealed.len());
@@ -608,6 +635,7 @@ mod tests {
         let env = Envelope {
             sender: &a,
             recipient: &b,
+            between_hubs: false,
         };
         // Written by Olga, but naming another starter: not opened.
         let l = largest_invite(&[3; 16], 20);

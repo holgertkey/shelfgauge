@@ -33,6 +33,7 @@ use super::address::{account_key, normalize_label, parse_sign_in};
 use super::config::{MIN_PASSWORD_ITERATIONS, MIN_PASSWORD_MEMORY_KIB, Registration};
 use super::held::{Known, Topic, WAIT_MAX};
 use super::limits::{LoginKey, client_key};
+use super::mailbox::Party;
 use super::mailbox::ReplyTo;
 use super::operator::{self, OutwardEvent, RefusedBy};
 use super::store::{
@@ -2136,6 +2137,9 @@ struct LookupBody {
     /// after a refusal for a changed key (V3 Phase 53).
     #[serde(default)]
     account: Option<String>,
+    /// With `account`: their hub, when it is another one (V3 Phase 58.2).
+    #[serde(default)]
+    hub: Option<String>,
     /// The generation the reader pinned: the answer brings the changes after it.
     #[serde(default)]
     since: Option<u32>,
@@ -2152,6 +2156,21 @@ fn person_json(
         "library": person.library_public.to_string(),
         "address": person.address,
         "mail": key.map(|k| json!({
+            "generation": k.generation,
+            "public": URL_SAFE_NO_PAD.encode(k.public),
+        })),
+    })
+}
+
+/// A person of another hub as a lookup answers: [`person_json`] with their `hub`.
+fn elsewhere_json(hub: &str, person: &super::mailbox::Stamp) -> serde_json::Value {
+    json!({
+        "kind": "person",
+        "hub": hub,
+        "account": person.account.to_string(),
+        "library": person.library.to_string(),
+        "address": person.address,
+        "mail": person.mail.map(|k| json!({
             "generation": k.generation,
             "public": URL_SAFE_NO_PAD.encode(k.public),
         })),
@@ -2182,6 +2201,11 @@ async fn lookup(
         let id: AccountId = id
             .parse()
             .map_err(|_| HubError::BadRequest("invalid account"))?;
+        if let Some(hub) = other_hub(&state, body.hub.as_deref())? {
+            let wanted = super::remote::PersonOp::Account(id.to_string());
+            let found = person_elsewhere(&state, device, &hub, wanted).await?;
+            return Ok(Json(elsewhere_json(&hub, &found)));
+        }
         let now = Instant::now();
         if let Err(wait) = state.0.lookups.begin(account, now) {
             return Err(HubError::RateLimited(wait));
@@ -2206,10 +2230,10 @@ async fn lookup(
             return lookup_elsewhere(&state, device, &hub, handle, body.since).await;
         }
         Ok(Address::Library { handle, .. }) => (handle, None),
-        Ok(Address::Person { hub, .. } | Address::Pattern { hub, .. })
-            if !is_own_hub(&state, &host, &hub) =>
-        {
-            return Err(HubError::OtherHub);
+        Ok(Address::Person { hub, name, handle }) if !is_own_hub(&state, &host, &hub) => {
+            let wanted = super::remote::PersonOp::Address(format!("{name}.{handle}"));
+            let found = person_elsewhere(&state, device, &hub, wanted).await?;
+            return Ok(Json(elsewhere_json(&hub, &found)));
         }
         // A person (V3 Phase 53): their mail key, for a letter.
         Ok(Address::Person { name, handle, .. }) => (handle, Some(name)),
@@ -2280,15 +2304,9 @@ async fn lookup_elsewhere(
     Ok(Json(json!(found)))
 }
 
-/// The library `handle` of the hub `hub`, for `library`, counted for `by` ([`bucket`]).
-async fn found_elsewhere(
-    state: &HubState,
-    library: i64,
-    by: i64,
-    hub: &str,
-    handle: String,
-    since: Option<u32>,
-) -> Result<shelfgauge_core::card::Found, HubError> {
+/// Counts a lookup on another hub of `by` ([`bucket`]), of `library`; refused for a library
+/// in probation, and when this hub exchanges with none.
+async fn begin_elsewhere(state: &HubState, library: i64, by: i64) -> Result<(), HubError> {
     let config = state.config();
     if config.network_name().is_none() {
         return Err(HubError::OtherHub);
@@ -2300,7 +2318,36 @@ async fn found_elsewhere(
     begin_lookup(state, by)?;
     (state.0.network.by_account)
         .begin(by, Instant::now())
-        .map_err(HubError::RateLimited)?;
+        .map_err(HubError::RateLimited)
+}
+
+/// The person `wanted` of the hub `hub`, through that hub (V3 Phase 58.2), counted as
+/// [`found_elsewhere`] is.
+async fn person_elsewhere(
+    state: &HubState,
+    device: DeviceAuth,
+    hub: &str,
+    wanted: super::remote::PersonOp,
+) -> Result<super::mailbox::Stamp, HubError> {
+    let by = device.account;
+    begin_elsewhere(state, device.library, by).await?;
+    let found = state.person_elsewhere(by, hub, wanted).await;
+    if matches!(found, Err(HubError::NoSuchAddress | HubError::AddressGone)) {
+        state.0.unknown_lookups.count(by);
+    }
+    found
+}
+
+/// The library `handle` of the hub `hub`, for `library`, counted for `by` ([`bucket`]).
+async fn found_elsewhere(
+    state: &HubState,
+    library: i64,
+    by: i64,
+    hub: &str,
+    handle: String,
+    since: Option<u32>,
+) -> Result<shelfgauge_core::card::Found, HubError> {
+    begin_elsewhere(state, library, by).await?;
     let op = super::network::LookupOp {
         handle: handle.clone(),
         since,
@@ -3044,7 +3091,7 @@ struct RecordOut {
 
 /// A letter's stamp as a device pulls it.
 fn stamp_json(stamp: &super::mail::Stamp) -> serde_json::Value {
-    json!({
+    let mut out = json!({
         "letter": stamp.letter_id,
         "kind": stamp.kind,
         "sender": stamp.sender.to_string(),
@@ -3053,7 +3100,11 @@ fn stamp_json(stamp: &super::mail::Stamp) -> serde_json::Value {
         "generation": stamp.generation,
         "public": stamp.public.map(|p| URL_SAFE_NO_PAD.encode(p)),
         "at": stamp.at,
-    })
+    });
+    if let Some(hub) = &stamp.hub {
+        out["hub"] = json!(hub);
+    }
+    out
 }
 
 /// The account a sync request is for: a device's own, or for a library's token the
@@ -3789,6 +3840,22 @@ struct MailBody {
     from_generation: u32,
     /// The sealed letter (base64url).
     data: String,
+    /// The recipient's hub, when it is another one (V3 Phase 58.2).
+    hub: Option<String>,
+}
+
+/// The mail key of `account`, if it is the one of `generation`: the hub stamps the key it
+/// holds, and a letter sealed with another would not open.
+pub(super) fn sender_key(
+    conn: &rusqlite::Connection,
+    account: i64,
+    generation: u32,
+) -> Result<super::mail::MailKey, HubError> {
+    match super::mail::key_of(conn, account)? {
+        Some(held) if held.generation == generation => Ok(held),
+        Some(_) => Err(HubError::StaleSenderKey),
+        None => Err(HubError::NoMailKey),
+    }
 }
 
 /// The sender's budget of the day for one more letter, and `Err` with the wait when it
@@ -3806,6 +3873,9 @@ fn mail_budget(state: &HubState, account: i64, library: i64) -> (bool, Option<Du
 /// replies within `[mail] library_reply_days`); answers the delivered receipt
 /// `{delivered_at}`. A resend of the same id writes nothing. Logs the sender's library
 /// number only, never the recipient.
+///
+/// With `hub` the recipient is another hub's (V3 Phase 58.2): this hub passes the letter
+/// on, and `peer_unreachable` means *unknown*: the same letter may be sent again.
 async fn mail_write(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -3825,13 +3895,6 @@ async fn mail_write(
     let to: AccountId = body.to.parse().map_err(|_| HubError::NoSuchAddress)?;
     let (account, library) = (device.account, device.library);
     let from_generation = body.from_generation;
-    // The hub stamps the sender's key it holds: a letter sealed with another would
-    // not open, so it is refused here (V3 Phase 53).
-    let sender_key = move |conn: &rusqlite::Connection| match super::mail::key_of(conn, account)? {
-        Some(held) if held.generation == from_generation => Ok(()),
-        Some(_) => Err(HubError::StaleSenderKey),
-        None => Err(HubError::NoMailKey),
-    };
     let (letter_left, wait) = mail_budget(&state, account, library);
     let new_contact_left = state
         .0
@@ -3846,6 +3909,47 @@ async fn mail_write(
         (HubError::MailLimit(_), None) => HubError::MailLimit(Duration::from_secs(DAY_SECS)),
         (e, _) => e,
     };
+    let budget = super::mail::Budget {
+        letter: letter_left,
+        new_correspondent: new_contact_left,
+    };
+    let no_more = |e: HubError| match e {
+        HubError::MailLimit(wait) if letter_left && wait.is_zero() => HubError::MailLimit(
+            (state
+                .0
+                .new_correspondents
+                .check(account, Instant::now())
+                .err())
+            .unwrap_or(Duration::from_secs(DAY_SECS)),
+        ),
+        // Another hub said how long.
+        HubError::MailLimit(_) if letter_left => e,
+        e => limited(e),
+    };
+    if let Some(hub) = other_hub(&state, body.hub.as_deref())? {
+        let person = super::remote::Person { account, library };
+        let letter = super::remote::Letter {
+            to,
+            id: body.id,
+            generation: body.generation,
+            from_generation,
+            data,
+        };
+        let taken = state
+            .letter_elsewhere(person, &hub, body.library, letter, budget)
+            .await
+            .map_err(no_more)?;
+        if taken.new {
+            state.0.letters.count(account);
+            state.0.library_letters.count(library);
+            state.count_outward(library, OutwardEvent::LetterSent);
+        }
+        if taken.new_correspondent {
+            state.0.new_correspondents.count(account);
+        }
+        tracing::debug!(library, "letter sent to another hub");
+        return Ok(Json(json!({ "delivered_at": taken.at })));
+    }
     if body.library {
         if data.len()
             > config
@@ -3866,7 +3970,7 @@ async fn mail_write(
         let written = state
             .db(move |conn| {
                 store::check_mail_pause(conn, now)?;
-                sender_key(conn)?;
+                sender_key(conn, account, from_generation)?;
                 super::mailbox::write(conn, &writer, &record, letter_left, &config, now)
             })
             .await
@@ -3881,15 +3985,11 @@ async fn mail_write(
         tracing::debug!(library, "letter to a library written");
         return Ok(Json(json!({ "delivered_at": now })));
     }
-    let budget = super::mail::Budget {
-        letter: letter_left,
-        new_correspondent: new_contact_left,
-    };
     let (id, generation) = (body.id, body.generation);
     let delivered = state
         .db(move |conn| {
             store::check_mail_pause(conn, now)?;
-            sender_key(conn)?;
+            sender_key(conn, account, from_generation)?;
             let sender = store_person(conn, account)?;
             let recipient = super::mail::person_by_id(conn, &to)?.ok_or(HubError::NoSuchAddress)?;
             super::mail::deliver(
@@ -3905,17 +4005,7 @@ async fn mail_write(
             )
         })
         .await
-        .map_err(|e| match e {
-            HubError::MailLimit(_) if letter_left => HubError::MailLimit(
-                state
-                    .0
-                    .new_correspondents
-                    .check(account, Instant::now())
-                    .err()
-                    .unwrap_or(Duration::from_secs(DAY_SECS)),
-            ),
-            e => limited(e),
-        })?;
+        .map_err(no_more)?;
     if delivered.new {
         state.0.letters.count(account);
         state.0.library_letters.count(library);
@@ -4176,6 +4266,8 @@ struct LibraryReplyBody {
     from_generation: u32,
     /// The sealed reply (base64url).
     data: String,
+    /// The person's hub, when it is another one (V3 Phase 58.2).
+    hub: Option<String>,
 }
 
 /// `POST /api/library/mail` (the library's token only, V3 Phase 53, S28): the
@@ -4199,6 +4291,7 @@ async fn library_mail_reply(
         generation: body.generation,
         from_generation: body.from_generation,
         data: body.data,
+        hub: body.hub,
     };
     deliver_library_letter(state, library, letter).await
 }
@@ -4213,6 +4306,7 @@ struct LibraryAutoBody {
     generation: u32,
     from_generation: u32,
     data: String,
+    hub: Option<String>,
 }
 
 /// `POST /api/library/mail/auto` (the library's token only, V3 Phase 55): an automatic
@@ -4233,6 +4327,7 @@ async fn library_mail_auto(
         generation: body.generation,
         from_generation: body.from_generation,
         data: body.data,
+        hub: body.hub,
     };
     deliver_library_letter(state, library, letter).await
 }
@@ -4246,6 +4341,47 @@ struct LibraryLetter {
     generation: u32,
     from_generation: u32,
     data: String,
+    hub: Option<String>,
+}
+
+/// A library as the sender of a letter.
+pub(super) struct LibrarySender {
+    pub public_id: AccountId,
+    pub handle: String,
+    /// Its current mail key.
+    pub key: super::mail::MailKey,
+}
+
+/// `library` as the sender of a letter sealed with its key of `from_generation`, which
+/// must be its current one.
+pub(super) fn library_sender(
+    conn: &rusqlite::Connection,
+    library: i64,
+    from_generation: u32,
+) -> Result<LibrarySender, HubError> {
+    let (public_id, handle): ([u8; 16], String) = conn.query_row(
+        "SELECT public_id, handle FROM libraries WHERE id = ?1",
+        [library],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let keys = super::library_keys::current(conn, library)?.ok_or(HubError::NoKeys)?;
+    if keys.generation != from_generation {
+        return Err(HubError::StaleSenderKey);
+    }
+    Ok(LibrarySender {
+        public_id: AccountId::new(public_id),
+        handle,
+        key: super::mail::MailKey {
+            generation: keys.generation,
+            public: keys.mail.0,
+        },
+    })
+}
+
+/// The other hub that a library's call about a person names; the failure is about that
+/// person only.
+fn person_hub(state: &HubState, hub: Option<&str>) -> Result<Option<String>, HubError> {
+    other_hub(state, hub).map_err(|_| HubError::PeerRefused)
 }
 
 /// Delivers `letter` of `library` if it may write to the recipient.
@@ -4271,13 +4407,41 @@ async fn deliver_library_letter(
         new_correspondent: true,
     };
     let auto = letter.in_reply_to.is_none();
+    let event = if auto {
+        OutwardEvent::LetterAutomatic
+    } else {
+        OutwardEvent::LetterReplied
+    };
+    let full = |e: HubError| match (e, wait) {
+        (HubError::MailLimit(_), Some(wait)) => HubError::MailLimit(wait),
+        (e, _) => e,
+    };
+    if let Some(hub) = person_hub(&state, letter.hub.as_deref())? {
+        let out = super::remote::Letter {
+            to,
+            id: letter.id,
+            generation: letter.generation,
+            from_generation: letter.from_generation,
+            data,
+        };
+        let taken = state
+            .library_letter_elsewhere(library, &hub, out, letter.in_reply_to, wait.is_none())
+            .await
+            .map_err(full)?;
+        if taken.new {
+            state.0.library_letters.count(library);
+            state.count_outward(library, event);
+        }
+        tracing::debug!(library, auto, "library letter sent to another hub");
+        return Ok(Json(json!({ "delivered_at": taken.at })));
+    }
     let (id, in_reply_to, generation) = (letter.id, letter.in_reply_to, letter.generation);
     let from_generation = letter.from_generation;
     let delivered = state
         .db(move |conn| {
             store::check_mail_pause(conn, now)?;
             let recipient = super::mail::person_by_id(conn, &to)?.ok_or(HubError::NoSuchAddress)?;
-            let account = recipient.account;
+            let account = Party::Here(recipient.account);
             let allowed = match &in_reply_to {
                 Some(record) => super::mail::may_reply(conn, library, account, record, now)?,
                 None => super::mail::may_write_auto(conn, library, account, now)?,
@@ -4285,66 +4449,58 @@ async fn deliver_library_letter(
             if !allowed {
                 return Err(HubError::NoReplyAllowance);
             }
-            let (public_id, handle): ([u8; 16], String) = conn.query_row(
-                "SELECT public_id, handle FROM libraries WHERE id = ?1",
-                [library],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let keys = super::library_keys::current(conn, library)?.ok_or(HubError::NoKeys)?;
-            if keys.generation != from_generation {
-                return Err(HubError::StaleSenderKey);
-            }
+            let from = library_sender(conn, library, from_generation)?;
             let sender = super::mail::Sender::Library {
                 id: library,
-                public_id: AccountId::new(public_id),
-                handle,
-                generation: keys.generation,
-                public: keys.mail.0,
+                public_id: from.public_id,
+                handle: from.handle,
+                generation: from.key.generation,
+                public: from.key.public,
             };
             super::mail::deliver(
                 conn, &sender, &recipient, &id, generation, data, budget, &config, now,
             )
         })
         .await
-        .map_err(|e| match (e, wait) {
-            (HubError::MailLimit(_), Some(wait)) => HubError::MailLimit(wait),
-            (e, _) => e,
-        })?;
+        .map_err(full)?;
     if delivered.new {
         state.0.library_letters.count(library);
         state.0.held.signal(Topic::Account(delivered.account));
-        let event = if auto {
-            OutwardEvent::LetterAutomatic
-        } else {
-            OutwardEvent::LetterReplied
-        };
         state.count_outward(library, event);
     }
     tracing::debug!(library, auto, "library reply delivered");
     Ok(Json(json!({ "delivered_at": delivered.at })))
 }
 
-/// `GET /api/library/mail/key/{account}` (the library's token only, V3 Phase 53): the
+/// `GET /api/library/mail/key/{account}?hub=<name>` (the library's token only, V3 Phase 53): the
 /// current mail key of a person the library may write to
 /// ([`super::mail::may_write_auto`]): for an automatic letter (V3 Phase 55), or after a
-/// reply was refused for a changed key; `404` otherwise.
+/// reply was refused for a changed key; `404` otherwise. `hub` is the person's, when it is
+/// another one.
 async fn library_mail_key(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
     Path(account): Path<String>,
+    Query(query): Query<BlockQuery>,
 ) -> Result<Json<serde_json::Value>, HubError> {
     let library = library_only(auth)?;
     let id: AccountId = account.parse().map_err(|_| HubError::NotFound)?;
     let now = state.now();
-    let key = state
-        .read(move |conn| {
-            let person = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NotFound)?;
-            if !super::mail::may_write_auto(conn, library, person.account, now)? {
-                return Err(HubError::NotFound);
-            }
-            super::mail::key_of(conn, person.account)?.ok_or(HubError::NoMailKey)
-        })
-        .await?;
+    let key = match person_hub(&state, query.hub.as_deref())? {
+        Some(hub) => state.library_key_elsewhere(library, &hub, id).await?,
+        None => {
+            state
+                .read(move |conn| {
+                    let person = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NotFound)?;
+                    let account = Party::Here(person.account);
+                    if !super::mail::may_write_auto(conn, library, account, now)? {
+                        return Err(HubError::NotFound);
+                    }
+                    super::mail::key_of(conn, person.account)?.ok_or(HubError::NoMailKey)
+                })
+                .await?
+        }
+    };
     Ok(Json(json!({
         "generation": key.generation,
         "public": URL_SAFE_NO_PAD.encode(key.public),
@@ -4395,9 +4551,15 @@ async fn mail_settings(
     let settings = state
         .read(move |conn| super::mail::settings(conn, account))
         .await?;
-    let list = |l: &[(AccountId, String)]| {
+    let list = |l: &[super::mail::Listed]| {
         l.iter()
-            .map(|(id, address)| json!({ "account": id.to_string(), "address": address }))
+            .map(|a| {
+                let mut out = json!({ "account": a.account.to_string(), "address": a.address });
+                if let Some(hub) = &a.hub {
+                    out["hub"] = json!(hub);
+                }
+                out
+            })
             .collect::<Vec<_>>()
     };
     let config = state.config();
@@ -4441,17 +4603,75 @@ async fn set_mail_settings(
 #[serde(deny_unknown_fields)]
 struct MailAccountBody {
     account: String,
+    /// Its hub, when it is another one (V3 Phase 58.2).
+    hub: Option<String>,
 }
 
-/// The internal id of the active account with the public id in `body`.
-async fn mail_other(state: &HubState, body: MailAccountBody) -> Result<i64, HubError> {
+/// Lets the account in `body` write to `device`'s (`allow`), or blocks it. One of another
+/// hub that this hub does not know is asked for there: only their hub says who they are.
+async fn mail_rule(
+    state: &HubState,
+    device: DeviceAuth,
+    body: MailAccountBody,
+    allow: bool,
+) -> Result<(), HubError> {
     let id: AccountId = body.account.parse().map_err(|_| HubError::NoSuchAddress)?;
+    let (config, now, account) = (state.config(), state.now(), device.account);
+    let rule = move |conn: &mut rusqlite::Connection, other| {
+        if allow {
+            super::mail::allow(conn, account, other, &config, now)
+        } else {
+            super::mail::block(conn, account, other, &config, now)
+        }
+    };
+    let Some(hub) = other_hub(state, body.hub.as_deref())? else {
+        return state
+            .db(move |conn| {
+                let other = super::mail::person_by_id(conn, &id)?.ok_or(HubError::NoSuchAddress)?;
+                rule(conn, Party::Here(other.account))
+            })
+            .await;
+    };
+    let (name, known_rule) = (hub.clone(), rule.clone());
+    let known = state
+        .db(move |conn| {
+            let other = super::mail::known_elsewhere(conn, account, &name, &id, now)?;
+            other.map(|other| known_rule(conn, other)).transpose()
+        })
+        .await?;
+    if known.is_some() {
+        return Ok(());
+    }
+    let wanted = super::remote::PersonOp::Account(id.to_string());
+    let found = person_elsewhere(state, device, &hub, wanted).await?;
     state
         .db(move |conn| {
-            Ok(super::mail::person_by_id(conn, &id)?
-                .ok_or(HubError::NoSuchAddress)?
-                .account)
+            let other = super::mailbox::note_remote(conn, &found, now)?;
+            rule(conn, other)
         })
+        .await
+}
+
+/// Takes the account in `body` off a list of `device`'s with `take`; one not known is on
+/// none.
+async fn mail_unrule(
+    state: &HubState,
+    device: DeviceAuth,
+    body: MailAccountBody,
+    take: fn(&rusqlite::Connection, i64, Party) -> Result<bool, HubError>,
+) -> Result<(), HubError> {
+    let id: AccountId = body.account.parse().map_err(|_| HubError::NoSuchAddress)?;
+    let own = state.config().network_name();
+    let hub = body.hub.filter(|hub| own.as_ref() != Some(hub));
+    let account = device.account;
+    state
+        .db(
+            move |conn| match super::mailbox::party(conn, &id, hub.as_deref()) {
+                Ok(other) => take(conn, account, other).map(|_| ()),
+                Err(HubError::NotFound) => Ok(()),
+                Err(e) => Err(e),
+            },
+        )
         .await
 }
 
@@ -4463,11 +4683,7 @@ async fn mail_allow(
     body: Result<Json<MailAccountBody>, JsonRejection>,
 ) -> Result<StatusCode, HubError> {
     let device = device_only(auth)?;
-    let other = mail_other(&state, json_body(body)?).await?;
-    let (config, now, account) = (state.config(), state.now(), device.account);
-    state
-        .db(move |conn| super::mail::allow(conn, account, other, &config, now))
-        .await?;
+    mail_rule(&state, device, json_body(body)?, true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4478,24 +4694,7 @@ async fn mail_disallow(
     body: Result<Json<MailAccountBody>, JsonRejection>,
 ) -> Result<StatusCode, HubError> {
     let device = device_only(auth)?;
-    let id: AccountId = json_body(body)?
-        .account
-        .parse()
-        .map_err(|_| HubError::NoSuchAddress)?;
-    let account = device.account;
-    state
-        .db(move |conn| {
-            let other: Option<i64> = rusqlite::OptionalExtension::optional(conn.query_row(
-                "SELECT id FROM accounts WHERE public_id = ?1",
-                [id.as_bytes()],
-                |r| r.get(0),
-            ))?;
-            if let Some(other) = other {
-                super::mail::disallow(conn, account, other)?;
-            }
-            Ok(())
-        })
-        .await?;
+    mail_unrule(&state, device, json_body(body)?, super::mail::disallow).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4507,11 +4706,7 @@ async fn mail_block(
     body: Result<Json<MailAccountBody>, JsonRejection>,
 ) -> Result<StatusCode, HubError> {
     let device = device_only(auth)?;
-    let other = mail_other(&state, json_body(body)?).await?;
-    let (config, now, account) = (state.config(), state.now(), device.account);
-    state
-        .db(move |conn| super::mail::block(conn, account, other, &config, now))
-        .await?;
+    mail_rule(&state, device, json_body(body)?, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4522,24 +4717,7 @@ async fn mail_unblock(
     body: Result<Json<MailAccountBody>, JsonRejection>,
 ) -> Result<StatusCode, HubError> {
     let device = device_only(auth)?;
-    let id: AccountId = json_body(body)?
-        .account
-        .parse()
-        .map_err(|_| HubError::NoSuchAddress)?;
-    let account = device.account;
-    state
-        .db(move |conn| {
-            let other: Option<i64> = rusqlite::OptionalExtension::optional(conn.query_row(
-                "SELECT id FROM accounts WHERE public_id = ?1",
-                [id.as_bytes()],
-                |r| r.get(0),
-            ))?;
-            if let Some(other) = other {
-                super::mail::unblock(conn, account, other)?;
-            }
-            Ok(())
-        })
-        .await?;
+    mail_unrule(&state, device, json_body(body)?, super::mail::unblock).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4878,7 +5056,7 @@ async fn blocks(
     Ok(Json(json!({ "blocks": blocks })))
 }
 
-/// The query of a block: the account's hub, when it is another one (V3 Phase 58.1).
+/// The query of a call about an account: its hub, when it is another one (V3 Phase 58.1).
 #[derive(Debug, Deserialize)]
 struct BlockQuery {
     hub: Option<String>,

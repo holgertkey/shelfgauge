@@ -9586,6 +9586,7 @@ mod mail {
             &Envelope {
                 sender: &sender,
                 recipient: &recipient,
+                between_hubs: false,
             },
             &letter(id, "Have you read it?"),
             [9; 32],
@@ -9696,6 +9697,7 @@ mod mail {
             &Envelope {
                 sender: &sender,
                 recipient: &recipient,
+                between_hubs: false,
             },
             "l1",
             &bytes,
@@ -10191,6 +10193,7 @@ mod mail {
             &Envelope {
                 sender: &sender,
                 recipient: &recipient,
+                between_hubs: false,
             },
             &letter(id, "Do you have Moby-Dick?"),
             [3; 32],
@@ -10234,6 +10237,7 @@ mod mail {
             &Envelope {
                 sender: &sender,
                 recipient: &recipient,
+                between_hubs: false,
             },
             &l,
             [4; 32],
@@ -10397,6 +10401,7 @@ mod mail {
             &Envelope {
                 sender: &sender,
                 recipient: &recipient,
+                between_hubs: false,
             },
             "q1",
             &bytes,
@@ -10896,6 +10901,7 @@ mod mail {
                     &Envelope {
                         sender: &sender,
                         recipient: &recipient,
+                        between_hubs: false,
                     },
                     &letter("big", &"ж".repeat(30_000)),
                     [9; 32],

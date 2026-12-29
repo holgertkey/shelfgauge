@@ -2239,8 +2239,9 @@ Built in Phase 24 (0.18.0); the reader app (Phase 26) and the instance side (Pha
 ### Exchange between hubs (V3 Phase 58, for 0.29.0)
 
 `hub::network` (names, keys, calls) and `hub::remote` (requests and answers); the core's part
-is `shelfgauge_core::network`. Between hubs go `lookup` and, since Phase 58.1, `mailbox`,
-`withdraw`, `reply`, `keep`, `release` and `revoke`; letters follow (Phase 58.2).
+is `shelfgauge_core::network`. Between hubs go `lookup`, since Phase 58.1 `mailbox`,
+`withdraw`, `reply`, `keep`, `release` and `revoke`, and since Phase 58.2 `person` and
+`letter`.
 
 - **The name** (`HubConfig::network_name`): `[network] name`, else the only entry of
   `allowed_hosts`; `None` (no exchange) with `exchange = "off"`, below a `base_path` or
@@ -2321,8 +2322,37 @@ is `shelfgauge_core::network`. Between hubs go `lookup` and, since Phase 58.1, `
   to keep. The library's hub is named as in its card (`HubUrl::address_host`). The address
   kept is the full one (`name.handle@hub`). *Automatic* is for the own hub only: another
   hub says itself who its people are. Reply tokens of other hubs are kept again every 3
-  days, all in one call, which finds accounts deleted there. Letters between hubs, the automatic ones too,
-  come with Phase 58.2: until then none is written to a person of another hub.
+  days, all in one call, which finds accounts deleted there.
+- **Letters between hubs** (Phase 58.2; no reader writes or shows them yet, `store.js`
+  leaves them in the account). `POST /api/lookup` of a person's address on another hub, or of
+  an `account` with `hub`, asks that hub (`person`) for their ids, address and mail key.
+  `POST /api/mail` with `hub` passes the sealed letter on (`letter`) with the sender's ids,
+  address and mail key as this hub holds them; both hubs count it for the sender. The seal is
+  bound to both network ids and the mark (`mail::Envelope::between_hubs`); its record id on
+  the recipient's hub comes from the sender's network id; the stamp has `hub` (hub schema
+  V22, `mail_stamps.sender_hub`).
+  - **Who may write** is decided by the recipient's hub from what it knows itself. A person
+    of another hub: only in `contacts` mode and when allowed (`mail_allow_elsewhere`): the
+    recipient wrote to them, or allowed them (`/api/mail/allow` with `hub`; their hub is
+    asked who they are if nothing here says it). A library: only an account that wrote to
+    it (`mail_awaited`, noted before the letter leaves) or whose reply token it holds. The
+    library's own hub checks its reply allowance (`mail_allowances_elsewhere`) too.
+  - **A lost answer:** `peer_unreachable` is *unknown*, the same letter may be sent again.
+    The recipient becomes one of those the writer takes letters from only when an answer
+    comes; until then their reply is refused. With the sender's day used up the letter is
+    passed on as `spent`: the other hub answers only one that is there already. As within one
+    hub, a letter that the recipient's device took is not remembered there: sent again it
+    comes again, and the reader drops it if it still has it.
+  - **A library's calls** about letters (`letter`, `person` for a key) are counted in
+    `Network::library_calls` whatever comes of them, up to `library_letters_per_day`.
+  - **The library:** `hub_letters` has `hub` and `hub_account` (`userdata.sqlite` v32), and
+    replies and automatic letters go to people of other hubs too. A hub that does not
+    answer holds up the letters to its people (`hub_waits`), and no removal; one that is slow
+    gets 20 seconds a round (`HUB_TURN`). What is about
+    the letter reaches the library as it is, the other hub's limits and pauses as
+    `424 peer_refused`, never as something about the library itself (`remote::for_letter`).
+  - **Group conversations** stay on one hub (S21): a letter with a group is not sealed
+    between hubs, and the group of one that comes is left out (`mail::open`).
 - **`POST /api/library/lookup`** answers for a library of another hub, with `hub`, only when
   the body says `remote: true`: an older library would trust the bare id.
 

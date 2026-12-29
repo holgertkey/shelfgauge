@@ -36,6 +36,15 @@ pub fn key(hub: Option<&str>, id: &AccountId) -> AccountId {
     }
 }
 
+/// The address `address` that the hub `hub` gave, as this library keeps it: with the hub,
+/// when it is another one.
+pub fn address(hub: Option<&str>, address: &str) -> String {
+    match hub {
+        Some(hub) => format!("{address}@{hub}"),
+        None => address.to_owned(),
+    }
+}
+
 /// What a record between `library` and a person is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bound {
@@ -100,6 +109,11 @@ pub fn holds_up(hub: Option<&str>, error: &ClientError) -> bool {
     error.is_other_hub() || hub.is_some() && error.code() == Some("rate_limited")
 }
 
+/// Whether `error` says that nothing goes to the person's whole hub now, not only to them.
+pub fn is_whole_hub(error: &ClientError) -> bool {
+    error.is_other_hub() && !matches!(error.code(), Some("peer_refused" | "rate_limited"))
+}
+
 /// Notes that a call about `account` of `hub` failed with `error`, one of [`holds_up`]:
 /// their whole hub waits when it is silent or exchanges nothing with ours, else only the
 /// person.
@@ -111,7 +125,7 @@ pub fn failed(
     now: i64,
 ) -> Result<(), StorageError> {
     let who = match hub {
-        Some(hub) if !matches!(error.code(), Some("peer_refused" | "rate_limited")) => hub,
+        Some(hub) if is_whole_hub(error) => hub,
         _ => account,
     };
     let tries: Option<u32> = conn

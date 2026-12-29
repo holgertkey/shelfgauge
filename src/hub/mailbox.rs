@@ -45,6 +45,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::Sha256;
 
 use super::config::HubConfig;
+use super::mail::MailKey;
 use super::store::{self, DAY, QuotaRules, RecordChange};
 use super::{AccountId, HubError};
 
@@ -94,24 +95,29 @@ pub struct Stamp {
     pub library: AccountId,
     /// Their address there (`name.handle`).
     pub address: String,
+    /// Their mail key now, with a letter (V3 Phase 58.2).
+    pub mail: Option<MailKey>,
 }
 
 /// An account as the tables name it: a row of `accounts` or of `remote_accounts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Party {
+pub enum Party {
+    /// An account of this hub.
     Here(i64),
+    /// A person of another hub.
     Elsewhere(i64),
 }
 
 impl Party {
-    fn id(self) -> i64 {
+    /// Its number in its table.
+    pub fn id(self) -> i64 {
         match self {
             Self::Here(id) | Self::Elsewhere(id) => id,
         }
     }
 
     /// `here` for an account of this hub, else `elsewhere`: the column it stands in.
-    fn pick(self, here: &'static str, elsewhere: &'static str) -> &'static str {
+    pub fn pick(self, here: &'static str, elsewhere: &'static str) -> &'static str {
         match self {
             Self::Here(_) => here,
             Self::Elsewhere(_) => elsewhere,
@@ -124,18 +130,18 @@ impl Party {
     }
 
     /// Its column in `reply_tokens`.
-    fn token(self) -> &'static str {
+    pub fn token(self) -> &'static str {
         self.pick("account_id", "remote_account")
     }
 
     /// Its column in `blocks`.
-    fn blocked(self) -> &'static str {
+    pub fn blocked(self) -> &'static str {
         self.pick("blocked_account", "blocked_remote")
     }
 }
 
 /// The account `account` of the hub `peer` (its number), if something here refers to it.
-fn remote_account(
+pub fn remote_account(
     conn: &Connection,
     peer: i64,
     account: &AccountId,
@@ -151,7 +157,7 @@ fn remote_account(
 }
 
 /// Keeps who `stamp` names, with the library and address it says now.
-fn note_remote(conn: &Connection, stamp: &Stamp, now: i64) -> Result<Party, HubError> {
+pub fn note_remote(conn: &Connection, stamp: &Stamp, now: i64) -> Result<Party, HubError> {
     Ok(Party::Elsewhere(conn.query_row(
         "INSERT INTO remote_accounts (peer_id, account, library, address, seen_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -358,10 +364,11 @@ pub fn write(
         if !super::mail::reads_letters(&tx, library)? {
             return Err(HubError::Closed);
         }
-        let Writer::Here { account, .. } = writer else {
-            return Err(HubError::Unsupported);
+        let key = match writer {
+            Writer::Here { account, .. } => super::mail::key_of(&tx, *account)?,
+            Writer::Elsewhere(stamp) => stamp.mail,
         };
-        Some(super::mail::key_of(&tx, *account)?.ok_or(HubError::NoMailKey)?)
+        Some(key.ok_or(HubError::NoMailKey)?)
     } else {
         None
     };
@@ -484,7 +491,7 @@ pub fn write(
         ],
     )?;
     if letter {
-        super::mail::allow_reply(&tx, library, sender.id(), &record.id, days, now)?;
+        super::mail::allow_reply(&tx, library, sender, &record.id, days, now)?;
     }
     if let Some(hash) = &record.reply {
         let added = tx.execute(
@@ -771,7 +778,9 @@ pub fn sweep(conn: &Connection, now: i64) -> Result<Swept, HubError> {
             "DELETE FROM remote_accounts WHERE id NOT IN (
                SELECT sender_remote FROM mailbox WHERE sender_remote IS NOT NULL
                UNION SELECT remote_account FROM reply_tokens WHERE remote_account IS NOT NULL
-               UNION SELECT blocked_remote FROM blocks WHERE blocked_remote IS NOT NULL)",
+               UNION SELECT blocked_remote FROM blocks WHERE blocked_remote IS NOT NULL
+               UNION SELECT allowed_account FROM mail_allow_elsewhere
+               UNION SELECT sender_account FROM mail_allowances_elsewhere)",
             [],
         )?,
     })
@@ -1375,7 +1384,7 @@ fn account_anywhere(conn: &Connection, id: &AccountId) -> Result<(i64, i64), Hub
 }
 
 /// The account `id` (public) of the hub `hub`, or of this one.
-fn party(conn: &Connection, id: &AccountId, hub: Option<&str>) -> Result<Party, HubError> {
+pub fn party(conn: &Connection, id: &AccountId, hub: Option<&str>) -> Result<Party, HubError> {
     let Some(hub) = hub else {
         return Ok(Party::Here(account_anywhere(conn, id)?.0));
     };
@@ -1514,7 +1523,14 @@ mod tests {
              INSERT INTO remote_accounts (id, peer_id, account, library, address, seen_at)
                VALUES (1, 1, x'01', x'aa', 'a.far', 0), (2, 1, x'02', x'aa', 'b.far', 0),
                       (3, 1, x'03', x'aa', 'c.far', 0), (4, 1, x'04', x'aa', 'd.far', 0),
-                      (5, 1, x'05', x'aa', 'e.far', 0);
+                      (5, 1, x'05', x'aa', 'e.far', 0), (6, 1, x'06', x'aa', 'f.far', 0),
+                      (7, 1, x'07', x'aa', 'g.far', 0);
+             INSERT INTO accounts (id, library_id, public_id, name, role, created_at, last_seen_at)
+               VALUES (1, 1, x'03', 'olga', 'owner', 0, 0);
+             INSERT INTO mail_allow_elsewhere (account_id, allowed_account, created_at)
+               VALUES (1, 6, 0);
+             INSERT INTO mail_allowances_elsewhere (library_id, sender_account, record_id, until)
+               VALUES (1, 7, 'l', 50);
              INSERT INTO mailbox (library_id, record_id, kind, sender_remote, seq, created_at,
                                   expires_at)
                VALUES (1, 'a', 'access_request', 1, 1, 0, 50),
@@ -1535,15 +1551,16 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
-        assert_eq!(left, 123);
+        assert_eq!(left, 12367);
         // The last one's number is not given again.
         let stamp = Stamp {
             peer: 1,
             account: AccountId::new([9; 16]),
             library: AccountId::new([8; 16]),
             address: "new.far".into(),
+            mail: None,
         };
-        assert_eq!(note_remote(&conn, &stamp, 10).unwrap(), Party::Elsewhere(6));
-        assert_eq!(note_remote(&conn, &stamp, 11).unwrap(), Party::Elsewhere(6));
+        assert_eq!(note_remote(&conn, &stamp, 10).unwrap(), Party::Elsewhere(8));
+        assert_eq!(note_remote(&conn, &stamp, 11).unwrap(), Party::Elsewhere(8));
     }
 }

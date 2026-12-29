@@ -48,6 +48,10 @@ Build numbers (`+NNN`) do not get their own sections.
   address, and **Trust a library by its address** takes a library of another hub.
   **Automatic** stays for people of your own hub. While another hub does not answer, only its
   people wait. The hub reader cannot send such requests yet.
+- Letters between hubs: to people and libraries of another hub, a library's replies and its
+  automatic letters. A person takes them only from people they wrote to or allowed, and from
+  a library they wrote to or asked for access. Group conversations stay on one hub. The hub
+  reader does not write or show such letters yet.
 
 ### Changed
 

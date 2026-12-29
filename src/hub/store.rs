@@ -24,6 +24,7 @@ use shelfgauge_core::address::handle_skeleton;
 /// V2 data), marked by [`APPLICATION_ID`]. Append only from the first V3 release on.
 pub(crate) const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22,
 ];
 
 /// `PRAGMA application_id` of a V3 hub database (`SGH3`); a database with data and
@@ -1052,6 +1053,50 @@ CREATE INDEX blocks_blocked ON blocks (blocked_account);
 
 CREATE INDEX blocks_blocked_remote ON blocks (blocked_remote)
     WHERE blocked_remote IS NOT NULL;
+"#;
+
+/// Version 22 (V3 Phase 58.2): letters between hubs.
+///
+/// - `mail_stamps.sender_hub`: the sender's hub when it is another one; the ids and the
+///   address beside it are that hub's.
+/// - `mail_allow_elsewhere`, `mail_allowances_elsewhere`: as `mail_allow` and
+///   `mail_allowances`, the other party a row of `remote_accounts` (which the sweep of
+///   [`super::mailbox`] keeps while they name it).
+/// - `mail_awaited`: an account here wrote to a library of another hub, whose letters it
+///   takes until then.
+const V22: &str = r#"
+ALTER TABLE mail_stamps ADD COLUMN sender_hub TEXT;
+
+CREATE TABLE mail_allow_elsewhere (
+    account_id      INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    allowed_account INTEGER NOT NULL REFERENCES remote_accounts (id) ON DELETE CASCADE,
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, allowed_account)
+) WITHOUT ROWID;
+
+CREATE INDEX mail_allow_elsewhere_allowed ON mail_allow_elsewhere (allowed_account);
+
+CREATE TABLE mail_allowances_elsewhere (
+    library_id     INTEGER NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+    sender_account INTEGER NOT NULL REFERENCES remote_accounts (id) ON DELETE CASCADE,
+    record_id      TEXT    NOT NULL,
+    until          INTEGER NOT NULL,
+    PRIMARY KEY (library_id, sender_account, record_id)
+) WITHOUT ROWID;
+
+CREATE INDEX mail_allowances_elsewhere_sender ON mail_allowances_elsewhere (sender_account);
+
+CREATE INDEX mail_allowances_elsewhere_until ON mail_allowances_elsewhere (until);
+
+CREATE TABLE mail_awaited (
+    account_id INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    peer_id    INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
+    library    BLOB    NOT NULL,
+    until      INTEGER NOT NULL,
+    PRIMARY KEY (account_id, peer_id, library)
+) WITHOUT ROWID;
+
+CREATE INDEX mail_awaited_until ON mail_awaited (until);
 "#;
 
 /// The SQL of the number of a new row of `libraries`, `accounts` or `devices` (V11):

@@ -608,28 +608,24 @@ pub fn iso_day(unix: i64) -> String {
 /// Who a letter goes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recipient {
-    /// The account (public id).
+    /// The account (public id, or the network id of one of another hub).
     pub account: String,
-    /// Its library (public id).
+    /// Its library, likewise.
     pub library: String,
     /// Its address, `name.handle`, or `name.handle@hub` of one of another hub.
     pub address: String,
+    /// Its hub when it is another one, and its id there.
+    pub elsewhere: Option<(String, AccountId)>,
     /// The name they gave.
     pub name: String,
-}
-
-impl Recipient {
-    /// Whether letters reach them: not yet in another hub (V3 Phase 58.2).
-    fn has_letters(&self) -> bool {
-        !self.address.contains('@')
-    }
 }
 
 /// The person `account` with a grant, as they gave their name.
 pub fn granted(conn: &Connection, account: &str) -> Result<Option<Recipient>, StorageError> {
     Ok(conn
         .query_row(
-            "SELECT account, sender_library, address, name FROM hub_grants WHERE account = ?1",
+            "SELECT account, sender_library, address, name, hub, hub_account
+             FROM hub_grants WHERE account = ?1",
             [account],
             recipient_row,
         )
@@ -642,13 +638,14 @@ fn recipient_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Recipient> {
         library: r.get(1)?,
         address: r.get(2)?,
         name: r.get(3)?,
+        elsewhere: super::elsewhere::of_row(r, 4)?,
     })
 }
 
 /// Everyone with access now.
 fn everyone(conn: &Connection) -> Result<Vec<Recipient>, StorageError> {
     let mut stmt = conn.prepare(
-        "SELECT account, sender_library, address, name FROM hub_grants
+        "SELECT account, sender_library, address, name, hub, hub_account FROM hub_grants
          WHERE state = 'granted' ORDER BY address, account",
     )?;
     let rows = stmt.query_map([], recipient_row)?;
@@ -658,15 +655,13 @@ fn everyone(conn: &Connection) -> Result<Vec<Recipient>, StorageError> {
 /// How many people have access (who a [`broadcast`] would write to).
 pub fn recipients(conn: &Connection) -> Result<usize, StorageError> {
     Ok(conn.query_row(
-        "SELECT count(*) FROM hub_grants WHERE state = 'granted' AND hub IS NULL",
+        "SELECT count(*) FROM hub_grants WHERE state = 'granted'",
         [],
         |r| r.get::<_, i64>(0),
     )? as usize)
 }
 
-/// Nothing for a person of another hub. Else handles `event` about `reference` for `to`,
-/// once: writes its letter into the
-/// library's **Sent** to wait for the round, signed with the library's name, unless
+/// Handles `event` about `reference` for `to`, once: writes its letter into the library's **Sent** to wait for the round, signed with the library's name, unless
 /// its template is off or fills to nothing. Whether a letter was written. An event
 /// without a letter is handled too, so a template switched on later writes nothing about
 /// the past; a letter to everyone with an empty text is not (the admin sends it again).
@@ -680,9 +675,6 @@ pub fn queue(
     values: &Values,
     now: i64,
 ) -> Result<bool, StorageError> {
-    if !to.has_letters() {
-        return Ok(false);
-    }
     let template = template(conn, event)?;
     let text = if template.enabled && event.is_letter() {
         render(&template.text, values)
@@ -706,8 +698,8 @@ pub fn queue(
         .collect();
     conn.execute(
         "INSERT INTO hub_letters (direction, letter_id, correspondent, library, address, name,
-           text, at, event, to_name)
-         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+           text, at, event, to_name, hub, hub_account)
+         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             URL_SAFE_NO_PAD.encode(id),
             to.account,
@@ -718,6 +710,8 @@ pub fn queue(
             now,
             event.as_str(),
             to.name,
+            to.elsewhere.as_ref().map(|(hub, _)| hub),
+            to.elsewhere.as_ref().map(|(_, id)| id.to_string()),
         ],
     )?;
     Ok(true)
@@ -765,15 +759,16 @@ pub fn ask_more(
     else {
         return Ok(false);
     };
-    let sender_library: String = conn.query_row(
-        "SELECT sender_library FROM hub_mailbox WHERE record_id = ?1",
+    let (sender_library, elsewhere) = conn.query_row(
+        "SELECT sender_library, hub, hub_account FROM hub_mailbox WHERE record_id = ?1",
         [record_id],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, super::elsewhere::of_row(r, 1)?)),
     )?;
     let to = Recipient {
         account: request.account.to_string(),
         library: sender_library,
         address: request.address,
+        elsewhere,
         name: request.name,
     };
     let tx = conn.unchecked_transaction()?;
@@ -870,6 +865,7 @@ mod tests {
             account: "0123456789abcdef0123456789abcdef".into(),
             library: "fedcba9876543210fedcba9876543210".into(),
             address: "olga.brothers".into(),
+            elsewhere: None,
             name: "Olga".into(),
         }
     }

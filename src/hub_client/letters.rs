@@ -23,12 +23,17 @@
 //! waits for a reply until one is written or an admin marks that none is needed
 //! ([`set_no_reply`]).
 //!
+//! A person of another hub (V3 Phase 58.2) is kept by their network id
+//! ([`super::elsewhere`]), with their hub and the id there beside it. A letter that their
+//! hub does not take now waits for that hub, or that person, alone; the others go on.
+//!
 //! The library's **Sent** is this table, never the admin's personal records. Never
 //! logged: addresses, names, texts, letter ids, keys.
 //!
 //! [`mailbox::pull`]: super::mailbox::pull
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -37,9 +42,10 @@ use serde_json::Value;
 use shelfgauge_core::mail::{self, Envelope, Letter};
 
 use super::auto_letters::Event;
+use super::elsewhere;
 use super::store::HubLibrary;
 use super::sync::SyncError;
-use super::{ClientError, HubClient, MailKeyOf, MailboxRecord, library_keys};
+use super::{ClientError, Correspondent, HubClient, MailKeyOf, MailboxRecord, library_keys};
 use crate::annotations::store::UserData;
 use crate::hub::AccountId;
 use crate::storage::StorageError;
@@ -61,12 +67,15 @@ const QUOTE_START_CHARS: usize = 300;
 pub struct Opened {
     /// The mailbox record id (what a reply names).
     pub record_id: String,
-    /// The writer's account (public id), as the hub stamped it.
+    /// The writer's account, as the hub stamped it: the public id, or the network id of one
+    /// of another hub.
     pub correspondent: AccountId,
-    /// The writer's library (public id).
+    /// The writer's library, likewise.
     pub library: AccountId,
-    /// The writer's address at the pull.
+    /// The writer's address at the pull (with the hub, when it is another one).
     pub address: String,
+    /// The writer's hub when it is another one, and their account's id there.
+    pub elsewhere: Option<(String, AccountId)>,
     /// The writer's mail key the letter opened with.
     pub key: MailKeyOf,
     /// When the hub took it (the letter's own `at` is the writer's claim).
@@ -95,18 +104,24 @@ pub fn open_letter(
     let Some(pairs) = library_keys::by_generation(conn, generation)? else {
         return Ok(None);
     };
+    let hub = sender.hub.as_deref();
+    let correspondent = elsewhere::key(hub, &sender.account);
+    let bound = elsewhere::bound(library, &correspondent, hub);
+    let ends = bound.ends();
     let envelope = Envelope {
-        sender: sender.account.as_bytes(),
-        recipient: library.library_id.as_bytes(),
+        sender: ends.requester,
+        recipient: ends.library,
+        between_hubs: ends.between_hubs,
     };
     Ok(
         mail::open(&pairs.mail, &key.public, &envelope, &record.id, data)
             .ok()
             .map(|letter| Opened {
                 record_id: record.id.clone(),
-                correspondent: sender.account,
-                library: sender.library,
-                address: sender.address.clone(),
+                correspondent,
+                library: elsewhere::key(hub, &sender.library),
+                address: elsewhere::address(hub, &sender.address),
+                elsewhere: sender.hub.clone().map(|hub| (hub, sender.account)),
                 key,
                 at: record.created_at,
                 letter,
@@ -120,8 +135,8 @@ pub fn keep(conn: &Connection, opened: &Opened) -> Result<(), StorageError> {
     conn.execute(
         "INSERT OR IGNORE INTO hub_letters (direction, letter_id, record_id, correspondent,
            library, address, name, text, attachments, in_reply_to, mail_generation,
-           mail_public, at, quote)
-         VALUES ('in', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+           mail_public, at, quote, hub, hub_account)
+         VALUES ('in', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             opened.letter.id,
             opened.record_id,
@@ -136,6 +151,8 @@ pub fn keep(conn: &Connection, opened: &Opened) -> Result<(), StorageError> {
             opened.key.public.as_slice(),
             opened.at,
             opened.letter.quote.as_deref().unwrap_or_default(),
+            opened.elsewhere.as_ref().map(|(hub, _)| hub),
+            opened.elsewhere.as_ref().map(|(_, id)| id.to_string()),
         ],
     )?;
     Ok(())
@@ -172,7 +189,7 @@ pub struct Row {
 /// A person's letters with the library, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversation {
-    /// The person (public id).
+    /// The person ([`Opened::correspondent`]).
     pub correspondent: AccountId,
     /// Their address at their last letter.
     pub address: String,
@@ -444,10 +461,19 @@ pub fn reply(
     if text.chars().count() > MAX_REPLY_CHARS || text.len() > MAX_REPLY_BYTES {
         return Err(ReplyError::TooLong);
     }
-    type Last = (String, String, String, String, Option<u32>, Option<Vec<u8>>);
+    type Last = (
+        String,
+        String,
+        String,
+        String,
+        Option<u32>,
+        Option<Vec<u8>>,
+        Option<(String, AccountId)>,
+    );
     let last: Option<Last> = conn
         .query_row(
-            "SELECT letter_id, record_id, library, address, mail_generation, mail_public
+            "SELECT letter_id, record_id, library, address, mail_generation, mail_public,
+                    hub, hub_account
              FROM hub_letters WHERE direction = 'in' AND correspondent = ?1
              ORDER BY at DESC, id DESC LIMIT 1",
             [correspondent.to_string()],
@@ -459,12 +485,13 @@ pub fn reply(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    elsewhere::of_row(r, 6)?,
                 ))
             },
         )
         .optional()
         .map_err(StorageError::from)?;
-    let Some((letter_id, record_id, library, address, generation, public)) = last else {
+    let Some((letter_id, record_id, library, address, generation, public, their_hub)) = last else {
         return Err(ReplyError::NoLetter);
     };
     // The hub is told the newest letter's record in any case (its reply allowance); only
@@ -491,8 +518,9 @@ pub fn reply(
     }
     conn.execute(
         "INSERT INTO hub_letters (direction, letter_id, record_id, correspondent, library,
-           address, name, text, in_reply_to, mail_generation, mail_public, at, quote)
-         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+           address, name, text, in_reply_to, mail_generation, mail_public, at, quote, hub,
+           hub_account)
+         VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             letter.id,
             record_id,
@@ -506,6 +534,8 @@ pub fn reply(
             public,
             now,
             letter.quote.unwrap_or_default(),
+            their_hub.as_ref().map(|(hub, _)| hub),
+            their_hub.as_ref().map(|(_, id)| id.to_string()),
         ],
     )
     .map_err(StorageError::from)?;
@@ -600,8 +630,30 @@ struct Pending {
     id: i64,
     letter: Letter,
     correspondent: AccountId,
+    /// Their hub when it is another one, and their id there.
+    elsewhere: Option<(String, AccountId)>,
     record_id: String,
     key: Option<MailKeyOf>,
+}
+
+impl Pending {
+    fn hub(&self) -> Option<&str> {
+        self.elsewhere.as_ref().map(|(hub, _)| hub.as_str())
+    }
+
+    /// The person as the hub names them.
+    fn to(&self) -> Correspondent<'_> {
+        match &self.elsewhere {
+            Some((hub, id)) => Correspondent {
+                id,
+                hub: Some(hub.as_str()),
+            },
+            None => Correspondent {
+                id: &self.correspondent,
+                hub: None,
+            },
+        }
+    }
 }
 
 /// The letters waiting, the admin's replies first (automatic letters never use up the
@@ -609,7 +661,7 @@ struct Pending {
 fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, letter_id, record_id, correspondent, name, text, in_reply_to,
-                mail_generation, mail_public, at, event IS NOT NULL, quote
+                mail_generation, mail_public, at, event IS NOT NULL, quote, hub, hub_account
          FROM hub_letters WHERE direction = 'out' AND sent_at IS NULL AND error IS NULL
            AND (?1 IS NULL OR (event IS NOT NULL AND correspondent = ?1))
          ORDER BY event IS NOT NULL, at, id",
@@ -628,6 +680,7 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             r.get::<_, i64>(9)?,
             r.get::<_, bool>(10)?,
             r.get::<_, String>(11)?,
+            elsewhere::of_row(r, 12)?,
         ))
     })?;
     let mut out = Vec::new();
@@ -645,6 +698,7 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             at,
             auto,
             quote,
+            elsewhere,
         ) = row?;
         let Ok(correspondent) = correspondent.parse() else {
             continue;
@@ -656,11 +710,42 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             id,
             letter: letter_out(letter_id, at, name, text, reply_to, quote, auto),
             correspondent,
+            elsewhere,
             record_id: record_id.unwrap_or_default(),
             key,
         });
     }
     Ok(out)
+}
+
+/// The longest that the letters to one other hub take in a round: a hub that is slow, but
+/// answers, delays those of others no longer.
+const HUB_TURN: Duration = Duration::from_secs(20);
+
+/// The time each other hub took in a round.
+#[derive(Default)]
+struct Turns(HashMap<String, Duration>);
+
+impl Turns {
+    fn is_over(&self, hub: &str) -> bool {
+        self.0.get(hub).is_some_and(|t| *t >= HUB_TURN)
+    }
+
+    fn took(&mut self, hub: &str, time: Duration) {
+        *self.0.entry(hub.to_owned()).or_default() += time;
+    }
+}
+
+/// Gives up the automatic letters still waiting for `account`, a person of another hub whose
+/// access ends: their hub did not take them, and the right to write goes.
+pub fn give_up(conn: &Connection, account: &str) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE hub_letters SET error = 'access_ended'
+         WHERE direction = 'out' AND event IS NOT NULL AND hub IS NOT NULL
+           AND sent_at IS NULL AND error IS NULL AND correspondent = ?1",
+        [account],
+    )?;
+    Ok(())
 }
 
 /// What [`send_pending`] did.
@@ -681,6 +766,8 @@ fn seal_reply(
     let Some(pairs) = library_keys::current(conn)? else {
         return Ok(None);
     };
+    let bound = elsewhere::bound(library, &pending.correspondent, pending.hub());
+    let ends = bound.ends();
     let mut ephemeral = [0u8; 32];
     getrandom::fill(&mut ephemeral).map_err(|e| StorageError::Random(e.to_string()))?;
     Ok(mail::seal(
@@ -688,8 +775,9 @@ fn seal_reply(
         &key.public,
         key.generation,
         &Envelope {
-            sender: library.library_id.as_bytes(),
-            recipient: pending.correspondent.as_bytes(),
+            sender: ends.library,
+            recipient: ends.requester,
+            between_hubs: ends.between_hubs,
         },
         &pending.letter,
         ephemeral,
@@ -700,7 +788,8 @@ fn seal_reply(
 
 /// Sends the replies waiting (see the module): a reply refused for a changed key is
 /// sealed again to the person's current key once; a refusal for good is kept on the
-/// row for the admin. The hub unreachable leaves the rest for the next round. Runs
+/// row for the admin. The hub unreachable leaves the rest for the next round; another hub
+/// that takes nothing now, only the letters to its people. Runs
 /// blocking HTTP; the database is locked only between the calls.
 pub fn send_pending(
     userdata: &UserData,
@@ -715,7 +804,8 @@ pub fn send_pending(
 /// Sends the automatic letters waiting for `account` now, before the library gives up
 /// its right to write to them (V3 Phase 55: **Declined**, **Access removed**). What the
 /// hub refuses, also for the day's limit, is given up: the letter never holds the
-/// answer up. An unreachable hub is an error, and the caller's step runs again.
+/// answer up. An unreachable hub is an error, also the person's, and the caller's step runs
+/// again; nothing is sent while calls about them wait ([`elsewhere::waits`]).
 pub fn send_last(
     userdata: &UserData,
     client: &HubClient,
@@ -752,19 +842,40 @@ fn send(
     } else {
         None
     };
+    let mut turns = Turns::default();
     for mut reply in waiting {
         if reply.letter.auto {
             cut_to(&mut reply.letter, max);
         }
+        let account = reply.correspondent.to_string();
+        let hub = reply.hub().map(str::to_owned);
+        let hub = hub.as_deref();
+        if hub.is_some() && elsewhere::waits(&userdata.lock(), hub, &account, now)? {
+            continue;
+        }
+        if hub.is_some_and(|hub| turns.is_over(hub)) {
+            continue;
+        }
+        let started = Instant::now();
+        // Whether the failure is about another hub, or one person there, only.
+        let elsewhere_only = |e: &ClientError| match last {
+            true => hub.is_some() && elsewhere::is_whole_hub(e),
+            false => hub.is_some() && elsewhere::holds_up(hub, e),
+        };
         let mut tried_key = false;
         loop {
             let key = match reply.key {
                 Some(key) => key,
-                None => match client.library_mail_key(&library.token, &reply.correspondent) {
+                None => match client.library_mail_key(&library.token, reply.to()) {
                     Ok(key) => {
                         tried_key = true;
                         key
                     }
+                    Err(e) if elsewhere_only(&e) && !last => {
+                        elsewhere::failed(&userdata.lock(), hub, &account, &e, now)?;
+                        break;
+                    }
+                    Err(e) if elsewhere_only(&e) => return Err(e.into()),
                     Err(ClientError::Hub { code, status, .. }) if !transient(status, &code) => {
                         refuse(userdata, reply.id, &code)?;
                         done.refused += 1;
@@ -783,7 +894,7 @@ fn send(
             let sent = if reply.letter.auto {
                 client.library_auto_letter(
                     &library.token,
-                    &reply.correspondent,
+                    reply.to(),
                     &reply.letter.id,
                     key.generation,
                     from_generation,
@@ -792,7 +903,7 @@ fn send(
             } else {
                 client.library_reply(
                     &library.token,
-                    &reply.correspondent,
+                    reply.to(),
                     &reply.record_id,
                     &reply.letter.id,
                     key.generation,
@@ -813,9 +924,17 @@ fn send(
                             reply.letter.text
                         ],
                     )?;
+                    if hub.is_some() {
+                        elsewhere::came_through(&userdata.lock(), hub, &account)?;
+                    }
                     done.sent += 1;
                     break;
                 }
+                Err(e) if elsewhere_only(&e) && !last => {
+                    elsewhere::failed(&userdata.lock(), hub, &account, &e, now)?;
+                    break;
+                }
+                Err(e) if elsewhere_only(&e) => return Err(e.into()),
                 Err(ClientError::Hub { code, .. }) if code == "stale_keys" && !tried_key => {
                     reply.key = None;
                 }
@@ -826,6 +945,9 @@ fn send(
                 }
                 Err(e) => return Err(e.into()),
             }
+        }
+        if let Some(hub) = hub {
+            turns.took(hub, started.elapsed());
         }
     }
     Ok(done)
@@ -856,6 +978,8 @@ pub fn refusal_text(code: &str) -> &'static str {
         "not_found" => "the library may not write to this person any more",
         "mail_limit" | "rate_limited" => "the library sent as many letters today as the hub takes",
         "mail_paused" => "the hub’s operator paused letters",
+        "access_ended" => "their hub did not answer before the access ended",
+        "not_allowed" => "this person takes no letters from the library",
         "no_such_address" => "this address no longer exists",
         "no_mail_key" => "this person cannot receive letters now",
         "quota_exceeded" => "their library is nearly full",
@@ -885,6 +1009,7 @@ mod tests {
             correspondent: person(),
             library: "fedcba9876543210fedcba9876543210".parse().unwrap(),
             address: "olga.smiths".into(),
+            elsewhere: None,
             key: MailKeyOf {
                 generation: 1,
                 public: [7; 32],
@@ -907,6 +1032,16 @@ mod tests {
                 extra: Default::default(),
             },
         }
+    }
+
+    #[test]
+    fn a_slow_hub_has_a_turn_of_its_own() {
+        let mut turns = Turns::default();
+        turns.took("slow.example", HUB_TURN / 2);
+        assert!(!turns.is_over("slow.example"));
+        turns.took("slow.example", HUB_TURN / 2);
+        assert!(turns.is_over("slow.example"));
+        assert!(!turns.is_over("other.example"));
     }
 
     /// Reading and **No reply needed** count for the letters shown only: one that comes
@@ -1078,6 +1213,7 @@ mod tests {
                 &Envelope {
                     sender: &[0; 16],
                     recipient: &[1; 16],
+                    between_hubs: false,
                 },
                 &letter,
                 [3; 32],

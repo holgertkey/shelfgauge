@@ -29,6 +29,12 @@
 //!   library too, so a person who has not joined or has left gets none. A pass opens
 //!   nobody to ordinary letters; a block and the sender library's probation hold over
 //!   it. Passes go with the account and when its mail key starts a new generation.
+//! - **People and libraries of other hubs** (V3 Phase 58.2, [`super::remote`]): their
+//!   letters come stamped by their hub ([`Sender::Elsewhere`]). A person's are taken only
+//!   in `contacts` mode and from who is allowed (`mail_allow_elsewhere`), a library's only
+//!   by an account that wrote to it (`mail_awaited`) or whose reply token it holds: their
+//!   hub's word that it may write is not enough. The stamp names the hub; its ids mean
+//!   something only with it. Group conversations stay on one hub.
 //! - **Books before mail** (S25): a letter is refused once the recipient's library
 //!   stores `[mail] quota_percent` of its quota.
 //!
@@ -40,6 +46,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::Sha256;
 
 use super::config::HubConfig;
+use super::mailbox::{self, Party};
 use super::store::{self, DAY, QuotaRules, RecordChange};
 use super::{AccountId, HubError};
 
@@ -203,20 +210,28 @@ pub enum Sender {
         /// Its public mail key of that generation.
         public: [u8; 32],
     },
+    /// A person or a library of another hub (V3 Phase 58.2).
+    Elsewhere {
+        /// The hub's name.
+        hub: String,
+        /// Whether it is a library: its id is then both ids of the stamp, its handle the
+        /// address.
+        library: bool,
+        /// Who, as that hub says.
+        stamp: mailbox::Stamp,
+    },
 }
 
 impl Sender {
-    fn public_id(&self) -> &AccountId {
+    /// The id its letters are kept under: of another hub's sender the network id, so that
+    /// no hub writes over a letter of another's.
+    fn key(&self) -> AccountId {
         match self {
-            Self::Person(p) => &p.public_id,
-            Self::Library { public_id, .. } => public_id,
-        }
-    }
-
-    fn library(&self) -> i64 {
-        match self {
-            Self::Person(p) => p.library,
-            Self::Library { id, .. } => *id,
+            Self::Person(p) => p.public_id,
+            Self::Library { public_id, .. } => *public_id,
+            Self::Elsewhere { hub, stamp, .. } => AccountId::new(
+                shelfgauge_core::network::network_id(hub, stamp.account.as_bytes()),
+            ),
         }
     }
 }
@@ -224,6 +239,8 @@ impl Sender {
 /// The hub's stamp on a delivered letter, as a device pulls it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
+    /// The sender's hub when it is another one: the ids and the address are that hub's.
+    pub hub: Option<String>,
     /// The letter's own id (bound in its sealing).
     pub letter_id: String,
     /// `person` or `library`.
@@ -248,7 +265,7 @@ pub fn stamp(conn: &Connection, account: i64, record_id: &str) -> Result<Option<
     Ok(conn
         .prepare_cached(
             "SELECT letter_id, sender_kind, sender, sender_library, sender_address,
-                    sender_generation, created_at, sender_public
+                    sender_generation, created_at, sender_public, sender_hub
              FROM mail_stamps WHERE account_id = ?1 AND record_id = ?2",
         )?
         .query_row(params![account, record_id], |r| {
@@ -263,6 +280,7 @@ pub fn stamp(conn: &Connection, account: i64, record_id: &str) -> Result<Option<
                     .get::<_, Option<Vec<u8>>>(7)?
                     .and_then(|p| p.try_into().ok()),
                 at: r.get(6)?,
+                hub: r.get(8)?,
             })
         })
         .optional()?)
@@ -290,26 +308,69 @@ pub struct Delivered {
     pub new_correspondent: bool,
 }
 
-fn blocked_by(tx: &Connection, blocker: i64, blocked: i64) -> Result<bool, HubError> {
+fn blocked_by(tx: &Connection, blocker: i64, blocked: Party) -> Result<bool, HubError> {
     Ok(tx
         .query_row(
-            "SELECT 1 FROM blocks WHERE blocker_account = ?1 AND blocked_account = ?2",
-            params![blocker, blocked],
+            &format!(
+                "SELECT 1 FROM blocks WHERE blocker_account = ?1 AND {} = ?2",
+                blocked.blocked()
+            ),
+            params![blocker, blocked.id()],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
 }
 
-fn allows(tx: &Connection, account: i64, other: i64) -> Result<bool, HubError> {
+/// The table of those an account takes letters from that `other` stands in.
+fn allow_table(other: Party) -> &'static str {
+    other.pick("mail_allow", "mail_allow_elsewhere")
+}
+
+/// The table of a library's reply allowances that `sender` stands in.
+fn allowance_table(sender: Party) -> &'static str {
+    sender.pick("mail_allowances", "mail_allowances_elsewhere")
+}
+
+fn allows(tx: &Connection, account: i64, other: Party) -> Result<bool, HubError> {
     Ok(tx
         .query_row(
-            "SELECT 1 FROM mail_allow WHERE account_id = ?1 AND allowed_account = ?2",
-            params![account, other],
+            &format!(
+                "SELECT 1 FROM {} WHERE account_id = ?1 AND allowed_account = ?2",
+                allow_table(other)
+            ),
+            params![account, other.id()],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
+}
+
+/// Refuses one more account allowed by `account` past `[mail] max_allowed`.
+fn room_to_allow(tx: &Connection, account: i64, config: &HubConfig) -> Result<(), HubError> {
+    let max = u64::from(config.mail.max_allowed);
+    let held = count_of(
+        tx,
+        "SELECT (SELECT count(*) FROM mail_allow WHERE account_id = ?1)
+              + (SELECT count(*) FROM mail_allow_elsewhere WHERE account_id = ?1)",
+        account,
+    )?;
+    if max > 0 && held >= max {
+        return Err(HubError::Quota("accounts allowed"));
+    }
+    Ok(())
+}
+
+/// Puts `other` among those `account` takes letters from; whether it was not there.
+fn add_allowed(tx: &Connection, account: i64, other: Party, now: i64) -> Result<bool, HubError> {
+    Ok(tx.execute(
+        &format!(
+            "INSERT OR IGNORE INTO {} (account_id, allowed_account, created_at)
+             VALUES (?1, ?2, ?3)",
+            allow_table(other)
+        ),
+        params![account, other.id(), now],
+    )? > 0)
 }
 
 fn count_of(tx: &Connection, sql: &str, account: i64) -> Result<u64, HubError> {
@@ -352,7 +413,7 @@ pub fn deliver(
 ) -> Result<Delivered, HubError> {
     let tx = conn.transaction()?;
     let key = store::hub_key(&tx)?;
-    let id = record_id(&key, sender.public_id(), letter_id);
+    let id = record_id(&key, &sender.key(), letter_id);
     if let Some(stamp) = stamp(&tx, recipient.account, &id)? {
         return Ok(Delivered {
             account: recipient.account,
@@ -364,13 +425,14 @@ pub fn deliver(
     if !budget.letter {
         return Err(HubError::MailLimit(std::time::Duration::ZERO));
     }
-    let same_library = sender.library() == recipient.library;
     let mut new_correspondent = false;
     match sender {
         Sender::Person(person) => {
             if person.account == recipient.account {
                 return Err(HubError::BadRequest("a letter to oneself"));
             }
+            let (from, to) = (Party::Here(person.account), Party::Here(recipient.account));
+            let same_library = person.library == recipient.library;
             if !same_library {
                 let standing = store::standing(&tx, person.library, &config.libraries)?
                     .ok_or(HubError::NotFound)?;
@@ -378,32 +440,43 @@ pub fn deliver(
                     return Err(HubError::Probation);
                 }
             }
-            if blocked_by(&tx, recipient.account, person.account)? {
+            if blocked_by(&tx, recipient.account, from)? {
                 return Err(HubError::NotAllowed);
             }
             if !same_library
-                && !(recipient.mail_from == FROM_CONTACTS
-                    && allows(&tx, recipient.account, person.account)?)
+                && !(recipient.mail_from == FROM_CONTACTS && allows(&tx, recipient.account, from)?)
             {
                 return Err(HubError::NotAllowed);
             }
-            new_correspondent = !same_library && !allows(&tx, person.account, recipient.account)?;
+            new_correspondent = !same_library && !allows(&tx, person.account, to)?;
             if new_correspondent {
                 if !budget.new_correspondent {
                     return Err(HubError::MailLimit(std::time::Duration::ZERO));
                 }
-                let max = u64::from(config.mail.max_allowed);
-                let held = count_of(
-                    &tx,
-                    "SELECT count(*) FROM mail_allow WHERE account_id = ?1",
-                    person.account,
-                )?;
-                if max > 0 && held >= max {
-                    return Err(HubError::Quota("accounts allowed"));
-                }
+                room_to_allow(&tx, person.account, config)?;
             }
         }
         Sender::Library { .. } => {}
+        Sender::Elsewhere {
+            library: true,
+            stamp,
+            ..
+        } => {
+            if !awaits(&tx, recipient.account, stamp, now)? {
+                return Err(HubError::NoReplyAllowance);
+            }
+        }
+        Sender::Elsewhere { stamp, .. } => {
+            let from = mailbox::remote_account(&tx, stamp.peer, &stamp.account)?
+                .ok_or(HubError::NotAllowed)?;
+            if recipient.mail_from != FROM_CONTACTS
+                || blocked_by(&tx, recipient.account, from)?
+                || !allows(&tx, recipient.account, from)?
+            {
+                return Err(HubError::NotAllowed);
+            }
+            mailbox::note_remote(&tx, stamp, now)?;
+        }
     }
     store_letter(
         &tx, sender, recipient, &id, letter_id, generation, data, config, now,
@@ -412,11 +485,7 @@ pub fn deliver(
         && new_correspondent
     {
         // The person wrote to them: their answer may come (S10).
-        tx.execute(
-            "INSERT OR IGNORE INTO mail_allow (account_id, allowed_account, created_at)
-             VALUES (?1, ?2, ?3)",
-            params![p.account, recipient.account, now],
-        )?;
+        add_allowed(&tx, p.account, Party::Here(recipient.account), now)?;
     }
     tx.commit()?;
     Ok(Delivered {
@@ -425,6 +494,133 @@ pub fn deliver(
         new: true,
         new_correspondent,
     })
+}
+
+/// Whether `account` takes letters of the library `stamp` names, of another hub, at
+/// `now`: it wrote to it ([`await_letters`]), or gave it a reply token that is valid.
+fn awaits(
+    tx: &Connection,
+    account: i64,
+    stamp: &mailbox::Stamp,
+    now: i64,
+) -> Result<bool, HubError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM mail_awaited
+                        WHERE account_id = ?1 AND peer_id = ?2 AND library = ?3 AND until > ?4)
+             OR EXISTS (SELECT 1 FROM reply_tokens
+                        WHERE account_id = ?1 AND library_peer = ?2 AND remote_library = ?3
+                          AND expires_at > ?4)",
+        params![account, stamp.peer, stamp.account.as_bytes(), now],
+        |r| r.get(0),
+    )?)
+}
+
+/// `account` writes to the library `library` of the hub `peer`: its letters may come until
+/// `until`. Whether it was not awaiting any.
+pub fn await_letters(
+    conn: &Connection,
+    account: i64,
+    peer: i64,
+    library: &AccountId,
+    until: i64,
+) -> Result<bool, HubError> {
+    let new = conn.execute(
+        "INSERT OR IGNORE INTO mail_awaited (account_id, peer_id, library, until)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![account, peer, library.as_bytes(), until],
+    )? > 0;
+    if !new {
+        conn.execute(
+            "UPDATE mail_awaited SET until = ?4
+             WHERE account_id = ?1 AND peer_id = ?2 AND library = ?3",
+            params![account, peer, library.as_bytes(), until],
+        )?;
+    }
+    Ok(new)
+}
+
+/// `account` awaits no letters of the library `library` of the hub `peer`: its first one
+/// there was refused.
+pub fn await_no_letters(
+    conn: &Connection,
+    account: i64,
+    peer: i64,
+    library: &AccountId,
+) -> Result<(), HubError> {
+    conn.execute(
+        "DELETE FROM mail_awaited WHERE account_id = ?1 AND peer_id = ?2 AND library = ?3",
+        params![account, peer, library.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Whether the person `id` of the hub `hub` is a new correspondent of `account`: not
+/// among those it allows. Refused when they are and `[mail] max_allowed` has no room for one.
+pub fn new_elsewhere(
+    conn: &Connection,
+    account: i64,
+    (hub, id): (&str, &AccountId),
+    config: &HubConfig,
+) -> Result<bool, HubError> {
+    let known = match mailbox::party(conn, id, Some(hub)) {
+        Ok(other) => allows(conn, account, other)?,
+        Err(HubError::NotFound) => false,
+        Err(e) => return Err(e),
+    };
+    if !known {
+        room_to_allow(conn, account, config)?;
+    }
+    Ok(!known)
+}
+
+/// `account` wrote to the person `to` of another hub: their answer may come (S10).
+/// Whether they are a new correspondent.
+pub fn wrote_elsewhere(
+    conn: &Connection,
+    account: i64,
+    to: &mailbox::Stamp,
+    now: i64,
+) -> Result<bool, HubError> {
+    let other = mailbox::note_remote(conn, to, now)?;
+    add_allowed(conn, account, other, now)
+}
+
+/// The person `id` of the hub `hub` as a party here, if they are known here: something
+/// refers to them, or they wrote a letter that `account` holds.
+pub fn known_elsewhere(
+    conn: &Connection,
+    account: i64,
+    hub: &str,
+    id: &AccountId,
+    now: i64,
+) -> Result<Option<Party>, HubError> {
+    match mailbox::party(conn, id, Some(hub)) {
+        Ok(other) => return Ok(Some(other)),
+        Err(HubError::NotFound) => {}
+        Err(e) => return Err(e),
+    }
+    let stamped: Option<(i64, [u8; 16], String)> = conn
+        .query_row(
+            "SELECT p.id, s.sender_library, s.sender_address FROM mail_stamps s
+             JOIN peers p ON p.name = s.sender_hub
+             WHERE s.account_id = ?1 AND s.sender_hub = ?2 AND s.sender = ?3
+               AND s.sender_kind = 'person'
+             ORDER BY s.created_at DESC LIMIT 1",
+            params![account, hub, id.as_bytes()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((peer, library, address)) = stamped else {
+        return Ok(None);
+    };
+    let stamp = mailbox::Stamp {
+        peer,
+        account: *id,
+        library: AccountId::new(library),
+        address,
+        mail: None,
+    };
+    Ok(Some(mailbox::note_remote(conn, &stamp, now)?))
 }
 
 /// Writes the letter `letter_id` (record id `id`) from `sender` into `recipient`'s
@@ -466,47 +662,76 @@ fn store_letter(
         config.max_total_bytes(),
         now,
     )?;
-    let (kind, library, address, sender_generation, sender_public) = match sender {
-        Sender::Person(p) => {
-            let held = key_of(tx, p.account)?.ok_or(HubError::NoMailKey)?;
-            (
-                "person",
-                p.library_public,
-                p.address.clone(),
-                held.generation,
-                held.public,
-            )
-        }
+    struct From<'a> {
+        hub: Option<&'a str>,
+        kind: &'static str,
+        id: AccountId,
+        library: AccountId,
+        address: &'a str,
+        key: MailKey,
+    }
+    let from = match sender {
+        Sender::Person(p) => From {
+            hub: None,
+            kind: "person",
+            id: p.public_id,
+            library: p.library_public,
+            address: &p.address,
+            key: key_of(tx, p.account)?.ok_or(HubError::NoMailKey)?,
+        },
         Sender::Library {
             public_id,
             handle,
             generation,
             public,
             ..
-        } => ("library", *public_id, handle.clone(), *generation, *public),
+        } => From {
+            hub: None,
+            kind: "library",
+            id: *public_id,
+            library: *public_id,
+            address: handle,
+            key: MailKey {
+                generation: *generation,
+                public: *public,
+            },
+        },
+        Sender::Elsewhere {
+            hub,
+            library,
+            stamp,
+        } => From {
+            hub: Some(hub),
+            kind: if *library { "library" } else { "person" },
+            id: stamp.account,
+            library: stamp.library,
+            address: &stamp.address,
+            key: stamp.mail.ok_or(HubError::NoMailKey)?,
+        },
     };
     tx.execute(
         "INSERT INTO mail_stamps (account_id, record_id, letter_id, sender_kind, sender,
                                   sender_library, sender_address, sender_generation,
-                                  created_at, sender_public)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                  created_at, sender_public, sender_hub)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT (account_id, record_id) DO UPDATE SET
            letter_id = excluded.letter_id, sender_kind = excluded.sender_kind,
            sender = excluded.sender, sender_library = excluded.sender_library,
            sender_address = excluded.sender_address,
            sender_generation = excluded.sender_generation, created_at = excluded.created_at,
-           sender_public = excluded.sender_public",
+           sender_public = excluded.sender_public, sender_hub = excluded.sender_hub",
         params![
             recipient.account,
             id,
             letter_id,
-            kind,
-            sender.public_id().as_bytes(),
-            library.as_bytes(),
-            address,
-            sender_generation,
+            from.kind,
+            from.id.as_bytes(),
+            from.library.as_bytes(),
+            from.address,
+            from.key.generation,
             now,
-            sender_public.as_slice(),
+            from.key.public.as_slice(),
+            from.hub,
         ],
     )?;
     Ok(())
@@ -557,7 +782,7 @@ pub fn deliver_by_pass(
             return Err(HubError::Probation);
         }
     }
-    if blocked_by(&tx, recipient.account, sender.account)?
+    if blocked_by(&tx, recipient.account, Party::Here(sender.account))?
         || !holds_pass(&tx, recipient.account, pass_hash)?
     {
         return Err(HubError::NotAllowed);
@@ -635,21 +860,25 @@ pub fn passes_of(conn: &Connection, account: i64) -> Result<u64, HubError> {
 pub fn allow_reply(
     tx: &Transaction<'_>,
     library: i64,
-    sender: i64,
+    sender: Party,
     record_id: &str,
     days: u32,
     now: i64,
 ) -> Result<(), HubError> {
     let until = now + i64::from(days) * DAY;
+    let table = allowance_table(sender);
     tx.execute(
-        "UPDATE mail_allowances SET until = ?3 WHERE library_id = ?1 AND sender_account = ?2",
-        params![library, sender, until],
+        &format!("UPDATE {table} SET until = ?3 WHERE library_id = ?1 AND sender_account = ?2"),
+        params![library, sender.id(), until],
     )?;
     tx.execute(
-        "INSERT INTO mail_allowances (library_id, sender_account, record_id, until)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (library_id, sender_account, record_id) DO UPDATE SET until = excluded.until",
-        params![library, sender, record_id, until],
+        &format!(
+            "INSERT INTO {table} (library_id, sender_account, record_id, until)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (library_id, sender_account, record_id)
+               DO UPDATE SET until = excluded.until"
+        ),
+        params![library, sender.id(), record_id, until],
     )?;
     Ok(())
 }
@@ -658,15 +887,18 @@ pub fn allow_reply(
 pub fn may_reply(
     conn: &Connection,
     library: i64,
-    sender: i64,
+    sender: Party,
     record_id: &str,
     now: i64,
 ) -> Result<bool, HubError> {
     Ok(conn
         .query_row(
-            "SELECT 1 FROM mail_allowances
-             WHERE library_id = ?1 AND sender_account = ?2 AND record_id = ?3 AND until > ?4",
-            params![library, sender, record_id, now],
+            &format!(
+                "SELECT 1 FROM {}
+                 WHERE library_id = ?1 AND sender_account = ?2 AND record_id = ?3 AND until > ?4",
+                allowance_table(sender)
+            ),
+            params![library, sender.id(), record_id, now],
             |_| Ok(()),
         )
         .optional()?
@@ -701,14 +933,17 @@ pub fn mark_reads_letters(conn: &Connection, library: i64) -> Result<(), HubErro
 pub fn may_reply_any(
     conn: &Connection,
     library: i64,
-    sender: i64,
+    sender: Party,
     now: i64,
 ) -> Result<bool, HubError> {
     Ok(conn
         .query_row(
-            "SELECT 1 FROM mail_allowances
-             WHERE library_id = ?1 AND sender_account = ?2 AND until > ?3 LIMIT 1",
-            params![library, sender, now],
+            &format!(
+                "SELECT 1 FROM {}
+                 WHERE library_id = ?1 AND sender_account = ?2 AND until > ?3 LIMIT 1",
+                allowance_table(sender)
+            ),
+            params![library, sender.id(), now],
             |_| Ok(()),
         )
         .optional()?
@@ -722,7 +957,7 @@ pub fn may_reply_any(
 pub fn may_write_auto(
     conn: &Connection,
     library: i64,
-    account: i64,
+    account: Party,
     now: i64,
 ) -> Result<bool, HubError> {
     if may_reply_any(conn, library, account, now)? {
@@ -730,18 +965,40 @@ pub fn may_write_auto(
     }
     Ok(conn
         .query_row(
-            "SELECT 1 FROM reply_tokens
-             WHERE library_id = ?1 AND account_id = ?2 AND expires_at > ?3 LIMIT 1",
-            params![library, account, now],
+            &format!(
+                "SELECT 1 FROM reply_tokens
+                 WHERE library_id = ?1 AND {} = ?2 AND expires_at > ?3 LIMIT 1",
+                account.token()
+            ),
+            params![library, account.id(), now],
             |_| Ok(()),
         )
         .optional()?
         .is_some())
 }
 
-/// Deletes the reply allowances expired at `now`; how many.
+/// Deletes the reply allowances expired at `now`, on both sides; how many.
 pub fn sweep(conn: &Connection, now: i64) -> Result<usize, HubError> {
-    Ok(conn.execute("DELETE FROM mail_allowances WHERE until <= ?1", [now])?)
+    let mut deleted = 0;
+    for table in [
+        "mail_allowances",
+        "mail_allowances_elsewhere",
+        "mail_awaited",
+    ] {
+        deleted += conn.execute(&format!("DELETE FROM {table} WHERE until <= ?1"), [now])?;
+    }
+    Ok(deleted)
+}
+
+/// An account that another one allows or blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    /// Its hub, when it is another one.
+    pub hub: Option<String>,
+    /// Its public id there.
+    pub account: AccountId,
+    /// Its address now (of another hub: when it was last heard of).
+    pub address: String,
 }
 
 /// `account`'s mail settings: who may write, and the accounts allowed and blocked (as
@@ -750,23 +1007,33 @@ pub fn sweep(conn: &Connection, now: i64) -> Result<usize, HubError> {
 pub struct Settings {
     /// [`FROM_LIBRARY`] or [`FROM_CONTACTS`].
     pub mail_from: String,
-    /// The accounts allowed: `(public id, address)`.
-    pub allowed: Vec<(AccountId, String)>,
-    /// The accounts blocked: `(public id, address)`.
-    pub blocked: Vec<(AccountId, String)>,
+    /// The accounts allowed.
+    pub allowed: Vec<Listed>,
+    /// The accounts blocked.
+    pub blocked: Vec<Listed>,
     /// The passes of group conversations held (V3 Phase 53.1).
     pub passes: u64,
 }
 
-fn listed(
-    conn: &Connection,
-    sql: &str,
-    account: i64,
-) -> Result<Vec<(AccountId, String)>, HubError> {
-    let mut stmt = conn.prepare(sql)?;
+/// The parties that `rows` (a query of `here`, `elsewhere` and `at` for `account`) names,
+/// oldest first.
+fn listed(conn: &Connection, rows: &str, account: i64) -> Result<Vec<Listed>, HubError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT p.name, coalesce(a.public_id, r.account),
+                coalesce(a.name || '.' || l.handle, r.address)
+         FROM ({rows}) m
+         LEFT JOIN accounts a ON a.id = m.here
+         LEFT JOIN libraries l ON l.id = a.library_id
+         LEFT JOIN remote_accounts r ON r.id = m.elsewhere
+         LEFT JOIN peers p ON p.id = r.peer_id
+         ORDER BY m.at, m.here, m.elsewhere"
+    ))?;
     let rows = stmt.query_map([account], |r| {
-        let (name, handle): (String, String) = (r.get(1)?, r.get(2)?);
-        Ok((AccountId::new(r.get(0)?), format!("{name}.{handle}")))
+        Ok(Listed {
+            hub: r.get(0)?,
+            account: AccountId::new(r.get(1)?),
+            address: r.get(2)?,
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -780,16 +1047,17 @@ pub fn settings(conn: &Connection, account: i64) -> Result<Settings, HubError> {
     )?;
     let allowed = listed(
         conn,
-        "SELECT a.public_id, a.name, l.handle FROM mail_allow m
-         JOIN accounts a ON a.id = m.allowed_account JOIN libraries l ON l.id = a.library_id
-         WHERE m.account_id = ?1 ORDER BY m.created_at, a.id",
+        "SELECT allowed_account AS here, NULL AS elsewhere, created_at AS at
+         FROM mail_allow WHERE account_id = ?1
+         UNION ALL
+         SELECT NULL, allowed_account, created_at
+         FROM mail_allow_elsewhere WHERE account_id = ?1",
         account,
     )?;
     let blocked = listed(
         conn,
-        "SELECT a.public_id, a.name, l.handle FROM blocks b
-         JOIN accounts a ON a.id = b.blocked_account JOIN libraries l ON l.id = a.library_id
-         WHERE b.blocker_account = ?1 ORDER BY b.created_at, a.id",
+        "SELECT blocked_account AS here, blocked_remote AS elsewhere, created_at AS at
+         FROM blocks WHERE blocker_account = ?1",
         account,
     )?;
     Ok(Settings {
@@ -817,43 +1085,31 @@ pub fn set_mail_from(conn: &Connection, account: i64, mail_from: &str) -> Result
 pub fn allow(
     conn: &mut Connection,
     account: i64,
-    other: i64,
+    other: Party,
     config: &HubConfig,
     now: i64,
 ) -> Result<(), HubError> {
-    if account == other {
+    if other == Party::Here(account) {
         return Err(HubError::BadRequest("oneself"));
     }
     let tx = conn.transaction()?;
     if !allows(&tx, account, other)? {
-        let max = u64::from(config.mail.max_allowed);
-        let held = count_of(
-            &tx,
-            "SELECT count(*) FROM mail_allow WHERE account_id = ?1",
-            account,
-        )?;
-        if max > 0 && held >= max {
-            return Err(HubError::Quota("accounts allowed"));
-        }
+        room_to_allow(&tx, account, config)?;
     }
-    tx.execute(
-        "INSERT OR IGNORE INTO mail_allow (account_id, allowed_account, created_at)
-         VALUES (?1, ?2, ?3)",
-        params![account, other, now],
-    )?;
-    tx.execute(
-        "DELETE FROM blocks WHERE blocker_account = ?1 AND blocked_account = ?2",
-        params![account, other],
-    )?;
+    add_allowed(&tx, account, other, now)?;
+    unblock(&tx, account, other)?;
     tx.commit()?;
     Ok(())
 }
 
 /// Takes `other` off `account`'s allowed accounts; whether it was on.
-pub fn disallow(conn: &Connection, account: i64, other: i64) -> Result<bool, HubError> {
+pub fn disallow(conn: &Connection, account: i64, other: Party) -> Result<bool, HubError> {
     Ok(conn.execute(
-        "DELETE FROM mail_allow WHERE account_id = ?1 AND allowed_account = ?2",
-        params![account, other],
+        &format!(
+            "DELETE FROM {} WHERE account_id = ?1 AND allowed_account = ?2",
+            allow_table(other)
+        ),
+        params![account, other.id()],
     )? > 0)
 }
 
@@ -862,11 +1118,11 @@ pub fn disallow(conn: &Connection, account: i64, other: i64) -> Result<bool, Hub
 pub fn block(
     conn: &mut Connection,
     account: i64,
-    other: i64,
+    other: Party,
     config: &HubConfig,
     now: i64,
 ) -> Result<(), HubError> {
-    if account == other {
+    if other == Party::Here(account) {
         return Err(HubError::BadRequest("oneself"));
     }
     let tx = conn.transaction()?;
@@ -881,24 +1137,26 @@ pub fn block(
             return Err(HubError::Quota("accounts blocked"));
         }
         tx.execute(
-            "INSERT INTO blocks (blocker_account, blocked_account, created_at)
-             VALUES (?1, ?2, ?3)",
-            params![account, other, now],
+            &format!(
+                "INSERT INTO blocks (blocker_account, {}, created_at) VALUES (?1, ?2, ?3)",
+                other.blocked()
+            ),
+            params![account, other.id(), now],
         )?;
     }
-    tx.execute(
-        "DELETE FROM mail_allow WHERE account_id = ?1 AND allowed_account = ?2",
-        params![account, other],
-    )?;
+    disallow(&tx, account, other)?;
     tx.commit()?;
     Ok(())
 }
 
 /// Lifts `account`'s block of `other`; whether there was one.
-pub fn unblock(conn: &Connection, account: i64, other: i64) -> Result<bool, HubError> {
+pub fn unblock(conn: &Connection, account: i64, other: Party) -> Result<bool, HubError> {
     Ok(conn.execute(
-        "DELETE FROM blocks WHERE blocker_account = ?1 AND blocked_account = ?2",
-        params![account, other],
+        &format!(
+            "DELETE FROM blocks WHERE blocker_account = ?1 AND {} = ?2",
+            other.blocked()
+        ),
+        params![account, other.id()],
     )? > 0)
 }
 

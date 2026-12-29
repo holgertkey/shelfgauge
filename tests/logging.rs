@@ -2216,6 +2216,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         &Envelope {
             sender: &o,
             recipient: &i,
+            between_hubs: false,
         },
         &letter("letteridmarker"),
         [4; 32],
@@ -2290,6 +2291,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         &Envelope {
             sender: &o,
             recipient: &lib,
+            between_hubs: false,
         },
         &letter("tolibrarymarker"),
         [5; 32],
@@ -2314,6 +2316,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         &Envelope {
             sender: &lib,
             recipient: &o,
+            between_hubs: false,
         },
         &letter("replyletmarker"),
         [6; 32],
@@ -2349,6 +2352,7 @@ async fn letters_addresses_and_mail_keys_are_never_logged() {
         &Envelope {
             sender: &o,
             recipient: &i,
+            between_hubs: false,
         },
         &letter("groupletmarker"),
         [7; 32],

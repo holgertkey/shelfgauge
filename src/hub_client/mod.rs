@@ -2488,14 +2488,14 @@ impl HubClient {
     }
 
     /// `POST /api/library/mail` (V3 Phase 53): the library's reply `id` to the person
-    /// `to` (public id), answering their mailbox letter `in_reply_to`, sealed with the
+    /// `to`, answering their mailbox letter `in_reply_to`, sealed with the
     /// library's keys of `from_generation` to the person's mail key of `generation`;
     /// when it was delivered.
     #[allow(clippy::too_many_arguments)]
     pub fn library_reply(
         &self,
         token: &Secret,
-        to: &AccountId,
+        to: Correspondent<'_>,
         in_reply_to: &str,
         id: &str,
         generation: u32,
@@ -2510,11 +2510,11 @@ impl HubClient {
             .agent()
             .post(self.url.api("library/mail"))
             .header("Authorization", bearer(token))
-            .send_json(json!({
-                "to": to.to_string(), "in_reply_to": in_reply_to, "id": id,
+            .send_json(to.named(json!({
+                "in_reply_to": in_reply_to, "id": id,
                 "generation": generation, "from_generation": from_generation,
                 "data": URL_SAFE_NO_PAD.encode(data),
-            }))
+            })))
             .map_err(transport)?;
         Ok(answer::<Body>(response)?.delivered_at)
     }
@@ -2525,7 +2525,7 @@ impl HubClient {
     pub fn library_auto_letter(
         &self,
         token: &Secret,
-        to: &AccountId,
+        to: Correspondent<'_>,
         id: &str,
         generation: u32,
         from_generation: u32,
@@ -2539,29 +2539,30 @@ impl HubClient {
             .agent()
             .post(self.url.api("library/mail/auto"))
             .header("Authorization", bearer(token))
-            .send_json(json!({
-                "to": to.to_string(), "id": id, "generation": generation,
+            .send_json(to.named(json!({
+                "id": id, "generation": generation,
                 "from_generation": from_generation, "data": URL_SAFE_NO_PAD.encode(data),
-            }))
+            })))
             .map_err(transport)?;
         Ok(answer::<Body>(response)?.delivered_at)
     }
 
-    /// `GET /api/library/mail/key/{account}` (V3 Phase 53): the current mail key of a
-    /// person the library may write to.
+    /// `GET /api/library/mail/key/{account}` (V3 Phase 53): the current mail key of the
+    /// person `of`, whom the library may write to.
     pub fn library_mail_key(
         &self,
         token: &Secret,
-        account: &AccountId,
+        of: Correspondent<'_>,
     ) -> Result<MailKeyOf, ClientError> {
         #[derive(Deserialize)]
         struct Body {
             generation: u32,
             public: String,
         }
+        let path = with_hub(format!("library/mail/key/{}", of.id), of.hub);
         let response = self
             .agent()
-            .get(self.url.api(&format!("library/mail/key/{account}")))
+            .get(self.url.api(&path))
             .header("Authorization", bearer(token))
             .call()
             .map_err(transport)?;
@@ -2710,11 +2711,16 @@ impl HubClient {
     }
 }
 
-/// The route of a block; a hub's name needs no escaping.
+/// The route of a block.
 fn block_path(account: &AccountId, hub: Option<&str>) -> String {
+    with_hub(format!("library/blocks/{account}"), hub)
+}
+
+/// `path` about a person of the hub `hub`; its name needs no escaping.
+fn with_hub(path: String, hub: Option<&str>) -> String {
     match hub {
-        Some(hub) => format!("library/blocks/{account}?hub={hub}"),
-        None => format!("library/blocks/{account}"),
+        Some(hub) => format!("{path}?hub={hub}"),
+        None => path,
     }
 }
 
@@ -2788,6 +2794,26 @@ pub struct MailboxSender {
     pub address: String,
     /// Its mail key at the pull, for a letter (V3 Phase 53).
     pub mail: Option<MailKeyOf>,
+}
+
+/// The person a library's letter goes to, as its hub names them.
+#[derive(Debug, Clone, Copy)]
+pub struct Correspondent<'a> {
+    /// Their account's public id.
+    pub id: &'a AccountId,
+    /// Their hub when it is another one: the id is that hub's.
+    pub hub: Option<&'a str>,
+}
+
+impl Correspondent<'_> {
+    /// `body` with the person in `to`, and their hub in `hub`, if any.
+    fn named(&self, mut body: serde_json::Value) -> serde_json::Value {
+        body["to"] = json!(self.id.to_string());
+        if let Some(hub) = self.hub {
+            body["hub"] = json!(hub);
+        }
+        body
+    }
 }
 
 /// A person's public mail key as the hub serves it (V3 Phase 53).

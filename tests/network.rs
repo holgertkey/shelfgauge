@@ -23,6 +23,7 @@ use shelfgauge_core::access::{
 };
 use shelfgauge_core::card::{Found, Verdict, judge};
 use shelfgauge_core::crypto::{SealKey, SignLabel, SigningKey, sign};
+use shelfgauge_core::mail::{self, Letter, mail_key};
 use shelfgauge_core::network::network_id;
 
 use common::hub::{Lib, TestHub, open_folder, outsider, read_audience, showcase_library};
@@ -256,13 +257,6 @@ async fn a_library_of_another_hub_is_looked_up() {
     assert_eq!((&at_one[0].name, at_one[0].sent), (&two.name, 2));
     assert_eq!((&at_two[0].name, at_two[0].received), (&one.name, 2));
     assert!(at_one[0].public.is_some() && at_two[0].public.is_some());
-    // A person of another hub is not reached yet.
-    let person = format!("admin.{address}");
-    refused(
-        lookup(&one, &phone.token, &person).await,
-        StatusCode::BAD_REQUEST,
-        "other_hub",
-    );
 }
 
 /// The checks of the receiving hub.
@@ -312,7 +306,7 @@ async fn a_call_is_taken_only_as_the_hub_it_names_signed_it() {
         );
     }
     let op = Envelope {
-        op: "letter".into(),
+        op: "teleport".into(),
         ..good.clone()
     };
     refused(
@@ -1335,6 +1329,8 @@ struct Reader {
     hub: String,
     library: AccountId,
     keys: ([u8; 32], u32),
+    /// The library's mail key.
+    mail_key: [u8; 32],
     /// Both network ids.
     ends: ([u8; 16], [u8; 16]),
 }
@@ -1358,6 +1354,7 @@ impl Reader {
             hub: hub.name.clone(),
             library,
             keys: (keys.seal.0, keys.generation),
+            mail_key: keys.mail.0,
             ends: (
                 network_id(&hub.name, library.as_bytes()),
                 network_id(&own.name, account.as_bytes()),
@@ -1445,6 +1442,13 @@ impl Reader {
     }
 }
 
+/// The letter of the end of an access is off by default.
+fn writes_of_removals(lib: &Lib) {
+    use shelfgauge::hub_client::auto_letters::{Event, save};
+    let event = Event::Removed;
+    save(&lib.userdata.lock(), event, true, event.default_text()).unwrap();
+}
+
 async fn round(lib: &Lib) {
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
 }
@@ -1490,6 +1494,7 @@ async fn a_person_of_another_hub_reads_the_catalog_and_a_book() {
     takes_requests(&lib, true).await;
 
     let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    let olga_key = MailUser::with_key(&one, &olga.asker, 1).await;
     olga.ask(&one).await;
     round(&lib).await;
     // Automatic is for the library's own hub.
@@ -1501,7 +1506,14 @@ async fn a_person_of_another_hub_reads_the_catalog_and_a_book() {
     let page = lib.get("/dashboard/readers").await.body;
     assert!(page.contains(&format!("&lt;olga.brothers@{}&gt;", one.name)));
     assert!(page.contains(&format!("Trust brothers@{}", one.name)));
-    assert!(!page.contains("value=\"tell-more\""), "no letters yet");
+    let tell_more = [("action", "tell-more"), ("request", "o1")];
+    on_page(&lib, &tell_more, "asked-more").await;
+    round(&lib).await;
+    let library = MailParty::library(&two, &olga);
+    let told = olga_key.letters_from(&one, &library).await;
+    // That the request came, and the question; both by a program.
+    assert_eq!(told.len(), 2);
+    assert!(told.iter().all(|l| l.auto && !l.by_person));
 
     on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
     round(&lib).await;
@@ -1525,6 +1537,7 @@ async fn a_person_of_another_hub_reads_the_catalog_and_a_book() {
     assert_eq!(status, StatusCode::OK);
 
     // A changed audience key reaches them, and the end of the access.
+    writes_of_removals(&lib);
     audience::request_change(&lib.userdata.lock()).unwrap();
     round(&lib).await;
     let messages = olga.messages(&one, &key).await;
@@ -1542,8 +1555,17 @@ async fn a_person_of_another_hub_reads_the_catalog_and_a_book() {
     assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
     let (status, _) = two.audience_blob(&grant.read_token, "index").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let letters: i64 = lib.value("SELECT count(*) FROM hub_letters");
-    assert_eq!(letters, 0, "no automatic letter to another hub yet");
+    let refused: i64 = lib.value("SELECT count(*) FROM hub_letters WHERE error IS NOT NULL");
+    assert_eq!(refused, 0);
+    let events: String = lib
+        .value("SELECT group_concat(event, ' ') FROM (SELECT event FROM hub_letters ORDER BY id)");
+    assert!(
+        events.contains("granted") && events.ends_with("removed"),
+        "{events}"
+    );
+    let letters: i64 = lib.value("SELECT count(*) FROM hub_letters WHERE sent_at IS NOT NULL");
+    let got = olga_key.letters_from(&one, &library).await;
+    assert_eq!(got.len() as i64, letters);
 }
 
 /// A library of another hub is trusted by its address, and only it: not one of another
@@ -1927,4 +1949,570 @@ async fn a_silent_hub_is_asked_once_for_all_its_people() {
     round(&lib).await;
     assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 2);
     assert_eq!(read_tokens(&two, &lib).await.as_array().unwrap().len(), 2);
+}
+
+/// A party of letters between hubs: its hub and its id there.
+#[derive(Clone)]
+struct MailParty {
+    hub: String,
+    id: AccountId,
+    key: [u8; 32],
+}
+
+impl MailParty {
+    fn network_id(&self) -> [u8; 16] {
+        network_id(&self.hub, self.id.as_bytes())
+    }
+
+    /// The library that `asker` looked up on the hub `hub`.
+    fn library(hub: &TestHub, asker: &Reader) -> Self {
+        let (key, id) = (asker.mail_key, asker.library);
+        let hub = hub.name.clone();
+        Self { hub, id, key }
+    }
+}
+
+/// A person with a mail key, sealing and opening letters as the reader will.
+struct MailUser {
+    token: String,
+    party: MailParty,
+    seed: u8,
+}
+
+impl MailUser {
+    /// `asker` of `hub`, with the mail key of the personal key `[seed; 32]`.
+    async fn with_key(hub: &TestHub, asker: &Asker, seed: u8) -> Self {
+        let this = Self {
+            token: asker.token.clone(),
+            party: MailParty {
+                hub: hub.name.clone(),
+                id: asker.account.parse().unwrap(),
+                key: mail_key(&[seed; 32]).public(),
+            },
+            seed,
+        };
+        this.put_key(hub, 1).await;
+        this
+    }
+
+    async fn put_key(&self, hub: &TestHub, generation: u32) {
+        let public = URL_SAFE_NO_PAD.encode(mail_key(&[self.seed; 32]).public());
+        let body = json!({ "generation": generation, "public": public });
+        let (status, answer) = hub
+            .api(Method::PUT, "mail/key", Some(&self.token), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    }
+
+    async fn post(&self, hub: &TestHub, route: &str, body: Value) -> (StatusCode, Value) {
+        hub.api(Method::POST, route, Some(&self.token), Some(body))
+            .await
+    }
+
+    /// Takes letters from those they allow.
+    async fn contacts(&self, hub: &TestHub) {
+        let body = json!({ "mail_from": "contacts" });
+        let (status, _) = hub
+            .api(Method::PUT, "mail/settings", Some(&self.token), Some(body))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    async fn settings(&self, hub: &TestHub) -> Value {
+        hub.api(Method::GET, "mail/settings", Some(&self.token), None)
+            .await
+            .1
+    }
+
+    /// The body that names `other` for allow, block and their ends.
+    fn about(other: &MailUser) -> Value {
+        json!({ "account": other.party.id.to_string(), "hub": other.party.hub })
+    }
+
+    async fn rule(&self, hub: &TestHub, route: &str, other: &MailUser) {
+        let (status, answer) = self.post(hub, route, Self::about(other)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{route}: {answer}");
+    }
+
+    /// The body of a letter to `to` of another hub, sealed to its key of generation 1.
+    fn letter(&self, to: &MailParty, library: bool, id: &str) -> Value {
+        let (from, recipient) = (self.party.network_id(), to.network_id());
+        let envelope = mail::Envelope {
+            sender: &from,
+            recipient: &recipient,
+            between_hubs: true,
+        };
+        let letter: Letter = serde_json::from_value(json!({
+            "id": id, "at": now(), "from": { "name": "Olga" }, "text": format!("letter {id}"),
+        }))
+        .unwrap();
+        let key = mail_key(&[self.seed; 32]);
+        let data = mail::seal(&key, &to.key, 1, &envelope, &letter, [3; 32]).unwrap();
+        json!({
+            "to": to.id.to_string(), "library": library, "id": id, "generation": 1,
+            "from_generation": 1, "data": URL_SAFE_NO_PAD.encode(data), "hub": to.hub,
+        })
+    }
+
+    async fn write(&self, hub: &TestHub, to: &MailParty, id: &str) -> (StatusCode, Value) {
+        self.post(hub, "mail", self.letter(to, false, id)).await
+    }
+
+    /// The live letters in the account, as pulled.
+    async fn mail(&self, hub: &TestHub) -> Vec<Value> {
+        let (status, page) = hub
+            .api(Method::GET, "sync?since=0", Some(&self.token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        (page["records"].as_array().unwrap().iter())
+            .filter(|r| r["kind"] == "mail" && !r["data"].is_null())
+            .cloned()
+            .collect()
+    }
+
+    /// The letters here stamped as `from`'s, opened.
+    async fn letters_from(&self, hub: &TestHub, from: &MailParty) -> Vec<Letter> {
+        let (sender, own) = (from.network_id(), self.party.network_id());
+        (self.mail(hub).await.iter())
+            .map(|record| {
+                let stamp = &record["stamp"];
+                assert_eq!(stamp["hub"], from.hub, "{stamp}");
+                assert_eq!(stamp["sender"], from.id.to_string());
+                let public = URL_SAFE_NO_PAD.encode(from.key);
+                assert_eq!(stamp["public"], public);
+                let data = URL_SAFE_NO_PAD
+                    .decode(record["data"].as_str().unwrap())
+                    .unwrap();
+                let envelope = mail::Envelope {
+                    sender: &sender,
+                    recipient: &own,
+                    between_hubs: true,
+                };
+                let id = stamp["letter"].as_str().unwrap();
+                let key = mail_key(&[self.seed; 32]);
+                mail::open(&key, &from.key, &envelope, id, &data).unwrap()
+            })
+            .collect()
+    }
+}
+
+fn ok(answer: (StatusCode, Value)) -> Value {
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    answer.1
+}
+
+/// Two people of two hubs write to each other: only once the recipient lets them, by the
+/// key their hub gives, and until a block; the id alone lets nobody of another hub in.
+#[tokio::test]
+async fn people_of_two_hubs_write_to_each_other() {
+    let (one, two) = two_hubs().await;
+    let alice = MailUser::with_key(&one, &Asker::on(&one).await, 1).await;
+    let boris = MailUser::with_key(&two, &Asker::of(&two, "cousins").await, 2).await;
+
+    let address = format!("olga.cousins@{}", two.name);
+    let found = ok(lookup(&one, &alice.token, &address).await);
+    assert_eq!(found["kind"], "person");
+    assert_eq!(found["hub"], two.name);
+    assert_eq!(found["account"], boris.party.id.to_string());
+    assert_eq!(found["address"], "olga.cousins");
+    let public = URL_SAFE_NO_PAD.encode(boris.party.key);
+    assert_eq!(found["mail"]["public"], public);
+    let by_id = ok(alice.post(&one, "lookup", MailUser::about(&boris)).await);
+    assert_eq!(by_id, found);
+    let nobody = format!("ivan.cousins@{}", two.name);
+    refused(
+        lookup(&one, &alice.token, &nobody).await,
+        StatusCode::NOT_FOUND,
+        "no_such_address",
+    );
+
+    // My library only, then contacts without her.
+    let denied = |answer| refused(answer, StatusCode::FORBIDDEN, "not_allowed");
+    denied(alice.write(&one, &boris.party, "l1").await);
+    boris.contacts(&two).await;
+    denied(alice.write(&one, &boris.party, "l1").await);
+    // Allowed by address: her hub says who she is.
+    boris.rule(&two, "mail/allow", &alice).await;
+    let settings = boris.settings(&two).await;
+    assert_eq!(settings["allowed"][0]["hub"], one.name);
+    assert_eq!(settings["allowed"][0]["address"], "olga.brothers");
+    let first = ok(alice.write(&one, &boris.party, "l1").await);
+    let again = ok(alice.write(&one, &boris.party, "l1").await);
+    assert_eq!(first, again);
+    let got = boris.letters_from(&two, &alice.party).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "letter l1");
+    assert_eq!(
+        boris.mail(&two).await[0]["stamp"]["address"],
+        "olga.brothers"
+    );
+
+    // His answer comes: she wrote to him.
+    alice.contacts(&one).await;
+    ok(boris.write(&two, &alice.party, "r1").await);
+    assert_eq!(alice.letters_from(&one, &boris.party).await.len(), 1);
+    ok(alice.write(&one, &boris.party, "l2").await);
+
+    // Not a person of his own hub who has her id.
+    let eve = Asker::of(&two, "far").await;
+    let same_id = "UPDATE accounts SET public_id = ?1 WHERE public_id = ?2";
+    let eve_id: AccountId = eve.account.parse().unwrap();
+    let ids = [alice.party.id.as_bytes(), eve_id.as_bytes()];
+    assert_eq!(database(&two).execute(same_id, ids).unwrap(), 1);
+    let eve = Asker {
+        account: alice.party.id.to_string(),
+        ..eve
+    };
+    let eve = MailUser::with_key(&two, &eve, 5).await;
+    let mut body = eve.letter(&boris.party, false, "e1");
+    body.as_object_mut().unwrap().remove("hub");
+    denied(eve.post(&two, "mail", body).await);
+
+    // A changed key is told; a look by the id gives it.
+    let boris_new = MailUser { seed: 7, ..boris };
+    boris_new.put_key(&two, 2).await;
+    refused(
+        alice.write(&one, &boris_new.party, "l3").await,
+        StatusCode::CONFLICT,
+        "stale_keys",
+    );
+    let by_id = ok(alice
+        .post(&one, "lookup", MailUser::about(&boris_new))
+        .await);
+    assert_eq!(by_id["mail"]["generation"], 2);
+
+    boris_new.rule(&two, "mail/block", &alice).await;
+    denied(alice.write(&one, &boris_new.party, "l3").await);
+    let settings = boris_new.settings(&two).await;
+    assert_eq!(settings["allowed"], json!([]));
+    assert_eq!(settings["blocked"][0]["hub"], one.name);
+    boris_new.rule(&two, "mail/unblock", &alice).await;
+    assert_eq!(boris_new.settings(&two).await["blocked"], json!([]));
+    denied(alice.write(&one, &boris_new.party, "l3").await);
+}
+
+/// A letter that a hub sends without its answer coming back is sent again; one to a hub
+/// that is down is unknown, not refused.
+#[tokio::test]
+async fn a_letter_to_a_silent_hub_may_be_sent_again() {
+    let (one, two) = two_hubs().await;
+    let alice = MailUser::with_key(&one, &Asker::on(&one).await, 1).await;
+    let boris = MailUser::with_key(&two, &Asker::of(&two, "cousins").await, 2).await;
+    boris.contacts(&two).await;
+    boris.rule(&two, "mail/allow", &alice).await;
+    ok(alice.write(&one, &boris.party, "l1").await);
+    // As if the answer had been lost: the correspondent comes with the resend.
+    let db = database(&one);
+    db.execute("DELETE FROM mail_allow_elsewhere", []).unwrap();
+    ok(alice.write(&one, &boris.party, "l1").await);
+    let allowed = |db: &rusqlite::Connection| -> i64 {
+        (db.query_row("SELECT count(*) FROM mail_allow_elsewhere", [], |r| {
+            r.get(0)
+        }))
+        .unwrap()
+    };
+    assert_eq!(allowed(&db), 1);
+    assert_eq!(boris.mail(&two).await.len(), 1);
+    two.stop().await;
+    let (status, answer) = alice.write(&one, &boris.party, "l2").await;
+    assert_eq!(status, StatusCode::FAILED_DEPENDENCY);
+    assert_eq!(answer["error"], "peer_unreachable");
+}
+
+impl Fake {
+    /// A letter `id` of the made-up `sender` to `to`, a person or a `library`.
+    fn letter(&self, hub: &TestHub, to: &MailParty, id: &str, edit: Value) -> Envelope {
+        let writer = MailUser {
+            token: String::new(),
+            party: MailParty {
+                hub: self.name.clone(),
+                id: "cd".repeat(16).parse().unwrap(),
+                key: [0; 32],
+            },
+            seed: 6,
+        };
+        let sealed = writer.letter(to, false, id)["data"].clone();
+        let mut body = json!({
+            "to": to.id.to_string(), "to_library": false, "id": id, "generation": 1,
+            "data": sealed, "from_library": false,
+            "sender": {
+                "account": "cd".repeat(16), "library": "ab".repeat(16), "address": "eve.far",
+            },
+            "mail": {
+                "generation": 1,
+                "public": URL_SAFE_NO_PAD.encode(mail_key(&[6; 32]).public()),
+            },
+        });
+        for (key, value) in edit.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        self.call(hub, "letter", body)
+    }
+}
+
+/// A used-up day refuses a new letter, not the word about one sent before; a refused first
+/// letter to a library lets none of its letters in; the time is this hub's at the latest.
+#[tokio::test]
+async fn a_used_up_day_still_answers_a_letter_sent_again() {
+    let (one, two) = two_hubs_with(|c| {
+        c.mail.letters_per_day = 2;
+        c.mail.new_correspondents_per_day = 1;
+    })
+    .await;
+    let alice = MailUser::with_key(&one, &Asker::on(&one).await, 1).await;
+    let boris = MailUser::with_key(&two, &Asker::of(&two, "cousins").await, 2).await;
+    let clara = MailUser::with_key(&two, &Asker::of(&two, "far").await, 3).await;
+    for person in [&boris, &clara] {
+        person.contacts(&two).await;
+        person.rule(&two, "mail/allow", &alice).await;
+    }
+    let spent = |answer| refused(answer, StatusCode::TOO_MANY_REQUESTS, "mail_limit");
+    let first = ok(alice.write(&one, &boris.party, "l1").await);
+    // No new correspondent today; the first one, whose answer got lost, is told.
+    spent(alice.write(&one, &clara.party, "c1").await);
+    let db = database(&one);
+    db.execute("DELETE FROM mail_allow_elsewhere", []).unwrap();
+    assert_eq!(ok(alice.write(&one, &boris.party, "l1").await), first);
+    ok(alice.write(&one, &boris.party, "l2").await);
+    spent(alice.write(&one, &boris.party, "l3").await);
+    assert_eq!(ok(alice.write(&one, &boris.party, "l1").await), first);
+    assert_eq!(boris.mail(&two).await.len(), 2);
+    assert!(clara.mail(&two).await.is_empty());
+
+    let nobody = MailParty {
+        id: "12".repeat(16).parse().unwrap(),
+        ..boris.party.clone()
+    };
+    let near = MailUser::with_key(&one, &Asker::of(&one, "near").await, 4).await;
+    let letter = near.letter(&nobody, true, "n1");
+    refused(
+        near.post(&one, "mail", letter).await,
+        StatusCode::NOT_FOUND,
+        "no_such_address",
+    );
+    let awaited: i64 =
+        (db.query_row("SELECT count(*) FROM mail_awaited", [], |r| r.get(0))).unwrap();
+    assert_eq!(awaited, 0);
+}
+
+/// A library's calls about letters to another hub are counted, whatever comes of them; the
+/// time another hub claims is not believed past now.
+#[tokio::test]
+async fn a_librarys_letters_to_another_hub_have_a_day() {
+    let fake = Fake::start().await;
+    let hub = hub_with(&[&fake.name], |c| c.mail.library_letters_per_day = 3).await;
+    let lender = Lender::on(&hub).await;
+    // Someone of the other hub asks for access: the library may write to them.
+    let account = "cd".repeat(16);
+    let request = fake.request(&hub, &lender.id, &account, "r1");
+    ok(send(&hub, &request, 1).await);
+    let letter = |id: &str| {
+        json!({
+            "to": account, "hub": fake.name, "id": id, "generation": 1, "from_generation": 1,
+            "data": sealed_record(),
+        })
+    };
+    let far = json!({ "delivered_at": i64::MAX, "new": true });
+    fake.edit(|s| s.answer = (StatusCode::OK, far));
+    let sent = ok(lender.post(&hub, "library/mail/auto", letter("a1")).await);
+    assert!(sent["delivered_at"].as_i64().unwrap() <= now());
+    fake.edit(|s| s.answer = (StatusCode::FORBIDDEN, json!({ "error": "no_mail_key" })));
+    let calls = fake.calls();
+    let (_, answer) = lender.post(&hub, "library/mail/auto", letter("a2")).await;
+    assert_eq!(answer["error"], "no_mail_key");
+    let key = format!("library/mail/key/{account}?hub={}", fake.name);
+    let (_, answer) = lender.get(&hub, &key).await;
+    assert_eq!(answer["error"], "no_mail_key");
+    refused(
+        lender.get(&hub, &key).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+    );
+    refused(
+        lender.post(&hub, "library/mail/auto", letter("a3")).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+    );
+    assert_eq!(fake.calls(), calls + 2);
+}
+
+/// What a hostile hub says about its letters lets none in that the recipient did not: a
+/// library must have been written to, a person allowed, each under that hub's name.
+#[tokio::test]
+async fn a_hostile_hub_gets_no_letter_in() {
+    let fake = Fake::start().await;
+    let hub = hub_with(&[&fake.name], |c| c.mail.letters_per_day = 2).await;
+    let olga = MailUser::with_key(&hub, &Asker::on(&hub).await, 1).await;
+    olga.contacts(&hub).await;
+    let ivan = MailUser::with_key(&hub, &Asker::of(&hub, "cousins").await, 2).await;
+    // Ivan is allowed; a person of the other hub with his id is not he.
+    let body = json!({ "account": ivan.party.id.to_string() });
+    let (status, _) = olga.post(&hub, "mail/allow", body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let letter = |id: &str, edit: Value| fake.letter(&hub, &olga.party, id, edit);
+    let as_ivan = json!({ "sender": {
+        "account": ivan.party.id.to_string(), "library": "ab".repeat(16), "address": "eve.far",
+    }});
+    for edit in [json!({}), as_ivan] {
+        refused(
+            send(&hub, &letter("x1", edit), 1).await,
+            StatusCode::FORBIDDEN,
+            "not_allowed",
+        );
+    }
+    let far = "ef".repeat(16);
+    let library = json!({
+        "from_library": true,
+        "sender": { "account": far, "library": far, "address": "far" },
+    });
+    let (status, answer) = send(&hub, &letter("x2", library.clone()), 1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(answer["error"], "no_reply_allowance");
+    // Nor in forms that no hub sends.
+    let address = |address: &str| {
+        json!({ "sender": {
+            "account": "cd".repeat(16), "library": "ab".repeat(16), "address": address,
+        }})
+    };
+    for edit in [
+        address("eve.far@else.example"),
+        address("far"),
+        json!({ "from_library": true }),
+        json!({ "from_library": true, "to_library": true }),
+        json!({ "mail": { "generation": 1, "public": "AAAA" } }),
+        json!({ "id": "a/b" }),
+    ] {
+        let (status, answer) = send(&hub, &letter("x3", edit.clone()), 1).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{edit}: {answer}");
+    }
+    assert!(olga.mail(&hub).await.is_empty());
+
+    // Allowed, the made-up person has a day of her own, and a letter sent again is not
+    // another one.
+    let person = json!({
+        "account": "cd".repeat(16), "library": "ab".repeat(16), "address": "eve.far",
+        "mail": { "generation": 1, "public": URL_SAFE_NO_PAD.encode([9; 32]) },
+    });
+    fake.edit(|s| s.answer = (StatusCode::OK, person));
+    let eve = json!({ "account": "cd".repeat(16), "hub": fake.name });
+    let (status, answer) = olga.post(&hub, "mail/allow", eve).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    for id in ["y1", "y1", "y2", "y2"] {
+        ok(send(&hub, &letter(id, json!({})), 1).await);
+    }
+    refused(
+        send(&hub, &letter("y3", json!({})), 1).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "mail_limit",
+    );
+    ok(send(&hub, &letter("y1", json!({})), 1).await);
+    assert_eq!(olga.mail(&hub).await.len(), 2);
+
+    // An answer about somebody else, or none of a person, lets nobody in.
+    let other = json!({ "account": "12".repeat(16), "hub": fake.name });
+    refused(
+        olga.post(&hub, "mail/allow", other).await,
+        StatusCode::FAILED_DEPENDENCY,
+        "peer_unreachable",
+    );
+}
+
+/// Letters to a library of another hub and its replies; a silent hub holds up the replies
+/// to its people only, and no removal.
+#[tokio::test]
+async fn a_library_answers_letters_of_another_hub() {
+    let (one, two) = two_hubs().await;
+    let lib = Lib::registered(&two).await;
+    takes_requests(&lib, false).await;
+    let olga = Reader::new(&one, Asker::on(&one).await, &lib, &two, "o1").await;
+    let alice = MailUser::with_key(&one, &olga.asker, 1).await;
+    let library = MailParty::library(&two, &olga);
+    let letter = |id: &str| alice.letter(&library, true, id);
+    let first = ok(alice.post(&one, "mail", letter("q1")).await);
+    round(&lib).await;
+    // Sent again after the library took it: delivered, and not there twice.
+    assert!(first["delivered_at"].is_i64());
+    ok(alice.post(&one, "mail", letter("q1")).await);
+    round(&lib).await;
+    let count: i64 = lib.value("SELECT count(*) FROM hub_letters");
+    assert_eq!(count, 1);
+    let person = AccountId::new(alice.party.network_id()).to_string();
+    let page = lib
+        .get(&format!("/dashboard/letters?show=all&with={person}"))
+        .await
+        .body;
+    assert!(page.contains("letter q1"), "{page}");
+    assert!(page.contains(&format!("olga.brothers@{}", one.name)));
+
+    // Her key changes before the reply goes: the library asks her hub for it.
+    let reply = async |account: &str, text: &str| {
+        let form = [("action", "reply"), ("account", account), ("text", text)];
+        let answer = lib.post("/dashboard/letters", &form).await;
+        assert!(
+            answer.location().ends_with("done=replied"),
+            "{}",
+            answer.body
+        );
+    };
+    reply(&person, "Yes.").await;
+    let mut alice = alice;
+    alice.seed = 8;
+    alice.party.key = mail_key(&[8; 32]).public();
+    alice.put_key(&one, 2).await;
+    round(&lib).await;
+    let got = alice.letters_from(&one, &library).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "Yes.");
+    assert!(got[0].by_person);
+    assert_eq!(got[0].reply_to.as_deref(), Some("q1"));
+
+    // A person of the library's own hub writes too, and olga gets access.
+    olga.ask(&one).await;
+    round(&lib).await;
+    on_page(&lib, &[("action", "allow"), ("request", "o1")], "decided").await;
+    round(&lib).await;
+    assert_eq!(access::grants(&lib.userdata.lock()).unwrap().len(), 1);
+    let near = MailUser::with_key(&two, &Asker::of(&two, "cousins").await, 3).await;
+    let library_id = lib.hub_library().library_id;
+    let (near_id, letter) = (near.party.id, "n1");
+    let sealed = {
+        let envelope = mail::Envelope {
+            sender: near_id.as_bytes(),
+            recipient: library_id.as_bytes(),
+            between_hubs: false,
+        };
+        let letter: Letter = serde_json::from_value(json!({
+            "id": letter, "at": 1, "from": { "name": "Near" }, "text": "Hello",
+        }))
+        .unwrap();
+        let key = mail_key(&[3; 32]);
+        mail::seal(&key, &library.key, 1, &envelope, &letter, [4; 32]).unwrap()
+    };
+    let body = json!({
+        "to": library_id.to_string(), "library": true, "id": letter, "generation": 1,
+        "from_generation": 1, "data": URL_SAFE_NO_PAD.encode(sealed),
+    });
+    ok(near.post(&two, "mail", body).await);
+    round(&lib).await;
+
+    one.stop().await;
+    reply(&person, "Another word.").await;
+    reply(&near_id.to_string(), "Hello, neighbour.").await;
+    round(&lib).await;
+    assert_eq!(near.mail(&two).await.len(), 1);
+    let waiting = "SELECT count(*) FROM hub_letters
+                   WHERE direction = 'out' AND sent_at IS NULL AND error IS NULL";
+    assert_eq!(lib.value::<i64>(waiting), 1);
+    let waits: String = lib.value("SELECT who FROM hub_waits");
+    assert_eq!(waits, one.name);
+    // Her access ends without the word, and without the letter.
+    writes_of_removals(&lib);
+    lib.sql("DELETE FROM hub_waits");
+    let remove = [("action", "remove"), ("account", person.as_str())];
+    on_page(&lib, &remove, "removed").await;
+    round(&lib).await;
+    assert!(access::grants(&lib.userdata.lock()).unwrap().is_empty());
+    // And no letter waits for a hub that may not hear it any more.
+    let ended = "SELECT count(*) FROM hub_letters WHERE error = 'access_ended'";
+    assert_eq!(lib.value::<i64>(ended), 1);
 }

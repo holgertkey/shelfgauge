@@ -268,9 +268,9 @@ name = ""
 # test): called whatever their address is, on this computer over plain HTTP. Every other
 # hub is called only over HTTPS at a public address.
 private_peers = []
-# Requests a day (0 = no limit): of one hub to this one (look-ups and new requests; its
-# answers and removals have ten times that, apart), and of one person or library here to
-# other hubs.
+# Requests a day (0 = no limit): of one hub to this one (look-ups, letters and new requests; its
+# answers and removals have ten times that, apart), and of one person here to other hubs, or
+# the look-ups of one library here (its letters: mail.library_letters_per_day).
 requests_per_peer_per_day = 1000
 requests_per_account_per_day = 50
 # Hubs met for the first time per day (0 = no limit), counted apart for those the people

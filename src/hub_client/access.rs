@@ -871,6 +871,7 @@ impl Kept {
             account: self.account.clone(),
             library: self.sender_library.clone(),
             address: self.address.clone(),
+            elsewhere: self.elsewhere.clone(),
             name: request.name.clone(),
         }
     }
@@ -1396,7 +1397,7 @@ fn remove(
         // must not go twice.
         let to = auto_letters::granted(&userdata.lock(), &grant.account)?;
         if let Some(to) = to {
-            last_letter(
+            let told = last_letter(
                 userdata,
                 client,
                 library,
@@ -1405,7 +1406,16 @@ fn remove(
                 &grant.request_id,
                 &to,
                 now,
-            )?;
+            );
+            match told {
+                // Their hub does not answer, and so does not hear the word below either.
+                Err(SyncError::Client(e)) if grant.hub.is_some() && elsewhere::is_whole_hub(&e) => {
+                    let hub = grant.hub.as_deref();
+                    elsewhere::failed(&userdata.lock(), hub, &grant.account, &e, now)?;
+                }
+                told => told?,
+            }
+            letters::give_up(&userdata.lock(), &grant.account)?;
         }
         let n = grant.n + 1;
         let message = Message {

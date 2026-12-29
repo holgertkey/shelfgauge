@@ -46,7 +46,7 @@
         <button type="submit" name="action" value="allow" class="primary">Allow</button>
         <button type="submit" name="action" value="decline">Decline</button>
         <button type="submit" name="action" value="block" title="Decline, and refuse their next requests">Block</button>
-        {%- if tell_more && r.pending.is_none() && !r.elsewhere && r.asked_more.is_none() %}
+        {%- if tell_more && r.pending.is_none() && r.asked_more.is_none() %}
         <button type="submit" name="action" value="tell-more" title="Write to them and ask who they are; the request keeps waiting">Tell us more</button>
         {%- endif %}
       </form>

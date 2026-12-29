@@ -491,6 +491,9 @@ pub(super) struct Network {
     /// Calls of our people to other hubs, per account (a library: its negative id) and
     /// day.
     pub by_account: WindowLimiter<i64>,
+    /// Letters and looks for a mail key of a library to other hubs, whatever came of them,
+    /// per library and day: `[mail] library_letters_per_day`.
+    pub library_calls: WindowLimiter<i64>,
     /// Lookups and new records of a hub (its number in `peers`) and day.
     pub by_peer: WindowLimiter<i64>,
     /// The other calls of a hub ([`OTHER_CALLS`]) and day.
@@ -498,6 +501,10 @@ pub(super) struct Network {
     /// New records of one person of another hub (the hub's number and the account's id
     /// there) and day: `[lending] access_requests_per_day`, as for our own people.
     pub remote_requests: WindowLimiter<(i64, [u8; 16])>,
+    /// Letters of one person of another hub, and of one library there with its people, a
+    /// day: `[mail] letters_per_day` and `library_letters_per_day`, as for our own.
+    pub remote_letters: WindowLimiter<(i64, [u8; 16])>,
+    pub remote_library_letters: WindowLimiter<(i64, [u8; 16])>,
     /// Withdrawals per account and day.
     pub withdrawals: WindowLimiter<i64>,
     /// Hubs met for the first time per day: 0 by our own people, 1 by calls to us.
@@ -550,9 +557,12 @@ impl Network {
             per_peer: Mutex::default(),
             own: std::sync::OnceLock::new(),
             by_account: WindowLimiter::new(config.network.requests_per_account_per_day, day),
+            library_calls: WindowLimiter::new(config.mail.library_letters_per_day, day),
             by_peer: WindowLimiter::new(config.network.requests_per_peer_per_day, day),
             others: WindowLimiter::new(others_per_day(config), day),
             remote_requests: WindowLimiter::new(config.lending.access_requests_per_day, day),
+            remote_letters: WindowLimiter::new(config.mail.letters_per_day, day),
+            remote_library_letters: WindowLimiter::new(config.mail.library_letters_per_day, day),
             withdrawals: WindowLimiter::new(WITHDRAWALS_PER_DAY, day),
             new_peers: WindowLimiter::new(config.network.new_peers_per_day, day),
             first_by_account: WindowLimiter::new(FIRST_CONTACTS, day),
@@ -567,9 +577,12 @@ impl Network {
     pub fn set_limits(&self, config: &HubConfig) {
         let network = &config.network;
         (self.by_account).set_limit(network.requests_per_account_per_day);
+        (self.library_calls).set_limit(config.mail.library_letters_per_day);
         self.by_peer.set_limit(network.requests_per_peer_per_day);
         self.others.set_limit(others_per_day(config));
         (self.remote_requests).set_limit(config.lending.access_requests_per_day);
+        (self.remote_letters).set_limit(config.mail.letters_per_day);
+        (self.remote_library_letters).set_limit(config.mail.library_letters_per_day);
         self.new_peers.set_limit(network.new_peers_per_day);
     }
 
@@ -829,6 +842,14 @@ fn read_answer(answer: &Answer) -> Result<Value, HubError> {
         Ok("record_id_used") => HubError::RecordIdUsed,
         Ok("sharing_off") => HubError::SharingOff,
         Ok("book_limit") => HubError::BookLimit(wait()),
+        // About a letter (V3 Phase 58.2).
+        Ok("not_allowed") => HubError::NotAllowed,
+        Ok("no_mail_key") => HubError::NoMailKey,
+        Ok("no_reply_allowance") => HubError::NoReplyAllowance,
+        Ok("mail_limit") => HubError::MailLimit(wait()),
+        Ok("mail_paused") => HubError::MailPaused(wait()),
+        Ok("quota_exceeded") => HubError::Quota("mail"),
+        Ok("too_large") => HubError::TooLarge,
         Ok("no_such_address") => HubError::NoSuchAddress,
         Ok("gone") => HubError::AddressGone,
         Ok("rate_limited") => HubError::RateLimited(wait()),
@@ -942,9 +963,9 @@ pub(super) async fn receive(
         }
         return Err(HubError::BadStamp);
     }
-    use super::remote::{KEEP, MAILBOX, RELEASE, REPLY, REVOKE, WITHDRAW};
+    use super::remote::{KEEP, LETTER, MAILBOX, PERSON, RELEASE, REPLY, REVOKE, WITHDRAW};
     let allowance = match call.op.as_str() {
-        LOOKUP | MAILBOX => &network.by_peer,
+        LOOKUP | PERSON | MAILBOX | LETTER => &network.by_peer,
         WITHDRAW | REPLY | KEEP | RELEASE | REVOKE => &network.others,
         _ => return Err(HubError::Unsupported),
     };
@@ -961,14 +982,18 @@ pub(super) async fn receive(
             Ok(())
         })
         .await?;
-    if call.op != LOOKUP {
-        let from = (peer.id, call.from.as_str());
+    let from = (peer.id, call.from.as_str());
+    if ![LOOKUP, PERSON].contains(&call.op.as_str()) {
         return state.carry_out(from, &call.op, call.body).await.map(Json);
     }
-    let lookup: LookupOp = serde_json::from_value(call.body)
-        .map_err(|_| HubError::BadRequest("not a lookup of a library"))?;
     (network.unknown.check(client, Instant::now())).map_err(HubError::RateLimited)?;
-    let found = super::api::lookup_for_peer(&state, &own, lookup).await;
+    let found = if call.op == PERSON {
+        state.carry_out(from, PERSON, call.body).await
+    } else {
+        let lookup: LookupOp = serde_json::from_value(call.body)
+            .map_err(|_| HubError::BadRequest("not a lookup of a library"))?;
+        super::api::lookup_for_peer(&state, &own, lookup).await
+    };
     if matches!(found, Err(HubError::NoSuchAddress | HubError::AddressGone)) {
         network.unknown.count(client);
     }

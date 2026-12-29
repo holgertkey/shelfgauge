@@ -75,6 +75,7 @@ pub fn seal_letter_bytes(
         &Envelope {
             sender: &sender,
             recipient: &recipient,
+            between_hubs: false,
         },
         &letter,
         bytes32(ephemeral, "ephemeral")?,
@@ -99,6 +100,7 @@ pub fn open_letter_json(
         &Envelope {
             sender: &sender,
             recipient: &recipient,
+            between_hubs: false,
         },
         letter_id,
         sealed,

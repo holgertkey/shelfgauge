@@ -6035,6 +6035,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
             &Envelope {
                 sender: account.as_bytes(),
                 recipient: recipient.as_bytes(),
+                between_hubs: false,
             },
             &letter(id, "Do you have Moby-Dick?"),
             [3; 32],
@@ -6253,6 +6254,7 @@ async fn the_library_reads_letters_and_replies_to_them() {
         &Envelope {
             sender: library.as_bytes(),
             recipient: account.as_bytes(),
+            between_hubs: false,
         },
         stamp_letter,
         &data,
@@ -7109,6 +7111,7 @@ async fn letters_to(
                 &Envelope {
                     sender: library.as_bytes(),
                     recipient: asker.account.as_bytes(),
+                    between_hubs: false,
                 },
                 stamp["letter"].as_str().unwrap(),
                 &bytes(&r["data"]),
@@ -7490,6 +7493,7 @@ async fn an_automatic_letter_is_never_answered_automatically() {
     let envelope = Envelope {
         sender: account.as_bytes(),
         recipient: library.as_bytes(),
+        between_hubs: false,
     };
     let (key, to) = (mail_key(&personal), keys.mail.0);
     let sealed = seal(&key, &to, keys.generation, &envelope, &letter, [3; 32]).unwrap();

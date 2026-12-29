@@ -30,7 +30,7 @@ use crate::storage::{StorageError, migrations, open_wal};
 /// `i + 1`. Append only: user data cannot be rebuilt.
 const MIGRATIONS: &[&str] = &[
     V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
-    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31,
+    V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32,
 ];
 
 /// Version 1: annotations and reading positions.
@@ -1176,6 +1176,14 @@ CREATE TABLE hub_waits (
     tries INTEGER NOT NULL,
     until INTEGER NOT NULL
 );
+"#;
+
+/// Version 32 (V3 Phase 58.2): letters with people of other hubs. `hub_letters.hub` and
+/// `hub_account` as in V31; `correspondent` and `library` are then network ids, and the
+/// address is a full one.
+const V32: &str = r#"
+ALTER TABLE hub_letters ADD COLUMN hub TEXT;
+ALTER TABLE hub_letters ADD COLUMN hub_account TEXT;
 "#;
 
 /// The schema version this build creates and understands.

@@ -1493,7 +1493,7 @@ export async function inbox(p) {
 export async function mailRecords(p) {
   const all = await tx(p, ["records"], "readonly", (t) =>
     done(t.objectStore("records").getAll(IDBKeyRange.bound([MAIL_KIND, ""], [MAIL_KIND, "￿"]))));
-  return all.filter((r) => r.data && r.stamp).map((r) => ({ id: r.id, data: r.data, stamp: r.stamp }));
+  return all.filter((r) => r.data && r.stamp && !r.stamp.hub).map((r) => ({ id: r.id, data: r.data, stamp: r.stamp }));
 }
 
 /** The opened records of `kind` (deleted and unreadable ones left out). */

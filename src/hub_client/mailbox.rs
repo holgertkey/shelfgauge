@@ -126,11 +126,6 @@ fn opened(
     }
     // A letter to the library (V3 Phase 53): sealed to its mail key, kept apart.
     if record.kind == shelfgauge_core::mailbox::LETTER {
-        // Letters between hubs come with V3 Phase 58.2: never one kept under the id that
-        // another hub gave.
-        if record.sender.as_ref().is_some_and(|s| s.hub.is_some()) {
-            return Ok(Pulled1::Refused(record.id));
-        }
         return Ok(match super::letters::open_letter(conn, library, &record)? {
             Some(opened) => Pulled1::Letter(Box::new(opened)),
             None => Pulled1::Refused(record.id),
@@ -162,10 +157,7 @@ fn opened(
             kind: record.kind,
             sender_account: account,
             sender_library: elsewhere::key(hub, &sender.library),
-            sender_address: match hub {
-                Some(hub) => format!("{}@{hub}", sender.address),
-                None => sender.address,
-            },
+            sender_address: elsewhere::address(hub, &sender.address),
             elsewhere: sender.hub.map(|hub| (hub, sender.account)),
             generation,
             plain,
@@ -202,6 +194,9 @@ pub fn pull(
             for record in &records {
                 if let Pulled1::Letter(opened) = record {
                     super::letters::keep(&conn, opened)?;
+                    if let Some((hub, _)) = &opened.elsewhere {
+                        elsewhere::heard(&conn, hub)?;
+                    }
                 }
             }
         }
