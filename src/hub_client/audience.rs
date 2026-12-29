@@ -15,7 +15,8 @@
 //! and retires the old one; the audience catalog is then sealed again under a new
 //! catalog key. A library offline meanwhile does it at its next round: nothing on the
 //! hub changes before. A `401` ends the grant (the person left, their account went,
-//! the token expired); a network error waits for the next round.
+//! the token expired); a network error waits for the next round. A person whose own hub
+//! does not answer (V3 Phase 58) gets the key later and holds up nobody.
 //!
 //! The message's counter `n` is stored before the message goes out, so a crash never
 //! sends two messages with one number. The client id is fixed (`audience`): a newer
@@ -242,6 +243,7 @@ pub fn send_keys(
         rows.collect::<Result<_, _>>()?
     };
     let key = AudienceKey::new(newest_id, &newest_key);
+    let mut waiting = 0;
     for grant in &behind {
         let Ok(requester) = grant.account.parse::<AccountId>() else {
             continue;
@@ -280,10 +282,14 @@ pub fn send_keys(
                 )?;
                 sent.ended += 1;
             }
+            // Their hub does not answer: they get the key in a later round, and the
+            // change does not wait for them.
+            Err(e) if e.is_other_hub() => waiting += 1,
             Err(e) => return Err(e.into()),
         }
     }
-    // A generation being sent becomes current once every granted person has it.
+    // A generation being sent becomes current once every granted person has it whose hub
+    // answers.
     let conn = userdata.lock();
     let left: i64 = conn.query_row(
         "SELECT count(*) FROM hub_grants WHERE state = 'granted' AND audience_sent < ?1",
@@ -298,7 +304,7 @@ pub fn send_keys(
         )
         .optional()?
         .is_some();
-    if sending && left == 0 {
+    if sending && left == waiting {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE hub_audience_keys SET state = 'retired' WHERE state = 'current'",

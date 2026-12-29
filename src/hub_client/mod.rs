@@ -281,6 +281,13 @@ impl ClientError {
         }
     }
 
+    /// Whether the call failed only for the person it was about: their hub, another one
+    /// than ours, does not answer or exchanges nothing with ours (V3 Phase 58). It says
+    /// nothing about the person's tokens, and calls about others go on.
+    pub fn is_other_hub(&self) -> bool {
+        self.status() == Some(424) || matches!(self.code(), Some("hub_denied" | "hub_key_changed"))
+    }
+
     /// The seconds to wait when the hub sheds load (`503 busy`, Phase A): a quiet
     /// retry after them, not a failure to count; `None` for any other error.
     pub fn busy_after(&self) -> Option<u64> {

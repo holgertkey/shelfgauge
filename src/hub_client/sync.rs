@@ -44,6 +44,13 @@ pub enum SyncError {
     Storage(#[from] StorageError),
 }
 
+impl SyncError {
+    /// [`ClientError::is_other_hub`].
+    pub fn is_other_hub(&self) -> bool {
+        matches!(self, Self::Client(e) if e.is_other_hub())
+    }
+}
+
 impl From<rusqlite::Error> for SyncError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Storage(e.into())

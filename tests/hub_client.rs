@@ -5532,13 +5532,14 @@ async fn an_allow_the_hub_has_no_room_for_goes_back_to_the_admin() {
     assert_eq!(accounts(), [olga]);
 
     access::decide(&lib.userdata.lock(), "i1", Decision::Allow).unwrap();
-    assert!(access::remove_access(&lib.userdata.lock(), &olga).unwrap());
     assert!(round_once(&lib.state).await);
-    assert!(accounts().is_empty(), "Olga's removal carried out");
+    assert_eq!(accounts(), [olga], "no room for Ivan");
     let waiting = access::waiting(&lib.userdata.lock(), now()).unwrap();
     assert_eq!((waiting.len(), waiting[0].decision), (1, None));
 
+    // A removal in the same round makes room first.
     access::decide(&lib.userdata.lock(), "i1", Decision::Allow).unwrap();
+    assert!(access::remove_access(&lib.userdata.lock(), &olga).unwrap());
     assert!(round_once(&lib.state).await);
     assert_eq!(accounts(), [ivan]);
 }
@@ -8070,4 +8071,160 @@ async fn two_hubs_hold_the_same_handle_apart() {
         assert_eq!(hub.state.hub().libraries().unwrap().len(), 1);
         assert_eq!(lib.hub_library().hub_url.page(""), hub.url);
     }
+}
+
+/// A person whose own hub does not answer (V3 Phase 58) waits alone: the others are
+/// answered and removed, the audience key changes, and nobody loses their access.
+#[tokio::test]
+async fn a_silent_hub_holds_up_only_its_own_people() {
+    use axum::response::IntoResponse;
+    use shelfgauge::hub_client::{access, audience};
+    use shelfgauge::web::hub_sync::round_once;
+
+    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    // Before the hub: what it will say of a reply token whose hub is silent.
+    let silent: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (tokens, base, name) = (Arc::clone(&silent), hub.url.clone(), hub.name.clone());
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let (tokens, base, name) = (Arc::clone(&tokens), base.clone(), name.clone());
+        async move {
+            let (parts, body) = req.into_parts();
+            let auth = (parts.headers.get(header::AUTHORIZATION))
+                .map(|v| v.to_str().unwrap().to_owned())
+                .unwrap_or_default();
+            if parts.uri.path() == "/api/reply"
+                && tokens.lock().unwrap().iter().any(|t| auth.ends_with(t))
+            {
+                let body = serde_json::json!({ "error": "peer_unreachable", "message": "" });
+                return (StatusCode::FAILED_DEPENDENCY, axum::Json(body)).into_response();
+            }
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            let mut request = axum::http::Request::builder()
+                .method(parts.method)
+                .uri(format!("{base}{}", parts.uri));
+            for (key, value) in &parts.headers {
+                if key != header::HOST {
+                    request = request.header(key, value);
+                }
+            }
+            let request = request.header(header::HOST, name);
+            tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .allow_non_standard_methods(true)
+                    .build()
+                    .new_agent();
+                let mut answer = agent.run(request.body(body.to_vec()).unwrap()).unwrap();
+                let mut reply = axum::response::Response::builder().status(answer.status());
+                for (key, value) in answer.headers() {
+                    if key != header::TRANSFER_ENCODING && key != header::CONTENT_LENGTH {
+                        reply = reply.header(key, value);
+                    }
+                }
+                let body = answer.body_mut().read_to_vec().unwrap();
+                reply.body(axum::body::Body::from(body)).unwrap()
+            })
+            .await
+            .unwrap()
+        }
+    });
+    let port = serve(app).await;
+    let lib = Lib::new(&format!("http://127.0.0.1:{port}"), "Home library");
+    lib.create_library(&hub.invite()).await;
+    let library = lib.hub_library().library_id;
+    let mode = [
+        ("action", "mode"),
+        ("mode", "on_request"),
+        ("trusted_cap", "50"),
+        ("others_cap", "50"),
+    ];
+    lib.post("/settings/hub", &mode).await;
+    assert!(round_once(&lib.state).await);
+
+    let mut people = Vec::new();
+    for (handle, id) in [("alpha", "a1"), ("bravo", "b1"), ("carol", "c1")] {
+        let (token, account) = outsider(&hub, handle, "ann").await;
+        let asker = Asker::new(&token, account, id);
+        let (status, json) = asker.ask(&hub, &library, "Ann").await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        people.push(asker);
+    }
+    assert!(round_once(&lib.state).await);
+    let decide = async |action: &str, id: &str| {
+        let reply = lib
+            .post("/dashboard/readers", &[("action", action), ("request", id)])
+            .await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    };
+    let states = || {
+        let conn = lib.userdata.lock();
+        let mut stmt = conn
+            .prepare("SELECT request_id, state FROM hub_grants ORDER BY request_id")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    let state = |id: &str, state: &str| (id.to_owned(), state.to_owned());
+
+    // The first in line has a silent hub.
+    silent.lock().unwrap().push(people[0].reply.clone());
+    for id in ["a1", "b1", "c1"] {
+        decide("allow", id).await;
+    }
+    assert!(round_once(&lib.state).await);
+    assert_eq!(
+        states(),
+        [
+            state("a1", "allowing"),
+            state("b1", "granted"),
+            state("c1", "granted")
+        ]
+    );
+    // It answers again: the same answer goes.
+    silent.lock().unwrap().clear();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(states()[0], state("a1", "granted"));
+
+    // Silent while the key changes and another person's access is removed.
+    silent.lock().unwrap().push(people[0].reply.clone());
+    let key = || {
+        audience::current_key(&lib.userdata.lock())
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let before = key();
+    audience::request_change(&lib.userdata.lock()).unwrap();
+    access::remove_access(&lib.userdata.lock(), &people[1].account).unwrap();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(key(), before + 1);
+    assert_eq!(states(), [state("a1", "granted"), state("c1", "granted")]);
+    let behind = |id: &str| {
+        lib.value::<i64>(&format!(
+            "SELECT audience_sent FROM hub_grants WHERE request_id = '{id}'"
+        ))
+    };
+    assert_eq!(
+        (behind("a1"), behind("c1")),
+        (i64::from(before), i64::from(before) + 1)
+    );
+    silent.lock().unwrap().clear();
+    assert!(round_once(&lib.state).await);
+    assert_eq!(behind("a1"), i64::from(before) + 1);
+
+    // A block does not wait for the person's hub.
+    let (token, account) = outsider(&hub, "delta", "ann").await;
+    let dora = Asker::new(&token, account, "d1");
+    dora.ask(&hub, &library, "Dora").await;
+    assert!(round_once(&lib.state).await);
+    silent.lock().unwrap().push(dora.reply.clone());
+    decide("block", "d1").await;
+    assert!(round_once(&lib.state).await);
+    let blocks = access::blocks(&lib.userdata.lock()).unwrap();
+    assert_eq!(
+        blocks.iter().map(|b| b.account).collect::<Vec<_>>(),
+        [account]
+    );
 }

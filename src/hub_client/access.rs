@@ -1031,8 +1031,8 @@ fn allow(
     };
     match client.add_read_token(&library.token, &token_hash(&grant.read_token)) {
         Ok(()) => {}
-        // The hub's `max_grants`: the request goes back to the admin, and the round goes
-        // on (a removal in it makes room).
+        // The hub's `max_grants` (the round's removals have made what room they do): the
+        // request goes back to the admin, and the round goes on.
         Err(e) if e.code() == Some("quota_exceeded") => {
             tracing::warn!("no access given: the hub takes no more readers for this library");
             let conn = userdata.lock();
@@ -1177,6 +1177,8 @@ fn decline(
         match client.reply_write(&request.reply, &kept.record_id, &sealed) {
             Ok(()) => {}
             Err(e) if e.is_unauthorized() => {}
+            // A block never waits for their hub.
+            Err(e) if block && e.is_other_hub() => {}
             Err(e) => return Err(e.into()),
         }
     }
@@ -1333,7 +1335,28 @@ pub fn carry_out(
     )?;
     auto_letters::sweep(&userdata.lock(), now)?;
     screen(&userdata.lock(), now)?;
+    // Removals first: nothing a request waits for holds them up.
+    let removing = grant_secrets(&userdata.lock(), Some("removing"), None)?;
+    for grant in &removing {
+        remove(userdata, client, library, says, grant, now)?;
+        done.removed += 1;
+    }
+    let unblocking: Vec<String> = {
+        let conn = userdata.lock();
+        let mut stmt = conn.prepare("SELECT account FROM hub_blocks WHERE state = 'unblocking'")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for account in unblocking {
+        if let Ok(id) = account.parse::<AccountId>() {
+            client.unblock(&library.token, &id)?;
+        }
+        userdata
+            .lock()
+            .execute("DELETE FROM hub_blocks WHERE account = ?1", [&account])?;
+    }
     let kept = kept_requests(&userdata.lock(), now)?;
+    let mut waiting = 0;
     for k in &kept {
         let Some(request) = &k.request else {
             // Unreadable: deleted, nothing to answer to.
@@ -1357,40 +1380,28 @@ pub fn carry_out(
                 auto_letters::queue(&tx, says, event, &k.record_id, &to, &values, now)?;
                 tx.commit()?;
             }
-            Some(Decision::Allow) => {
-                allow(userdata, client, library, says, k, request, now, &mut done)?
+            Some(decision) => {
+                let carried = if decision == Decision::Allow {
+                    allow(userdata, client, library, says, k, request, now, &mut done)
+                } else {
+                    let block = decision == Decision::Block;
+                    decline(
+                        userdata, client, library, says, k, request, block, now, &mut done,
+                    )
+                };
+                match carried {
+                    // Their hub does not answer: this person waits for a later round.
+                    Err(e) if e.is_other_hub() => waiting += 1,
+                    carried => carried?,
+                }
             }
-            Some(decision) => decline(
-                userdata,
-                client,
-                library,
-                says,
-                k,
-                request,
-                decision == Decision::Block,
-                now,
-                &mut done,
-            )?,
         }
     }
-    let removing = grant_secrets(&userdata.lock(), Some("removing"), None)?;
-    for grant in &removing {
-        remove(userdata, client, library, says, grant, now)?;
-        done.removed += 1;
-    }
-    let unblocking: Vec<String> = {
-        let conn = userdata.lock();
-        let mut stmt = conn.prepare("SELECT account FROM hub_blocks WHERE state = 'unblocking'")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    for account in unblocking {
-        if let Ok(id) = account.parse::<AccountId>() {
-            client.unblock(&library.token, &id)?;
-        }
-        userdata
-            .lock()
-            .execute("DELETE FROM hub_blocks WHERE account = ?1", [&account])?;
+    if waiting > 0 {
+        tracing::info!(
+            waiting,
+            "answers wait: the hubs of these people do not answer"
+        );
     }
     let last: i64 = userdata
         .lock()
@@ -1445,7 +1456,12 @@ pub fn reconcile(
             .reply_expires
             .is_none_or(|at| at < now + RENEW_DAYS * DAY);
         if grant.state == "granted" && expiring {
-            let kept = client.keep_reply_tokens(&library.token, &[hash])?;
+            let kept = match client.keep_reply_tokens(&library.token, &[hash]) {
+                Ok(kept) => kept,
+                // Not known whether the token is there: asked again next time.
+                Err(e) if e.is_other_hub() => continue,
+                Err(e) => return Err(e.into()),
+            };
             if let Some(t) = kept.first() {
                 userdata.lock().execute(
                     "UPDATE hub_grants SET reply_expires = ?2 WHERE account = ?1",

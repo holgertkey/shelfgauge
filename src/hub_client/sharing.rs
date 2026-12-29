@@ -563,6 +563,8 @@ pub fn send(
     );
     match client.reply_write(&reply_token, &record_id, &sealed) {
         Ok(()) => Ok(Sent::Written),
+        // Their hub does not answer: the request waits.
+        Err(e) if e.is_other_hub() => Err(e.into()),
         Err(e)
             if e.status()
                 .is_some_and(|s| (400..500).contains(&s) && s != 429) =>

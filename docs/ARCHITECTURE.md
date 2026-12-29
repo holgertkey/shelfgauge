@@ -2281,6 +2281,12 @@ between hubs, `lookup`; requests, answers and letters follow (Phases 58.1, 58.2)
   context of a record sealed between hubs has both network ids and a mark of its own, so a
   record within a hub never passes for one between hubs. The core has both; the first use
   is in Phase 58.1. A lookup answers the library's own id, for which its card is signed.
+- **The library's round and a silent hub** (Phase 58.1): an error about one person's own
+  hub (`424`, `hub_denied`, `hub_key_changed`; `ClientError::is_other_hub`) holds up only
+  that person. Removals and unblocks run before the answers, a block does not wait for its
+  answer, a changed audience key becomes current without the people whose hub is silent
+  (they get it later), and no such error ends a grant. No hub sends these errors to a
+  library yet.
 - **`POST /api/library/lookup`** still answers `other_hub`: a library trusts by id, and must
   keep network ids first (Phase 58.1).
 
