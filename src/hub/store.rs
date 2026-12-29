@@ -894,7 +894,7 @@ pub const PAIRING_TTL: i64 = 600;
 
 /// The most accounts of a library, the owner's included (the profile limit of a
 /// library); pending invites of new people count too.
-pub const MAX_LIBRARY_ACCOUNTS: u64 = 16;
+pub const MAX_LIBRARY_ACCOUNTS: u64 = 64;
 
 /// The length of a password salt in bytes.
 pub const SALT_LEN: usize = shelfgauge_core::password::SALT_LEN;
@@ -4751,7 +4751,7 @@ mod tests {
             preview_invite(&conn, &late, DAY),
             Err(HubError::InvalidSecret)
         ));
-        // The owner and 15 pending invites fill the library; an expired one is gone.
+        // The owner and the pending invites fill the library; an expired one is gone.
         for _ in 0..MAX_LIBRARY_ACCOUNTS - 1 {
             create_member_invite(
                 &conn,

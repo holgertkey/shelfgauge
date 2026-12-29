@@ -134,6 +134,10 @@ pub const AUDIENCE_KEY_LEN: usize = 32;
 /// The most audience key generations a grant carries.
 pub const MAX_AUDIENCE_KEYS: usize = 4;
 
+/// What the largest request, answer or message sealed may take, in bytes (a shared book
+/// with the longest title and authors): a hub must take records of this size.
+pub const MAX_RECORD_LEN: usize = 3072;
+
 /// Why a request, an answer or a message is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AccessError {
@@ -915,6 +919,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(short.len(), sealed.len());
+    }
+
+    /// The largest record each kind makes (characters of four bytes in every text) fits
+    /// [`MAX_RECORD_LEN`]: a hub that takes less would refuse requests and answers.
+    #[test]
+    fn the_largest_requests_and_answers_fit_the_smallest_record_size() {
+        let wide = |n: usize| "\u{1F4DA}".repeat(n);
+        let library = SealKey::from_seed([9; 32]);
+        let id = "x".repeat(mailbox::MAX_RECORD_ID);
+        let ask = request(&wide(MAX_NAME_CHARS), Some(&wide(MAX_MESSAGE_CHARS)));
+        let key = |n: usize| AudienceKey::new(u32::MAX - n as u32, &[7; 32]);
+        let answer = Answer {
+            answer: GRANTED.into(),
+            at: i64::MAX,
+            grant: Some(Grant::new(
+                &[8; 32],
+                &token_text(&[9; 32]),
+                (0..MAX_AUDIENCE_KEYS).map(key).collect(),
+            )),
+        };
+        let book = BookRequest {
+            book: "ab".repeat(16),
+            at: i64::MAX,
+        };
+        let receipt = Receipt {
+            request: id.clone(),
+            book: "ab".repeat(16),
+            state: REFUSED.into(),
+            reason: Some("not-allowed".into()),
+        };
+        let lent = LentBook {
+            request: id.clone(),
+            book: "ab".repeat(16),
+            publication: "cd".repeat(16),
+            book_key: URL_SAFE_NO_PAD.encode([1; 32]),
+            content_key: URL_SAFE_NO_PAD.encode([1; MAX_CONTENT_KEY_LEN]),
+            format_version: u16::MAX,
+            title: wide(MAX_BOOK_TEXT_CHARS),
+            authors: wide(MAX_BOOK_TEXT_CHARS),
+            expires_at: i64::MAX,
+        };
+        let message = |m: Message| seal_message(&[1; 32], &LIBRARY, &PERSON, &m, [7; 12]).len();
+        let public = library.public();
+        let sizes = [
+            seal_request(&public, 1, &binding(&id), &ask, [3; 32])
+                .unwrap()
+                .len(),
+            seal_book_request(&public, 1, &binding(&id), &book, [3; 32])
+                .unwrap()
+                .len(),
+            seal_answer(&public, &binding(&id), &answer, [3; 32])
+                .unwrap()
+                .len(),
+            message(Message::audience_key(u64::MAX, i64::MAX, &key(0))),
+            message(Message::receipt(u64::MAX, i64::MAX, &receipt).unwrap()),
+            message(Message::lent_book(u64::MAX, i64::MAX, &lent).unwrap()),
+        ];
+        let largest = *sizes.iter().max().unwrap();
+        assert!(
+            largest <= MAX_RECORD_LEN && largest > MAX_RECORD_LEN / 2,
+            "{sizes:?}"
+        );
     }
 
     #[test]

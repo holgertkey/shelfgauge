@@ -61,6 +61,11 @@ remove them, and choose **Rename the group** in the **⋯** menu; anyone can cho
 the group** there. A group has at most 20 people, unless the
 hub sets another number.
 
+A hub takes only so many letters from one person a day, and each invitation is one. If you
+invite more people, Mail says how many are invited and when to go on: press **Invite the
+rest** under the letter then. Until then the members list marks the others as **not invited
+yet**.
+
 Groups are on their own tab, **Groups**. The hub keeps no list of them.
 
 ## When someone's key changes

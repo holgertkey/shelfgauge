@@ -74,10 +74,6 @@ const MAX_BUNDLE_BYTES: usize = 4096;
 /// The largest sealed invite payload.
 const MAX_PAYLOAD_BYTES: usize = 8192;
 
-/// The default lifetime of a member invite, in days (capped by the hub's
-/// `member_invite_max_days`).
-const MEMBER_INVITE_DAYS: u32 = 7;
-
 /// The largest catalog blob: an index or a chunk of about a thousand entries sealed
 /// (a few hundred KB), a thumbnail (a few KB). Small, as catalog blobs are kept in the
 /// hub's database, behind its one connection.
@@ -109,9 +105,9 @@ const INBOX_KIND: &str = super::mailbox::INBOX_KIND;
 /// `[lending] max_record_bytes`, at most 64 KiB, in base64url).
 const MAILBOX_BODY_LIMIT: usize = 128 * 1024;
 
-/// The largest body of `POST /api/mail/group` (V3 Phase 53.1 decision 17): 19 copies
-/// of the largest letter `[mail] max_letter_bytes` allows (65 536 sealed), in base64.
-pub const GROUP_BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// The largest body of `POST /api/mail/group` (V3 Phases 53.1 and 56.12): 63 copies of
+/// the largest letter `[mail] max_letter_bytes` allows (65 536 sealed), in base64.
+pub const GROUP_BODY_LIMIT: usize = 6 * 1024 * 1024;
 
 /// The kind of a personal record (sealed under the person's personal key; its kind,
 /// book and content are hidden from the hub and the library).
@@ -2530,7 +2526,8 @@ struct NewInvite {
 }
 
 /// `POST /api/library/invites`: a member invite for a new person, or with `account`
-/// a password reset of that member; the secret is answered once.
+/// a password reset of that member; the secret is answered once. Without `days` it is
+/// valid as long as the hub allows (`member_invite_max_days`).
 async fn create_invite(
     State(state): State<HubState>,
     Extension(auth): Extension<Auth>,
@@ -2542,7 +2539,7 @@ async fn create_invite(
     let config = state.config();
     let max = config.libraries.member_invite_max_days;
     let rules = store::InviteRules::of(&config.libraries);
-    let days = body.days.unwrap_or(MEMBER_INVITE_DAYS).clamp(1, max);
+    let days = body.days.unwrap_or(max).clamp(1, max);
     let account = match body.account.as_deref() {
         Some(id) => Some(member(&state, library, id).await?),
         None => None,
@@ -4235,6 +4232,7 @@ async fn mail_settings(
         "max_allowed": config.mail.max_allowed,
         "max_blocks": config.mail.max_blocks,
         "passes": settings.passes,
+        "max_letter_bytes": config.mail.max_letter_bytes,
         "group_members": config.mail.group_members,
         "groups_per_account": config.mail.groups_per_account,
     })))

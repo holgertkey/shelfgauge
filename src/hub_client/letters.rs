@@ -409,6 +409,9 @@ pub enum ReplyError {
     /// Longer than [`MAX_REPLY_CHARS`].
     #[error("A reply has at most {MAX_REPLY_CHARS} characters.")]
     TooLong,
+    /// Within those bounds, but larger than the hub takes (`[mail] max_letter_bytes`).
+    #[error("This reply is too long for the library's hub: shorten it.")]
+    TooLongForHub,
     /// The person wrote nothing the library could answer.
     #[error("The library replies only to a letter it got.")]
     NoLetter,
@@ -423,13 +426,15 @@ pub enum ReplyError {
 /// Records the library's reply `text` to `correspondent`, signed `name` (the library's
 /// name, the admin's after it if they chose to), answering the person's newest letter;
 /// the library's next round sends it. With `quoted`, a row of the conversation, the reply
-/// names that letter and quotes its start ([`quote_start`]). The row's id.
+/// names that letter and quotes its start ([`quote_start`]). `max_letter_bytes` is the
+/// largest sealed letter the hub takes, if it said. The row's id.
 pub fn reply(
     conn: &Connection,
     correspondent: &AccountId,
     name: &str,
     text: &str,
     quoted: Option<i64>,
+    max_letter_bytes: Option<u32>,
     now: i64,
 ) -> Result<i64, ReplyError> {
     let text = text.trim();
@@ -478,24 +483,29 @@ pub fn reply(
     };
     let mut id = [0u8; 16];
     getrandom::fill(&mut id).map_err(|e| StorageError::Random(e.to_string()))?;
+    let id = URL_SAFE_NO_PAD.encode(id);
     let name: String = name.chars().take(mail::MAX_NAME_CHARS).collect();
+    let letter = letter_out(id, now, name, text.to_owned(), Some(answers), quote, false);
+    if !fits(&letter, max_letter_bytes) {
+        return Err(ReplyError::TooLongForHub);
+    }
     conn.execute(
         "INSERT INTO hub_letters (direction, letter_id, record_id, correspondent, library,
            address, name, text, in_reply_to, mail_generation, mail_public, at, quote)
          VALUES ('out', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
-            URL_SAFE_NO_PAD.encode(id),
+            letter.id,
             record_id,
             correspondent.to_string(),
             library,
             address,
-            name,
-            text,
-            answers,
+            letter.from.name,
+            letter.text,
+            letter.reply_to,
             generation,
             public,
             now,
-            quote,
+            letter.quote.unwrap_or_default(),
         ],
     )
     .map_err(StorageError::from)?;
@@ -529,6 +539,60 @@ pub fn has_work(conn: &Connection) -> Result<bool, StorageError> {
         )
         .optional()?
         .is_some())
+}
+
+/// A letter from the library as it is sealed: automatic, or an admin's reply.
+fn letter_out(
+    id: String,
+    at: i64,
+    name: String,
+    text: String,
+    reply_to: Option<String>,
+    quote: String,
+    auto: bool,
+) -> Letter {
+    Letter {
+        id,
+        at,
+        from: mail::From {
+            name,
+            extra: Default::default(),
+        },
+        text,
+        attachments: Vec::new(),
+        auto,
+        by_person: !auto,
+        // The format takes a quote only of a letter it answers.
+        quote: (!quote.is_empty() && reply_to.is_some()).then_some(quote),
+        reply_to,
+        group: None,
+        extra: Default::default(),
+    }
+}
+
+/// Whether `letter` sealed is within `max` bytes (`None`: the hub did not say).
+fn fits(letter: &Letter, max: Option<u32>) -> bool {
+    max.is_none_or(|max| letter.sealed_len() <= max as usize)
+}
+
+/// Cuts the text of the automatic letter `letter` to what the hub takes: nobody is
+/// there to shorten it.
+fn cut_to(letter: &mut Letter, max: Option<u32>) {
+    if fits(letter, max) {
+        return;
+    }
+    let text: Vec<char> = std::mem::take(&mut letter.text).chars().collect();
+    let (mut low, mut high) = (0, text.len());
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        letter.text = text[..middle].iter().collect();
+        if fits(letter, max) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    letter.text = text[..low].iter().collect();
 }
 
 /// A reply or an automatic letter waiting to be sent.
@@ -590,23 +654,7 @@ fn pending(conn: &Connection, auto_to: Option<&str>) -> Result<Vec<Pending>, Sto
             .map(|(generation, public)| MailKeyOf { generation, public });
         out.push(Pending {
             id,
-            letter: Letter {
-                id: letter_id,
-                at,
-                from: mail::From {
-                    name,
-                    extra: Default::default(),
-                },
-                text,
-                attachments: Vec::new(),
-                auto,
-                by_person: !auto,
-                // The format takes a quote only of a letter it answers.
-                quote: (!quote.is_empty() && reply_to.is_some()).then_some(quote),
-                reply_to,
-                group: None,
-                extra: Default::default(),
-            },
+            letter: letter_out(letter_id, at, name, text, reply_to, quote, auto),
             correspondent,
             record_id: record_id.unwrap_or_default(),
             key,
@@ -696,7 +744,18 @@ fn send(
         }
     };
     let mut done = Sent::default();
+    // The hub's largest letter, for the automatic ones; not known, the hub judges.
+    let max = if waiting.iter().any(|w| w.letter.auto) {
+        (client.info_recent(super::ROUND_INFO_AGE).ok())
+            .and_then(|info| info.mail)
+            .map(|mail| mail.max_letter_bytes)
+    } else {
+        None
+    };
     for mut reply in waiting {
+        if reply.letter.auto {
+            cut_to(&mut reply.letter, max);
+        }
         let mut tried_key = false;
         loop {
             let key = match reply.key {
@@ -745,8 +804,14 @@ fn send(
                 Ok(at) => {
                     userdata.lock().execute(
                         "UPDATE hub_letters SET sent_at = ?2, mail_generation = ?3,
-                           mail_public = ?4 WHERE id = ?1",
-                        params![reply.id, at.max(now), key.generation, key.public.as_slice()],
+                           mail_public = ?4, text = ?5 WHERE id = ?1",
+                        params![
+                            reply.id,
+                            at.max(now),
+                            key.generation,
+                            key.public.as_slice(),
+                            reply.letter.text
+                        ],
                     )?;
                     done.sent += 1;
                     break;
@@ -882,7 +947,7 @@ mod tests {
         assert_eq!(at(260), (true, false, 0));
         // Past the time to reply nothing waits, marked or not.
         assert_eq!(at(200 + 30 * DAY), (false, false, 0));
-        reply(&conn, &person(), "Smiths", "Yes.", None, 270).unwrap();
+        reply(&conn, &person(), "Smiths", "Yes.", None, None, 270).unwrap();
         assert_eq!(at(280), (false, false, 0));
     }
 
@@ -901,7 +966,7 @@ mod tests {
             ..letter("l2", None)
         };
         keep(&conn, &newest).unwrap();
-        let say = |quoted| reply(&conn, &person(), "Smiths", "Yes.", quoted, 300);
+        let say = |quoted| reply(&conn, &person(), "Smiths", "Yes.", quoted, None, 300);
         say(Some(first)).unwrap();
         say(None).unwrap();
         assert!(matches!(say(Some(99)), Err(ReplyError::NoQuoted)));
@@ -950,6 +1015,35 @@ mod tests {
         assert!(all[0].letters.iter().all(|l| l.unread));
         let quotes: Vec<&str> = all[0].letters.iter().map(|l| l.quote.as_str()).collect();
         assert_eq!(quotes, ["Do you have Moby-Dick?", ""]);
+    }
+
+    /// V3 Phase 56.12: a reply is measured against the hub's own letter size before it
+    /// is kept; an automatic letter is cut to it.
+    #[test]
+    fn a_smaller_letter_size_of_the_hub_is_known_before_sending() {
+        let data = crate::annotations::store::UserData::open_in_memory().unwrap();
+        let conn = data.lock();
+        keep(&conn, &letter("l1", None)).unwrap();
+        let say = |text: &str, max| reply(&conn, &person(), "Smiths", text, None, max, 300);
+        let long = "ж".repeat(1500);
+        assert!(matches!(
+            say(&long, Some(2048)),
+            Err(ReplyError::TooLongForHub)
+        ));
+        assert!(!has_work(&conn).unwrap(), "nothing is kept");
+        say(&long, None).unwrap();
+        say("Yes.", Some(1024)).unwrap();
+
+        let mut auto = pending(&conn, None).unwrap().remove(0).letter;
+        assert_eq!(auto.text, long);
+        cut_to(&mut auto, None);
+        assert_eq!(auto.text, long);
+        cut_to(&mut auto, Some(2048));
+        let cut = auto.text.chars().count();
+        assert!(cut > 500 && cut < 1500, "{cut}");
+        assert!(fits(&auto, Some(2048)));
+        auto.text.push_str(&"ж".repeat(100));
+        assert!(!fits(&auto, Some(2048)), "no shorter than needed");
     }
 
     /// A reply as long as allowed fits the hub's default letter size, in Latin and in

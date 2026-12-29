@@ -600,7 +600,8 @@ not even with a code). With open registration:
 Every new library (open or by invite) is on probation for `probation_days` (14): at
 most `probation_max_bytes` (256 MiB, below a smaller quota), `probation_max_members`
 (6) accounts and `probation_invites_per_day` (3) invites of new members a day
-(`invites_per_day`, 10, after it; password resets are not counted). Meanwhile it writes
+(`invites_per_day`, 10, after it; password resets are not counted). `max_members` (16) may be
+up to 64; with 10 invites a day such a library takes about a week to invite everyone. Meanwhile it writes
 to no other library and takes no requests. The library's admin reads "new library"
 instead of "probation": the form before the registration shows both sets of limits, and
 **Dashboard → Hub** the days left and the limits now and after. `probation_days = 0`
@@ -666,7 +667,7 @@ looked up.
 on this hub (for now a request for access to its catalog, sealed to the library's
 key; the hub stamps the sender from the device's token). `access_request_days` (30)
 is how long a request waits for its answer (and how long libraries keep keys they
-replaced); `max_record_bytes` (4096) the largest record and `max_mailbox_bytes`
+replaced); `max_record_bytes` (4096, at least 3072: the longest message needs it) the largest record and `max_mailbox_bytes`
 (1048576) the most a library's mailbox holds (counted in `max_total_bytes`, not in
 the library's quota); `access_requests_per_day` (10) the new requests per account and
 day, besides one open request per account and library. A request carries a reply
@@ -699,8 +700,10 @@ never names who wrote to whom.
 **Letters** (`[mail]`): signed-in people write letters to people of this hub and to
 libraries that take requests (*On request*); each letter is sealed on the device, so
 the hub stores it without reading it and learns who writes to whom, when and its size.
-`max_letter_bytes` (16384, 1024–65536) is the largest sealed letter (the readers keep
-a letter's text to 6000 characters, which fits the default);
+`max_letter_bytes` (16384, 1024–65536) is the largest sealed letter: with a smaller one
+the readers and the libraries refuse a longer text before sending it; a larger one does
+not make letters longer (they keep the text to 6000 characters, which fits the default),
+only room for larger groups;
 `letters_per_day` (50) the letters per person and day; `new_correspondents_per_day`
 (20) the people outside the writer's library they write to for the first time per day;
 `library_letters_per_day` (500) the letters of all people of one library and its
@@ -722,8 +725,14 @@ a sealed copy of their own, and the hub keeps no group, no list and no name. Joi
 registers a pass with the person's account (the hub keeps only its hash, with no
 group id), and a group letter is delivered by the pass alone, also inside one library;
 leaving revokes it. A block and probation hold over a pass. `group_members` (20,
-2–20) is the most members of a group, its starter included, so one request carries at
-most 19 copies; `groups_per_account` (50) the passes one person holds (`quota_exceeded`
+2–64) is the most members of a group, its starter included, and one request carries a
+copy for each of the others. Above 20 the invites, which carry the list of members, need
+a larger `max_letter_bytes`: 32768 is enough for 64, and the hub refuses a smaller one,
+naming the size. Raise `group_members` only once your readers have this version of the
+app (an older one cannot open a larger group's invitation), and do not lower it below the
+size of groups people already have: their letters would be refused. Invitations count one
+by one: with the default limits a person invites at most 20 people of other libraries a
+day, and the reader keeps the rest for **Invite the rest** later. `groups_per_account` (50) the passes one person holds (`quota_exceeded`
 at **Join** past it). A request with its copies counts as one letter of
 `letters_per_day` and `library_letters_per_day`; an invite is an ordinary letter to
 each person invited. Each copy counts in its recipient's library quota. From the

@@ -35,11 +35,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 
-use crate::crypto::{self, CryptoError, MailKey, MailLabel, PUBLIC_KEY_LEN, SEED_LEN};
+use crate::crypto::{
+    self, CryptoError, MailKey, MailLabel, PUBLIC_KEY_LEN, SEALED_HEADER_LEN, SEED_LEN,
+};
 use crate::group::{self, Group};
 use crate::keys::KEY_LEN;
 use crate::mailbox::{ID_LEN, valid_record_id};
-use crate::publication::{pad, unpad};
+use crate::publication::{TAG_LEN, pad, unpad};
 
 /// The version byte of a letter's plaintext.
 pub const LETTER_VERSION: u8 = 1;
@@ -251,6 +253,23 @@ impl Letter {
         pad(&plain)
     }
 
+    /// How many bytes the letter takes sealed ([`seal`]): what the hub measures against
+    /// its `[mail] max_letter_bytes`, known before anything is sent.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use shelfgauge_core::mail::Letter;
+    ///
+    /// let letter: Letter =
+    ///     serde_json::from_str(r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hi"}"#).unwrap();
+    /// // The smallest padded size, a header of 38 bytes and a tag of 16.
+    /// assert_eq!(letter.sealed_len(), 256 + 38 + 16);
+    /// ```
+    pub fn sealed_len(&self) -> usize {
+        SEALED_HEADER_LEN + self.encode().len() + TAG_LEN
+    }
+
     /// Parses and checks a letter's plaintext.
     pub fn decode(padded: &[u8]) -> Result<Self, MailError> {
         let plain = unpad(padded).map_err(|_| MailError::Format("padding"))?;
@@ -348,6 +367,76 @@ pub fn open(
         return Err(MailError::Format("group starter"));
     }
     Ok(letter)
+}
+
+/// The largest invite to a group of `members` people that `starter` writes: a list
+/// with the longest addresses and a name of the longest characters, the secret, and a
+/// text of [`group::MAX_LIST_TEXT_BYTES`].
+fn largest_invite(starter: &[u8; ID_LEN], members: usize) -> Letter {
+    let members = (0..members)
+        .map(|n| {
+            let mut account = [0x40; ID_LEN];
+            account[..2].copy_from_slice(&(n as u16).to_be_bytes());
+            group::Member {
+                account: group::account_hex(if n == 0 { starter } else { &account }),
+                // 32 + 1 + 32 characters, distinct per member.
+                address: format!("{:a<32}.{:b<32}", format!("m{n}"), "lib"),
+                mail: group::MemberKey {
+                    generation: u32::MAX,
+                    public: group::secret_text(&[0xff; PUBLIC_KEY_LEN]),
+                },
+                extra: BTreeMap::new(),
+            }
+        })
+        .collect();
+    // Characters of four bytes, the longest there are.
+    let wide = |n: usize| "\u{1F4DA}".repeat(n);
+    Letter {
+        id: "x".repeat(22),
+        at: i64::from(u32::MAX),
+        from: From {
+            name: wide(MAX_NAME_CHARS),
+            extra: BTreeMap::new(),
+        },
+        text: wide(group::MAX_LIST_TEXT_BYTES / 4),
+        attachments: Vec::new(),
+        auto: false,
+        by_person: false,
+        reply_to: None,
+        quote: None,
+        group: Some(Group {
+            id: "g".repeat(22),
+            version: u32::MAX,
+            mark: Some(group::INVITE.into()),
+            secret: Some(group::secret_text(&[0xff; group::SECRET_LEN])),
+            list: Some(group::List {
+                name: wide(group::MAX_NAME_CHARS),
+                starter: group::account_hex(starter),
+                members,
+                extra: BTreeMap::new(),
+            }),
+            extra: BTreeMap::new(),
+        }),
+        extra: BTreeMap::new(),
+    }
+}
+
+/// How many bytes the largest invite to a group of `members` people takes sealed: what
+/// a hub that allows such groups must take as a letter (`[mail] max_letter_bytes`). A
+/// text of many line breaks or quotation marks, which JSON writes longer, may take
+/// more: the writing device measures every letter ([`Letter::sealed_len`]).
+///
+/// # Examples
+///
+/// ```
+/// use shelfgauge_core::mail::largest_invite_len;
+///
+/// // The defaults of a hub: 20 members, letters of 16 384 bytes.
+/// assert!(largest_invite_len(20) <= 16_384);
+/// assert!(largest_invite_len(64) > 16_384);
+/// ```
+pub fn largest_invite_len(members: usize) -> usize {
+    largest_invite(&[1; ID_LEN], members).sealed_len()
 }
 
 #[cfg(test)]
@@ -473,54 +562,16 @@ mod tests {
         assert_eq!(json["quote"], "Have you read it?");
     }
 
-    /// The largest invite the format allows: a list of [`group::MAX_MEMBERS`] with the
-    /// longest addresses and a name of the longest characters, the secret, and a text
-    /// of [`group::MAX_LIST_TEXT_BYTES`].
-    fn largest_invite(starter: &[u8; 16]) -> Letter {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let members = (0..group::MAX_MEMBERS as u8)
-            .map(|n| {
-                let account = if n == 0 { *starter } else { [0x40 + n; 16] };
-                group::Member {
-                    account: group::account_hex(&account),
-                    // 32 + 1 + 32 characters, distinct per member.
-                    address: format!("{:a<32}.{:b<32}", format!("m{n}"), "lib"),
-                    mail: group::MemberKey {
-                        generation: u32::MAX,
-                        public: b64.encode([n; 32]),
-                    },
-                    extra: BTreeMap::new(),
-                }
-            })
-            .collect();
-        let mut l = letter("Vb3-x_9LetterId0000000");
-        l.from.name = "\u{1F4DA}".repeat(MAX_NAME_CHARS);
-        l.attachments = vec![];
-        // Three-byte characters up to the bound.
-        l.text = "\u{0905}".repeat(group::MAX_LIST_TEXT_BYTES / 3);
-        l.group = Some(Group {
-            id: "Gb3-x_9GroupId00000000".into(),
-            version: u32::MAX,
-            mark: Some(group::INVITE.into()),
-            secret: Some(group::secret_text(&[0xff; 32])),
-            list: Some(group::List {
-                name: "\u{1F4DA}".repeat(group::MAX_NAME_CHARS),
-                starter: group::account_hex(starter),
-                members,
-                extra: BTreeMap::new(),
-            }),
-            extra: BTreeMap::new(),
-        });
-        l
-    }
-
     #[test]
     fn the_largest_invite_fits_the_hubs_default_letter_size() {
-        // `[mail] max_letter_bytes = 16384` by default (V3 Phase 53.1 decision 17).
+        // `[mail] max_letter_bytes = 16384` and 20 members by default (V3 Phase 53.1
+        // decision 17); more members need larger letters (V3 Phase 56.12).
         let (olga, ivan) = (MailKey::from_seed([1; 32]), MailKey::from_seed([2; 32]));
         let (a, b) = ([1; 16], [2; 16]);
-        let l = largest_invite(&a);
+        let full = largest_invite(&a, group::MAX_MEMBERS);
+        assert_eq!(full.check(), Ok(()));
+        assert!(largest_invite_len(group::MAX_MEMBERS) <= 32_768);
+        let l = largest_invite(&a, 20);
         assert_eq!(l.check(), Ok(()));
         let env = Envelope {
             sender: &a,
@@ -528,12 +579,13 @@ mod tests {
         };
         let sealed = seal(&olga, &ivan.public(), 1, &env, &l, [5; 32]).unwrap();
         assert!(sealed.len() <= 16_384, "{} bytes", sealed.len());
+        assert_eq!(sealed.len(), largest_invite_len(20));
         assert_eq!(
             open(&ivan, &olga.public(), &env, &l.id, &sealed).unwrap(),
             l
         );
         // The bound counts the quote and the attachments with the text.
-        let mut l = largest_invite(&a);
+        let mut l = largest_invite(&a, 20);
         l.text = "x".repeat(7000);
         l.attachments = vec![json!({"type": "quote", "text": "q".repeat(1000)})];
         assert_eq!(l.check(), Err(MailError::Format("text")));
@@ -558,7 +610,7 @@ mod tests {
             recipient: &b,
         };
         // Written by Olga, but naming another starter: not opened.
-        let l = largest_invite(&[3; 16]);
+        let l = largest_invite(&[3; 16], 20);
         let sealed = seal(&olga, &ivan.public(), 1, &env, &l, [5; 32]).unwrap();
         assert_eq!(
             open(&ivan, &olga.public(), &env, &l.id, &sealed),

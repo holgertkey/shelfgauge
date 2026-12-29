@@ -541,6 +541,26 @@ async fn library_tokens_and_member_devices_keep_to_their_routes() {
     assert_eq!(got.body, blob(10, 0));
 }
 
+/// V3 Phase 56.12: libraries send no `days`, so the operator's setting is what counts,
+/// also above a week.
+#[tokio::test]
+async fn an_invite_without_days_is_valid_as_long_as_the_hub_allows() {
+    let hub = TestHub::new(|c| c.libraries.member_invite_max_days = 30);
+    let lib = hub.library("smiths").await;
+    let days = |body: Value| {
+        let (hub, token) = (&hub, lib.token.clone());
+        async move {
+            let created = hub.post("/api/library/invites", Some(&token), body).await;
+            let expires = created.json()["expires_at"].as_i64().unwrap();
+            (expires - hub.now()) / 86_400
+        }
+    };
+    let payload = b64(b"sealed");
+    assert_eq!(days(json!({ "payload": payload })).await, 30);
+    assert_eq!(days(json!({ "payload": payload, "days": 3 })).await, 3);
+    assert_eq!(days(json!({ "payload": payload, "days": 90 })).await, 30);
+}
+
 #[tokio::test]
 async fn an_invite_creates_one_account_and_is_spent_only_by_it() {
     let hub = TestHub::open();
@@ -7377,11 +7397,21 @@ mod lookup {
             // all of them told; a letter begun to another is not readdressed silently;
             // a drawing keeps the rows checked.
             "x.members = x.members.filter((y) => !gone.includes(y));",
-            "to: [...recipients(p, g), ...gone].map((y) => y.account), invite_to: invited, extra: gone,",
+            "to: [...recipients(p, g), ...told].map((y) => y.account), invite_to: invited, extra: told,",
             "if (g.members.length - gone.length < 2) {",
             // Someone invited who has not joined has no pass: told by an ordinary letter.
             r#"const invited = gone.filter((m) => memberState(g, m.account) === "invited")"#,
             "&& !confirm(`You began a letter",
+            // V3 Phase 56.12: measured before a group is made or changed; the list
+            // goes to the others before the invites; the invites stop at the day's
+            // limit and are kept one by one; a letter of a newer format is no junk.
+            "  await checkList(p, g, clean);\n  await pass(p, g);",
+            "const list = await writeGroup(p, g, \"\", { mark: MARK.list, to: before, quiet: true });",
+            "if (LIMITS.includes(value.copies[m.account])) {",
+            // A newer list kept meanwhile is never overwritten by a long send.
+            "if (kept && kept.version >= g.version) {",
+            r#"later = Boolean(e) && ["letter", "group", "text", "name", "attachments"].includes(e.message);"#,
+            "sealedMailBytes(JSON.stringify(letter)) > max",
             "if (box && before.has(li.dataset.id)) {",
             "nodes = [el(\"h1\", { class: \"mail-with\" }, el(\"strong\", {}, g.name)), peopleLine(g)",
             // A tap on a row's padding checks it (the target on a touch screen).
@@ -10833,14 +10863,20 @@ mod mail {
 
         #[tokio::test]
         async fn a_request_carries_at_most_group_members_less_one_copies() {
-            let hub = TestHub::new(|c| c.mail.max_letter_bytes = 65_536);
+            let hub = TestHub::new(|c| {
+                c.mail.max_letter_bytes = 65_536;
+                c.mail.group_members = 64;
+                c.libraries.max_members = 64;
+                c.libraries.invites_per_day = 0;
+                c.limits.public_requests_per_hour = 1000;
+            });
             let smiths = hub.library("smiths").await;
             let brothers = hub.library("brothers").await;
             let olga = hub.member(&smiths, "olga", 1).await;
             put_key(&hub, &olga, 1, 1).await;
             let mut members = Vec::new();
-            for n in 0..20u8 {
-                let lib = if n < 10 { &smiths } else { &brothers };
+            for n in 0..64u8 {
+                let lib = if n < 32 { &smiths } else { &brothers };
                 let m = hub.member(lib, &format!("reader{n}"), 10 + n).await;
                 put_key(&hub, &m, 1, 10 + n).await;
                 join(&hub, &m, &pass_of(&m)).await;
@@ -10873,8 +10909,8 @@ mod mail {
                 .collect();
             let too_many = send_group(&hub, &olga, "big", copies.clone()).await;
             refused(&too_many, StatusCode::BAD_REQUEST, "bad_request");
-            let answer = send_group(&hub, &olga, "big", copies[..19].to_vec()).await;
-            assert_eq!(outcomes(&answer), vec![None; 19]);
+            let answer = send_group(&hub, &olga, "big", copies[..63].to_vec()).await;
+            assert_eq!(outcomes(&answer), vec![None; 63]);
             // The same member twice, and no copies, are refused.
             let twice = vec![copies[0].clone(), copies[0].clone()];
             refused(
@@ -10905,6 +10941,7 @@ mod mail {
             assert_eq!(settings.json()["passes"], 2);
             assert_eq!(settings.json()["groups_per_account"], 2);
             assert_eq!(settings.json()["group_members"], 20);
+            assert_eq!(settings.json()["max_letter_bytes"], 16_384);
             // A malformed pass is refused before anything.
             refused(
                 &join(&hub, &ivan, "short").await,

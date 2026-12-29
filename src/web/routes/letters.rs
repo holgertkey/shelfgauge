@@ -627,8 +627,10 @@ pub(crate) async fn save(
                 sign,
             );
             let (text, quote) = (form.text.clone(), form.quote);
+            let library = super::hub::hub_library(&state).await?;
+            let max = library.and_then(|l| state.max_letter_bytes(&l));
             let result = super::profiles::user(&state, move |state, conn| {
-                let result = letters::reply(conn, &account, &name, &text, quote, now());
+                let result = letters::reply(conn, &account, &name, &text, quote, max, now());
                 state.count_waiting(conn)?;
                 Ok(result)
             })

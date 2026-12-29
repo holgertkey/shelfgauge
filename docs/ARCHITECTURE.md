@@ -919,7 +919,7 @@ person, not authentication.
   `reading_positions` were rebuilt with `profile_id … ON DELETE CASCADE`
   (`reading_positions` keyed by `(profile_id, book_key)`). The migration creates the
   *owner* (id 1, "Me", always admin, cannot be deleted) and moves all existing rows to
-  it. At most 16 profiles. Per-person store functions take a `ProfileId`; another
+  it. At most 64 profiles (16 before V3 Phase 56.12). Per-person store functions take a `ProfileId`; another
   profile's annotation id is "not found". Groups, re-attaching (the threshold counts
   all profiles' quotes; each profile's position moves with its own dismissal), the
   post-scan cleanup and the retention work on content keys for all profiles.
@@ -1211,7 +1211,7 @@ otherwise.
   keeps `min` for at least one release after a change.
 - **Limits as settings and the operator's tools** (since 0.26, V3 Phase 41, concept
   3.6 and S27): every policy or capacity number is a `hub.toml` key
-  (`[libraries] max_members` ≤ 16, `[limits] max_held_calls`,
+  (`[libraries] max_members` ≤ 64, `[limits] max_held_calls`,
   `max_held_calls_per_token`, `[operator] terms_version`, `[watch]`); what a format or
   the protocol depends on stays a constant (`hub::fixed_limits`). Unknown keys and
   contradicting caps are refused (`HubConfig::validate`), risky values warned about
@@ -1455,8 +1455,9 @@ otherwise.
 - **Library keys, the card and address lookup (V3 Phase 48, for 0.27.0;
   `shelfgauge_core::card`, `hub::library_keys`, `hub_client::library_keys`,
   `assets/hub/lookup.js`):** a library makes three key pairs per generation (seal,
-  mail, signing; `userdata.sqlite` v18 `hub_library_keypairs`, retired ones kept 30
-  days for requests in flight) and publishes their public halves as one key set
+  mail, signing; `userdata.sqlite` v18 `hub_library_keypairs`, retired ones kept
+  the hub's `access_request_days` for requests in flight, and longer while the hub does
+  not say how long that is) and publishes their public halves as one key set
   (`GET|PUT /api/library/keys`, by its token; the first set is trusted on the token).
   A later set is taken only with a key change signed by the current signing key and
   bound to the library's id and the hub (`[version 1]` followed by sorted compact JSON,
@@ -1732,7 +1733,9 @@ otherwise.
   unknown fields and attachment types kept), padded, sealed with HPKE **Auth mode** from the sender's
   mail key to the recipient's current one; the context is sender id ‖ recipient id ‖
   letter id, so a letter put under another sender, recipient or id does not open.
-  Readers and libraries keep the text to 6000 characters and 12 000 bytes.
+  Readers and libraries keep the text to 6000 characters and 12 000 bytes, and measure
+  the whole letter as sealed (`Letter::sealed_len`) against the hub's `max_letter_bytes`
+  before keeping or sending it; an automatic letter is cut to fit.
   **Delivery**: `POST /api/mail {to, library, id, generation, from_generation, data}`
   by a device (the recipient by the public id a lookup gave; a person's address is
   looked up like a library's, `POST /api/lookup`). The hub refuses a sealing to
@@ -1806,7 +1809,7 @@ otherwise.
   hub, not an object on the hub. A letter carries `group {id, version, mark, secret,
   list}` inside its sealing: `mark` one of `invite`, `joined`, `declined`, `list`,
   `left`, `removed`; the secret (32 bytes) only in an invite; the list (`name` ≤ 80
-  characters, `starter`, 2–20 `members` with public id, `name.library` and mail key)
+  characters, `starter`, 2–64 `members` with public id, `name.library` and mail key)
   in an invite, a list and a removal, with at most 8000 bytes of other content.
   `mail::open` takes a list only from its own starter, and the reader keeps a group
   by (id, starter) as a personal record `group` (`key` = 16 bytes of SHA-256 of
@@ -1823,7 +1826,16 @@ otherwise.
   (they have no pass yet). The reader keeps a letter under a newer list waiting
   until the list comes, drops one from someone off its list, takes keys from the list
   only when none is pinned, and the starter's device sends its current list to a
-  member who wrote under an older one (once per member and version, 10 a day). **What
+  members who wrote under an older one (one letter for all of them found in a sync, once
+  per member and version, 10 letters a day). **Larger groups** (Phase 56.12): the hub
+  takes a `group_members` above 20 only when the largest invite
+  (`mail::largest_invite_len`) fits `max_letter_bytes`. Invites meet the day's limits,
+  so the starter's device sends them one by one, its own library's people first, keeps
+  each outcome, stops at the first limit and offers **Invite the rest**; who was not
+  invited yet is in the group record's `uninvited` (on the list, but written no letters
+  and not told of a removal). An invite sent later carries the list as it is then. The
+  others get a new list before the invites go out. A letter that opens but is out of the
+  bounds the app knows stays on the hub for a newer app. **What
   the hub sees:** who sends copies to whom and when, the passes' hashes and their
   number per account; from these it can guess who is in a group together, never the
   name, the list or the text. **To a library**: a mailbox record of kind `letter` sealed to the

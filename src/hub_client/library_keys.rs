@@ -12,8 +12,9 @@
 //! - [`change_keys`] (Settings → Hub, **Change library keys**) makes a new generation
 //!   and retires the current one; the next [`publish`] announces it, signed.
 //! - A retired generation is kept as long as the hub keeps an access request
-//!   (`[lending] access_request_days`, [`RETIRED_KEEP_DAYS`] without it), so requests
-//!   sealed to it still open, then forgotten.
+//!   (`[lending] access_request_days`, [`RETIRED_KEEP_DAYS`] from a hub without it), so
+//!   requests sealed to it still open, then forgotten; never in a round in which the
+//!   hub does not say how long.
 //!
 //! Never logged: the seeds, the handle, the card's text.
 
@@ -28,10 +29,10 @@ use super::sync::SyncError;
 use crate::annotations::store::UserData;
 use crate::storage::StorageError;
 
-/// How long a retired generation's private keys are kept (days) when the hub names
-/// no `access_request_days` (V3 Phase 49): requests sealed to it before the change
-/// still open.
-pub const RETIRED_KEEP_DAYS: i64 = 30;
+/// How long a retired generation's private keys are kept (days) when the hub answers
+/// without an `access_request_days` (older than V3 Phase 49): requests sealed to it
+/// before the change still open.
+pub const RETIRED_KEEP_DAYS: u32 = 30;
 
 /// One generation of the library's key pairs. `Debug` shows no key.
 pub struct KeyPairs {
@@ -394,13 +395,13 @@ pub enum Published {
 /// Publishes the library's keys and card on its hub as needed (see the module).
 /// Runs blocking HTTP; the database is locked only between the calls.
 /// `keep_days` is the hub's `access_request_days`: how long a retired generation is
-/// kept.
+/// kept (`None`: the hub did not say; none is forgotten).
 pub fn publish(
     userdata: &UserData,
     client: &HubClient,
     library: &HubLibrary,
     library_name: &str,
-    keep_days: u32,
+    keep_days: Option<u32>,
     now: i64,
 ) -> Result<Published, SyncError> {
     let hub = client.library_keys(&library.token)?;
@@ -408,7 +409,9 @@ pub fn publish(
     let local = {
         let conn = userdata.lock();
         let served = hub.keys.as_ref().map(|k| k.generation);
-        forget_retired(&conn, now, i64::from(keep_days), served)?;
+        if let Some(days) = keep_days {
+            forget_retired(&conn, now, i64::from(days), served)?;
+        }
         match (current(&conn)?, &hub.keys) {
             // The hub has keys, this library none: lost (or an old backup).
             (None, Some(_)) => {

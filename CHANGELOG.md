@@ -38,6 +38,14 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Changed
 
+- A library may have up to 64 profiles (before 16), and a group in Mail up to 64 people
+  (before 20), where the hub's operator allows it: `max_members` stays 16 and
+  `group_members` 20 by default.
+- Inviting more people to a group than the hub takes letters for in a day no longer ends
+  in a list of failures: Mail says how many are invited and when to send the rest, with
+  **Invite the rest**.
+- Hub: `lending.max_record_bytes` must be at least 3072. A smaller value refused requests
+  or answers between libraries.
 - A new library opens on **Explore**, until there is something on your Bookshelf.
 - The hints for a hub's address, in **Settings → Hub**, the command line help, `config.toml`
   and the guide, all name the public hub, `https://hub.shelfgauge.org`.
@@ -95,6 +103,16 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ### Fixed
 
+- An invite into the library was valid for 7 days even where the hub's
+  `member_invite_max_days` allows longer.
+- On a hub that takes only short letters (`max_letter_bytes`), a letter or a reply that is
+  too long is refused before it is sent, not after.
+- People already in a group could miss the letters of someone newly invited when the
+  invitations used up the starter's letters of the day.
+- One hub that does not answer no longer holds up the library's sync once per account.
+- After **Change library keys**, requests still waiting on a hub that keeps them longer
+  than 30 days could become unreadable when the hub was unreachable for a moment: the
+  library deleted the old keys too early. It keeps them now until the hub says how long.
 - A request for another library's catalog could say **Not sent yet: this device was
   offline** although it was sent.
 - With two accounts of one library in a browser, a book opened as the older one, so the

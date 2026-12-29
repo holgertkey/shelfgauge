@@ -37,6 +37,8 @@ pub(crate) struct KeptHub {
     pub(crate) notice: Option<HubNotice>,
     /// Days the library may reply to a letter.
     reply_days: Option<u32>,
+    /// The largest sealed letter in bytes.
+    max_letter_bytes: Option<u32>,
     /// A question in the background is under way.
     asking: bool,
 }
@@ -91,11 +93,17 @@ impl AppState {
             .unwrap_or(letters::DEFAULT_REPLY_DAYS)
     }
 
+    /// The largest sealed letter `library`'s hub takes, if it said.
+    pub(crate) fn max_letter_bytes(&self, library: &HubLibrary) -> Option<u32> {
+        self.keep_hub(library, |kept| kept.max_letter_bytes)
+    }
+
     /// Keeps what `GET /api/info` of the library's hub said.
     pub(crate) fn note_hub_info(&self, library: &HubLibrary, info: &HubInfo) {
         self.keep_hub(library, |kept| {
             kept.notice = info.notice.clone();
             kept.reply_days = info.mail.as_ref().map(|m| m.library_reply_days);
+            kept.max_letter_bytes = info.mail.as_ref().map(|m| m.max_letter_bytes);
         });
     }
 

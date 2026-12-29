@@ -99,7 +99,7 @@ pub const COLOR_NAMES: [&str; COLORS as usize] = [
 ];
 
 /// The most profiles an instance may have.
-pub const MAX_PROFILES: usize = 16;
+pub const MAX_PROFILES: usize = 64;
 
 /// The longest profile name in characters.
 pub const MAX_NAME_CHARS: usize = 32;

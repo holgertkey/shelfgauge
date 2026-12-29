@@ -134,15 +134,18 @@ fn refresh(state: &AppState, library: &HubLibrary) -> Result<(), SyncError> {
     // The library's keys and card (V3 Phase 48): a failure here (an older hub without
     // the routes, a refused card) holds nothing else back.
     let name = super::routes::hub::device_name(state);
-    // Retired keys are kept as long as a request sealed to them may wait on the hub.
+    // Retired keys are kept as long as a request sealed to them may wait on the hub; a
+    // hub that does not answer has not said how long, so none is deleted then.
     let keep_days = match client.info_recent(crate::hub_client::ROUND_INFO_AGE) {
         Ok(info) => {
             state.note_hub_info(library, &info);
-            info.lending.map(|l| l.access_request_days)
+            Some(
+                info.lending
+                    .map_or(library_keys::RETIRED_KEEP_DAYS, |l| l.access_request_days),
+            )
         }
         Err(_) => None,
-    }
-    .unwrap_or(library_keys::RETIRED_KEEP_DAYS as u32);
+    };
     match library_keys::publish(state.userdata(), &client, library, &name, keep_days, now()) {
         Ok(library_keys::Published::KeysDiffer) => tracing::warn!(
             "the hub holds other keys of this library than this computer has; ask the \
@@ -2104,6 +2107,13 @@ async fn round_steps(
                     error = %e,
                     "the hub sync failed; retrying later"
                 );
+                // The others would wait for the same silence, up to 64 of them.
+                if matches!(
+                    e,
+                    SyncError::Client(crate::hub_client::ClientError::Unreachable(_))
+                ) {
+                    break;
+                }
             }
         }
     }

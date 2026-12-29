@@ -4416,6 +4416,65 @@ async fn the_library_publishes_its_keys_and_card_and_changes_them_signed() {
     assert!(page.body.contains(&format!("/to#{handle}")));
 }
 
+/// V3 Phase 56.12: retired keys are kept as long as the hub keeps a request, and none is
+/// deleted in a round in which the hub does not say how long that is.
+#[tokio::test]
+async fn retired_keys_stay_while_the_hub_does_not_say_how_long_a_request_waits() {
+    use axum::extract::Request;
+    use axum::middleware::Next;
+    use axum::response::IntoResponse;
+    let hub = TestHub::start_with(|config| config.lending.access_request_days = 90).await;
+    let lib = Lib::registered(&hub).await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    lib.post("/settings/hub", &[("action", "change_keys")])
+        .await;
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let retired_days_ago = |days: i64| {
+        lib.sql(&format!(
+            "UPDATE hub_library_keypairs SET retired_at = {}
+             WHERE retired_at IS NOT NULL",
+            shelfgauge::annotations::now() - days * 86_400
+        ));
+    };
+    let kept = || lib.value::<i64>("SELECT count(*) FROM hub_library_keypairs");
+    retired_days_ago(40);
+
+    // The same hub, whose `GET /api/info` fails.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let host = header::HeaderValue::from_str(hub.url.trim_start_matches("http://")).unwrap();
+    let port = serve(hub.app.clone().layer(axum::middleware::from_fn(
+        move |mut req: Request, next: Next| {
+            let count = Arc::clone(&count);
+            req.headers_mut().insert(header::HOST, host.clone());
+            async move {
+                if req.uri().path() == "/api/info" {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                next.run(req).await
+            }
+        },
+    )))
+    .await;
+    point_at(&lib, &format!("http://127.0.0.1:{port}"));
+    shelfgauge::web::hub_sync::round_once(&lib.state).await;
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert_eq!(
+        kept(),
+        2,
+        "a request may still wait, sealed to the old keys"
+    );
+
+    // The hub answers: 40 of its 90 days are over, then all of them.
+    point_at(&lib, &hub.url);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(kept(), 2);
+    retired_days_ago(91);
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    assert_eq!(kept(), 1);
+}
+
 /// The library's mailbox (V3 Phase 49): in its session the library opens what people
 /// of other libraries wrote to it, with the generation the record names (a retired one
 /// too), deletes on the hub what does not open under its stamp, and forgets what was
@@ -5946,6 +6005,52 @@ fn every_refusal_of_a_book_has_its_words() {
     assert_eq!(reader.matches(offered).count(), 2);
 }
 
+/// V3 Phase 56.12: a library of 64 people on a hub that allows it. The profile limit is
+/// the hub's largest `max_members`; a quiet round makes a few calls per account, far
+/// from the library's `requests_per_minute`; the pages list everyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_library_of_64_people_syncs_within_the_hubs_limits() {
+    use shelfgauge::hub::config::HubConfig;
+    use shelfgauge::profiles::MAX_PROFILES;
+    assert_eq!(MAX_PROFILES as u64, shelfgauge::hub::MAX_LIBRARY_ACCOUNTS);
+    let hub = TestHub::start_with(|c| {
+        c.libraries.max_members = 64;
+        c.libraries.invites_per_day = 0;
+        c.libraries.probation_days = 0;
+        c.limits.public_requests_per_hour = 100_000;
+    })
+    .await;
+    let lib = Lib::registered(&hub).await;
+    for n in 2..=MAX_PROFILES {
+        let (_, secret, one_time) = lib.invite_someone(&hub, &format!("Reader {n}")).await;
+        hub.redeem(&secret, &one_time, &format!("reader{n}")).await;
+    }
+    let refused = lib
+        .post(
+            "/settings/profiles",
+            &[("name", "One more"), ("hub_invite", "1")],
+        )
+        .await;
+    assert_ne!(refused.status, StatusCode::OK);
+    assert_eq!(lib.value::<i64>("SELECT count(*) FROM profiles"), 64);
+
+    let (url, seen) = recording_hub(&hub, None).await;
+    point_at(&lib, &url);
+    let started = std::time::Instant::now();
+    assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
+    let calls = seen.lock().unwrap().len();
+    println!(
+        "a round of 64 accounts: {calls} calls, {:?}",
+        started.elapsed()
+    );
+    let per_minute = HubConfig::default().limits.requests_per_minute as usize;
+    assert!(calls >= 64 && calls < per_minute / 2, "{calls} calls");
+    let joined: i64 = lib.value("SELECT count(*) FROM hub_accounts WHERE account_id IS NOT NULL");
+    assert_eq!(joined, 64);
+    let page = lib.get("/settings/profiles").await;
+    assert!(page.body.contains("Reader 64"), "{}", page.status);
+}
+
 /// Letters to the library (V3 Phase 53): taken out of its mailbox in its session and
 /// kept in `hub_letters`, shown on Dashboard → Letters, answered there with **Reply**;
 /// the reply goes out in the next round, sealed to the writer's mail key, and opens
@@ -5956,7 +6061,11 @@ async fn the_library_reads_letters_and_replies_to_them() {
     use shelfgauge_core::card::Found;
     use shelfgauge_core::mail::{Envelope, From, Letter, mail_key, open, seal};
 
-    let hub = TestHub::start_with(|c| c.libraries.probation_days = 0).await;
+    let hub = TestHub::start_with(|c| {
+        c.libraries.probation_days = 0;
+        c.mail.max_letter_bytes = 4096;
+    })
+    .await;
     let lib = Lib::registered(&hub).await;
     shelfgauge::hub_client::library_keys::set_card_mode(&lib.userdata.lock(), true).unwrap();
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
@@ -6065,6 +6174,13 @@ async fn the_library_reads_letters_and_replies_to_them() {
         .unwrap()
     };
     // One sealed for another recipient does not open: deleted on the hub, not kept.
+    let reply_of = |text: String| {
+        let (lib, account) = (&lib, account.to_string());
+        async move {
+            let form = [("action", "reply"), ("account", &account), ("text", &text)];
+            lib.post("/dashboard/letters", &form).await
+        }
+    };
     write("bad", sealed("bad", &account)).await;
     write("q1", sealed("q1", &library)).await;
     assert!(shelfgauge::web::hub_sync::round_once(&lib.state).await);
@@ -6202,6 +6318,16 @@ async fn the_library_reads_letters_and_replies_to_them() {
         "{}",
         empty.body
     );
+    // Longer than this hub takes (V3 Phase 56.12): said on the page, nothing is kept.
+    let long = reply_of("word ".repeat(1000)).await;
+    assert_eq!(long.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        long.body
+            .contains("too long for the library&#39;s hub: shorten it"),
+        "{}",
+        long.body
+    );
+    assert!(!letters::has_work(&lib.userdata.lock()).unwrap());
     // Olga's key changes before the reply goes out: refused as stale, the library asks
     // the hub for her key now (it may: she wrote) and seals the reply again.
     let olga_key = mail_key(&[10u8; 32]);

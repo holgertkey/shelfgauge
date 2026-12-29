@@ -36,16 +36,19 @@ use crate::mail::{MailError, valid_letter_id};
 use crate::mailbox::ID_LEN;
 
 /// The most members of a group, the starter included: a bound of the format; the
-/// hub's `[mail] group_members` (2 to this) is the limit that counts.
-pub const MAX_MEMBERS: usize = 20;
+/// hub's `[mail] group_members` (2 to this) is the limit that counts. As many as a
+/// library may have accounts, so a whole library fits into one group (V3 Phase 56.12);
+/// more would need another format, as every member gets a sealed copy with the list.
+pub const MAX_MEMBERS: usize = 64;
 
 /// The longest name of a group, in characters (the first line of the letter that
 /// started it).
 pub const MAX_NAME_CHARS: usize = 80;
 
 /// The most bytes of what a letter that carries the list says besides it (its text,
-/// quote and attachments together, in UTF-8 and compact JSON): with a list of
-/// [`MAX_MEMBERS`] it still fits the hub's default letter size (16 384 sealed).
+/// quote and attachments together, in UTF-8 and compact JSON): with a list of 20
+/// members it still fits the hub's default letter size (16 384 sealed); a hub that
+/// allows more members needs larger letters ([`crate::mail::largest_invite_len`]).
 pub const MAX_LIST_TEXT_BYTES: usize = 8000;
 
 /// The length of a group's secret, in bytes.

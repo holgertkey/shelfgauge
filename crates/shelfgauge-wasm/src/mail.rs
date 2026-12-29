@@ -152,6 +152,19 @@ pub fn js_open_letter(
         .map_err(JsError::new)
 }
 
+/// [`js_sealed_mail_bytes`] natively.
+pub fn sealed_letter_bytes(letter: &str) -> Result<usize, &'static str> {
+    let letter: Letter = serde_json::from_str(letter).map_err(|_| "letter")?;
+    Ok(letter.sealed_len())
+}
+
+/// How many bytes the letter `letter` (JSON) takes sealed: what the hub measures against
+/// its `[mail] max_letter_bytes`. Throws `letter` when it is not one.
+#[wasm_bindgen(js_name = sealedMailBytes)]
+pub fn js_sealed_mail_bytes(letter: &str) -> Result<usize, JsError> {
+    sealed_letter_bytes(letter).map_err(JsError::new)
+}
+
 /// The public mail key of the mail seed `seed`.
 #[wasm_bindgen(js_name = mailPublic)]
 pub fn js_mail_public(seed: &[u8]) -> Result<Vec<u8>, JsError> {
@@ -223,6 +236,8 @@ mod tests {
         let letter = r#"{"id":"l1","at":1,"from":{"name":"Olga"},"text":"Hi","x":1}"#;
         let sealed =
             seal_letter_bytes(&[1; 32], &ivan.public(), 1, A, B, letter, &[3; 32]).unwrap();
+        assert_eq!(sealed_letter_bytes(letter), Ok(sealed.len()));
+        assert_eq!(sealed_letter_bytes("{}"), Err("letter"));
         let opened = open_letter_json(&[2; 32], &olga.public(), A, B, "l1", &sealed).unwrap();
         let value: serde_json::Value = serde_json::from_str(&opened).unwrap();
         assert_eq!(value["text"], "Hi");

@@ -106,7 +106,7 @@ deletion_delay_days = 14
 # The longest a library admin's invite of a member is valid, in days.
 member_invite_max_days = 7
 # The most accounts of a library, its own included (pending invites of new people
-# count too); at most 16, the profile limit of a library.
+# count too): 1 to 64, the profile limit of a library.
 max_members = 16
 # A library restored from its recovery code gets its keys and a new token only this
 # many hours after the restore started; meanwhile the library holding the current
@@ -190,7 +190,7 @@ max_key_changes = 100
 # to a library's catalog stays this many days unanswered, then expires (1 to 365); the
 # library keeps the keys it was sealed to as long.
 access_request_days = 30
-# The largest record in a mailbox or written with a reply token, in bytes (256 to
+# The largest record in a mailbox or written with a reply token, in bytes (3072 to
 # 65536), and the most bytes of one library's mailbox.
 max_record_bytes = 4096
 max_mailbox_bytes = 1048576
@@ -248,7 +248,8 @@ library_reply_days = 30
 max_allowed = 500
 max_blocks = 200
 # Group conversations (V3 Phase 53.1): the most members of a group, its starter
-# included (2 to 20), and the groups one account joins (its passes; 0 = no limit).
+# included (2 to 64; above 20 the invites need a larger max_letter_bytes, 32768 for
+# 64), and the groups one account joins (its passes; 0 = no limit).
 group_members = 20
 groups_per_account = 50
 
@@ -545,7 +546,7 @@ impl Default for LibrariesConfig {
             expiry_warning_days: 30,
             deletion_delay_days: 14,
             member_invite_max_days: 7,
-            max_members: MAX_LIBRARY_ACCOUNTS,
+            max_members: 16,
             recovery_delay_hours: 72,
             max_vault_bytes: 4 * 1024 * 1024,
         }
@@ -785,8 +786,10 @@ pub const MIN_REQUEST_DAYS: u32 = 1;
 /// The longest `lending.access_request_days`.
 pub const MAX_REQUEST_DAYS: u32 = 365;
 
-/// The smallest `lending.max_record_bytes`.
-pub const MIN_RECORD_BYTES: u32 = 256;
+/// The smallest `lending.max_record_bytes`: the largest request, answer or message
+/// between a library and a person of another one
+/// ([`shelfgauge_core::access::MAX_RECORD_LEN`]).
+pub const MIN_RECORD_BYTES: u32 = shelfgauge_core::access::MAX_RECORD_LEN as u32;
 
 /// The largest `lending.max_record_bytes`.
 pub const MAX_RECORD_BYTES: u32 = 65_536;
@@ -1152,6 +1155,21 @@ impl HubConfig {
             return Err(ConfigError::new(
                 "mail.group_members",
                 format!("must be between {MIN_GROUP_MEMBERS} and {MAX_GROUP_MEMBERS}"),
+            ));
+        }
+        // Up to the default of 20 a smaller letter size only shortens the invites (the
+        // reader measures them); above it the longest one must fit.
+        let invite = shelfgauge_core::mail::largest_invite_len(mail.group_members as usize);
+        if mail.group_members > MailConfig::default().group_members
+            && invite > mail.max_letter_bytes as usize
+        {
+            return Err(ConfigError::new(
+                "mail.group_members",
+                format!(
+                    "an invite to a group of {} takes up to {invite} bytes: set \
+                     `mail.max_letter_bytes` ({}) to at least that",
+                    mail.group_members, mail.max_letter_bytes
+                ),
             ));
         }
         if lending.max_mailbox_bytes < u64::from(lending.max_record_bytes) {
@@ -1594,7 +1612,7 @@ mod tests {
             "lending.access_request_days"
         );
         assert_eq!(
-            key("[lending]\nmax_record_bytes = 100"),
+            key("[lending]\nmax_record_bytes = 3071"),
             "lending.max_record_bytes"
         );
         assert_eq!(
@@ -1610,7 +1628,7 @@ mod tests {
             "lending.max_lent_copy_days"
         );
         assert_eq!(
-            key("[lending]\nmax_mailbox_bytes = 1000"),
+            key("[lending]\nmax_mailbox_bytes = 4000"),
             "lending.max_mailbox_bytes"
         );
         assert_eq!(
@@ -1627,7 +1645,15 @@ mod tests {
             "mail.library_reply_days"
         );
         assert_eq!(key("[mail]\ngroup_members = 1"), "mail.group_members");
-        assert_eq!(key("[mail]\ngroup_members = 21"), "mail.group_members");
+        assert_eq!(key("[mail]\ngroup_members = 65"), "mail.group_members");
+        // More people make a longer invite: the letters must be large enough.
+        assert_eq!(key("[mail]\ngroup_members = 64"), "mail.group_members");
+        let large = "[mail]\ngroup_members = 64\nmax_letter_bytes = 32768";
+        assert_eq!(parse(large).unwrap().mail.group_members, 64);
+        // Up to 20 any letter size is taken, as before.
+        assert!(parse("[mail]\nmax_letter_bytes = 1024").is_ok());
+        assert_eq!(HubConfig::default().libraries.max_members, 16);
+        assert!(parse("[libraries]\nmax_members = 64").is_ok());
         assert_eq!(
             key("[operator]\nterms_file = \"../etc/passwd\""),
             "operator.terms_file"
@@ -1651,7 +1677,7 @@ mod tests {
         );
         assert_eq!(key("[libraries]\nmax_members = 0"), "libraries.max_members");
         assert_eq!(
-            key("[libraries]\nmax_members = 17"),
+            key("[libraries]\nmax_members = 65"),
             "libraries.max_members"
         );
         assert_eq!(

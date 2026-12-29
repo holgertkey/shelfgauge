@@ -1807,6 +1807,30 @@ export function sealedKeyId(sealed) {
 }
 
 /**
+ * How many bytes the letter `letter` (JSON) takes sealed: what the hub measures against
+ * its `[mail] max_letter_bytes`. Throws `letter` when it is not one.
+ * @param {string} letter
+ * @returns {number}
+ */
+export function sealedMailBytes(letter) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(letter, wasm.__wbindgen_export, wasm.__wbindgen_export3);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.sealedMailBytes(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return r0 >>> 0;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * The signature (64 bytes) of `message` for the use `label` by the signing key of
  * `seed`.
  * @param {Uint8Array} seed

@@ -277,7 +277,7 @@ fn done_text(done: Option<&str>) -> Option<String> {
             "keys" => {
                 "The library has new keys. They reach the hub with its next sync, signed \
                  by the old ones, so everyone who looked the library up sees a signed \
-                 change. Requests sealed to the old keys still open for 30 days."
+                 change. Requests already sealed to the old keys still open."
             }
             "sharing" => "Saved.",
             "restore_cancelled" => {
