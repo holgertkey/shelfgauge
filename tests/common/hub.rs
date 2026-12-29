@@ -1,4 +1,5 @@
-//! A hub on a loopback port and libraries that use it, for the hub client tests.
+//! Hubs on loopback ports and libraries that use them, for the hub client tests.
+//! Several hubs of one test each have a name of their own ([`TestHub::named`]).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -52,6 +53,9 @@ pub struct TestHub {
     /// The same hub for direct API calls (what a phone would do).
     pub app: Router,
     pub url: String,
+    /// The hub's name: the `Host` of the direct API calls (`127.0.0.1:<port>`, or the
+    /// name of [`TestHub::named`]).
+    pub name: String,
     /// Stops the server ([`TestHub::stop`]).
     pub stop: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
@@ -86,8 +90,19 @@ impl TestHub {
             state,
             app,
             url: format!("http://127.0.0.1:{port}"),
+            name: format!("127.0.0.1:{port}"),
             stop: std::sync::Mutex::new(Some(stop)),
         }
+    }
+
+    /// A hub with the DNS name `name` (`one.example`), as behind its own reverse proxy:
+    /// one of several hubs in a test. No DNS is asked: `url` stays plain HTTP on
+    /// loopback, and the name goes in the `Host` header.
+    pub async fn named(name: &str) -> Self {
+        let mut hub =
+            Self::start_with(|config| config.server.allowed_hosts = vec![name.to_owned()]).await;
+        hub.name = name.to_owned();
+        hub
     }
 
     /// Stops serving: the libraries find the hub unreachable.
@@ -126,7 +141,7 @@ impl TestHub {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("/api/{route}"))
-            .header(header::HOST, self.url.trim_start_matches("http://"));
+            .header(header::HOST, &self.name);
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
@@ -154,7 +169,7 @@ impl TestHub {
     /// A blob as a device fetches it: status and body.
     pub async fn blob(&self, token: &str, id: &str, path: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::get(format!("/api/pub/{id}/{path}"))
-            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::HOST, &self.name)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -167,7 +182,7 @@ impl TestHub {
     /// A catalog blob as a device (or the library) fetches it: status and body.
     pub async fn catalog_blob(&self, token: &str, path: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::get(format!("/api/catalog/{path}"))
-            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::HOST, &self.name)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
@@ -182,7 +197,7 @@ impl TestHub {
     #[allow(dead_code)]
     pub async fn audience_blob(&self, read_token: &str, path: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::get(format!("/api/audience/{path}"))
-            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::HOST, &self.name)
             .header(header::AUTHORIZATION, format!("Bearer {read_token}"))
             .body(Body::empty())
             .unwrap();
@@ -196,7 +211,7 @@ impl TestHub {
     /// a library shares.
     pub async fn lent_blob(&self, read_token: &str, id: &str, path: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::get(format!("/api/lent/{id}/{path}"))
-            .header(header::HOST, self.url.trim_start_matches("http://"))
+            .header(header::HOST, &self.name)
             .header(header::AUTHORIZATION, format!("Bearer {read_token}"))
             .body(Body::empty())
             .unwrap();

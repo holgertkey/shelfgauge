@@ -8024,3 +8024,50 @@ async fn a_pending_answer_without_the_state_mark_is_read() {
     assert_eq!((answer.mailbox, answer.state), (Some(3), None));
     server.abort();
 }
+
+/// Several hubs in one test (V3 Phase 57): each answers over HTTP under its own name
+/// only.
+#[tokio::test]
+async fn two_hubs_answer_under_their_own_names() {
+    let one = TestHub::named("one.example").await;
+    let two = TestHub::named("two.example").await;
+    let info = async |hub: &TestHub, name: &str| {
+        let url = format!("{}/api/info", hub.url);
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .new_agent();
+            let mut response = agent.get(url).header("Host", name).call().unwrap();
+            let status = response.status();
+            (status, response.body_mut().read_to_string().unwrap())
+        })
+        .await
+        .unwrap()
+    };
+    for (hub, other) in [(&one, &two), (&two, &one)] {
+        let (status, body) = info(hub, &hub.name).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("shelfgauge-hub"), "{body}");
+        let (status, body) = info(hub, &other.name).await;
+        assert!(status.is_client_error(), "{status} {body}");
+        // The direct calls of the helpers use the name too.
+        let (status, body) = hub.api(Method::GET, "info", None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
+/// Hubs of one test share nothing: a handle is taken on each of them on its own.
+#[tokio::test]
+async fn two_hubs_hold_the_same_handle_apart() {
+    let one = TestHub::named("one.example").await;
+    let two = TestHub::named("two.example").await;
+    let first = Lib::registered(&one).await;
+    let second = Lib::registered(&two).await;
+    assert_eq!(first.hub_library().handle, second.hub_library().handle);
+    for (hub, lib) in [(&one, &first), (&two, &second)] {
+        assert_eq!(hub.state.hub().libraries().unwrap().len(), 1);
+        assert_eq!(lib.hub_library().hub_url.page(""), hub.url);
+    }
+}
