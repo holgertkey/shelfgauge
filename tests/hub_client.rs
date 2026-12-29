@@ -7664,7 +7664,11 @@ async fn the_dashboard_shows_what_the_hub_said_last() {
 /// answer, and nothing of it once the hub says it is over.
 #[tokio::test]
 async fn a_new_library_is_told_where_its_limits_are_met() {
-    let hub = TestHub::start().await;
+    let hub = TestHub::start_with(|c| {
+        c.operator.name = "Anna & Co".into();
+        c.limits.publication_expiry_days = 7;
+    })
+    .await;
     let lib = Lib::registered(&hub).await;
     let page = lib.get("/dashboard/hub").await.body;
     for part in [
@@ -7672,6 +7676,13 @@ async fn a_new_library_is_told_where_its_limits_are_met() {
         "<th scope=\"col\">From ",
         "Invites of new people a day</th><td></td><td>3</td><td>10</td>",
         "to other libraries</th><td></td><td>Not allowed</td><td>Allowed</td>",
+        "About this hub",
+        "<dt>Run by</dt>\n    <dd>Anna &#38; Co</dd>",
+        "<dt>Version</dt>",
+        "<dt>A book nobody opens</dt>\n    <dd>Deleted from the hub after 7 days;",
+        "<dt>Devices</dt>\n    <dd>At most 5</dd>",
+        "<dt>People in a group</dt>\n    <dd>At most 20</dd>",
+        "Waits 30 days for an answer",
         "This hub does not share books between libraries.",
         "on 30 days (",
         "As of ",
@@ -7718,6 +7729,7 @@ async fn the_hubs_rules_are_shown_before_the_registration() {
     let hub = TestHub::start_with(|c| {
         c.libraries.probation_days = 5;
         c.libraries.unused_library_days = 3;
+        c.limits.publication_expiry_days = 9;
         c.quotas.max_bytes = 0;
     })
     .await;
@@ -7728,6 +7740,7 @@ async fn the_hubs_rules_are_shown_before_the_registration() {
         "Storage</th><td>256.0 MiB</td><td>No limit</td>",
         "Accounts</th><td>6</td><td>16</td>",
         "nobody used within 3 days is deleted",
+        "nobody opens for 9 days is deleted",
     ] {
         assert!(page.contains(part), "{part} missing in {page}");
     }
@@ -7741,7 +7754,7 @@ async fn the_hubs_rules_are_shown_before_the_registration() {
     assert!(page.contains("This hub's rules"), "{page}");
     assert!(page.contains("A library may have</th></tr>"), "{page}");
     assert!(page.contains("Accounts</th><td>16</td></tr>"), "{page}");
-    for part in ["After that", "is deleted, with its handle"] {
+    for part in ["After that", "is deleted, with its handle", "nobody opens"] {
         assert!(!page.contains(part), "{part} in {page}");
     }
 }

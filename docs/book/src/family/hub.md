@@ -81,6 +81,10 @@ form that puts the library on the hub shows them under **This hub's rules**.
 Below, **Limits** shows what you use, what you may use now and, for a new library, what
 you get afterwards. The person who runs the hub can change the limits and the dates.
 
+**About this hub**, at the end of the page, says who runs the hub and by what rules: how
+long it keeps a book nobody opens or an account nobody uses, how many devices and letters
+a day each person may have, and whether it lets libraries share books.
+
 ## Leaving the hub
 
 **Settings → Hub → Delete the library on this hub** removes it there: all its accounts,

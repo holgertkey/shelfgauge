@@ -785,6 +785,7 @@ mod tests {
             service: "shelfgauge-hub".into(),
             version: version.into(),
             formats: crate::publication::format::SUPPORTED_VERSIONS,
+            accepting: None,
             registration: "open".into(),
             limits: crate::hub_client::HubLimits {
                 max_blob_bytes: 1,
@@ -793,6 +794,10 @@ mod tests {
                 publication_expiry_days: 0,
                 unused_library_days: None,
                 probation_days: None,
+                expiry_days: None,
+                deletion_delay_days: None,
+                name_reuse_days: None,
+                member_invite_max_days: None,
             },
             passwords: None,
             operator: None,

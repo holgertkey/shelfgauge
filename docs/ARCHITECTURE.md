@@ -1429,7 +1429,10 @@ otherwise.
   only shows them: on Dashboard → Hub (`dashboard_hub::steps`, `limit_rows`), in the
   registration form and, from the answer kept in memory (`KeptHub::new_until`), as hints
   on the Dashboard, Settings → Hub (who may ask for the catalog) and Settings → Profiles
-  (invites). What an older hub does not send is left out. The library solves the challenge on
+  (invites). **About this hub** at the end of Dashboard → Hub (`dashboard_hub::about`, V3
+  Phase 56.11.1) shows the rest of `/api/info` that concerns an admin: the operator, the
+  terms, how long things are kept, the limits of a person and between libraries; never
+  the hub's quotas, since the library may have its own. What an older hub does not send is left out. The library solves the challenge on
   every core in the background (`Challenge::solve`, at most 26 bits) while the page
   refreshes itself (`Registering` in `AppState`), waits out pauses up to an hour,
   keeps `hub_library.unused_delete_at` (userdata v16) and, when its token is refused

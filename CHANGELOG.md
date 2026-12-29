@@ -14,6 +14,8 @@ Build numbers (`+NNN`) do not get their own sections.
   how many days it still counts as new, and its limits now and afterwards. A new library
   is also told so where a limit is met: on the Dashboard, at **Who may ask for the
   catalog** and where people are invited.
+- **About this hub** on **Dashboard → Hub**: who runs the hub, its terms and version, how
+  long it keeps things, and what each person and other libraries may do there.
 - **This hub's rules** in the form that puts the library on a hub: what a library may
   store and do there, at first and later.
 - **Next steps** at the end of Explore, for admins: put the library on a hub, pair your

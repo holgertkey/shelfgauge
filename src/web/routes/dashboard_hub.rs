@@ -14,7 +14,7 @@ use super::{date, date_time, render};
 use crate::annotations::now;
 use crate::hub::LibraryLimits;
 use crate::hub_client::store::{self, HubLibrary};
-use crate::hub_client::{HubLending, LibraryState, LibraryUsage};
+use crate::hub_client::{HubInfo, HubLending, HubUrl, LibraryState, LibraryUsage};
 use crate::web::layout::{Layout, Section, SidebarMode};
 use crate::web::profile::CurrentProfile;
 use crate::web::sidebar::{self, Focus};
@@ -92,6 +92,8 @@ pub(super) struct OnHubView {
     pub(super) as_of: String,
     /// Today's traffic with other libraries.
     pub(super) today: Vec<String>,
+    /// Who runs the hub and its rules (V3 Phase 56.11.1).
+    pub(super) about: Vec<AboutGroup>,
     /// Newest first.
     pub(super) notices: Vec<OperatorNoticeView>,
     /// Whether the library can no longer change its handle (it was used).
@@ -310,6 +312,174 @@ fn state_limits(hub: &LibraryState) -> Vec<LimitRow> {
     rows
 }
 
+/// Some of the hub's rules under one heading (V3 Phase 56.11.1).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AboutGroup {
+    title: &'static str,
+    rows: Vec<AboutRow>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AboutRow {
+    what: &'static str,
+    text: String,
+    /// Where the text leads.
+    link: Option<String>,
+}
+
+/// When the hub deletes a book nobody opens (`days` 0: never).
+pub(super) fn unopened_book(days: u32) -> String {
+    match days {
+        0 => "Stays until it is removed".to_owned(),
+        days => format!(
+            "Deleted from the hub after {}; your library keeps its own",
+            count(days.into(), "day", "days")
+        ),
+    }
+}
+
+/// Who runs the hub and by what rules, as its `/api/info` says; what it does not say is
+/// left out, and so is what the library may store (its own quotas are in the limits).
+fn about(info: &HubInfo, url: &HubUrl) -> Vec<AboutGroup> {
+    let days = |n: u32| count(n.into(), "day", "days");
+    let most = |n: u64| match n {
+        0 => "No limit".to_owned(),
+        n => format!("At most {n}"),
+    };
+    let row = |what, text: Option<String>| {
+        text.filter(|text| !text.is_empty()).map(|text| AboutRow {
+            what,
+            text,
+            link: None,
+        })
+    };
+    let (operator, limits) = (info.operator.as_ref(), &info.limits);
+    let (mail, lending) = (info.mail.as_ref(), info.lending.as_ref());
+    let terms = operator.filter(|o| o.terms).map(|o| AboutRow {
+        what: "Terms of use",
+        text: match o.terms_version.as_str() {
+            "" => "Read them".to_owned(),
+            version => format!("Version {version}"),
+        },
+        link: Some(url.page("/terms")),
+    });
+    let sharing = lending.map(|l| {
+        if !l.outsiders {
+            return "This hub does not share books between libraries.".to_owned();
+        }
+        let mut text = "Allowed".to_owned();
+        if let Some(n) = l.book_requests_per_day {
+            text.push_str(&format!(
+                "; a person may ask one library for {} a day",
+                count(n.into(), "book", "books")
+            ));
+        }
+        if let Some(n) = l.max_lent_copy_days {
+            text.push_str(&format!("; a copy stays at most {}", days(n)));
+        }
+        text
+    });
+    let groups = [
+        (
+            "The hub",
+            vec![
+                row("Run by", operator.map(|o| o.name.clone())),
+                row("Contact", operator.map(|o| o.contact.clone())),
+                terms,
+                row("Version", Some(format!("shelfgauge {}", info.version))),
+                row(
+                    "New books and marks",
+                    info.accepting.map(|yes| {
+                        if yes {
+                            "Taken"
+                        } else {
+                            "Refused for now: the hub is full"
+                        }
+                        .to_owned()
+                    }),
+                ),
+            ],
+        ),
+        (
+            "How long things are kept",
+            vec![
+                row(
+                    "A book nobody opens",
+                    Some(unopened_book(limits.publication_expiry_days)),
+                ),
+                row(
+                    "An account or a library nobody uses",
+                    limits.expiry_days.map(|n| match n {
+                        0 => "Stays".to_owned(),
+                        n => format!("Deleted after {}", days(n)),
+                    }),
+                ),
+                row(
+                    "An account an admin deleted",
+                    limits.deletion_delay_days.map(|n| match n {
+                        0 => "Gone at once".to_owned(),
+                        n => format!("Read only for {}, then gone", days(n)),
+                    }),
+                ),
+                row(
+                    "The name of a deleted person",
+                    limits.name_reuse_days.map(|n| match n {
+                        0 => "Never given to anyone else".to_owned(),
+                        n => format!("Not given to anyone else for {}", days(n)),
+                    }),
+                ),
+                row(
+                    "An invite",
+                    limits
+                        .member_invite_max_days
+                        .map(|n| format!("Valid for at most {}", days(n))),
+                ),
+            ],
+        ),
+        (
+            "Each person",
+            vec![
+                row("Devices", info.quotas.and_then(|q| q.max_devices).map(most)),
+                row(
+                    "Letters a day",
+                    mail.map(|m| most(m.letters_per_day.into())),
+                ),
+                row(
+                    "New people to write to a day, in other libraries",
+                    mail.and_then(|m| m.new_correspondents_per_day)
+                        .map(|n| most(n.into())),
+                ),
+                row(
+                    "People in a group",
+                    mail.and_then(|m| m.group_members).map(|n| most(n.into())),
+                ),
+            ],
+        ),
+        (
+            "Other libraries",
+            vec![
+                row(
+                    "A request for the catalog",
+                    lending.map(|l| format!("Waits {} for an answer", days(l.access_request_days))),
+                ),
+                row(
+                    "A letter to the library",
+                    mail.map(|m| format!("Can be answered for {}", days(m.library_reply_days))),
+                ),
+                row("Sharing books", sharing),
+            ],
+        ),
+    ];
+    groups
+        .into_iter()
+        .map(|(title, rows)| AboutGroup {
+            title,
+            rows: rows.into_iter().flatten().collect(),
+        })
+        .filter(|group| !group.rows.is_empty())
+        .collect()
+}
+
 /// One action of the operator.
 #[derive(Debug)]
 pub(super) struct OperatorNoticeView {
@@ -506,13 +676,14 @@ pub(super) async fn on_hub_view(
     .await?;
     Ok(OnHubView {
         error: None,
-        hub_notice: info.notice.map(|n| (n.text, date(n.at))),
+        hub_notice: info.notice.as_ref().map(|n| (n.text.clone(), date(n.at))),
         suspended: hub_state.suspended,
         steps: steps(&hub_state, info.limits.probation_days),
         limits: state_limits(&hub_state),
         after: (hub_state.limits_after.and(hub_state.probation_until)).map(date),
         as_of: date_time(now()),
         today: today_lines(&hub_state.today),
+        about: about(&info, &library.hub_url),
         notices: (hub_state.notices.iter().rev())
             .map(|n| OperatorNoticeView {
                 when: date_time(n.at),
@@ -522,7 +693,7 @@ pub(super) async fn on_hub_view(
             .collect(),
         handle_held: hub_state.handle_held,
         held_names,
-        lending: Some(info.lending),
+        lending: Some(info.lending.clone()),
         removed: false,
     })
 }
@@ -639,6 +810,89 @@ mod tests {
             "{steps:?}"
         );
         assert!(state_limits(&zero).iter().all(|r| r.after.is_none()));
+    }
+
+    fn info(more: serde_json::Value) -> HubInfo {
+        let mut answer = json!({
+            "service": "shelfgauge-hub", "version": "0.28.0", "registration": "open",
+            "formats": { "min": 2, "max": 2 },
+            "limits": {
+                "max_blob_bytes": 1, "max_record_bytes": 1, "max_sync_records": 1,
+                "publication_expiry_days": 0,
+            },
+        });
+        let fields = answer.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        serde_json::from_value(answer).unwrap()
+    }
+
+    #[test]
+    fn a_hub_that_says_little_has_few_rules() {
+        let url = HubUrl::parse("https://hub.example.org").unwrap();
+        let groups = about(&info(json!({})), &url);
+        let shown: Vec<_> = (groups.iter())
+            .flat_map(|g| g.rows.iter().map(|r| (g.title, r.what, &*r.text)))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("The hub", "Version", "shelfgauge 0.28.0"),
+                (
+                    "How long things are kept",
+                    "A book nobody opens",
+                    "Stays until it is removed"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_0_is_said_in_words() {
+        let url = HubUrl::parse("https://hub.example.org").unwrap();
+        let zero = info(json!({
+            "accepting": false,
+            "operator": { "name": "", "contact": "", "terms": true },
+            "limits": {
+                "max_blob_bytes": 1, "max_record_bytes": 1, "max_sync_records": 1,
+                "publication_expiry_days": 1, "expiry_days": 0, "deletion_delay_days": 0,
+                "name_reuse_days": 0,
+            },
+            "quotas": { "max_bytes": 5, "max_devices": 0 },
+            "mail": { "max_letter_bytes": 1024, "letters_per_day": 0, "library_reply_days": 1 },
+            "lending": {
+                "access_request_days": 1, "max_record_bytes": 1, "outsiders": true,
+                "book_requests_per_day": 1, "max_lent_copy_days": 3,
+            },
+        }));
+        let groups = about(&zero, &url);
+        let rows: Vec<_> = groups.iter().flat_map(|g| &g.rows).collect();
+        let text = |what| rows.iter().find(|r| r.what == what).map(|r| &*r.text);
+        assert_eq!(text("Run by"), None, "an empty name is not said");
+        assert_eq!(text("Terms of use"), Some("Read them"));
+        assert_eq!(
+            text("New books and marks"),
+            Some("Refused for now: the hub is full")
+        );
+        assert_eq!(
+            text("A book nobody opens"),
+            Some("Deleted from the hub after 1 day; your library keeps its own")
+        );
+        assert_eq!(text("An account or a library nobody uses"), Some("Stays"));
+        assert_eq!(text("An account an admin deleted"), Some("Gone at once"));
+        assert_eq!(
+            text("The name of a deleted person"),
+            Some("Never given to anyone else")
+        );
+        assert_eq!(text("Devices"), Some("No limit"));
+        assert_eq!(text("Letters a day"), Some("No limit"));
+        assert_eq!(text("People in a group"), None);
+        assert_eq!(
+            text("Sharing books"),
+            Some(
+                "Allowed; a person may ask one library for 1 book a day; a copy stays at most \
+                 3 days"
+            )
+        );
     }
 
     #[test]

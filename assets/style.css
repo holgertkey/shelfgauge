@@ -2159,7 +2159,7 @@ button.small.primary {
   font-weight: normal;
 }
 
-.hub-limits + .hint {
+.hint.hub-rules {
   margin-bottom: 1rem;
 }
 

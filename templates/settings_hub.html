@@ -238,16 +238,18 @@
   {%- if let Some(terms) = create.terms %}
   <p class="hint">By creating the library you accept the hub’s <a href="{{ terms }}" rel="noopener">terms of use</a>.</p>
   {%- endif %}
-  {%- if !create.rules.is_empty() %}
+  {%- if !create.rules.is_empty() || create.unopened_days.is_some() %}
   <h3>This hub's rules</h3>
+  {%- if !create.rules.is_empty() %}
   {%- let rows = &create.rules %}
   {%- let used = false %}
   {%- let now_head = create.now_head() %}
   {%- let after_head = create.after_head() %}
   {%- include "partials/hub_limits.html" %}
-  {%- if let Some(days) = create.unused_days %}
-  <p class="hint">A library nobody used within {{ days }} days is deleted, with its handle and invites.</p>
   {%- endif %}
+  <p class="hint hub-rules">
+    {%- if let Some(days) = create.unopened_days %}A book nobody opens for {{ days }} day{% if *days != 1 %}s{% endif %} is deleted from the hub; your library keeps its own. {% endif %}
+    {%- if let Some(days) = create.unused_days %}A library nobody used within {{ days }} days is deleted, with its handle and invites.{% endif %}</p>
   {%- endif %}
   <form class="settings-form" action="{{ action }}" method="post">
     <input type="hidden" name="action" value="create">

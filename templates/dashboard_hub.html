@@ -30,9 +30,6 @@
   {%- let now_head = "Now" %}
   {%- let after_head = &on_hub.after_head() %}
   {%- include "partials/hub_limits.html" %}
-  {%- if on_hub.shares_books() == Some(false) %}
-  <p>This hub does not share books between libraries.</p>
-  {%- endif %}
   <p class="hint">As of {{ on_hub.as_of }}. The hub's operator sets the limits and may change them.</p>
 </section>
 
@@ -56,6 +53,19 @@
     {%- endfor %}
   </ul>
   {%- endif %}
+</section>
+
+<section class="settings-section" id="about-hub">
+  <h2>About this hub</h2>
+  {%- for group in on_hub.about %}
+  <h3>{{ group.title }}</h3>
+  <dl class="facts settings-facts">
+    {%- for row in group.rows %}
+    <dt>{{ row.what }}</dt>
+    <dd>{% if let Some(link) = row.link %}<a href="{{ link }}" rel="noopener">{{ row.text }}</a>{% else %}{{ row.text }}{% endif %}</dd>
+    {%- endfor %}
+  </dl>
+  {%- endfor %}
 </section>
 {%- endif %}
 {%- else %}

@@ -121,6 +121,8 @@ struct CreateView {
     /// days it counts as new, if any.
     rules: Vec<LimitRow>,
     new_days: Option<String>,
+    /// When the hub deletes a book nobody opens (V3 Phase 56.11.1).
+    unopened_days: Option<u32>,
 }
 
 impl CreateView {
@@ -377,6 +379,7 @@ async fn create_view(
             (Some(usual), None) => limit_rows(None, usual, None),
             (None, _) => Vec::new(),
         },
+        unopened_days: Some(info.limits.publication_expiry_days).filter(|&days| days > 0),
         new_days: (info.new_library_limits.and(info.limits.probation_days))
             .map(|days| count(days.into(), "day", "days")),
     }))

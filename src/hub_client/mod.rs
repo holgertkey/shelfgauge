@@ -410,6 +410,9 @@ pub struct HubInfo {
     pub protocol: Option<VersionRange>,
     /// The publication format versions the hub accepts.
     pub formats: VersionRange,
+    /// Whether it takes new data now: it is not full (absent from an older hub).
+    #[serde(default)]
+    pub accepting: Option<bool>,
     /// `invite` or `open`: whether a library needs a hub invite code.
     pub registration: String,
     /// Size limits.
@@ -500,10 +503,16 @@ pub fn version_refusal(info: &HubInfo) -> Option<String> {
 pub struct HubMail {
     /// The largest sealed letter in bytes.
     pub max_letter_bytes: u32,
-    /// Letters one person may send a day.
+    /// Letters one person may send a day; 0 = no limit.
     pub letters_per_day: u32,
     /// Days a library may reply to a letter it got.
     pub library_reply_days: u32,
+    /// People one person may write to for the first time a day; 0 = no limit.
+    #[serde(default)]
+    pub new_correspondents_per_day: Option<u32>,
+    /// The most people in a group conversation.
+    #[serde(default)]
+    pub group_members: Option<u32>,
 }
 
 /// The mailbox settings in [`HubInfo`] (V3 Phase 49).
@@ -654,6 +663,9 @@ pub struct OperatorNotice {
 pub struct HubQuotas {
     /// The bytes a library may store; 0 = no limit.
     pub max_bytes: u64,
+    /// The devices of one account; 0 = no limit.
+    #[serde(default)]
+    pub max_devices: Option<u64>,
 }
 
 /// The operator in [`HubInfo`].
@@ -697,6 +709,18 @@ pub struct HubLimits {
     /// Days a library counts as new; 0 = none (absent before 0.26).
     #[serde(default)]
     pub probation_days: Option<u32>,
+    /// Days without a request before an account or a library is deleted; 0 = never.
+    #[serde(default)]
+    pub expiry_days: Option<u32>,
+    /// Days an account its admin deleted stays, read only; 0 = gone at once.
+    #[serde(default)]
+    pub deletion_delay_days: Option<u32>,
+    /// Days before a deleted person's name may be taken again; 0 = never.
+    #[serde(default)]
+    pub name_reuse_days: Option<u32>,
+    /// The longest an invite of a member is valid.
+    #[serde(default)]
+    pub member_invite_max_days: Option<u32>,
 }
 
 /// A library just created on the hub.
