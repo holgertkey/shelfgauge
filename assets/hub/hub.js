@@ -2095,7 +2095,7 @@ async function askLibrary(p, item) {
     return false;
   })) {
     // A legal step of the hub's operator: the library is not asked to send it again.
-    readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
+    sayTakenDown();
     return;
   }
   const text = document.querySelector("article.reader .text");
@@ -3158,22 +3158,34 @@ function prepareReader(book, item, p) {
     script.addEventListener("error", reject);
     view.loadScript = () => document.head.append(script);
   });
-  // The hub's answer for the manifest, asked in the background (sw.js): a takedown
-  // closes the book (its copies here are gone).
-  const takenDown = (publication) => {
-    if (view && publication === view.book.id) {
-      parts.close();
-      view = null;
-      readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
-    }
-  };
-  navigator.serviceWorker?.addEventListener("message", (event) => {
-    if (event.data && event.data.type === "taken-down") {
-      takenDown(event.data.publication);
-    }
-  });
-  store.takedowns.addEventListener("taken-down", (event) => takenDown(event.detail));
 }
+
+/** The publications the hub's operator took down, as heard while this page is open. */
+const takenDown = new Set();
+
+function sayTakenDown() {
+  readerMessage("This book is no longer on the hub", "The hub's operator took it down.");
+}
+
+/**
+ * The hub's answer for the manifest, asked in the background (sw.js): a takedown closes
+ * the book (its copies here are gone). Heard from the page's start: the answer may come
+ * before the book is open, which then looks in `takenDown`.
+ */
+function onTakenDown(publication) {
+  takenDown.add(publication);
+  if (view && publication === view.book.id) {
+    parts.close();
+    view = null;
+    sayTakenDown();
+  }
+}
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "taken-down") {
+    onTakenDown(event.data.publication);
+  }
+});
+store.takedowns.addEventListener("taken-down", (event) => onTakenDown(event.detail));
 
 // ---- Parts in the page ----
 //
@@ -3883,6 +3895,10 @@ async function readerPage(id) {
         history.replaceState(null, "", address);
       }
     }
+    if (takenDown.has(id)) {
+      sayTakenDown();
+      return;
+    }
     view = { book, item, p, index: -1 };
     prepareReader(book, item, p);
     linkBookCard(p, item);
@@ -3901,7 +3917,9 @@ async function readerPage(id) {
     if (!unreachable(e)) {
       console.error(e);
     }
-    if (unreachable(e)) {
+    if (takenDown.has(id)) {
+      sayTakenDown();
+    } else if (unreachable(e)) {
       notOnDevice(id);
     } else {
       readerMessage("The book could not be opened", String(e.message || e));

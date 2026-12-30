@@ -3893,6 +3893,26 @@ fn signing_in_does_not_wait_for_a_sync() {
     assert!(pull < anew.find("store.olderData(p)").expect("the records"));
 }
 
+/// A takedown told while the book is still being opened is not lost: the page hears it
+/// from its start and looks before it shows the book, or says why it did not open.
+#[test]
+fn a_takedown_during_the_opening_closes_the_book() {
+    let hub = include_str!("../assets/hub/hub.js").replace("\r\n", "\n");
+    // At the module's level, not once a book is open.
+    assert!(hub.contains("\nnavigator.serviceWorker?.addEventListener(\"message\", (event) => {\n  if (event.data && event.data.type === \"taken-down\")"));
+    assert!(hub.contains("\nstore.takedowns.addEventListener(\"taken-down\""));
+    let opening = hub.split_once("async function readerPage(").unwrap().1;
+    let looks: Vec<_> = opening.match_indices("if (takenDown.has(id)) {").collect();
+    let shown = opening
+        .find("view = { book, item, p, index: -1 };")
+        .unwrap();
+    let failed = opening
+        .find("readerMessage(\"The book could not be opened\"")
+        .unwrap();
+    assert_eq!(looks.len(), 2);
+    assert!(looks[0].0 < shown && shown < looks[1].0 && looks[1].0 < failed);
+}
+
 /// Several accounts in one browser, one of them active (V3 Phase 53.3): nothing of the
 /// others is mixed in, nothing of theirs is lost, and the hub is not told more than
 /// needed. The behaviour itself is checked in a browser (`accounts_smoke.mjs`).

@@ -160,6 +160,8 @@ says `exchange = "off"` (docs/HUB.md). Phones get the new reader from the hub.
   under every theme. The status bar has the theme's background now, and the navigation
   bar is always dark, so it is never bright under a dark theme. An app installed before
   gets the dark bar when Chrome next updates it, or at once when installed again.
+- A book the hub's operator had taken down could stay open in the hub reader until the
+  page was loaded again, when the hub answered while the book was still being opened.
 - After a page turn in focus mode, the lowest parts of the letters of the line before the
   page (as in **p** and **y**) showed under the running head, most of all with Merriweather.
 - A book another library shared said **from** the person's own library on the Bookshelf,
