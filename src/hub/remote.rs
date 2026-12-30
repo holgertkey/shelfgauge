@@ -643,7 +643,8 @@ impl HubState {
                 .await?;
         }
         Ok(Taken {
-            at: answer.delivered_at.clamp(0, now),
+            // Now, not the time before the call: the other hub took it since.
+            at: answer.delivered_at.clamp(0, self.now()),
             new: answer.new,
             new_correspondent,
         })
@@ -695,7 +696,8 @@ impl HubState {
             e => for_letter(e),
         })?;
         Ok(Taken {
-            at: answer.delivered_at.clamp(0, now),
+            // Now, not the time before the call: the other hub took it since.
+            at: answer.delivered_at.clamp(0, self.now()),
             new: answer.new,
             new_correspondent: false,
         })

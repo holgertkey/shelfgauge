@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::http::{Method, StatusCode, header};
@@ -100,6 +101,8 @@ struct Script {
     info: Option<fn() -> Response>,
     /// The answer to a call.
     answer: (StatusCode, Value),
+    /// How long it takes to answer a call.
+    delay: Duration,
     /// The calls it got: `/api/info` reads, and forwarded envelopes.
     infos: usize,
     calls: Vec<Value>,
@@ -121,6 +124,7 @@ impl Fake {
             seed: 1,
             info: None,
             answer: (StatusCode::NOT_FOUND, json!({ "error": "no_such_address" })),
+            delay: Duration::ZERO,
             infos: 0,
             calls: Vec::new(),
         }));
@@ -148,9 +152,12 @@ impl Fake {
             .route(
                 FORWARD_PATH,
                 post(async move |Json(body): Json<Value>| {
-                    let mut s = forward.lock().unwrap();
-                    s.calls.push(body);
-                    let (status, answer) = s.answer.clone();
+                    let ((status, answer), delay) = {
+                        let mut s = forward.lock().unwrap();
+                        s.calls.push(body);
+                        (s.answer.clone(), s.delay)
+                    };
+                    tokio::time::sleep(delay).await;
                     (status, Json(answer))
                 }),
             );
@@ -2313,6 +2320,48 @@ async fn a_used_up_day_still_answers_a_letter_sent_again() {
     let awaited: i64 =
         (db.query_row("SELECT count(*) FROM mail_awaited", [], |r| r.get(0))).unwrap();
     assert_eq!(awaited, 0);
+}
+
+/// A letter that a slow hub took is delivered when that hub took it, not when the call to
+/// it began: a resend would tell another time.
+#[tokio::test]
+async fn a_letter_to_a_slow_hub_has_the_time_it_was_taken() {
+    let fake = Fake::start().await;
+    let hub = hub_with(&[&fake.name], |_| {}).await;
+    let lender = Lender::on(&hub).await;
+    let account = "cd".repeat(16);
+    let request = fake.request(&hub, &lender.id, &account, "r1");
+    ok(send(&hub, &request, 1).await);
+    let alice = MailUser::with_key(&hub, &Asker::on(&hub).await, 1).await;
+    // The latest time it can claim: the hub cuts it to its own now.
+    fake.edit(|s| {
+        s.answer = (
+            StatusCode::OK,
+            json!({ "delivered_at": i64::MAX, "new": true }),
+        );
+        s.delay = Duration::from_millis(1100);
+    });
+
+    let to = MailParty {
+        hub: fake.name.clone(),
+        id: "12".repeat(16).parse().unwrap(),
+        key: mail_key(&[2; 32]).public(),
+    };
+    let started = now();
+    let sent = ok(alice
+        .post(&hub, "mail", alice.letter(&to, true, "l1"))
+        .await);
+    let at = sent["delivered_at"].as_i64().unwrap();
+    assert!((started + 1..=now()).contains(&at), "{started} {at}");
+
+    let started = now();
+    let letter = json!({
+        "to": account, "hub": fake.name, "id": "a1", "generation": 1, "from_generation": 1,
+        "data": sealed_record(),
+    });
+    let sent = ok(lender.post(&hub, "library/mail/auto", letter).await);
+    let at = sent["delivered_at"].as_i64().unwrap();
+    assert!((started + 1..=now()).contains(&at), "{started} {at}");
 }
 
 /// A library's calls about letters to another hub are counted, whatever comes of them; the
