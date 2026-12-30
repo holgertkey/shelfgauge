@@ -53,8 +53,12 @@ otherwise Safari clears it after a week without a visit. Sign in again: your not
 **A link opens inside a messenger and cannot be saved.** Open it in the phone's browser, from
 the messenger's menu.
 
-**"The hub is full".** The library has used its space. **Dashboard → Hub** shows how much.
-Take books off with **Delete for everyone**, or ask the hub's operator for more.
+**"The library's quota is used up".** Your library has used its space on the hub.
+**Dashboard → Hub** shows how much. Take books off with **Delete for everyone**, or ask the
+hub's operator for more.
+
+**"The hub is full".** The hub itself has no room left, for any library. Only its operator can
+change that. Try again later, or tell them.
 
 **The library says the hub is too old.** The hub must be updated first. Ask its operator.
 

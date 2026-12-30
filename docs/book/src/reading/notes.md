@@ -20,9 +20,12 @@ the note field, `Ctrl+Enter` saves and `Esc` cancels.
 
 ## Finding them again
 
-They are in the reader's sidebar and on the book's page. Click one to go to its place. On
-the book's page you can also change a note or delete an entry; the text of a quote stays as
-it is in the book.
+They are in the reader's sidebar and on the book's page. Click one to go to its place.
+On the book's page you can also change a note or delete an entry; the text of a quote stays
+as it is in the book.
+
+Bookmarks are listed in the order of the book. Each is named by its place and chapter, such
+as *37% · Chapter I*.
 
 The buttons above the list of quotes work on the ones you select: copy them, write a note
 or delete them. Under **⋯**, **Export** takes them out as text.
