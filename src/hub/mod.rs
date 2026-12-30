@@ -1699,7 +1699,7 @@ fn build_report(
     let max_held_calls = own
         .and_then(|c| c.max_held_calls)
         .unwrap_or_else(|| config.max_held_calls());
-    let storage_percent = (max > 0).then(|| counts.bytes as f64 * 100.0 / max as f64);
+    let storage_percent = (max > 0).then_some(counts.bytes as f64 * 100.0 / max as f64);
     let accepting = max == 0 || counts.bytes < max;
     let mut warnings = config.warnings();
     // The serving hub's own limit (raised at its start), not this command's.

@@ -6,7 +6,7 @@ series and genre, and you read them in the browser. One program, nothing else to
 
 **Website:** [shelfgauge.org](https://shelfgauge.org/)
 
-**Current version:** 0.28.0
+**Current version:** 0.29.0
 
 ![A library in the browser](https://raw.githubusercontent.com/holgertkey/shelfgauge/main/docs/readme/library.png)
 
@@ -20,7 +20,7 @@ series and genre, and you read them in the browser. One program, nothing else to
 - **Is shared by a family**: each person has a profile with their own places and notes.
 - **Goes with you**: read on a phone, offline too, and invite people who live elsewhere,
   through a *hub*, a server that keeps only encrypted copies.
-- **Connects people**: letters between people of one hub, and libraries that open their
+- **Connects people**: letters between people, and libraries that open their
   catalogs to each other, if they want to.
 - **Stays yours**: it runs on your computer and, without a hub, connects to nothing.
 

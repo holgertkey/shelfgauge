@@ -221,6 +221,26 @@ fn refused(answer: (StatusCode, Value), status: StatusCode, code: &str) {
     assert_eq!((answer.0, &answer.1["error"]), (status, &json!(code)));
 }
 
+/// Anyone can send a call: JSON nested through `serde_json`'s private `RawValue` key got
+/// past its depth limit and overflowed the stack, which ended the whole hub
+/// (RUSTSEC-2026-0650).
+#[tokio::test]
+async fn deeply_nested_json_does_not_end_the_hub() {
+    let hub = hub_with(&[], |_| {}).await;
+    let mut nested = "1".to_string();
+    for _ in 0..80 {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    let body =
+        format!(r#"{{"v":1,"from":"a.example","to":"b.example","at":0,"op":"x","body":{nested}}}"#);
+    assert!(body.len() < shelfgauge::hub::network::FORWARD_BODY_LIMIT);
+    let (status, _) = send_signed(&hub, body.into_bytes(), 1).await;
+    assert!(status.is_client_error(), "{status}");
+}
+
 /// A person of one hub finds a library of the other by its address, with the card and
 /// keys the reader can check; both hubs then know each other's key.
 #[tokio::test]

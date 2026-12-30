@@ -253,6 +253,12 @@ migrations go forward only: copy the database first
 (`sqlite3 hub.sqlite ".backup hub-before.sqlite"`), so an older version can be put
 back. `update.sh` (below) does all of it, except the one step below.
 
+**From 0.28 to 0.29**: `update.sh` is enough; your `hub.toml` needs no change. A hub with
+exactly one name in `allowed_hosts` and no `base_path` exchanges requests and letters with
+other hubs from the first start on: add `[network] exchange = "off"` before the update if
+you do not want that, or `"listed"` to name the hubs yourself ("Other hubs" below). The
+server then needs outgoing HTTPS, and your terms of use should say what other hubs learn.
+
 **From 0.26 or 0.27 to 0.28**: `update.sh` changes the binary, not the systemd units.
 The new units set `LimitNOFILE=65536` (every held call is an open connection): copy
 `deploy/hub/shelfgauge-hub.service` to `/etc/systemd/system/` (compare it with yours

@@ -15,7 +15,9 @@
 > its address: library keys and cards, mailboxes, access to a catalog and the
 > audience catalog; 0.28.0 adds mail between people and groups on one hub, sharing books
 > with granted readers, trusted libraries, automatic letters, libraries without an owner
-> with a copy and a recovery code of their own, the Dashboard and the hub's capacity
+> with a copy and a recovery code of their own, the Dashboard and the hub's capacity;
+> 0.29.0 adds exchange between hubs: requests, letters, catalogs and shared books of
+> libraries of other hubs, and several accounts in one browser
 > (the "V3 Phase" notes below; the plan is `.debug/docs/sg-v3devplan.md`). OPDS is deferred (see "Crates", "Publication
 > format", "Hub server", "Reader app", "Instance side" and "Book files").
 

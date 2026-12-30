@@ -8,6 +8,17 @@ Build numbers (`+NNN`) do not get their own sections.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-30
+
+Libraries of other hubs: people find a library by its full address, ask it for its
+catalog and books and write letters to it and its people, each through their own hub.
+Several accounts in one browser, everything of your own in My profile, and more of what
+the hub allows shown on the Dashboard. Update the hub first, then the libraries. The
+hub's database migrates itself at the first start and does not go back: `update.sh`
+keeps a copy. A `hub.toml` of an older version stays valid; a hub with one name in
+`allowed_hosts` exchanges with other hubs from the first start on, unless `[network]`
+says `exchange = "off"` (docs/HUB.md). Phones get the new reader from the hub.
+
 ### Added
 
 - **Dashboard → Hub** shows where the library stands on its hub (used, new, established),
@@ -173,6 +184,11 @@ Build numbers (`+NNN`) do not get their own sections.
   that place replaced the reading position. The book is at the line you left now.
 - In focus mode the top bar could appear by itself, for example at the end of a chapter
   when the phone went offline or online. Only your own scroll up shows it now.
+
+### Security
+
+- Dependencies with published advisories are updated: `serde_json`, `tokio`, `rustix`,
+  `zip`, `ctutils`.
 
 ## [0.28.0] - 2026-12-21
 
